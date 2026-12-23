@@ -760,13 +760,10 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
     }
 }
 
-/// 按引擎补默认值：audio 的 task/mode、sd 的 task
+/// 按引擎补默认值：audio 的 mode、sd 的 task
 void applyEngineDefaults(ModelSpec& model) {
     switch (model.engine) {
         case EngineKind::AudioCpp:
-            if (model.task.empty()) {
-                model.task = "asr";
-            }
             if (model.mode.empty()) {
                 model.mode = "offline";
             }
@@ -863,6 +860,10 @@ bool parseModel(
     } else {
         model.kind = inferKind(model);
     }
+    // audio 的 task 缺省按模型种类推断：TTS 模型忘写 task 时不能按 asr 跑
+    if (model.engine == EngineKind::AudioCpp && model.task.empty()) {
+        model.task = model.kind == ModelKind::Tts ? "tts" : "asr";
+    }
     return true;
 }
 
@@ -955,15 +956,13 @@ void applyDevices(const Json& object, DevicePolicy& devices) {
     }
 }
 
-void parseModels(const Json& root, std::vector<ModelSpec>& models, std::vector<std::string>& errors) {
-    if (!root.contains("models")) {
-        return;
-    }
-    const Json& list = root["models"];
-    if (!list.is_array()) {
-        errors.push_back("models must be an array");
-        return;
-    }
+/// 把一份模型数组解析后并入 `models`：同名条目覆盖旧的
+void mergeModelList(
+    const Json&               list,
+    std::vector<ModelSpec>&   models,
+    std::vector<std::string>& errors,
+    bool                      warnOnDuplicate
+) {
     for (size_t i = 0; i < list.size(); ++i) {
         ModelSpec   model;
         std::string error;
@@ -977,12 +976,26 @@ void parseModels(const Json& root, std::vector<ModelSpec>& models, std::vector<s
             [&model](const ModelSpec& item) { return item.name == model.name; }
         );
         if (existing != models.end()) {
-            errors.push_back("model '" + model.name + "' is declared twice, keeping the later one");
+            if (warnOnDuplicate) {
+                errors.push_back("model '" + model.name + "' is declared twice, keeping the later one");
+            }
             *existing = std::move(model);
         } else {
             models.push_back(std::move(model));
         }
     }
+}
+
+void parseModels(const Json& root, std::vector<ModelSpec>& models, std::vector<std::string>& errors) {
+    if (!root.contains("models")) {
+        return;
+    }
+    const Json& list = root["models"];
+    if (!list.is_array()) {
+        errors.push_back("models must be an array");
+        return;
+    }
+    mergeModelList(list, models, errors, /*warnOnDuplicate=*/true);
 }
 
 bool readRoot(std::string_view json, Json& root, std::vector<std::string>& errors) {
@@ -1057,35 +1070,18 @@ TavConfigParse mergeTavConfig(const TavConfig& base, std::string_view overrideJs
             parsed.errors.push_back("models must be an array");
             return parsed;
         }
-        for (size_t i = 0; i < list.size(); ++i) {
-            ModelSpec   model;
-            std::string error;
-            if (!parseModel(list[i], model, parsed.errors, error)) {
-                parsed.errors.push_back(std::move(error));
-                continue;
-            }
-            auto existing = std::find_if(
-                parsed.config.models.begin(),
-                parsed.config.models.end(),
-                [&model](const ModelSpec& item) { return item.name == model.name; }
-            );
-            if (existing != parsed.config.models.end()) {
-                *existing = std::move(model);
-            } else {
-                parsed.config.models.push_back(std::move(model));
-            }
-        }
+        mergeModelList(list, parsed.config.models, parsed.errors, /*warnOnDuplicate=*/false);
     }
     return parsed;
 }
 
-int64_t estimateModelBytes(const ModelSpec& spec) {
+int64_t estimateModelBytes(const ModelSpec& spec, std::string_view baseDir) {
     if (spec.estimatedBytes > 0) {
         return spec.estimatedBytes;
     }
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path  path = pathFromUtf8(spec.path);
+    const fs::path  path = pathFromUtf8(resolveModelPath(spec, baseDir));
     if (!fs::exists(path, ec)) {
         return 0;
     }

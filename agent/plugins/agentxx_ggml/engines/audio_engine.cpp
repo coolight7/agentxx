@@ -440,6 +440,10 @@ public:
         if (!readWav(request.audioPath, audio, error)) {
             return false;
         }
+        if (cancel && cancel()) {
+            error = "canceled";
+            return false;
+        }
         std::vector<std::pair<std::string, std::string>> entries = flattenOptions(options_);
         entries.insert(entries.end(), request.options.begin(), request.options.end());
         audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
@@ -478,6 +482,13 @@ public:
         }
         applyRequestOptions(req, requestOptions_, status);
         audiocpp_result* audioResult = nullptr;
+        if (status == AUDIOCPP_OK && cancel && cancel()) {
+            // audiocpp_session_run 是阻塞调用, 只能先查一次取消
+            audiocpp_request_free(req);
+            audiocpp_session_free(session);
+            error = "canceled";
+            return false;
+        }
         if (status == AUDIOCPP_OK) {
             status = audiocpp_session_run(session, req, &audioResult);
         }
@@ -502,6 +513,10 @@ public:
         if (language != nullptr) {
             result.language = language;
         }
+        result.seconds = audio.sampleRate > 0
+                             ? static_cast<double>(audio.frames)
+                                   / static_cast<double>(audio.sampleRate)
+                             : 0.0;
         audiocpp_result_free(audioResult);
         return true;
     }
@@ -570,6 +585,13 @@ public:
         }
         applyRequestOptions(req, requestOptions_, status);
         audiocpp_result* audioResult = nullptr;
+        if (status == AUDIOCPP_OK && cancel && cancel()) {
+            // audiocpp_session_run 是阻塞调用, 只能先查一次取消
+            audiocpp_request_free(req);
+            audiocpp_session_free(session);
+            error = "canceled";
+            return false;
+        }
         if (status == AUDIOCPP_OK) {
             status = audiocpp_session_run(session, req, &audioResult);
         }
@@ -689,11 +711,20 @@ std::unique_ptr<AudioModel> AudioEngine::load(const ModelSpec& spec, std::string
         error = takeAudioError(status);
         return nullptr;
     }
-    std::string task    = spec.task.empty() ? "asr" : spec.task;
-    std::string mode    = spec.mode.empty() ? "offline" : spec.mode;
-    std::string backend = spec.backend.empty() ? backend_ : spec.backend;
+    std::string task = spec.task.empty()
+                           ? (spec.kind == ModelKind::Tts ? std::string{"tts"} : std::string{"asr"})
+                           : spec.task;
+    std::string mode = spec.mode.empty() ? "offline" : spec.mode;
+    std::string defaultBackend;
+    int32_t     defaultDevice = 0;
+    {
+        std::lock_guard<std::mutex> lock(deviceMutex_);
+        defaultBackend = backend_;
+        defaultDevice  = device_;
+    }
+    std::string backend = spec.backend.empty() ? defaultBackend : spec.backend;
     // 模型条目写了自己的 device 就用它，否则用插件级的默认设备
-    const int32_t device  = spec.device >= 0 ? spec.device : device_;
+    const int32_t device  = spec.device >= 0 ? spec.device : defaultDevice;
     const int32_t threads = spec.threads > 0 ? spec.threads : threads_;
     return std::make_unique<AudioModelImpl>(
         model,
@@ -716,6 +747,7 @@ std::string AudioEngine::version() {
 }
 
 void AudioEngine::setDefaultDevice(std::string backend, int32_t device) {
+    std::lock_guard<std::mutex> lock(deviceMutex_);
     backend_ = std::move(backend);
     device_  = device;
 }

@@ -131,6 +131,28 @@ JobOutcome TaskQueue::wait(const JobTicket& ticket, int64_t timeoutMs) {
     }
     if (ticket.cancel) {
         ticket.cancel->store(true);
+        // 还在排队的任务直接摘掉并按取消结束，不再占排队位置
+        std::shared_ptr<std::promise<JobOutcome>> pending;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+                if (it->cancel == ticket.cancel) {
+                    pending = it->promise;
+                    queue_.erase(it);
+                    break;
+                }
+            }
+        }
+        if (pending) {
+            JobOutcome skipped;
+            skipped.canceled = true;
+            skipped.error    = "canceled before the job started";
+            try {
+                pending->set_value(std::move(skipped));
+            } catch (...) {
+            }
+            notifyChange();
+        }
     }
     outcome.canceled = true;
     outcome.error    = "timed out after " + std::to_string(limit) + "ms waiting for '"

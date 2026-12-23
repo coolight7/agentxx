@@ -8,6 +8,7 @@
 #include "runtime/engine.h"
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,8 @@ private:
     std::string       backend_;
     int32_t           device_  = 0;
     int32_t           threads_ = 0;
+    /// 默认后端与设备会被 IO 线程改、被队列线程读
+    mutable std::mutex deviceMutex_;
     LogFn             log_;
     bool              logInstalled_ = false; ///< 是否装了自己的日志回调
     mutable AudioLogState logState_; ///< 日志回调要用的状态与设备表

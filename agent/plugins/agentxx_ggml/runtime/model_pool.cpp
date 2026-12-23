@@ -83,14 +83,13 @@ const ModelPool::Entry* ModelPool::findEntryLocked(std::string_view name) const 
 }
 
 std::unique_ptr<ResidentModel> ModelPool::loadEntry(
-    const Entry&      entry,
-    const ModelSpec&  resolved,
-    std::string&      error
+    const ModelSpec& resolved,
+    int64_t          estimatedBytes,
+    std::string&     error
 ) {
     const ModelSpec& spec = resolved;
 
     auto model      = std::make_unique<ResidentModel>();
-    model->spec     = &entry.spec;
     model->loadedAtMs = nowMs();
     model->lastUsedMs = model->loadedAtMs;
 
@@ -140,12 +139,12 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(
             error = "unknown engine for model '" + spec.name + "'";
             return nullptr;
     }
-    model->bytes = entry.estimatedBytes > 0 ? entry.estimatedBytes : 0;
+    model->bytes = estimatedBytes > 0 ? estimatedBytes : 0;
     return model;
 }
 
 int64_t ModelPool::estimateEntryBytesLocked(const ModelSpec& spec) const {
-    int64_t total = estimateModelBytes(spec);
+    int64_t total = estimateModelBytes(spec, baseDir_);
     if (spec.engine != EngineKind::StableDiffusionCpp) {
         return total;
     }
@@ -294,24 +293,49 @@ void ModelPool::addModels(const std::vector<ModelSpec>& models) {
     for (const auto& model : models) {
         Entry* existing = findEntryLocked(model.name);
         if (existing == nullptr) {
-            auto entry            = std::make_unique<Entry>();
-            entry->spec           = model;
-            entry->estimatedBytes = estimateModelBytes(model);
+            auto entry  = std::make_unique<Entry>();
+            entry->spec = model;
             entries_.push_back(std::move(entry));
             continue;
         }
-        if (existing->resident) {
-            // 已加载的实例继续用旧声明，避免改配置把正在跑的任务破坏
+        if (existing->resident || existing->loading) {
+            // 已加载 / 加载中: 不改声明，避免把正在跑的任务破坏
             continue;
         }
-        existing->spec           = model;
-        existing->estimatedBytes = estimateModelBytes(model);
+        existing->spec = model;
+        existing->generation++;
         existing->error.clear();
     }
     // 引用关系可能因为这次追加而成立，重算所有条目的估算
     for (auto& entry : entries_) {
         entry->estimatedBytes = estimateEntryBytesLocked(entry->spec);
     }
+}
+
+bool ModelPool::replaceModelSpec(const ModelSpec& model) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Entry*                      entry = findEntryLocked(model.name);
+    if (entry == nullptr) {
+        auto created  = std::make_unique<Entry>();
+        created->spec = model;
+        entries_.push_back(std::move(created));
+        for (auto& item : entries_) {
+            item->estimatedBytes = estimateEntryBytesLocked(item->spec);
+        }
+        return false;
+    }
+    entry->spec = model;
+    entry->generation++;
+    entry->error.clear();
+    // 引用关系可能因这次声明变化而成立，重算所有条目的估算
+    for (auto& item : entries_) {
+        item->estimatedBytes = estimateEntryBytesLocked(item->spec);
+    }
+    if (entry->resident && entry->resident->refs == 0 && !entry->loading) {
+        unloadLocked(*entry);
+        return true;
+    }
+    return false;
 }
 
 ResidentModel* ModelPool::acquire(std::string_view name, std::string& error) {
@@ -321,44 +345,59 @@ ResidentModel* ModelPool::acquire(std::string_view name, std::string& error) {
         error = "unknown model '" + std::string{name} + "'";
         return nullptr;
     }
-    if (entry->resident) {
-        entry->resident->refs++;
-        entry->resident->lastUsedMs = nowMs();
-        return entry->resident.get();
-    }
-    if (!ensureCapacityLocked(entry->estimatedBytes, name, error)) {
-        return nullptr;
-    }
+    for (;;) {
+        if (entry->resident) {
+            entry->resident->refs++;
+            entry->resident->lastUsedMs = nowMs();
+            return entry->resident.get();
+        }
+        if (entry->loading) {
+            // 另一个调用正在加载同一模型: 等它结束再重查
+            loadCv_.wait(lock);
+            continue;
+        }
+        if (!ensureCapacityLocked(entry->estimatedBytes, name, error)) {
+            return nullptr;
+        }
 
-    // 把模型里的引用（llm-model / llm-vision-model）解成模型文件路径，
-    // 这一步要查其它条目，所以就在持锁时做
-    ModelSpec   resolved = entry->spec;
-    resolved.path        = resolveModelPath(entry->spec, baseDir_);
-    if (!resolveReferencesLocked(*entry, resolved, error)) {
-        entry->error = error;
-        return nullptr;
+        // 把模型里的引用（llm-model / llm-vision-model）解成模型文件路径，
+        // 这一步要查其它条目，所以就在持锁时做
+        ModelSpec resolved = entry->spec;
+        resolved.path      = resolveModelPath(entry->spec, baseDir_);
+        if (!resolveReferencesLocked(*entry, resolved, error)) {
+            entry->error = error;
+            return nullptr;
+        }
+        // 加载期间可能有人换声明: 记下代号与占用估算，完成后对比
+        const uint64_t generation = entry->generation;
+        const int64_t  estimate   = entry->estimatedBytes;
+
+        // 加载可能持续几十秒：先放开锁，状态工具在加载期间仍能看到 "loading"。
+        entry->loading = true;
+        entry->error.clear();
+        lock.unlock();
+
+        std::string loadError;
+        auto        model = loadEntry(resolved, estimate, loadError);
+
+        lock.lock();
+        entry->loading = false;
+        loadCv_.notify_all();
+        if (entry->generation != generation) {
+            // 加载期间声明变了: 丢掉这份结果，按新声明重试
+            continue;
+        }
+        if (!model) {
+            entry->error = loadError;
+            error        = loadError;
+            return nullptr;
+        }
+        residentBytes_ += model->bytes;
+        model->refs     = 1;
+        ResidentModel* result = model.get();
+        entry->resident       = std::move(model);
+        return result;
     }
-
-    // 加载可能持续几十秒：先放开锁，状态工具在加载期间仍然能看到 "loading"。
-    entry->loading = true;
-    entry->error.clear();
-    lock.unlock();
-
-    std::string loadError;
-    auto        model = loadEntry(*entry, resolved, loadError);
-
-    lock.lock();
-    entry->loading = false;
-    if (!model) {
-        entry->error = loadError;
-        error        = loadError;
-        return nullptr;
-    }
-    residentBytes_ += model->bytes;
-    model->refs     = 1;
-    ResidentModel* result = model.get();
-    entry->resident       = std::move(model);
-    return result;
 }
 
 void ModelPool::release(ResidentModel* model) {

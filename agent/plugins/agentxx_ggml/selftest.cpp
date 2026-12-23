@@ -30,6 +30,7 @@
 
 #include "pluginxx/ui/parse.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdlib>
@@ -200,9 +201,16 @@ int runDevices(const std::string& modelPath) {
             return 1;
         }
     }
-    // 日志回调是同步的，但后端注册可能发生在加载收尾阶段，稍等一下再取
-    std::this_thread::sleep_for(std::chrono::milliseconds(800));
-    const auto devices = engine.devices();
+    // 日志回调是同步的，但后端注册可能发生在加载收尾阶段：轮询等设备出现，最多 5 秒
+    std::vector<AudioDevice> devices;
+    const auto               deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        devices = engine.devices();
+        if (!devices.empty()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     if (devices.empty()) {
         std::printf("audiocpp reported no device beyond CPU\n");
         return 1;

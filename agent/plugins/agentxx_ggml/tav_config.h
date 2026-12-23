@@ -91,7 +91,7 @@ struct ModelSpec {
 
     // ---- audio-cpp（键名对应 audio.cpp 的命令行参数）----
     std::string family;           ///< --family
-    std::string task;             ///< --task
+    std::string task;             ///< --task；空 = 按模型种类推断 (tts 模型用 tts，其余 asr)
     std::string mode = "offline"; ///< --mode
     std::string backend;          ///< --backend；空 = devices.backend / devices.prefer
     int32_t     device = -1;      ///< --device；负数 = devices.device
@@ -195,9 +195,9 @@ TavConfigParse mergeTavConfig(const TavConfig& base, std::string_view overrideJs
 /// 模型占用估算（字节）
 ///
 /// - `estimated_mb` 优先；
-/// - 否则按路径是文件还是目录分别统计；
-/// - 路径不存在时返回 0。
-int64_t estimateModelBytes(const ModelSpec& spec);
+/// - 否则按路径是文件还是目录分别统计；`baseDir` 非空时相对路径按它补全再统计；
+/// - 路径不存在时返回 0（未知大小，预算判断不因它拦下模型）。
+int64_t estimateModelBytes(const ModelSpec& spec, std::string_view baseDir = {});
 
 /// 把模型路径按 `baseDir` 补全（相对路径才处理）
 std::string resolveModelPath(const ModelSpec& spec, std::string_view baseDir);

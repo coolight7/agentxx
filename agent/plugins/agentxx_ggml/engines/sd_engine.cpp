@@ -118,18 +118,49 @@ bool writeImage(const sd_tensor_t* tensor, const std::string& path, std::string&
     return true;
 }
 
-/// DGL 字符串字面量转义（路径里的引号、反斜杠）
-std::string escapeDglString(std::string_view text) {
-    std::string out;
-    out.reserve(text.size() + 8);
-    for (const char ch : text) {
-        if (ch == '\\' || ch == '"') {
-            out.push_back('\\');
+/// 生成期间的取消观察线程：定期看取消标志，命中时调 sd 的取消入口
+///
+/// - 生成返回后调 stop()：置位并 join；发过取消请求时再清掉残留请求，
+///   以免下一次生成一开始就被取消
+class SdCancelWatcher {
+public:
+    SdCancelWatcher(sd_ctx_t* ctx, const CancelCheck& cancel) :
+        ctx_(ctx) {
+        if (static_cast<bool>(cancel)) {
+            thread_ = std::thread([this, &cancel] {
+                while (!finished_.load(std::memory_order_acquire)) {
+                    if (cancel()) {
+                        cancelSent_.store(true, std::memory_order_release);
+                        sd_cancel_generation(ctx_, SD_CANCEL_ALL);
+                        return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+            });
         }
-        out.push_back(ch);
     }
-    return out;
-}
+
+    ~SdCancelWatcher() {
+        stop();
+    }
+
+    void stop() {
+        finished_.store(true, std::memory_order_release);
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        if (cancelSent_.exchange(false, std::memory_order_acq_rel) && ctx_ != nullptr) {
+            // 取消请求可能落在生成刚结束之后，清掉以免影响下一次生成
+            sd_cancel_generation(ctx_, SD_CANCEL_RESET);
+        }
+    }
+
+private:
+    sd_ctx_t*         ctx_ = nullptr;
+    std::atomic<bool> finished_{false};
+    std::atomic<bool> cancelSent_{false};
+    std::thread       thread_;
+};
 
 /// 用 sd.cpp 的 DGL `video::save` 把结果写成文件（扩展名决定容器：avi / webm / webp / mp4）。
 ///
@@ -155,31 +186,23 @@ bool saveVideoViaDgl(
     const bool    withAudio =
         audio != nullptr && audio->data != nullptr && audio->sample_rate > 0;
 
-    // 路径统一用正斜杠，以免反斜杠在 DGL 字符串里被当成转义
-    std::string dglPath = path;
-    for (char& ch : dglPath) {
-        if (ch == '\\') {
-            ch = '/';
-        }
-    }
-
+    // 路径作为字符串输入交给 DGL（由它复制），不拼进脚本源码，不用手动转义
     std::string source = "# version: 0.0.0\n\nfn main(frames";
     if (withAudio) {
         source += ", samples";
     }
-    source += ") {\n";
+    source += ", path) {\n";
     source += "    video = {frames = frames, fps_num = " + std::to_string(fps) + ", fps_den = 1}\n";
     if (withAudio) {
         source += "    audio = {samples = samples, sample_rate = "
                   + std::to_string(audio->sample_rate) + "}\n";
-        source += "    video::save(\"" + escapeDglString(dglPath)
-                  + "\", video, audio = audio, trim_audio = true)\n";
+        source += "    video::save(path, video, audio = audio, trim_audio = true)\n";
     } else {
-        source += "    video::save(\"" + escapeDglString(dglPath) + "\", video)\n";
+        source += "    video::save(path, video)\n";
     }
     source += "}\n";
 
-    sd_dgl_input_t inputs[2] = {};
+    sd_dgl_input_t inputs[3] = {};
     size_t         count     = 0;
     inputs[count].name         = "frames";
     inputs[count].kind         = SD_DGL_INPUT_TENSOR;
@@ -191,6 +214,10 @@ bool saveVideoViaDgl(
         inputs[count].value.tensor = audio->data;
         ++count;
     }
+    inputs[count].name         = "path";
+    inputs[count].kind         = SD_DGL_INPUT_STRING;
+    inputs[count].value.string = path.c_str();
+    ++count;
 
     sd_dgl_result_t*  result = nullptr;
     const sd_status_t status = sd_dgl_run(dgl, source.c_str(), inputs, count, &result);
@@ -285,29 +312,11 @@ public:
             sd_opt_set_string(options, "sample.method", request.sampler.c_str());
         }
 
-        // 取消：sd 的取消接口要在另一个线程调用，这里起一个轻量观察线程
-        std::atomic<bool> finished{false};
-        std::thread       watcher;
-        if (static_cast<bool>(cancel)) {
-            watcher = std::thread([this, &cancel, &finished] {
-                while (!finished.load()) {
-                    if (cancel()) {
-                        sd_cancel_generation(context_, SD_CANCEL_ALL);
-                        return;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                }
-            });
-        }
-
+        SdCancelWatcher   watcher(context_, cancel);
         sd_result_t*      generated = nullptr;
         const sd_status_t status    = sd_generate_image(context_, options, &generated);
         sd_opt_free(options);
-
-        finished.store(true);
-        if (watcher.joinable()) {
-            watcher.join();
-        }
+        watcher.stop();
 
         if (status != SD_STATUS_OK || generated == nullptr) {
             const char* reason = sd_get_last_error();
@@ -434,29 +443,11 @@ public:
             sd_opt_set_string(options, "sample.method", request.sampler.c_str());
         }
 
-        // 取消：和图片一样，另起一个轻量线程定期检查后调取消接口
-        std::atomic<bool> finished{false};
-        std::thread       watcher;
-        if (static_cast<bool>(cancel)) {
-            watcher = std::thread([this, &cancel, &finished] {
-                while (!finished.load()) {
-                    if (cancel()) {
-                        sd_cancel_generation(context_, SD_CANCEL_ALL);
-                        return;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                }
-            });
-        }
-
+        SdCancelWatcher   watcher(context_, cancel);
         sd_result_t*      generated = nullptr;
         const sd_status_t status    = sd_generate_video(context_, options, &generated);
         sd_opt_free(options);
-
-        finished.store(true);
-        if (watcher.joinable()) {
-            watcher.join();
-        }
+        watcher.stop();
 
         if (status != SD_STATUS_OK || generated == nullptr) {
             const char* reason = sd_get_last_error();

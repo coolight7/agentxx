@@ -475,9 +475,8 @@ void PLUGINXX_CALL onDeviceControlEvent(const PluginxxStringView* payload, void*
             return;
         }
         if (ctx->pool) {
-            ctx->pool->addModels({updated});
-            const bool unloaded = ctx->pool->unloadIfIdle(model);
-            ctx->pool->addModels({updated});
+            // 一次带锁完成：记新声明（含已驻留的情形）+ 空闲时立即卸载
+            const bool unloaded = ctx->pool->replaceModelSpec(updated);
             ctx->log.info(
                 std::string{kPluginName} + ": model '" + model + "' device -> " + backend + " "
                 + std::to_string(device) + (unloaded ? " (unloaded)" : " (idle keep)")
@@ -1043,6 +1042,9 @@ asio::awaitable<void> mountSetupAsync(
                         json["text"] = result.text;
                         if (!result.language.empty()) {
                             json["language"] = result.language;
+                        }
+                        if (result.seconds > 0.0) {
+                            json["seconds"] = result.seconds;
                         }
                         out.ok     = true;
                         out.output = json.dump(2);
