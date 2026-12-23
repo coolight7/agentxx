@@ -1275,10 +1275,26 @@
 - 验证（L-3）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   -f boundaries config_loader config_keys jsonl_runner tui_settings client_plugins` 全绿
   （4074 通过）。
-- 未完成（转入后续批次或另开任务）：M-1 /
-  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1。
-  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1
-  本次完成。）
+- 弹窗头与实现拆分（M-1）：`overlays.h` 的 17 个类/结构拆到 `components/overlays/` 下
+  每类一个头（`overlay_common.h` 放公共包含与前向声明，`overlay_options.h` 放
+  `OverlayOptions`，`overlay_factory.h` 放 `createUniversalOverlay` / `overlayBlocksOf`）；
+  `overlays.h` 改为汇总包含，原有包含方不变。`overlays_settings.cpp` 的 6 个弹窗拆成一个
+  文件一个：`overlays_settings.cpp`（SettingsOverlay）/ `overlays_log_menu.cpp` /
+  `overlays_update_notice.cpp` / `overlays_keybind_list.cpp` / `overlays_about.cpp` /
+  `overlays_failed_components.cpp`。`interrupt_view.cpp` 按职责拆成三份：
+  `interrupt_view.cpp`（渲染与交互）、`interrupt_view_layout.cpp`（描述解析与布局）、
+  `interrupt_view_state.cpp`（表单状态与提交通道），共用小函数放
+  `interrupt_view_internal.h`（`interrupt_view_detail` 命名空间）。`overlays_model.cpp` 的
+  `ModelConfigOverlay::buildItems` 拆成 `appendModelBasicFields` /
+  `appendModelAdvancedFields` / `appendModelSubmitRow`，`configOfValues` 的取值读取抽成
+  `ModelFormValues`；中英文 `design/index.md` 文件树同步。
+- 验证（M-1）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries tui_settings tui_input tui_interrupt tui_context_overlay tui_stream
+  tui_surface ui_snapshot tui_ui_items ui_items tui_model` 全绿（4039 通过）。
+- 未完成（转入后续批次或另开任务）：M-12 其余（测试辅助入口与扩展名表）、N-1
+  （`renderItemRows` 拆分）、O-1。
+  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1、
+  L-3、M-1 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 

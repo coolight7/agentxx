@@ -1697,9 +1697,13 @@ agent/
 │   │   │           ├── message_list.h # Message list rendering
 │   │   │           ├── interrupt_view.h # Generic interrupt form view (render/measure/interaction driven by descriptor data)
 │   │   │           ├── sidebar.h      # Right-hand sidebar (Log / Info / Planning tabs)
-│   │   │           ├── overlays.h     # Overlays (model/session/settings/about/update notice/queue/context/
+│   │   │           ├── overlays.h     # umbrella header (includes the per-popup headers under overlays/:
+│   │   │           │                  #   model/session/settings/about/update notice/queue/context/
 │   │   │           │                  #   mermaid/text/diff/custom/file picker; the file picker implementation lives in
 │   │   │           │                  #   src/io/tui/components/file_picker_overlay.cpp)
+│   │   │           ├── overlays/      # one header per popup plus overlay_common.h (shared includes and
+│   │   │           │                  #   forward declarations), overlay_options.h (size / appearance options)
+│   │   │           │                  #   and overlay_factory.h (createUniversalOverlay / overlayBlocksOf)
 │   │   │           ├── input_bar.h    # Input entry bar
 │   │   │           ├── status_bar.h   # Status bar (token context utilization / activity status / plugin status items)
 │   │   │           └── spinner.h      # Loading spinner animations
@@ -1738,9 +1742,14 @@ agent/
 │       │                                   #   file_picker_overlay / input_bar / status_bar / interrupt_view / spinner
 │       │                                   #   dialogs are split by category: overlays.cpp (generic text/diff/custom +
 │       │                                   #   mermaid, with the shared helper overlays_internal.h), overlays_model.cpp
-│       │                                   #   (model/session selectors), overlays_settings.cpp (settings/menus/update
-│       │                                   #   notice/keybinds/about/failed components), overlays_panels.cpp (pending
-│       │                                   #   inputs/context)
+│       │                                   #   (model/session selectors), overlays_settings.cpp (settings),
+│       │                                   #   overlays_log_menu.cpp (Logs menu), overlays_update_notice.cpp /
+│       │                                   #   overlays_keybind_list.cpp / overlays_about.cpp /
+│       │                                   #   overlays_failed_components.cpp (one file per popup), overlays_panels.cpp
+│       │                                   #   (pending inputs/context); interrupt_view is split by responsibility into
+│       │                                   #   interrupt_view.cpp (render + interaction), interrupt_view_layout.cpp
+│       │                                   #   (descriptor parsing and layout) and interrupt_view_state.cpp (form state
+│       │                                   #   and submit channels), with shared helpers in interrupt_view_internal.h
 │       ├── train/train.cpp        # Training implementation
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │

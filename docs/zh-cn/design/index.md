@@ -2494,9 +2494,12 @@ agent/
 │   │   │           ├── message_list.h # 消息列表渲染
 │   │   │           ├── interrupt_view.h # 中断输入项通用视图 (渲染/估算/交互; 形态由 UI 描述数据决定)
 │   │   │           ├── sidebar.h      # 右侧边栏 (日志/信息/Planning)
-│   │   │           ├── overlays.h     # 弹窗 (模型/会话/设置/关于/更新提示/待发队列/上下文/
-│   │   │           │                  #   mermaid/text/diff/custom/文件选择等; 文件选择实现见
-│   │   │           │                  #   src/io/tui/components/file_picker_overlay.cpp)
+│   │   │           ├── overlays.h     # 弹窗汇总头 (包含 overlays/ 下的每弹窗头; 模型/会话/设置/关于/
+│   │   │           │                  #   更新提示/待发队列/上下文/mermaid/text/diff/custom/文件选择;
+│   │   │           │                  #   文件选择实现见 src/io/tui/components/file_picker_overlay.cpp)
+│   │   │           ├── overlays/      # 弹窗类按文件拆开: overlay_common.h (公共包含与前向声明),
+│   │   │           │                  #   overlay_options.h (尺寸与外观选项), overlay_factory.h
+│   │   │           │                  #   (createUniversalOverlay / overlayBlocksOf), 其余每弹窗一个头
 │   │   │           ├── input_bar.h    # 输入栏
 │   │   │           ├── status_bar.h   # 状态栏 (上下文占用/活动状态/插件状态项)
 │   │   │           └── spinner.h      # 加载动画
@@ -2536,8 +2539,13 @@ agent/
 │       │                                   #   interrupt_view / spinner
 │       │                                   #   弹窗按类别分文件: overlays.cpp (通用 text/diff/custom + mermaid, 带
 │       │                                   #   共用小函数 overlays_internal.h), overlays_model.cpp (模型/会话选择),
-│       │                                   #   overlays_settings.cpp (设置/菜单/更新提示/快捷键/关于/失败组件),
+│       │                                   #   overlays_settings.cpp (设置), overlays_log_menu.cpp (Logs 菜单),
+│       │                                   #   overlays_update_notice.cpp / overlays_keybind_list.cpp /
+│       │                                   #   overlays_about.cpp / overlays_failed_components.cpp (每个弹窗一个文件),
 │       │                                   #   overlays_panels.cpp (待发队列/上下文)
+│       │                                   #   interrupt_view 按职责拆成 interrupt_view.cpp (渲染 + 交互),
+│       │                                   #   interrupt_view_layout.cpp (描述解析与布局), interrupt_view_state.cpp
+│       │                                   #   (表单状态与提交通道), 共用小函数在 interrupt_view_internal.h
 │       ├── train/train.cpp        # 训练实现
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │

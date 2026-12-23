@@ -372,28 +372,20 @@ ModelConfigOverlay::ModelConfigOverlay(TUICtx& ctx) :
     }
 }
 
-void ModelConfigOverlay::buildItems() {
-    using pluginxx::ui::build::button;
-    using pluginxx::ui::build::caption;
-    using pluginxx::ui::build::call;
-    using pluginxx::ui::build::divider;
-    using pluginxx::ui::build::row;
+namespace {
 
-    formItems_.clear();
-    // 说明: 配置落到哪、保存后如何生效
-    formItems_.push_back(caption(std::string{tr("model.form.desc")}));
-    formItems_.push_back(divider());
-
+/// 模型配置表单: 基本字段 (名称 / 类型 / 地址 / 密钥 / 模型名)
+void appendModelBasicFields(std::vector<pluginxx::ui::Item>& items) {
     // ---- 基本字段 ----
-    formItems_.push_back(makeTextControl(
-        kNameId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kNameId,
         "model.form.name",
         "名称 *",
         "model.form.nameHelp",
         "模型标识, 弹窗列表显示名; 需唯一 (建议英文/数字/下划线)"
     ));
-    formItems_.push_back(makeSelectControl(
-        kTypeId,
+    items.push_back(makeSelectControl(
+        ModelConfigOverlay::kTypeId,
         "model.form.type",
         "类型",
         "model.form.typeHelp",
@@ -405,39 +397,43 @@ void ModelConfigOverlay::buildItems() {
         },
         "openai"
     ));
-    formItems_.push_back(makeTextControl(
-        kBaseUrlId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kBaseUrlId,
         "model.form.baseUrl",
         "API 地址",
         "model.form.baseUrlHelp",
         "如 https://api.example.com/v1; 留空则用该类型的官方地址"
     ));
-    formItems_.push_back(makeTextControl(
-        kApiPathId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kApiPathId,
         "model.form.apiPath",
         "API 路径",
         "model.form.apiPathHelp",
         "可选; 留空按类型自动选择 (openai: /chat/completions, responses: /responses)"
     ));
-    formItems_.push_back(makeTextControl(
-        kApiKeyId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kApiKeyId,
         "model.form.apiKey",
         "API Key",
         "model.form.apiKeyHelp",
         "无鉴权服务填 EMPTY; 也可写成 ${ENV_NAME} 引用环境变量"
     ));
-    formItems_.push_back(makeTextControl(
-        kModelNameId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kModelNameId,
         "model.form.modelName",
         "模型名",
         "model.form.modelNameHelp",
         "请求体里 model 字段的值, 如 deepseek-chat"
     ));
+}
 
+/// 模型配置表单: 高级选项 (数值 / 开关 / JSON)
+void appendModelAdvancedFields(std::vector<pluginxx::ui::Item>& items) {
+    using pluginxx::ui::build::caption;
     // ---- 高级选项 ----
-    formItems_.push_back(caption(std::string{tr("model.form.advanced")}));
-    formItems_.push_back(makeNumberControl(
-        kContextTokenId,
+    items.push_back(caption(std::string{tr("model.form.advanced")}));
+    items.push_back(makeNumberControl(
+        ModelConfigOverlay::kContextTokenId,
         "model.form.contextToken",
         "上下文 token 上限",
         "model.form.contextTokenHelp",
@@ -446,8 +442,8 @@ void ModelConfigOverlay::buildItems() {
         0,
         10000000
     ));
-    formItems_.push_back(makeNumberControl(
-        kConnectTimeoutId,
+    items.push_back(makeNumberControl(
+        ModelConfigOverlay::kConnectTimeoutId,
         "model.form.connectTimeout",
         "连接超时 (秒)",
         "model.form.connectTimeoutHelp",
@@ -456,8 +452,8 @@ void ModelConfigOverlay::buildItems() {
         1,
         86400
     ));
-    formItems_.push_back(makeNumberControl(
-        kReadTimeoutId,
+    items.push_back(makeNumberControl(
+        ModelConfigOverlay::kReadTimeoutId,
         "model.form.readTimeout",
         "读取超时 (秒)",
         "model.form.readTimeoutHelp",
@@ -466,8 +462,8 @@ void ModelConfigOverlay::buildItems() {
         1,
         86400
     ));
-    formItems_.push_back(makeNumberControl(
-        kMaxConnectionsId,
+    items.push_back(makeNumberControl(
+        ModelConfigOverlay::kMaxConnectionsId,
         "model.form.maxConnections",
         "最大并发连接数",
         "model.form.maxConnectionsHelp",
@@ -476,24 +472,24 @@ void ModelConfigOverlay::buildItems() {
         0,
         4096
     ));
-    formItems_.push_back(makeCheckControl(
-        kSendThinkingId,
+    items.push_back(makeCheckControl(
+        ModelConfigOverlay::kSendThinkingId,
         "model.form.sendThinking",
         "发送 thinking",
         "model.form.sendThinkingHelp",
         "请求时携带思考内容 (部分模型要求开启才能正常对话)",
         false
     ));
-    formItems_.push_back(makeCheckControl(
-        kReasoningSummaryId,
+    items.push_back(makeCheckControl(
+        ModelConfigOverlay::kReasoningSummaryId,
         "model.form.reasoningSummary",
         "请求思考摘要",
         "model.form.reasoningSummaryHelp",
         "Responses API 的 include 参数; 上游不支持 reasoning.summary_text 时需关闭, 否则 API 报 400",
         true
     ));
-    formItems_.push_back(makeSelectControl(
-        kSslVerifyId,
+    items.push_back(makeSelectControl(
+        ModelConfigOverlay::kSslVerifyId,
         "model.form.sslVerify",
         "TLS 证书校验",
         "model.form.sslVerifyHelp",
@@ -505,54 +501,77 @@ void ModelConfigOverlay::buildItems() {
         },
         "default"
     ));
-    formItems_.push_back(makeCheckControl(
-        kImageInputId,
+    items.push_back(makeCheckControl(
+        ModelConfigOverlay::kImageInputId,
         "model.form.imageInput",
         "图片输入",
         "model.form.imageInputHelp",
         "该模型支持图片输入 (开启后输入栏出现附件按钮)",
         false
     ));
-    formItems_.push_back(makeCheckControl(
-        kAudioInputId,
+    items.push_back(makeCheckControl(
+        ModelConfigOverlay::kAudioInputId,
         "model.form.audioInput",
         "音频输入",
         "model.form.audioInputHelp",
         "该模型支持音频输入",
         false
     ));
-    formItems_.push_back(makeCheckControl(
-        kVideoInputId,
+    items.push_back(makeCheckControl(
+        ModelConfigOverlay::kVideoInputId,
         "model.form.videoInput",
         "视频输入",
         "model.form.videoInputHelp",
         "该模型支持视频输入",
         false
     ));
-    formItems_.push_back(makeTextControl(
-        kExtraHeadersId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kExtraHeadersId,
         "model.form.extraHeaders",
         "额外请求头 (JSON)",
         "model.form.extraHeadersHelp",
         "可选; 形如 {\"X-Gateway\":\"xxx\"}, 留空表示不添加"
     ));
-    formItems_.push_back(makeTextControl(
-        kExtraConfigId,
+    items.push_back(makeTextControl(
+        ModelConfigOverlay::kExtraConfigId,
         "model.form.extraConfig",
         "额外 API 参数 (JSON)",
         "model.form.extraConfigHelp",
         "可选; 合并进请求体, 如 {\"reasoning_effort\":\"high\"}"
     ));
+}
 
-    formItems_.push_back(divider());
+/// 模型配置表单: 提交行 (保存 / 取消)
+void appendModelSubmitRow(std::vector<pluginxx::ui::Item>& items) {
+    using pluginxx::ui::build::button;
+    using pluginxx::ui::build::call;
+    using pluginxx::ui::build::divider;
+    using pluginxx::ui::build::row;
+    items.push_back(divider());
     // 提交行: __submit / __cancel 是域内约定 (见 ui_components.h), 由本组件处理
-    formItems_.push_back(row(
+    items.push_back(row(
         {
             button(std::string{tr("ui.save")}, call(kFormSubmitActionId), "normal"),
             button(std::string{tr("ui.cancel")}, call(kFormCancelActionId), "simple"),
         },
         pluginxx::ui::gen::kDefaultCellWidth * 2.0
     ));
+}
+
+} // namespace
+
+void ModelConfigOverlay::buildItems() {
+    using pluginxx::ui::build::caption;
+    using pluginxx::ui::build::divider;
+
+    formItems_.clear();
+    // 说明: 配置落到哪、保存后如何生效
+    formItems_.push_back(caption(std::string{tr("model.form.desc")}));
+    formItems_.push_back(divider());
+
+    appendModelBasicFields(formItems_);
+    appendModelAdvancedFields(formItems_);
+    appendModelSubmitRow(formItems_);
 
     // 表单状态初始化 (只初始化新控件, 已有输入保持不变)
     agentxx::client::initFormState(form_, formItems_);
@@ -686,20 +705,26 @@ void ModelConfigOverlay::cancelByTest() {
     flushClose();
 }
 
-std::expected<agentxx::agent::ModelConfig, std::string>
-    ModelConfigOverlay::configOfValues(const utilxx_base::Json& values) {
-    using agentxx::agent::ModelConfig;
-    const utilxx_base::Json& v = values.contains("values") ? values["values"] : values;
+namespace {
 
-    auto childOf = [&](std::string_view id) -> utilxx_base::Json {
-        auto it = v.find(id);
-        return (it == v.end()) ? utilxx_base::Json{} : it.value();
-    };
-    auto textOf = [&](std::string_view id) -> std::string {
+/// 模型配置表单的取值读取 (把表单 JSON 转成文本 / 数字 / 开关 / JSON 对象)
+class ModelFormValues {
+public:
+
+    explicit ModelFormValues(const utilxx_base::Json& v) :
+        v_(v) {}
+
+    utilxx_base::Json childOf(std::string_view id) const {
+        auto it = v_.find(id);
+        return (it == v_.end()) ? utilxx_base::Json{} : it.value();
+    }
+
+    std::string textOf(std::string_view id) const {
         const auto j = childOf(id);
         return j.is_string() ? trimField(j.get<std::string>()) : std::string{};
-    };
-    auto numberOf = [&](std::string_view id, int64_t fallback) -> int64_t {
+    }
+
+    int64_t numberOf(std::string_view id, int64_t fallback) const {
         const auto j = childOf(id);
         if (j.is_number_integer()) {
             return j.get<int64_t>();
@@ -708,15 +733,16 @@ std::expected<agentxx::agent::ModelConfig, std::string>
             return static_cast<int64_t>(j.get<double>());
         }
         return fallback;
-    };
-    auto flagOf = [&](std::string_view id, bool fallback) -> bool {
+    }
+
+    bool flagOf(std::string_view id, bool fallback) const {
         const auto j = childOf(id);
         return j.is_boolean() ? j.get<bool>() : fallback;
-    };
+    }
+
     /// 取 JSON 对象型字段: 表单里是 JSON 对象文本, 也接受已解析的对象
     /// (调用方直接给出结构时无需再序列化); 语法/类型非法返回错误文本
-    auto jsonObjectOf
-        = [&](std::string_view id, utilxx_base::Json& out) -> std::expected<void, std::string> {
+    std::expected<void, std::string> jsonObjectOf(std::string_view id, utilxx_base::Json& out) const {
         const auto child = childOf(id);
         if (child.is_object()) {
             out = child;
@@ -743,44 +769,57 @@ std::expected<agentxx::agent::ModelConfig, std::string>
                 fmt::format("{}: {} ({})", id, tr("model.form.errJson"), e.what())
             };
         }
-    };
+    }
+
+private:
+
+    const utilxx_base::Json& v_;
+};
+
+} // namespace
+
+std::expected<agentxx::agent::ModelConfig, std::string>
+    ModelConfigOverlay::configOfValues(const utilxx_base::Json& values) {
+    using agentxx::agent::ModelConfig;
+    const utilxx_base::Json& v = values.contains("values") ? values["values"] : values;
+    const ModelFormValues    in{v};
 
     ModelConfig mc;
-    mc.name = textOf(kNameId);
+    mc.name = in.textOf(kNameId);
     if (mc.name.empty()) {
         return std::unexpected{std::string{tr("model.form.errName")}};
     }
-    mc.type    = textOf(kTypeId);
-    mc.baseUrl = textOf(kBaseUrlId);
-    mc.apiPath = textOf(kApiPathId);
-    mc.apiKey  = textOf(kApiKeyId);
+    mc.type    = in.textOf(kTypeId);
+    mc.baseUrl = in.textOf(kBaseUrlId);
+    mc.apiPath = in.textOf(kApiPathId);
+    mc.apiKey  = in.textOf(kApiKeyId);
     // 无鉴权服务的 Key 留空: 按 EMPTY 统一处理 (与写盘时一致)
     if (mc.apiKey.empty()) {
         mc.apiKey = "EMPTY";
     }
-    mc.modelName = textOf(kModelNameId);
+    mc.modelName = in.textOf(kModelNameId);
     mc.modelContextMaxToken
-        = static_cast<size_t>(std::max<int64_t>(0, numberOf(kContextTokenId, 0)));
+        = static_cast<size_t>(std::max<int64_t>(0, in.numberOf(kContextTokenId, 0)));
     mc.connectTimeoutSeconds = static_cast<int>(
-        numberOf(kConnectTimeoutId, ModelConfig::defaultModelConfig.connectTimeoutSeconds)
+        in.numberOf(kConnectTimeoutId, ModelConfig::defaultModelConfig.connectTimeoutSeconds)
     );
     mc.readChunkTimeoutSeconds = static_cast<int>(
-        numberOf(kReadTimeoutId, ModelConfig::defaultModelConfig.readChunkTimeoutSeconds)
+        in.numberOf(kReadTimeoutId, ModelConfig::defaultModelConfig.readChunkTimeoutSeconds)
     );
     mc.maxConcurrentConnections = static_cast<size_t>(std::max<int64_t>(
         0,
-        numberOf(
+        in.numberOf(
             kMaxConnectionsId,
             static_cast<int64_t>(ModelConfig::defaultModelConfig.maxConcurrentConnections)
         )
     ));
-    mc.sendThinking             = flagOf(kSendThinkingId, false);
-    mc.requestReasoningSummary  = flagOf(kReasoningSummaryId, true);
-    mc.imageInput               = flagOf(kImageInputId, false);
-    mc.audioInput               = flagOf(kAudioInputId, false);
-    mc.videoInput               = flagOf(kVideoInputId, false);
+    mc.sendThinking            = in.flagOf(kSendThinkingId, false);
+    mc.requestReasoningSummary = in.flagOf(kReasoningSummaryId, true);
+    mc.imageInput              = in.flagOf(kImageInputId, false);
+    mc.audioInput              = in.flagOf(kAudioInputId, false);
+    mc.videoInput              = in.flagOf(kVideoInputId, false);
 
-    const std::string ssl = textOf(kSslVerifyId);
+    const std::string ssl = in.textOf(kSslVerifyId);
     if (ssl == "true") {
         mc.sslVerify = true;
     } else if (ssl == "false") {
@@ -788,7 +827,7 @@ std::expected<agentxx::agent::ModelConfig, std::string>
     }
 
     utilxx_base::Json headers;
-    if (auto ok = jsonObjectOf(kExtraHeadersId, headers); !ok.has_value()) {
+    if (auto ok = in.jsonObjectOf(kExtraHeadersId, headers); !ok.has_value()) {
         return std::unexpected{ok.error()};
     }
     for (const auto& [key, value] : headers.items()) {
@@ -798,7 +837,7 @@ std::expected<agentxx::agent::ModelConfig, std::string>
         mc.extraHeaders[std::string{key}] = value.get<std::string>();
     }
     utilxx_base::Json extraConfig;
-    if (auto ok = jsonObjectOf(kExtraConfigId, extraConfig); !ok.has_value()) {
+    if (auto ok = in.jsonObjectOf(kExtraConfigId, extraConfig); !ok.has_value()) {
         return std::unexpected{ok.error()};
     }
     mc.extraConfig = std::move(extraConfig);
