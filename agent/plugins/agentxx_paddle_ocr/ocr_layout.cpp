@@ -405,6 +405,21 @@ void orderRegions(std::vector<OcrRegion>& regions) {
     }
 }
 
+std::string renderTableBlock(
+    std::string_view             tableText,
+    const std::vector<TextLine>& lines,
+    const TextBuildOptions&      options
+) {
+    // HTML 表格只在"保留结构 + markdown"时才是想要的输出形式
+    if (!tableText.empty() && options.keepStructure && options.markdown) {
+        return std::string{tableText};
+    }
+    if (!lines.empty()) {
+        return renderText(lines, options);
+    }
+    return std::string{tableText};
+}
+
 std::string renderRegions(
     const std::vector<OcrRegion>& regions,
     const TextBuildOptions&       options
@@ -427,7 +442,7 @@ std::string renderRegions(
                 }
                 break;
             case RegionKind::Table:
-                text = region.markdown.empty() ? joinLines(region.lines) : region.markdown;
+                text = renderTableBlock(region.markdown, region.lines, options);
                 break;
             case RegionKind::Formula:
                 text = joinLines(region.lines);

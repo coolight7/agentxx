@@ -184,6 +184,7 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     }
     // 每个阶段一个子对象: 组的名字就是阶段名, 组里只用短键 (model / threshold ...)
     readInt(parsed, "idle_release_ms", config.idleReleaseMs);
+    readInt(parsed, "task_timeout_ms", config.taskTimeoutMs);
     if (const utilxx_base::Json* group = subObject(parsed, "ppocr")) {
         readString(*group, "dir", config.ppocr.dir);
         readString(*group, "size", config.ppocr.size);
@@ -219,6 +220,13 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     }
     if (const utilxx_base::Json* group = subObject(parsed, "table")) {
         readString(*group, "model", config.table.model);
+    }
+    // 单次调用等待上限: 负数按 0 (不限) 处理, 上限 24 小时
+    if (config.taskTimeoutMs < 0) {
+        config.taskTimeoutMs = 0;
+    }
+    if (config.taskTimeoutMs > 24 * 60 * 60 * 1000) {
+        config.taskTimeoutMs = 24 * 60 * 60 * 1000;
     }
 }
 

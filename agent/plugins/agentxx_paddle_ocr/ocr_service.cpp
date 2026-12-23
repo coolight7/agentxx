@@ -261,7 +261,7 @@ OcrOutcome OcrPipeline::run(
         std::string    tableError;
         if (table_.run(upright, structure, tableError)) {
             assignCellText(structure.cells, out.lines);
-            out.text = renderTableHtml(structure);
+            out.text = renderTableBlock(renderTableHtml(structure), out.lines, options);
             out.ok   = true;
             return finish();
         }
@@ -273,7 +273,8 @@ OcrOutcome OcrPipeline::run(
         return finish();
     }
 
-    // 每行按中心点归到包含它的区域; 不落在任何区域里的行单独成段
+    // 每行按中心点归到包含它的区域; 不落在任何区域里的行不丢, 单独成一个文字区域
+    std::vector<TextLine> outsideLines;
     for (auto& line : out.lines) {
         OcrRegion* target = nullptr;
         for (auto& region : regions) {
@@ -287,7 +288,24 @@ OcrOutcome OcrPipeline::run(
         }
         if (target != nullptr) {
             target->lines.push_back(line);
+        } else {
+            outsideLines.push_back(line);
         }
+    }
+    if (!outsideLines.empty()) {
+        OcrRegion loose;
+        loose.kind   = RegionKind::Text;
+        loose.box    = outsideLines.front().box;
+        for (const auto& line : outsideLines) {
+            loose.box.x1 = std::min(loose.box.x1, line.box.x1);
+            loose.box.y1 = std::min(loose.box.y1, line.box.y1);
+            loose.box.x2 = std::max(loose.box.x2, line.box.x2);
+            loose.box.y2 = std::max(loose.box.y2, line.box.y2);
+        }
+        loose.lines = std::move(outsideLines);
+        regions.push_back(std::move(loose));
+        // 后加的区域按几何位置排回阅读顺序
+        orderRegions(regions);
     }
     out.regions = regions;
 

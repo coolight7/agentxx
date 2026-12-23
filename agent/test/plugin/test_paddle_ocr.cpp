@@ -31,9 +31,12 @@ using agentxx_paddle_ocr::applyConfigJson;
 using agentxx_paddle_ocr::assignCellText;
 using agentxx_paddle_ocr::base64Decode;
 using agentxx_paddle_ocr::base64Encode;
+using agentxx_paddle_ocr::buildTableDict;
 using agentxx_paddle_ocr::buildText;
+using agentxx_paddle_ocr::decodeTableStructure;
 using agentxx_paddle_ocr::fillDefaultModelPaths;
 using agentxx_paddle_ocr::isAbsolutePath;
+using agentxx_paddle_ocr::isTableCellToken;
 using agentxx_paddle_ocr::joinLineText;
 using agentxx_paddle_ocr::legacyFlatArgs;
 using agentxx_paddle_ocr::OcrConfig;
@@ -41,16 +44,14 @@ using agentxx_paddle_ocr::OcrRegion;
 using agentxx_paddle_ocr::orderRegions;
 using agentxx_paddle_ocr::parseConfig;
 using agentxx_paddle_ocr::readCharacterDictFromYaml;
-using agentxx_paddle_ocr::renderTableHtml;
-using agentxx_paddle_ocr::buildTableDict;
-using agentxx_paddle_ocr::decodeTableStructure;
-using agentxx_paddle_ocr::isTableCellToken;
-using agentxx_paddle_ocr::TableCell;
-using agentxx_paddle_ocr::TableStructure;
 using agentxx_paddle_ocr::RegionKind;
 using agentxx_paddle_ocr::renderRegions;
+using agentxx_paddle_ocr::renderTableBlock;
+using agentxx_paddle_ocr::renderTableHtml;
 using agentxx_paddle_ocr::renderText;
 using agentxx_paddle_ocr::resolvePath;
+using agentxx_paddle_ocr::TableCell;
+using agentxx_paddle_ocr::TableStructure;
 using agentxx_paddle_ocr::TextBox;
 using agentxx_paddle_ocr::TextBuildOptions;
 using agentxx_paddle_ocr::TextLine;
@@ -159,6 +160,18 @@ void testConfig() {
     XX_TEST_EXPECT_TRUE(plain.cls.threshold > 0.89f && plain.cls.threshold < 0.91f);
     XX_TEST_EXPECT_TRUE(plain.docOri.threshold == 0.0f);
 
+    // 单次调用等待上限: 缺省 10 分钟, 负数作 0 (不限), 超过 24 小时被截住
+    XX_TEST_EXPECT_EQ(plain.taskTimeoutMs, 600000);
+    OcrConfig timeoutConfig;
+    applyConfigJson(R"({"task_timeout_ms":1234})", timeoutConfig);
+    XX_TEST_EXPECT_EQ(timeoutConfig.taskTimeoutMs, 1234);
+    OcrConfig negativeTimeout;
+    applyConfigJson(R"({"task_timeout_ms":-5})", negativeTimeout);
+    XX_TEST_EXPECT_EQ(negativeTimeout.taskTimeoutMs, 0);
+    OcrConfig bigTimeout;
+    applyConfigJson(R"({"task_timeout_ms":999999999})", bigTimeout);
+    XX_TEST_EXPECT_EQ(bigTimeout.taskTimeoutMs, 24 * 60 * 60 * 1000);
+
     // 默认不预设模型目录: 放哪由使用方在配置里选, 各平台一致
     OcrConfig blank;
     XX_TEST_EXPECT_TRUE(blank.ppocr.dir.empty());
@@ -200,6 +213,47 @@ void testRegions() {
     const std::string text = renderRegions(regions, options);
     XX_TEST_EXPECT_TRUE(text.find("# Doc title") != std::string::npos);
     XX_TEST_EXPECT_TRUE(text.find("| a | b |") != std::string::npos);
+}
+
+void testTableRenderOptions() {
+    // 表格正文: 保留结构且要 markdown 时才用表格文本, 否则同一批行按普通渲染
+    std::vector<TextLine> lines;
+    lines.push_back(TextLine{"cell A", 0.9f, TextBox{10, 10, 80, 30}});
+    lines.push_back(TextLine{"cell B", 0.9f, TextBox{100, 10, 180, 30}});
+    TextBuildOptions options;
+    const std::string html = "<table><tr><td>cell A</td><td>cell B</td></tr></table>";
+    XX_TEST_EXPECT_EQ(renderTableBlock(html, lines, options), html);
+
+    options.markdown = false;
+    const std::string plain = renderTableBlock(html, lines, options);
+    XX_TEST_EXPECT_TRUE(plain.find("<table>") == std::string::npos);
+    XX_TEST_EXPECT_TRUE(plain.find("cell A") != std::string::npos);
+
+    options.markdown      = true;
+    options.keepStructure = false;
+    const std::string flat = renderTableBlock(html, lines, options);
+    XX_TEST_EXPECT_TRUE(flat.find("<table>") == std::string::npos);
+    XX_TEST_EXPECT_TRUE(flat.find('\n') == std::string::npos);
+
+    // 没有行文本时退回表格文本
+    std::vector<TextLine> none;
+    XX_TEST_EXPECT_EQ(renderTableBlock(html, none, options), html);
+
+    // 表格区域也遵守同样的选项
+    std::vector<OcrRegion> regions;
+    OcrRegion              table;
+    table.kind     = RegionKind::Table;
+    table.box      = TextBox{0, 0, 200, 60};
+    table.lines    = lines;
+    table.markdown = html;
+    regions.push_back(table);
+    TextBuildOptions markdownOptions;
+    XX_TEST_EXPECT_TRUE(renderRegions(regions, markdownOptions).find("<table>") != std::string::npos);
+    TextBuildOptions plainOptions;
+    plainOptions.markdown = false;
+    const std::string renderedPlain = renderRegions(regions, plainOptions);
+    XX_TEST_EXPECT_TRUE(renderedPlain.find("<table>") == std::string::npos);
+    XX_TEST_EXPECT_TRUE(renderedPlain.find("cell A") != std::string::npos);
 }
 
 void testBase64() {
@@ -344,6 +398,7 @@ asio::awaitable<TestResult> run_paddle_ocr_tests() {
     testYamlDictionary();
     testTableCodec();
     testRegions();
+    testTableRenderOptions();
     testBase64();
     co_return TestResult{g_ocr_passed, g_ocr_failed};
 }

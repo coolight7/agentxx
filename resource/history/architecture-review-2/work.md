@@ -1407,13 +1407,25 @@
 - 验证（R-4、R-7）：`build_plugins.ps1 agentxx_mediaxx` 通过；`agentxx_mediaxx_selftest`
   全过；`agentxx_test --log-level warn -f plugins client_plugins boundaries` 全绿
   （2197 通过）。
+- paddle_ocr 等待超时与停止清队列、表格正文遵守渲染选项（R-6、R-13）：`OcrWorker::stop`
+  先把队列里没开始的任务换出并按 "OCR worker stopped before the task ran" 回失败再
+  join, 循环在 `stopping_` 时直接退出不再跑排队任务；`runOnWorker` 提交前就检查取消,
+  等待时每 50ms 看一次取消与总超时 (新增配置 `task_timeout_ms`, 默认 600000,
+  0 = 不限), 取消 / 超时后不再等结果。`ocr_layout` 新增 `renderTableBlock`: 只有
+  `keepStructure && markdown` 时输出表格文本 (HTML), 否则按同一批行 `renderText`;
+  `renderRegions` 的表格区域与 `ocr_service` 的整图表格分支都改走它;
+  `OcrPipeline::run` 里不落在任何版面区域内的行不再丢, 单独成一个 `text` 区域并重排
+  阅读顺序。README 补上 `task_timeout_ms` 与表格输出选项的说明。
+- 验证（R-6、R-13）：`build_plugins.ps1 agentxx_paddle_ocr` 通过；
+  `windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f paddle_ocr
+  boundaries plugins client_plugins` 全绿（2298 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
-  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-6、R-13 与 R-15 其余）、
+  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-15 其余）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11、R-1、R-4、
-  R-7 本次完成。）
+  R-7、R-6、R-13 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

@@ -19,6 +19,7 @@
 #include "ocr_service.h"
 #include "ocr_worker.h"
 
+#include <chrono>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -111,6 +112,10 @@ OcrRequest parseRequest(std::string_view argsJson) {
 }
 
 /// 把任务交给工作线程并等结果; 工作线程不在时返回错误
+///
+/// - 提交前已经取消: 不再交任务, 直接回 canceled;
+/// - 等待时每 50ms 看一次取消与总超时 (`OcrConfig::taskTimeoutMs`, 0 = 不限),
+///   取消 / 超时后不再等结果 (任务由工作线程自己收尾, 结果无人接收也不会出错)。
 template<typename Ctx>
 OcrOutcome runOnWorker(Ctx& ctx, OcrTask task, const PluginxxCancelToken* cancel) {
     OcrWorker* worker = ctx.worker.get();
@@ -119,9 +124,16 @@ OcrOutcome runOnWorker(Ctx& ctx, OcrTask task, const PluginxxCancelToken* cancel
         outcome.error = "OCR worker is not running";
         return outcome;
     }
-    auto promise = std::make_shared<std::promise<OcrOutcome>>();
-    auto future  = promise->get_future();
-    const bool queued = worker->submit(std::move(task), [promise](OcrOutcome outcome) {
+    const CancelCheck isCanceled = makeCancelCheck(cancel);
+    if (isCanceled()) {
+        OcrOutcome outcome;
+        outcome.error = "canceled";
+        return outcome;
+    }
+    const int timeoutMs = task.config.taskTimeoutMs;
+    auto      promise   = std::make_shared<std::promise<OcrOutcome>>();
+    auto      future    = promise->get_future();
+    const bool queued   = worker->submit(std::move(task), [promise](OcrOutcome outcome) {
         try {
             promise->set_value(std::move(outcome));
         } catch (...) {
@@ -132,11 +144,24 @@ OcrOutcome runOnWorker(Ctx& ctx, OcrTask task, const PluginxxCancelToken* cancel
         outcome.error = "OCR worker is not running";
         return outcome;
     }
-    if (cancel != nullptr && makeCancelCheck(cancel)()) {
-        // 已经取消也要等任务结束: 工作线程串行执行, 提前走会让结果无人接收
-        return future.get();
+    const auto startedAt = std::chrono::steady_clock::now();
+    for (;;) {
+        if (future.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
+            return future.get();
+        }
+        if (isCanceled()) {
+            OcrOutcome outcome;
+            outcome.error = "canceled";
+            return outcome;
+        }
+        if (timeoutMs > 0
+            && std::chrono::steady_clock::now() - startedAt
+                   >= std::chrono::milliseconds(timeoutMs)) {
+            OcrOutcome outcome;
+            outcome.error = "OCR task did not finish within " + std::to_string(timeoutMs) + " ms";
+            return outcome;
+        }
     }
-    return future.get();
 }
 
 /// 组一个任务: 图片在提交前解码, 推理在工作线程里做

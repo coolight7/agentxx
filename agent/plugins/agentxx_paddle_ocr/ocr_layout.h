@@ -5,6 +5,7 @@
 #include "ocr_types.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace agentxx_paddle_ocr {
@@ -33,6 +34,14 @@ void orderRegions(std::vector<OcrRegion>& regions);
 /// 按区域类型拼文本: 标题加 `#`、表格用区域自己的 markdown、其余按段落整理
 std::string renderRegions(
     const std::vector<OcrRegion>& regions,
+    const TextBuildOptions&       options
+);
+
+/// 表格正文: 保留结构且要 markdown 时用表格文本 (HTML), 否则用同一批行按 [renderText] 渲染
+/// - `tableText` 是表格结构渲染出的文本 (空 = 没有表格结构)
+std::string renderTableBlock(
+    std::string_view              tableText,
+    const std::vector<TextLine>&  lines,
     const TextBuildOptions&       options
 );
 

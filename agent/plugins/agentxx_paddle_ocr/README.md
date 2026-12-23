@@ -170,6 +170,7 @@ args:
   table:                          # 给了 model 才启用表格结构
     model: ""                     # table/inference.onnx
   idle_release_ms: 300000         # 空闲释放: >0 空闲多少毫秒后释放; 0 队列空即释放; <0 常驻
+  task_timeout_ms: 600000         # 单次调用等结果的最长时间 (毫秒; 0 = 不限)
 ```
 
 环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `ppocr.dir`。
@@ -200,7 +201,8 @@ args:
  "regions": [{"kind": "paragraph_title", "box": [...], "lines": [...]}]}
 ```
 
-`regions` 只在启用版面模型时出现, 按阅读顺序排列。
+`regions` 只在启用版面模型时出现, 按阅读顺序排列; 不在任何区域里的文字行会归入一个
+`text` 区域, 不会丢。
 
 ## 7. 工作方式
 
@@ -208,7 +210,9 @@ args:
 - 模型在第一次任务时加载, 后续任务复用, 同一时刻只跑一个任务;
 - 空闲达到 `idle_release_ms` 后释放模型内存 (下次任务重新加载), 日志里会记一行
   `OCR models released after idle ...`;
-- `idle_release_ms: 0` 适合批处理: 队列空了就释放; 负数适合常驻服务。
+- `idle_release_ms: 0` 适合批处理: 队列空了就释放; 负数适合常驻服务;
+- 单次调用最多等 `task_timeout_ms` (默认 10 分钟, 0 = 不限); 超时或取消后调用方不再等结果,
+  任务由工作线程自己收尾; 停止时队列里没开始的任务直接按失败返回。
 
 ### 7.1 方向分类 (可选)
 
@@ -233,6 +237,8 @@ args:
 - 结构字典直接取模型同目录 `inference.yml` 的 `PostProcess.character_dict` (含
   `merge_no_span_structure` 处理), 不需要额外的字典文件;
 - 单元格框按原图坐标还原, 行文字按中心点填进对应单元格, 最后拼成 HTML 表格;
+- 只有 `markdown: true` 且 `keep_structure: true` 时才输出 HTML 表格, 否则表格里的文字按
+  同一批文字行普通渲染 (纯文本 / 拼成一段);
 - 没有版面结果时, 整张图当作一块表格处理。
 
 ## 8. 限制

@@ -38,28 +38,29 @@ bool OcrWorker::start(std::string& error) {
 }
 
 void OcrWorker::stop() {
+    std::deque<Pending> dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!running_) {
             return;
         }
         stopping_ = true;
+        dropped.swap(queue_);
+    }
+    // 没开始的任务立刻回失败, 不等正在跑的任务结束: 等待方不会被挂住
+    for (auto& item : dropped) {
+        if (item.done) {
+            item.done(failedOutcome("OCR worker stopped before the task ran"));
+        }
     }
     cv_.notify_all();
     if (thread_.joinable()) {
         thread_.join();
     }
-    std::deque<Pending> left;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         running_  = false;
         stopping_ = false;
-        left.swap(queue_);
-    }
-    for (auto& item : left) {
-        if (item.done) {
-            item.done(failedOutcome("OCR worker stopped before the task ran"));
-        }
     }
     pipeline_.unload();
 }
@@ -96,7 +97,8 @@ void OcrWorker::loop() {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             for (;;) {
-                if (stopping_ && queue_.empty()) {
+                // 停止时不再开新任务: 剩下的队列由 stop() 统一回失败
+                if (stopping_) {
                     return;
                 }
                 if (!queue_.empty()) {
