@@ -314,7 +314,7 @@ process_base → agent_constructed → tui_started → agent_init_done
 | 文件 | 内容 |
 |---|---|
 | `bench_resource.cpp` | M1~M5 场景 + 聚合运行 (子进程隔离/合并) |
-| `bench_resource_real.cpp` | 真实运行场景 (真实 TUI / server 单独 / PTY TUI 子进程 / 插件边际) |
+| `bench_resource_real.cpp` | 真实运行场景 (真实 TUI / server 单独 / PTY TUI 子进程 / 插件边际 / 长上下文) |
 | `bench_resource_util.h` | 内存/CPU 采集入口、子进程与 PTY、mock LLM 服务、固定负载模板、token 校准、yaml 配置生成 |
 | `bench_mem_probe.h` | 进程内存细项、模块分解 (Linux smaps / Windows 区域扫描 + 堆分配统计)、阶段追踪、CPU 细项 |
 | `bench_mem_logical.h` | 逻辑内存统计 (agent/TUI/持久化文件) |
