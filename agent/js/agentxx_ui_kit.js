@@ -8,13 +8,44 @@
   var root = global.pluginxx || (global.pluginxx = {});
   var ui = root.ui || (root.ui = {});
   var kit = ui.kit || (ui.kit = {});
+  // 版本常量：由生成器从同一份定义写入（kit 定义 + ui.def.json）
   kit.kitVersion = 2;
   kit.apiVersion = 6;
   kit.defaultGap = 12;
   kit.cell = { width: 8, height: 20 };
 
-  // 组件模板：变体数组 + 参数默认值
-  var TEMPLATES = {"title":{"variants":[{"template":{"kind":"Text","text":"$text","type":"title"}}],"params":{"text":null}},"hint":{"variants":[{"template":{"kind":"Text","text":"$text","type":"caption","color":"hint"}}],"params":{"text":null}},"text":{"variants":[{"template":{"kind":"Text","text":"$text","color":"$color","mono":"$mono"}}],"params":{"text":null,"color":"normal","mono":false}},"badge":{"variants":[{"template":{"kind":"Badge","text":"$text","color":"$color"}}],"params":{"text":null,"color":"accent"}},"icon":{"variants":[{"requires":["Icon"],"template":{"kind":"Icon","name":"$name","glyph":"$glyph","size":"$size","color":"$color"}},{"template":{"kind":"Text","text":"$glyph","mono":true,"color":"$color"}}],"params":{"name":null,"glyph":null,"size":null,"color":"normal"}},"gap":{"variants":[{"template":{"kind":"Gap","size":"$size"}}],"params":{"size":null}},"divider":{"variants":[{"template":{"kind":"Divider"}}],"params":{}},"button":{"variants":[{"template":{"kind":"Button","label":"$label","variant":"$variant","highlight":"$highlight","icon":"$icon","glyph":"$glyph","color":"$color","size":"$size","disabled":"$disabled","action":"$action"}}],"params":{"label":null,"variant":"normal","highlight":false,"icon":null,"glyph":null,"color":null,"size":null,"disabled":false,"action":null}},"themeScope":{"variants":[{"requires":["ThemeScope"],"template":{"kind":"ThemeScope","data":"$data","child":"$child"}},{"template":"$child"}],"params":{"child":null,"data":null}},"actionsRow":{"variants":[{"template":{"kind":"Row","gap":12,"children":{"$map":"buttons","wrap":{"kind":"Expanded","child":"$item"}}}}],"params":{"buttons":null}},"card":{"variants":[{"template":{"kind":"Block","title":"$title","variant":"$variant","padding":"$padding","margin":"$margin","child":"$child"}}],"params":{"title":null,"variant":"card","padding":{"horizontal":8,"vertical":4},"margin":null,"child":null}},"listRow":{"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"action":"$action","child":{"kind":"Row","gap":8,"cross":"center","children":[{"kind":"Expanded","child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$title"},{"$require":"subtitle","kind":"Text","text":"$subtitle","type":"caption","color":"hint"}]}},{"$require":"trailing","kind":"Text","text":"$trailing","color":"hint"}]}}}],"params":{"title":null,"subtitle":null,"trailing":null,"action":null}},"section":{"variants":[{"template":{"kind":"Column","gap":8,"children":[{"kind":"Text","text":"$title","type":"title"},{"kind":"Column","children":"$rows"}]}}],"params":{"title":null,"rows":null}},"kv":{"variants":[{"template":{"kind":"KV","pairs":"$pairs","sep":"$sep","keyWidth":"auto"}}],"params":{"pairs":null,"sep":null}},"table":{"variants":[{"template":{"kind":"Table","header":"$header","columns":"$columns","rows":"$rows"}}],"params":{"columns":null,"rows":null,"header":true}},"tree":{"variants":[{"template":{"kind":"Tree","connector":"$connector","nodes":"$nodes"}}],"params":{"nodes":null,"connector":true}},"listItem":{"variants":[{"template":{"id":"$id","title":"$title","subtitle":"$subtitle","trailing":"$trailing","image":"$image","icon":"$icon","color":"$color","selected":"$selected","action":"$action"}}],"params":{"id":null,"title":null,"subtitle":null,"trailing":null,"image":null,"icon":null,"color":"normal","selected":false,"action":null}},"menuItem":{"variants":[{"template":{"title":"$title","icon":"$icon","action":"$action"}}],"params":{"title":null,"icon":null,"action":null}},"sparkline":{"variants":[{"template":{"kind":"Sparkline","data":"$data","height":"$height","glyphStyle":"$glyphStyle","showLast":"$showLast","color":"$color"}}],"params":{"data":null,"height":1,"glyphStyle":"block","showLast":true,"color":"accent"}},"progressRow":{"variants":[{"template":{"kind":"Row","gap":8,"cross":"center","children":[{"$require":"label","kind":"Text","text":"$label"},{"kind":"Expanded","child":{"kind":"Progress","value":"$value","total":"$total","unit":"$unit"}}]}}],"params":{"label":null,"value":null,"total":100,"unit":"%"}},"slot":{"variants":[{"template":{"kind":"UISlot","slot":"$slot","args":"$args","fallback":"$fallback"}}],"params":{"slot":null,"args":null,"fallback":null}},"textVar":{"variants":[{"template":{"kind":"Text","text":"$text","color":"$color"}}],"params":{"text":null,"color":"normal"}},"varValue":{"variants":[{"template":{"var":"$name","default":"$fallback","unit":"$unit"}}],"params":{"name":null,"fallback":null,"unit":null}},"toolCallRow":{"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"action":"$action","child":{"kind":"Row","gap":8,"cross":"center","children":[{"kind":"Expanded","child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$name"},{"$require":"depict","kind":"Text","text":"$depict","type":"caption","color":"hint"}]}},{"$require":"status","kind":"Badge","text":"$status","color":"$statusColor"}]}}}],"params":{"name":null,"depict":null,"status":null,"statusColor":"hint","action":null}},"thinkingBlock":{"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"label","kind":"Text","text":"$label","type":"caption","color":"hint"},{"kind":"Text","text":"$content","color":"thinking"}]}}}],"params":{"content":null,"label":null}},"sessionStats":{"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"title"},{"kind":"Table","header":true,"columns":"$columns","rows":"$rows"}]}}}],"params":{"title":null,"columns":null,"rows":null}},"pathDiffRow":{"variants":[{"requires":["agentxx.Diff"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint","mono":true},{"kind":"agentxx.Diff","path":"$path","oldStr":"$oldStr","newStr":"$newStr"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$path","type":"caption","color":"hint","mono":true},{"kind":"Text","text":"${oldStr}\n${newStr}","mono":true}]}}}],"params":{"path":null,"oldStr":null,"newStr":null,"title":null}},"diagramBlock":{"variants":[{"requires":["agentxx.Diagram"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint"},{"kind":"agentxx.Diagram","mermaid":"$mermaid"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Text","text":"$mermaid","mono":true,"color":"hint"}}}],"params":{"mermaid":null,"title":null}},"interruptRow":{"variants":[{"template":{"kind":"Row","gap":8,"main":"end","children":[{"kind":"Expanded","child":{"kind":"Button","label":"$confirmLabel","variant":"normal","action":"$confirmAction"}},{"kind":"Expanded","child":{"kind":"Button","label":"$cancelLabel","variant":"simple","action":"$cancelAction"}}]}}],"params":{"confirmLabel":null,"cancelLabel":null,"confirmAction":"__submit","cancelAction":"__cancel"}}};
+  // 组件模板：变体数组 + 参数默认值（一个组件一行）
+  var TEMPLATES = {
+    "title": {"variants":[{"template":{"kind":"Text","text":"$text","type":"title"}}],"params":{"text":null}},
+    "hint": {"variants":[{"template":{"kind":"Text","text":"$text","type":"caption","color":"hint"}}],"params":{"text":null}},
+    "text": {"variants":[{"template":{"kind":"Text","text":"$text","color":"$color","mono":"$mono"}}],"params":{"text":null,"color":"normal","mono":false}},
+    "badge": {"variants":[{"template":{"kind":"Badge","text":"$text","color":"$color"}}],"params":{"text":null,"color":"accent"}},
+    "icon": {"variants":[{"requires":["Icon"],"template":{"kind":"Icon","name":"$name","glyph":"$glyph","size":"$size","color":"$color"}},{"template":{"kind":"Text","text":"$glyph","mono":true,"color":"$color"}}],"params":{"name":null,"glyph":null,"size":null,"color":"normal"}},
+    "gap": {"variants":[{"template":{"kind":"Gap","size":"$size"}}],"params":{"size":null}},
+    "divider": {"variants":[{"template":{"kind":"Divider"}}],"params":{}},
+    "button": {"variants":[{"template":{"kind":"Button","label":"$label","variant":"$variant","highlight":"$highlight","icon":"$icon","glyph":"$glyph","color":"$color","size":"$size","disabled":"$disabled","action":"$action"}}],"params":{"label":null,"variant":"normal","highlight":false,"icon":null,"glyph":null,"color":null,"size":null,"disabled":false,"action":null}},
+    "themeScope": {"variants":[{"requires":["ThemeScope"],"template":{"kind":"ThemeScope","data":"$data","child":"$child"}},{"template":"$child"}],"params":{"child":null,"data":null}},
+    "actionsRow": {"variants":[{"template":{"kind":"Row","gap":12,"children":{"$map":"buttons","wrap":{"kind":"Expanded","child":"$item"}}}}],"params":{"buttons":null}},
+    "card": {"variants":[{"template":{"kind":"Block","title":"$title","variant":"$variant","padding":"$padding","margin":"$margin","child":"$child"}}],"params":{"title":null,"variant":"card","padding":{"horizontal":8,"vertical":4},"margin":null,"child":null}},
+    "listRow": {"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"action":"$action","child":{"kind":"Row","gap":8,"cross":"center","children":[{"kind":"Expanded","child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$title"},{"$require":"subtitle","kind":"Text","text":"$subtitle","type":"caption","color":"hint"}]}},{"$require":"trailing","kind":"Text","text":"$trailing","color":"hint"}]}}}],"params":{"title":null,"subtitle":null,"trailing":null,"action":null}},
+    "section": {"variants":[{"template":{"kind":"Column","gap":8,"children":[{"kind":"Text","text":"$title","type":"title"},{"kind":"Column","children":"$rows"}]}}],"params":{"title":null,"rows":null}},
+    "kv": {"variants":[{"template":{"kind":"KV","pairs":"$pairs","sep":"$sep","keyWidth":"auto"}}],"params":{"pairs":null,"sep":null}},
+    "table": {"variants":[{"template":{"kind":"Table","header":"$header","columns":"$columns","rows":"$rows"}}],"params":{"columns":null,"rows":null,"header":true}},
+    "tree": {"variants":[{"template":{"kind":"Tree","connector":"$connector","nodes":"$nodes"}}],"params":{"nodes":null,"connector":true}},
+    "listItem": {"variants":[{"template":{"id":"$id","title":"$title","subtitle":"$subtitle","trailing":"$trailing","image":"$image","icon":"$icon","color":"$color","selected":"$selected","action":"$action"}}],"params":{"id":null,"title":null,"subtitle":null,"trailing":null,"image":null,"icon":null,"color":"normal","selected":false,"action":null}},
+    "menuItem": {"variants":[{"template":{"title":"$title","icon":"$icon","action":"$action"}}],"params":{"title":null,"icon":null,"action":null}},
+    "sparkline": {"variants":[{"template":{"kind":"Sparkline","data":"$data","height":"$height","glyphStyle":"$glyphStyle","showLast":"$showLast","color":"$color"}}],"params":{"data":null,"height":1,"glyphStyle":"block","showLast":true,"color":"accent"}},
+    "progressRow": {"variants":[{"template":{"kind":"Row","gap":8,"cross":"center","children":[{"$require":"label","kind":"Text","text":"$label"},{"kind":"Expanded","child":{"kind":"Progress","value":"$value","total":"$total","unit":"$unit"}}]}}],"params":{"label":null,"value":null,"total":100,"unit":"%"}},
+    "slot": {"variants":[{"template":{"kind":"UISlot","slot":"$slot","args":"$args","fallback":"$fallback"}}],"params":{"slot":null,"args":null,"fallback":null}},
+    "textVar": {"variants":[{"template":{"kind":"Text","text":"$text","color":"$color"}}],"params":{"text":null,"color":"normal"}},
+    "varValue": {"variants":[{"template":{"var":"$name","default":"$fallback","unit":"$unit"}}],"params":{"name":null,"fallback":null,"unit":null}},
+    "toolCallRow": {"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"action":"$action","child":{"kind":"Row","gap":8,"cross":"center","children":[{"kind":"Expanded","child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$name"},{"$require":"depict","kind":"Text","text":"$depict","type":"caption","color":"hint"}]}},{"$require":"status","kind":"Badge","text":"$status","color":"$statusColor"}]}}}],"params":{"name":null,"depict":null,"status":null,"statusColor":"hint","action":null}},
+    "thinkingBlock": {"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"label","kind":"Text","text":"$label","type":"caption","color":"hint"},{"kind":"Text","text":"$content","color":"thinking"}]}}}],"params":{"content":null,"label":null}},
+    "sessionStats": {"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"title"},{"kind":"Table","header":true,"columns":"$columns","rows":"$rows"}]}}}],"params":{"title":null,"columns":null,"rows":null}},
+    "pathDiffRow": {"variants":[{"requires":["agentxx.Diff"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint","mono":true},{"kind":"agentxx.Diff","path":"$path","oldStr":"$oldStr","newStr":"$newStr"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$path","type":"caption","color":"hint","mono":true},{"kind":"Text","text":"${oldStr}\n${newStr}","mono":true}]}}}],"params":{"path":null,"oldStr":null,"newStr":null,"title":null}},
+    "diagramBlock": {"variants":[{"requires":["agentxx.Diagram"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint"},{"kind":"agentxx.Diagram","mermaid":"$mermaid"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Text","text":"$mermaid","mono":true,"color":"hint"}}}],"params":{"mermaid":null,"title":null}},
+    "interruptRow": {"variants":[{"template":{"kind":"Row","gap":8,"main":"end","children":[{"kind":"Expanded","child":{"kind":"Button","label":"$confirmLabel","variant":"normal","action":"$confirmAction"}},{"kind":"Expanded","child":{"kind":"Button","label":"$cancelLabel","variant":"simple","action":"$cancelAction"}}]}}],"params":{"confirmLabel":null,"cancelLabel":null,"confirmAction":"__submit","cancelAction":"__cancel"}}
+  };
 
   function present(v) {
     if (v === undefined || v === null) return false;
@@ -72,20 +103,30 @@
     }
     var list = values[node.$map];
     if (!Array.isArray(list)) return out;
+    // 当前项默认叫 item；节点写 item 可以换名，嵌套时外层项仍然能读到
+    var itemKey = typeof node.item === 'string' && isParamName(node.item) ? node.item : 'item';
     for (var i = 0; i < list.length; i++) {
       var scope = {};
       for (var key in values) scope[key] = values[key];
-      scope.item = list[i];
+      scope[itemKey] = list[i];
       var item = expandNode(node.wrap, scope);
       if (item !== undefined) out.push(item);
     }
     return out;
   }
 
+  // 变量名：字母或下划线开头，后面是字母、数字或下划线
+  function isParamName(name) {
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+  }
+
   function expandNode(node, values) {
     if (typeof node === 'string') {
       if (node.length > 1 && node.charAt(0) === '$' && node.indexOf('{') < 0) {
-        var value = values[node.substring(1)];
+        var name = node.substring(1);
+        // 只有合法变量名才算引用；`$100` 这类当成普通文本
+        if (!isParamName(name)) return node;
+        var value = values[name];
         return value === undefined ? null : value;
       }
       return node.indexOf('${') >= 0 ? interpolate(node, values) : node;
@@ -124,6 +165,7 @@
   }
 
   kit.expand = expand;
+  kit.expandTemplate = expandNode;
 
 
   // 按格换算成 u（n 列）

@@ -11,6 +11,7 @@
 #include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "agentxx/plugin/api/agentxx_ui_kit.g.h"
 #include "pluginxx/ui.h"
+#include "pluginxx/ui/kit_runtime.h"
 #include "utilxx_base/json.h"
 #include <filesystem>
 #include <fstream>
@@ -229,19 +230,27 @@ void checkGeneratedKitConsistency() {
     }
     XX_TEST_EXPECT_TRUE(!cppTemplates.empty());
 
-    // JS 的 TEMPLATES 是单行 JSON 对象: 取 `var TEMPLATES = ` 到该行 `;`
+    // JS 的 TEMPLATES 一个组件一行: 取 `var TEMPLATES = {` 到行首 `};` 之间
     Json                  jsTemplates;
     const std::string_view jsMarker = "var TEMPLATES = ";
     const auto             jsPos    = jsText.find(jsMarker);
     XX_TEST_EXPECT_TRUE(jsPos != std::string::npos);
     if (jsPos != std::string::npos) {
-        const auto lineEnd = jsText.find(';', jsPos);
-        if (lineEnd != std::string::npos) {
+        const auto begin    = jsPos + jsMarker.size();
+        const auto blockEnd = jsText.find("\n  };", begin);
+        XX_TEST_EXPECT_TRUE(blockEnd != std::string::npos);
+        if (blockEnd != std::string::npos) {
+            size_t newlines = 0;
+            for (auto i = begin; i < blockEnd; ++i) {
+                if (jsText[i] == '\n') {
+                    ++newlines;
+                }
+            }
+            // 开头一行 `{`, 之后每个组件一行
+            XX_TEST_EXPECT_EQ(newlines, cppTemplates.size());
+            const auto closeBrace = blockEnd + 3; // `\n  }`
             try {
-                jsTemplates = Json::parse(std::string_view{jsText}.substr(
-                    jsPos + jsMarker.size(),
-                    lineEnd - jsPos - jsMarker.size()
-                ));
+                jsTemplates = Json::parse(std::string_view{jsText}.substr(begin, closeBrace - begin + 1));
             } catch (const std::exception&) {
                 XX_TEST_EXPECT_TRUE(false);
             }
@@ -718,6 +727,90 @@ TestResult testUiKit() {
             const Item parsed = pluginxx::ui::parseBlock(pluginxx::ui::dumpItem(sample));
             XX_TEST_EXPECT_EQ(parsed.kind, sample.kind);
             XX_TEST_EXPECT_TRUE(parsed.known);
+        }
+    }
+
+    // ---------------- kit 模板展开器: 嵌套 $map 可换名, 不是变量名的 `$` 文本保留 ----------------
+    {
+        const auto textAt = [](const Json& node) -> std::string {
+            return node.is_string() ? std::string{node.get_string_view()} : std::string{};
+        };
+
+        // 嵌套映射给当前项换名后, 内层仍能读到外层项
+        const Json tmpl = Json::parse(R"({
+            "kind": "Column",
+            "children": {
+                "$map": "rows", "item": "row",
+                "wrap": {
+                    "kind": "Column",
+                    "children": {
+                        "$map": "cells", "item": "cell",
+                        "wrap": {"kind": "Text", "text": "${row}-${cell}"}
+                    }
+                }
+            }
+        })");
+        const Json values = Json::parse(R"({"rows": ["A", "B"], "cells": [1, 2]})");
+        const Json out    = pluginxx::ui::detail::expandKitTemplate(tmpl, values, nullptr);
+        const Json& rows  = out["children"];
+        XX_TEST_EXPECT_EQ(rows.size(), size_t{2});
+        if (rows.size() == 2) {
+            const Json& first  = rows[0]["children"];
+            const Json& second = rows[1]["children"];
+            XX_TEST_EXPECT_EQ(first.size(), size_t{2});
+            XX_TEST_EXPECT_EQ(second.size(), size_t{2});
+            if (first.size() == 2 && second.size() == 2) {
+                XX_TEST_EXPECT_EQ(textAt(first[0]["text"]), std::string{"A-1"});
+                XX_TEST_EXPECT_EQ(textAt(first[1]["text"]), std::string{"A-2"});
+                XX_TEST_EXPECT_EQ(textAt(second[0]["text"]), std::string{"B-1"});
+                XX_TEST_EXPECT_EQ(textAt(second[1]["text"]), std::string{"B-2"});
+            }
+        }
+
+        // 内层 `$map` 可以直接遍历外层项
+        const Json listTmpl = Json::parse(R"({
+            "kind": "Column",
+            "children": {
+                "$map": "rows", "item": "row",
+                "wrap": {
+                    "kind": "Column",
+                    "children": {
+                        "$map": "row", "item": "cell",
+                        "wrap": {"kind": "Text", "text": "$cell"}
+                    }
+                }
+            }
+        })");
+        const Json listValues = Json::parse(R"({"rows": [["a", "b"], ["c"]]})");
+        const Json listOut = pluginxx::ui::detail::expandKitTemplate(listTmpl, listValues, nullptr);
+        const Json& listRows = listOut["children"];
+        XX_TEST_EXPECT_EQ(listRows.size(), size_t{2});
+        if (listRows.size() == 2) {
+            const Json& first  = listRows[0]["children"];
+            const Json& second = listRows[1]["children"];
+            XX_TEST_EXPECT_EQ(first.size(), size_t{2});
+            XX_TEST_EXPECT_EQ(second.size(), size_t{1});
+            if (first.size() == 2 && second.size() == 1) {
+                XX_TEST_EXPECT_EQ(textAt(first[0]["text"]), std::string{"a"});
+                XX_TEST_EXPECT_EQ(textAt(first[1]["text"]), std::string{"b"});
+                XX_TEST_EXPECT_EQ(textAt(second[0]["text"]), std::string{"c"});
+            }
+        }
+
+        // `$100` / `$ 5` 这类不是合法变量名, 按普通文本保留
+        const Json literalTmpl = Json::parse(R"({"kind": "Column", "children": [
+            {"kind": "Text", "text": "$100"},
+            {"kind": "Text", "text": "$ 5"},
+            {"kind": "Text", "text": "$left"}
+        ]})");
+        const Json literalValues = Json::parse(R"({"left": "左"})");
+        const Json literalOut = pluginxx::ui::detail::expandKitTemplate(literalTmpl, literalValues, nullptr);
+        const Json& literals = literalOut["children"];
+        XX_TEST_EXPECT_EQ(literals.size(), size_t{3});
+        if (literals.size() == 3) {
+            XX_TEST_EXPECT_EQ(textAt(literals[0]["text"]), std::string{"$100"});
+            XX_TEST_EXPECT_EQ(textAt(literals[1]["text"]), std::string{"$ 5"});
+            XX_TEST_EXPECT_EQ(textAt(literals[2]["text"]), std::string{"左"});
         }
     }
 

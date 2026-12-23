@@ -237,7 +237,10 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
   `agentxx_ui_kit.js` / 生成的文档）；
 - JS 插件：`agent/js/agentxx_ui_kit.js`（全局 `pluginxx.ui.kit`）。JS 桥的界面入口是
   `registerUiItem` / `registerUiContent` / `pushUiContent` / `updateUiSlot`（用法见 `agent/js/README.md`），
-  与 C++ 侧一样只有“声明项 + 内容”一条路。
+  与 C++ 侧一样只有“声明项 + 内容”一条路；
+- JS kit 的组件模板一个组件一行；`$map` 节点可写 `item` 给当前项换名（缺省用 `item`，嵌套时
+  外层项仍能读到），`$` 开头但不是合法变量名的文本按普通文本保留；`kit.expandTemplate` 可直接
+  展开自定义模板（与 C++ `expandKitTemplate`、Dart `KitRuntime.expandNode` 同一套规则）。
 
 ## 7. 控件与动作
 

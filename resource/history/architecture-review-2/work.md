@@ -1754,13 +1754,30 @@
   `check_plugin_exports.sh` 用临时合成 `.so` 验证缺入口/多导出/正常库三种情况；
   `libbuild.sh` 用临时目录验证复用判定、FORCE 拒绝复用与 NDK 主机目录推导；
   `bump_version.sh` 无参数与非法版本行为通过；`git diff --check` 与改动文件 `w/lf` 通过。
+- 界面 kit 展开器与 JS 产物（W-13）：子模块 `tools/gen_ui.dart` 的 JS 产物模板改为一个
+  组件一行（`var TEMPLATES = {` … `};`），版本常量注释写明与 C++ / Dart 取自同一份定义；
+  `$map` 节点新增可选 `item` 字段给当前项换名（缺省 `item`），生成器校验名字合法且不与参数
+  或外层项重名，三个绑定（C++ `src/kit_runtime.cpp`、Dart `dart/lib/src/kit_runtime.dart`、
+  JS 展开器）同步支持，嵌套映射因此能读到外层项、内层也能逐项遍历外层项；`$` 开头但不是
+  合法变量名（`[A-Za-z_][A-Za-z0-9_]*`）的文本按普通文本保留（生成器参数引用检查同步放宽）；
+  JS 侧新增 `kit.expandTemplate`（对应 C++ `expandKitTemplate`、Dart `KitRuntime.expandNode`）；
+  库头注释、两份运行时注释、`CHANGELOG.md` 同步。
+- 验证（W-13）：子模块 `dart run tools/gen_ui.dart` 重新生成（`js/pluginxx_ui_kit.js` 更新；
+  `docs/ui-schema.md` 与生成器的既存差异未动并已还原）；`node tools/kit_js_test.js` 通过；
+  `dart test` 176 通过（新增 3 用例）；临时目录单独编译子模块 `cxx_pluginxx_ui_tests`，155 用例
+  通过（新增 3 用例）；生成器对非法 `item`、与参数重名的 `item` 各报错退出 1，合法换名通过；
+  重新构建并安装子模块库后 `gen_all.ps1 ui_kit` 更新 `agent/js/agentxx_ui_kit.js`（C++ 头与
+  文档无变化）；`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f
+  ui_kit boundaries test_modules` 全绿（`ui_kit` 268、`boundaries` 25、`test_modules` 3）；
+  `checkGeneratedKitConsistency` 改为解析多行 TEMPLATES 并检查每个组件一行，新增 3 组展开器
+  用例（嵌套映射换名、逐项遍历外层项、`$` 非变量名文本保留）；`git ls-files --eol` 改动文件
+  均为 `w/lf`。
 - 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
   W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的各平台实际
   跑 `gate --build`（Windows 顶层目标带 BUILD_ALWAYS 外部工程，整跑耗时长，本次只跑了
   不带 `--build` 的检查流程）、
   W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
-  逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-13（JS kit 版本常量与展开器在
-  子模块生成器侧）。
+  逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建。
 
 ### 第 8 批：测试基础设施
 

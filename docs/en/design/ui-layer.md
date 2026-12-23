@@ -287,6 +287,11 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 - JS plugins use `agent/js/agentxx_ui_kit.js` (global `pluginxx.ui.kit`). The JS bridge exposes
   `registerUiItem` / `registerUiContent` / `pushUiContent` / `updateUiSlot` (see `agent/js/README.md`);
   like C++, the only path is "declaration item + content".
+- In the JS kit each component template takes one line; a `$map` node may give its item variable
+  another name with `item` (default `item`, so nested maps can still read outer items); text
+  starting with `$` that is not a valid variable name stays literal; `kit.expandTemplate` expands
+  a custom template directly (same rules as C++ `expandKitTemplate` and Dart
+  `KitRuntime.expandNode`).
 
 ## 7. Controls and Actions
 
