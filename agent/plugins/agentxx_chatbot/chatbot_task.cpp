@@ -1,5 +1,6 @@
 #include "chatbot_task.h"
 
+#include "chatbot_json_util.h"
 #include "utilxx_base/json.h"
 
 #include <algorithm>
@@ -11,30 +12,6 @@ namespace chatbot {
 namespace {
 
 using utilxx_base::Json;
-
-std::string textOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return {};
-    }
-    const auto& value = object[key];
-    return value.is_string() ? value.get<std::string>() : std::string{};
-}
-
-int64_t int64Of(const Json& object, std::string_view key, int64_t fallback = 0) {
-    if (!object.is_object() || !object.contains(key)) {
-        return fallback;
-    }
-    const auto& value = object[key];
-    return value.is_number() ? value.get<int64_t>() : fallback;
-}
-
-bool boolOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return false;
-    }
-    const auto& value = object[key];
-    return value.is_boolean() ? value.get<bool>() : false;
-}
 
 /// 取一段正文的开头 (超出上限补省略号)
 std::string headOf(std::string_view text, size_t maxCodePoints) {
@@ -308,7 +285,7 @@ bool ChatbotTaskManager::onEvent(
     switch (phase) {
         case kTaskEventQueued:
             record->state      = TaskState::Queued;
-            record->queueAhead = static_cast<int32_t>(int64Of(payload, "queueAhead"));
+            record->queueAhead = static_cast<int32_t>(jsonIntOf(payload, "queueAhead"));
             return true;
         case kTaskEventStarted:
             record->state        = TaskState::Running;
@@ -317,14 +294,14 @@ bool ChatbotTaskManager::onEvent(
             return true;
         case kTaskEventFinished:
         case kTaskEventCanceled: {
-            const bool canceled = phase == kTaskEventCanceled || boolOf(payload, "canceled");
-            record->hasError    = boolOf(payload, "hasError");
+            const bool canceled = phase == kTaskEventCanceled || jsonBoolOf(payload, "canceled");
+            record->hasError    = jsonBoolOf(payload, "hasError");
             record->state
                 = canceled ? TaskState::Canceled
                            : (record->hasError ? TaskState::Failed : TaskState::Done);
             record->finishedAtMs = now;
             record->queueAhead   = 0;
-            record->errorText    = headOf(textOf(payload, "error"), options_.promptHeadChars);
+            record->errorText    = headOf(jsonTextOf(payload, "error"), options_.promptHeadChars);
             if (record->startedAtMs == 0) {
                 // 排队中被取消: 没有起跑时间, 用提交时间当作结束时间的起点
                 record->startedAtMs = record->submittedAtMs;

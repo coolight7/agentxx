@@ -17,12 +17,14 @@
 
 #include "agentxx_chatbot/chatbot_config.h"
 #include "agentxx_chatbot/chatbot_core.h"
+#include "agentxx_chatbot/chatbot_json_util.h"
 #include "agentxx_chatbot/chatbot_outbound.h"
 #include "agentxx_chatbot/chatbot_panel.h"
 #include "agentxx_chatbot/chatbot_panel_ui.h"
 #include "agentxx_chatbot/chatbot_router.h"
 #include "agentxx_chatbot/chatbot_time.h"
 #include "agentxx_chatbot/chatbot_types.h"
+#include "utilxx_base/env.h"
 
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
@@ -1268,6 +1270,89 @@ void testEnvFileParsing() {
     XX_TEST_EXPECT_EQ(readKeyFromEnvText(text, "MISSING"), std::string{});
 }
 
+void testJsonValueHelpers() {
+    using utilxx_base::Json;
+    const auto obj = Json::parse(R"({
+      "text": "abc", "num": 42, "neg": -7, "float": 3.9, "numText": "17",
+      "badText": "abc", "flagTrue": true, "flagFalse": false, "intZero": 0,
+      "intTwo": 2, "yesText": "yes", "offText": "off", "list": [1, 2]
+    })");
+
+    // 文本: 字符串原样, 整数转文本, 其它类型回退
+    XX_TEST_EXPECT_EQ(jsonTextOf(obj, "text"), std::string{"abc"});
+    XX_TEST_EXPECT_EQ(jsonTextOf(obj, "num"), std::string{"42"});
+    XX_TEST_EXPECT_EQ(jsonTextOf(obj, "flagTrue", "fb"), std::string{"fb"});
+    XX_TEST_EXPECT_EQ(jsonTextOf(obj, "missing", "fb"), std::string{"fb"});
+    XX_TEST_EXPECT_EQ(jsonTextOf(obj["list"], "text", "fb"), std::string{"fb"});
+
+    // 整数: 整数/浮点截断/数字字符串, 解析失败与缺失回退
+    XX_TEST_EXPECT_EQ(jsonIntOf(obj, "num", -1), int64_t{42});
+    XX_TEST_EXPECT_EQ(jsonIntOf(obj, "neg", 0), int64_t{-7});
+    XX_TEST_EXPECT_EQ(jsonIntOf(obj, "float", 0), int64_t{3});
+    XX_TEST_EXPECT_EQ(jsonIntOf(obj, "numText", 0), int64_t{17});
+    XX_TEST_EXPECT_EQ(jsonIntOf(obj, "badText", -1), int64_t{-1});
+    XX_TEST_EXPECT_EQ(jsonIntOf(obj, "missing", -1), int64_t{-1});
+
+    // 布尔: true/false、整数非零、字符串真值, 其它回退
+    XX_TEST_EXPECT_TRUE(jsonBoolOf(obj, "flagTrue", false));
+    XX_TEST_EXPECT_FALSE(jsonBoolOf(obj, "flagFalse", true));
+    XX_TEST_EXPECT_FALSE(jsonBoolOf(obj, "intZero", true));
+    XX_TEST_EXPECT_TRUE(jsonBoolOf(obj, "intTwo", false));
+    XX_TEST_EXPECT_TRUE(jsonBoolOf(obj, "yesText", false));
+    XX_TEST_EXPECT_FALSE(jsonBoolOf(obj, "offText", true));
+    XX_TEST_EXPECT_TRUE(jsonBoolOf(obj, "missing", true));
+
+    // 计数值: 负数按 0, 缺失用回退
+    XX_TEST_EXPECT_EQ(jsonSizeOf(obj, "num"), size_t{42});
+    XX_TEST_EXPECT_EQ(jsonSizeOf(obj, "neg"), size_t{0});
+    XX_TEST_EXPECT_EQ(jsonSizeOf(obj, "missing", 5), size_t{5});
+
+    // ${VAR} 展开: 预设环境变量优先, 未定义/空名/无花括号保持原文
+    auto& env = utilxx_base::ApplicationEnv::instance();
+    env.set("AGENTXX_CHATBOT_TEST_NAME", std::string_view{"preset-value"});
+    XX_TEST_EXPECT_EQ(
+        expandEnvVars("a/${AGENTXX_CHATBOT_TEST_NAME}/b"),
+        std::string{"a/preset-value/b"}
+    );
+    XX_TEST_EXPECT_EQ(
+        expandEnvVars("${AGENTXX_CHATBOT_TEST_NAME}${AGENTXX_CHATBOT_TEST_NAME}"),
+        std::string{"preset-valuepreset-value"}
+    );
+    XX_TEST_EXPECT_EQ(
+        expandEnvVars("$AGENTXX_CHATBOT_TEST_NAME"),
+        std::string{"$AGENTXX_CHATBOT_TEST_NAME"}
+    );
+    XX_TEST_EXPECT_EQ(expandEnvVars("${}"), std::string{"${}"});
+    XX_TEST_EXPECT_EQ(
+        expandEnvVars("${AGENTXX_CHATBOT_TEST_UNDEFINED}"),
+        std::string{"${AGENTXX_CHATBOT_TEST_UNDEFINED}"}
+    );
+    env.remove("AGENTXX_CHATBOT_TEST_NAME");
+
+    // 递归展开只改字符串值, 数字与数组结构保持原样
+    const auto expanded = expandEnvInJson(Json::parse(
+        R"({"s": "${AGENTXX_CHATBOT_TEST_UNDEFINED}", "n": 5, "a": ["${"]})"
+    ));
+    XX_TEST_EXPECT_EQ(
+        expanded["s"].get<std::string>(),
+        std::string{"${AGENTXX_CHATBOT_TEST_UNDEFINED}"}
+    );
+    XX_TEST_EXPECT_EQ(expanded["n"].get<int>(), 5);
+    XX_TEST_EXPECT_EQ(expanded["a"][0].get<std::string>(), std::string{"${"});
+
+    // 配置解析同样走这层展开 (合并进来的配置文件值需要展开)
+    env.set("AGENTXX_CHATBOT_TEST_SECRET", std::string_view{"secret-from-env"});
+    std::string cfg               = minimalConfigJson();
+    const std::string placeholder = "secret-abc";
+    cfg.replace(cfg.find(placeholder), placeholder.size(), "${AGENTXX_CHATBOT_TEST_SECRET}");
+    ChatbotConfig parsed;
+    ConfigError   err;
+    XX_TEST_EXPECT_TRUE(parseConfig(cfg, parsed, err));
+    XX_TEST_EXPECT_EQ(parsed.accounts.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(parsed.accounts[0].appSecret, std::string{"secret-from-env"});
+    env.remove("AGENTXX_CHATBOT_TEST_SECRET");
+}
+
 /* ==================== 路由表 ==================== */
 
 void testRouterTable() {
@@ -2098,6 +2183,7 @@ TestResult testChatbotCore() {
     testConfigParseAndValidate();
     testConfigValidationFailures();
     testEnvFileParsing();
+    testJsonValueHelpers();
     testRouterTable();
     testRouterQuota();
     testPanelSnapshot();

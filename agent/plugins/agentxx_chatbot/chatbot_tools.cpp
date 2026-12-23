@@ -1,6 +1,7 @@
 #include "chatbot_tools.h"
 
 #include "chatbot_core.h"
+#include "chatbot_json_util.h"
 #include "platform/fake/fake_platform.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
@@ -36,53 +37,6 @@ Json parseArgsOrThrow(std::string_view argsJson) {
     } catch (const std::exception& e) {
         throw std::invalid_argument(std::string{"参数 JSON 解析失败: "} + e.what());
     }
-}
-
-std::string stringArg(const Json& args, std::string_view key, std::string_view fallback = {}) {
-    if (!args.contains(key)) {
-        return std::string{fallback};
-    }
-    const auto& value = args[std::string{key}];
-    if (value.is_string()) {
-        return value.get<std::string>();
-    }
-    if (value.is_number_integer() || value.is_number_unsigned()) {
-        return std::to_string(value.get<long long>());
-    }
-    return std::string{fallback};
-}
-
-bool boolArg(const Json& args, std::string_view key, bool fallback) {
-    if (!args.contains(key)) {
-        return fallback;
-    }
-    const auto& value = args[std::string{key}];
-    if (value.is_boolean()) {
-        return value.get<bool>();
-    }
-    if (value.is_string()) {
-        const auto text = value.get<std::string>();
-        return text == "true" || text == "1" || text == "yes";
-    }
-    return fallback;
-}
-
-int64_t intArg(const Json& args, std::string_view key, int64_t fallback) {
-    if (!args.contains(key)) {
-        return fallback;
-    }
-    const auto& value = args[std::string{key}];
-    if (value.is_number_integer() || value.is_number_unsigned()) {
-        return value.get<long long>();
-    }
-    if (value.is_string()) {
-        try {
-            return std::stoll(value.get<std::string>());
-        } catch (const std::exception&) {
-            return fallback;
-        }
-    }
-    return fallback;
 }
 
 /// 字符串转小写 (只处理 ASCII; op 取值都是 ASCII)
@@ -213,13 +167,13 @@ std::string toolSendMessage(
     std::shared_ptr<OutboundWait> wait
 ) {
     const auto args = parseArgsOrThrow(argsJson);
-    const auto text = stringArg(args, "text");
+    const auto text = jsonTextOf(args, "text");
     auto       attachments = attachmentsArg(args);
     if (trimCopy(text).empty() && attachments.empty()) {
         throw std::invalid_argument("text 与 attachments 至少要有一个非空");
     }
     std::string err;
-    const std::string chatKey = resolveChat(deps, threadId, stringArg(args, "chat"), err);
+    const std::string chatKey = resolveChat(deps, threadId, jsonTextOf(args, "chat"), err);
     if (chatKey.empty()) {
         throw std::runtime_error(err);
     }
@@ -244,9 +198,9 @@ std::string toolSendMessage(
     OutboundRequest request;
     request.text         = text;
     request.attachments  = std::move(attachments);
-    request.markdown     = boolArg(args, "markdown", false);
+    request.markdown     = jsonBoolOf(args, "markdown", false);
     request.passiveMsgId = deps.engine->defaultPassiveMsgId(chatKey);
-    const int replyIndex = parseReplyTo(stringArg(args, "replyTo"));
+    const int replyIndex = parseReplyTo(jsonTextOf(args, "replyTo"));
     if (replyIndex > 0) {
         const auto* turn = deps.engine->turnOf(chatKey);
         if (turn == nullptr) {
@@ -362,11 +316,11 @@ std::string toolHistory(
 ) {
     const auto args = parseArgsOrThrow(argsJson);
     std::string err;
-    const std::string chatKey = resolveChat(deps, threadId, stringArg(args, "chat"), err);
+    const std::string chatKey = resolveChat(deps, threadId, jsonTextOf(args, "chat"), err);
     if (chatKey.empty()) {
         throw std::runtime_error(err);
     }
-    const auto limit = static_cast<size_t>(std::max<int64_t>(1, intArg(args, "limit", 20)));
+    const auto limit = static_cast<size_t>(std::max<int64_t>(1, jsonIntOf(args, "limit", 20)));
     const auto items = deps.engine->historyOf(chatKey, limit);
     if (items.empty()) {
         return "（这个会话还没有收到过消息）";
@@ -406,7 +360,7 @@ std::string toolChatInfo(
 ) {
     const auto args = parseArgsOrThrow(argsJson);
     std::string err;
-    const std::string chatKey = resolveChat(deps, threadId, stringArg(args, "chat"), err);
+    const std::string chatKey = resolveChat(deps, threadId, jsonTextOf(args, "chat"), err);
     if (chatKey.empty()) {
         throw std::runtime_error(err);
     }
@@ -452,13 +406,13 @@ std::string toolSetMode(
     std::string_view       argsJson
 ) {
     const auto args = parseArgsOrThrow(argsJson);
-    const auto modeText = stringArg(args, "mode");
+    const auto modeText = jsonTextOf(args, "mode");
     ChatMode   mode     = ChatMode::Mention;
     if (!chatModeFromString(modeText, mode)) {
         throw std::invalid_argument("mode 只能是 mention / always / off");
     }
     std::string err;
-    const std::string chatKey = resolveChat(deps, threadId, stringArg(args, "chat"), err);
+    const std::string chatKey = resolveChat(deps, threadId, jsonTextOf(args, "chat"), err);
     if (chatKey.empty()) {
         throw std::runtime_error(err);
     }
@@ -485,7 +439,7 @@ void applyDebugAttachments(const Json& args, InboundEvent& event) {
             continue;
         }
         MediaRef ref;
-        const std::string kindText = stringArg(item, "kind", "file");
+        const std::string kindText = jsonTextOf(item, "kind", "file");
         if (kindText == "image") {
             ref.kind = MediaKind::Image;
         } else if (kindText == "audio") {
@@ -495,12 +449,12 @@ void applyDebugAttachments(const Json& args, InboundEvent& event) {
         } else {
             ref.kind = MediaKind::File;
         }
-        ref.url       = stringArg(item, "url");
-        ref.localPath = stringArg(item, "localPath");
-        ref.fileName  = stringArg(item, "fileName");
-        ref.mimeType  = stringArg(item, "mimeType");
-        ref.asrText   = stringArg(item, "asrText");
-        const auto size = intArg(item, "sizeBytes", 0);
+        ref.url       = jsonTextOf(item, "url");
+        ref.localPath = jsonTextOf(item, "localPath");
+        ref.fileName  = jsonTextOf(item, "fileName");
+        ref.mimeType  = jsonTextOf(item, "mimeType");
+        ref.asrText   = jsonTextOf(item, "asrText");
+        const auto size = jsonIntOf(item, "sizeBytes", 0);
         ref.sizeBytes   = size > 0 ? static_cast<uint64_t>(size) : 0;
         if (ref.fileName.empty() && !ref.localPath.empty()) {
             const auto slash = ref.localPath.find_last_of("/\\");
@@ -520,18 +474,18 @@ asio::awaitable<std::string>
         throw std::runtime_error("chatbot 插件状态不可用");
     }
     InboundEvent event;
-    event.accountId         = stringArg(args, "account");
-    event.chatId            = stringArg(args, "chatId");
-    event.chatName          = stringArg(args, "chatName", event.chatId);
-    event.senderName        = stringArg(args, "sender", "tester");
+    event.accountId         = jsonTextOf(args, "account");
+    event.chatId            = jsonTextOf(args, "chatId");
+    event.chatName          = jsonTextOf(args, "chatName", event.chatId);
+    event.senderName        = jsonTextOf(args, "sender", "tester");
     event.senderId          = event.senderName;
     // 出站 @ 他用的 id (真平台是 member_openid/user_openid; 不填就用 senderId)
-    event.senderMentionId   = stringArg(args, "senderMentionId", event.senderId);
-    event.senderRole        = stringArg(args, "role", "member");
-    event.text              = stringArg(args, "text");
-    event.platformMessageId = stringArg(args, "msgId");
+    event.senderMentionId   = jsonTextOf(args, "senderMentionId", event.senderId);
+    event.senderRole        = jsonTextOf(args, "role", "member");
+    event.text              = jsonTextOf(args, "text");
+    event.platformMessageId = jsonTextOf(args, "msgId");
     // 调试注入没有平台事件名可言: 显式声明“@ 了我”就按事件类型那一档记录
-    event.mentionSelf       = boolArg(args, "mentionedMe", false) ? MentionSelfSource::EventType
+    event.mentionSelf       = jsonBoolOf(args, "mentionedMe", false) ? MentionSelfSource::EventType
                                                                   : MentionSelfSource::None;
     for (const char* key : {"mentionOthers", "mentionBots"}) {
         if (!args.contains(key) || !args[key].is_array()) {
@@ -550,12 +504,12 @@ asio::awaitable<std::string>
                 .push_back(name);
         }
     }
-    event.timestampMs       = intArg(args, "timestampMs", 0);
-    event.quotedText        = stringArg(args, "quotedText");
-    event.quotedSender      = stringArg(args, "quotedSender");
-    event.replyRef          = stringArg(args, "replyRef");
+    event.timestampMs       = jsonIntOf(args, "timestampMs", 0);
+    event.quotedText        = jsonTextOf(args, "quotedText");
+    event.quotedSender      = jsonTextOf(args, "quotedSender");
+    event.replyRef          = jsonTextOf(args, "replyRef");
     applyDebugAttachments(args, event);
-    const std::string typeText = stringArg(args, "type", "group");
+    const std::string typeText = jsonTextOf(args, "type", "group");
     if (!chatTypeFromString(typeText, event.type)) {
         throw std::invalid_argument("type 只能是 group / private");
     }
@@ -571,9 +525,9 @@ asio::awaitable<std::string>
 
 std::string toolDebugOutbox(const ChatbotToolDeps& deps, std::string_view argsJson) {
     const auto args       = parseArgsOrThrow(argsJson);
-    const auto limit      = static_cast<size_t>(std::max<int64_t>(0, intArg(args, "limit", 50)));
-    const bool clear      = boolArg(args, "clear", false);
-    const auto accountId  = stringArg(args, "account");
+    const auto limit      = static_cast<size_t>(std::max<int64_t>(0, jsonIntOf(args, "limit", 50)));
+    const bool clear      = jsonBoolOf(args, "clear", false);
+    const auto accountId  = jsonTextOf(args, "account");
     if (!deps.platformOf) {
         throw std::runtime_error("chatbot 插件状态不可用");
     }
@@ -605,15 +559,15 @@ std::string toolDebugOutbox(const ChatbotToolDeps& deps, std::string_view argsJs
 
 std::string toolDebugPlatform(const ChatbotToolDeps& deps, std::string_view argsJson) {
     const auto args = parseArgsOrThrow(argsJson);
-    const auto op   = lowerText(stringArg(args, "op"));
-    const bool value = boolArg(args, "value", true);
+    const auto op   = lowerText(jsonTextOf(args, "op"));
+    const bool value = jsonBoolOf(args, "value", true);
     if (op.empty()) {
         throw std::invalid_argument("op 必填 (当前只有 expire_passive)");
     }
     if (!deps.platformOf || deps.engine == nullptr) {
         throw std::runtime_error("chatbot 插件状态不可用");
     }
-    const std::string accountArg = stringArg(args, "account");
+    const std::string accountArg = jsonTextOf(args, "account");
     std::vector<std::string> accountIds;
     if (!accountArg.empty()) {
         accountIds.push_back(accountArg);
@@ -662,7 +616,7 @@ std::string toolRecallMessage(
         throw std::runtime_error("chatbot 插件状态不可用");
     }
     std::string       err;
-    const std::string chatKey = resolveChat(deps, threadId, stringArg(args, "chat"), err);
+    const std::string chatKey = resolveChat(deps, threadId, jsonTextOf(args, "chat"), err);
     if (chatKey.empty()) {
         throw std::runtime_error(err);
     }
@@ -676,9 +630,9 @@ std::string toolRecallMessage(
 
     // 目标: `messageId` 直接给 id; `target: "-2"` 撤"倒数第 2 条";
     // 否则按 `skip` + `count`: 从最近一条往前跳过 skip 条, 再撤 count 条
-    std::string       explicitId = stringArg(args, "messageId");
-    const std::string targetArg  = stringArg(args, "target");
-    int64_t           skipCount  = intArg(args, "skip", 0);
+    std::string       explicitId = jsonTextOf(args, "messageId");
+    const std::string targetArg  = jsonTextOf(args, "target");
+    int64_t           skipCount  = jsonIntOf(args, "skip", 0);
     std::string       targetErr;
     if (explicitId.empty() && !targetArg.empty()) {
         if (targetArg.front() == '#') {
@@ -713,7 +667,7 @@ std::string toolRecallMessage(
     if (!explicitId.empty()) {
         targets.push_back(explicitId);
     } else {
-        const int64_t rawCount = intArg(args, "count", 1);
+        const int64_t rawCount = jsonIntOf(args, "count", 1);
         if (rawCount < 1) {
             targetErr = "count 必须 >= 1";
         } else if (skipCount < 0) {
@@ -789,12 +743,12 @@ asio::awaitable<std::string> toolTask(
     }
     const auto        args = parseArgsOrThrow(argsJson);
     std::string       err;
-    const std::string chatKey = resolveChat(deps, threadId, stringArg(args, "chat"), err);
+    const std::string chatKey = resolveChat(deps, threadId, jsonTextOf(args, "chat"), err);
     if (chatKey.empty()) {
         throw std::runtime_error(err);
     }
 
-    std::string op = stringArg(args, "op", "list");
+    std::string op = jsonTextOf(args, "op", "list");
     op             = lowerText(std::move(op));
     if (op.empty()) {
         op = "list";
@@ -802,21 +756,21 @@ asio::awaitable<std::string> toolTask(
 
     if (op == "submit") {
         // 正文兼容几种写法: `prompt` (推荐) / `task` / `text`
-        std::string prompt = stringArg(args, "prompt");
+        std::string prompt = jsonTextOf(args, "prompt");
         if (trimCopy(prompt).empty()) {
-            prompt = stringArg(args, "task");
+            prompt = jsonTextOf(args, "task");
         }
         if (trimCopy(prompt).empty()) {
-            prompt = stringArg(args, "text");
+            prompt = jsonTextOf(args, "text");
         }
         const ChatKey key   = parseChatKey(chatKey);
         const auto    route = deps.router != nullptr ? deps.router->route(key) : RouteResult{};
         TaskSubmit    request;
         request.chatKey = chatKey;
         request.persona = route.personaName;
-        request.title   = stringArg(args, "title");
+        request.title   = jsonTextOf(args, "title");
         request.prompt  = prompt;
-        request.model   = stringArg(args, "model");
+        request.model   = jsonTextOf(args, "model");
 
         auto result = co_await deps.tasks->submit(request);
         if (!result.ok) {
@@ -833,10 +787,10 @@ asio::awaitable<std::string> toolTask(
         co_return result.message;
     }
     if (op == "status") {
-        co_return deps.tasks->statusText(chatKey, stringArg(args, "id"));
+        co_return deps.tasks->statusText(chatKey, jsonTextOf(args, "id"));
     }
     if (op == "cancel") {
-        co_return co_await deps.tasks->cancel(chatKey, stringArg(args, "id"));
+        co_return co_await deps.tasks->cancel(chatKey, jsonTextOf(args, "id"));
     }
     if (op == "list") {
         co_return deps.tasks->listText(chatKey);

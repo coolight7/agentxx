@@ -1,6 +1,7 @@
 #include "chatbot_panel.h"
 
 #include "chatbot_core.h"
+#include "chatbot_json_util.h"
 #include "chatbot_task.h"
 
 #include "utilxx_base/json.h"
@@ -13,24 +14,6 @@ namespace chatbot {
 namespace {
 
 using utilxx_base::Json;
-
-std::string textOf(const Json& object, std::string_view key) {
-    return object.value(key, std::string{});
-}
-
-size_t sizeOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return 0;
-    }
-    return static_cast<size_t>(object[key].get<int64_t>());
-}
-
-int64_t int64Of(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return 0;
-    }
-    return object[key].get<int64_t>();
-}
 
 Json sessionToJson(const PanelSessionView& session) {
     Json item = Json::object();
@@ -56,22 +39,22 @@ Json sessionToJson(const PanelSessionView& session) {
 
 PanelSessionView sessionFromJson(const Json& item) {
     PanelSessionView session;
-    session.chatKey      = textOf(item, "key");
-    session.title        = textOf(item, "title");
-    session.persona      = textOf(item, "persona");
-    session.account      = textOf(item, "account");
-    session.chatType     = textOf(item, "type");
-    session.mode         = textOf(item, "mode");
-    session.sessionId    = textOf(item, "sessionId");
-    session.channelId    = int64Of(item, "channelId");
+    session.chatKey      = jsonTextOf(item, "key");
+    session.title        = jsonTextOf(item, "title");
+    session.persona      = jsonTextOf(item, "persona");
+    session.account      = jsonTextOf(item, "account");
+    session.chatType     = jsonTextOf(item, "type");
+    session.mode         = jsonTextOf(item, "mode");
+    session.sessionId    = jsonTextOf(item, "sessionId");
+    session.channelId    = jsonIntOf(item, "channelId");
     session.ready        = item.is_object() && item.contains("ready") && item["ready"].get<bool>();
     session.running
         = item.is_object() && item.contains("running") && item["running"].get<bool>();
-    session.queued       = sizeOf(item, "queued");
-    session.turns        = static_cast<uint64_t>(int64Of(item, "turns"));
-    session.sent         = static_cast<uint64_t>(int64Of(item, "sent"));
-    session.lastTurnMs   = int64Of(item, "lastTurnMs");
-    session.lastActiveMs = int64Of(item, "lastActiveMs");
+    session.queued       = jsonSizeOf(item, "queued");
+    session.turns        = static_cast<uint64_t>(jsonIntOf(item, "turns"));
+    session.sent         = static_cast<uint64_t>(jsonIntOf(item, "sent"));
+    session.lastTurnMs   = jsonIntOf(item, "lastTurnMs");
+    session.lastActiveMs = jsonIntOf(item, "lastActiveMs");
     return session;
 }
 
@@ -91,16 +74,16 @@ Json personaToJson(const PanelPersonaView& persona) {
 
 PanelPersonaView personaFromJson(const Json& item) {
     PanelPersonaView persona;
-    persona.name       = textOf(item, "name");
-    persona.model      = textOf(item, "model");
-    persona.promptHead = textOf(item, "promptHead");
-    persona.rootId     = textOf(item, "rootId");
+    persona.name       = jsonTextOf(item, "name");
+    persona.model      = jsonTextOf(item, "model");
+    persona.promptHead = jsonTextOf(item, "promptHead");
+    persona.rootId     = jsonTextOf(item, "rootId");
     persona.mounted
         = item.is_object() && item.contains("mounted") && item["mounted"].get<bool>();
-    persona.chats      = sizeOf(item, "chats");
-    persona.chatBudget = sizeOf(item, "budget");
-    persona.binds      = sizeOf(item, "binds");
-    persona.tools      = sizeOf(item, "tools");
+    persona.chats      = jsonSizeOf(item, "chats");
+    persona.chatBudget = jsonSizeOf(item, "budget");
+    persona.binds      = jsonSizeOf(item, "binds");
+    persona.tools      = jsonSizeOf(item, "tools");
     return persona;
 }
 
@@ -115,10 +98,10 @@ Json accountToJson(const PanelAccountView& account) {
 
 PanelAccountView accountFromJson(const Json& item) {
     PanelAccountView account;
-    account.id     = textOf(item, "id");
-    account.type   = textOf(item, "type");
-    account.state  = textOf(item, "state");
-    account.reason = textOf(item, "reason");
+    account.id     = jsonTextOf(item, "id");
+    account.type   = jsonTextOf(item, "type");
+    account.state  = jsonTextOf(item, "state");
+    account.reason = jsonTextOf(item, "reason");
     return account;
 }
 
@@ -137,12 +120,12 @@ Json taskToJson(const PanelTaskView& task) {
 
 PanelTaskView taskFromJson(const Json& item) {
     PanelTaskView task;
-    task.asyncId    = textOf(item, "id");
-    task.title      = textOf(item, "title");
-    task.state      = textOf(item, "state");
-    task.chatKey    = textOf(item, "chatKey");
-    task.queueAhead = static_cast<int32_t>(int64Of(item, "queueAhead"));
-    task.elapsedMs  = int64Of(item, "elapsedMs");
+    task.asyncId    = jsonTextOf(item, "id");
+    task.title      = jsonTextOf(item, "title");
+    task.state      = jsonTextOf(item, "state");
+    task.chatKey    = jsonTextOf(item, "chatKey");
+    task.queueAhead = static_cast<int32_t>(jsonIntOf(item, "queueAhead"));
+    task.elapsedMs  = jsonIntOf(item, "elapsedMs");
     return task;
 }
 
@@ -204,14 +187,14 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
         return false;
     }
     // 老客户端遇到新版本时不要乱猜字段含义: 直接当作"没有数据"
-    const int version = static_cast<int>(int64Of(root, "v"));
+    const int version = static_cast<int>(jsonIntOf(root, "v"));
     if (version > kPanelSnapshotVersion) {
         return false;
     }
 
     PanelSnapshot snapshot;
-    snapshot.tick        = static_cast<uint32_t>(int64Of(root, "tick"));
-    snapshot.startupTime = textOf(root, "startupTime");
+    snapshot.tick        = static_cast<uint32_t>(jsonIntOf(root, "tick"));
+    snapshot.startupTime = jsonTextOf(root, "startupTime");
 
     if (root.contains("accounts") && root["accounts"].is_array()) {
         for (const auto& item : root["accounts"]) {
@@ -243,9 +226,9 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
     }
     if (root.contains("stats") && root["stats"].is_object()) {
         const auto& stats  = root["stats"];
-        snapshot.received  = static_cast<uint64_t>(int64Of(stats, "received"));
-        snapshot.sent      = static_cast<uint64_t>(int64Of(stats, "sent"));
-        snapshot.failed    = static_cast<uint64_t>(int64Of(stats, "failed"));
+        snapshot.received  = static_cast<uint64_t>(jsonIntOf(stats, "received"));
+        snapshot.sent      = static_cast<uint64_t>(jsonIntOf(stats, "sent"));
+        snapshot.failed    = static_cast<uint64_t>(jsonIntOf(stats, "failed"));
     }
     out = std::move(snapshot);
     return true;

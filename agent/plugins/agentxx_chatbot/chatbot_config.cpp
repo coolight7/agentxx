@@ -1,5 +1,6 @@
 #include "chatbot_config.h"
 
+#include "chatbot_json_util.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 
@@ -11,7 +12,6 @@
 #endif
 
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -47,44 +47,6 @@ void setError(ConfigError& err, std::string where, std::string message) {
     err.message = std::move(message);
 }
 
-/// `${VAR}` 展开 (主程序只对 plugin.args 展开, 配置文件里的需要插件自己做)
-std::string expandEnv(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    size_t i = 0;
-    while (i < text.size()) {
-        if (text[i] == '$' && i + 1 < text.size() && text[i + 1] == '{') {
-            const auto close = text.find('}', i + 2);
-            if (close != std::string_view::npos) {
-                const std::string name{text.substr(i + 2, close - i - 2)};
-#if XX_IS_WIN_D
-                // Windows: MSVC 把 getenv 标为不安全 (C4996); _dupenv_s 需要自己释放
-                char*  raw   = nullptr;
-                size_t rawSz = 0;
-                const bool got
-                    = !name.empty() && _dupenv_s(&raw, &rawSz, name.c_str()) == 0 && raw != nullptr;
-                if (got) {
-                    out += raw;
-                    std::free(raw);
-                    i = close + 1;
-                    continue;
-                }
-#else
-                const char* value = name.empty() ? nullptr : std::getenv(name.c_str());
-                if (value != nullptr) {
-                    out += value;
-                    i = close + 1;
-                    continue;
-                }
-#endif
-            }
-        }
-        out.push_back(text[i]);
-        ++i;
-    }
-    return out;
-}
-
 /// 读一个可能为数字的标识值
 ///
 /// 主程序展开 `${VAR}` 后会**按标量重新判类型** (见设计文档 §5.3), 于是纯数字的
@@ -109,68 +71,6 @@ bool readIdText(const Json& value, std::string& out, std::string& why) {
     return false;
 }
 
-std::string stringValueOf(const Json& value, std::string_view fallback = {}) {
-    if (value.is_string()) {
-        return value.get<std::string>();
-    }
-    if (value.is_number_integer() || value.is_number_unsigned()) {
-        return std::to_string(value.get<long long>());
-    }
-    return std::string{fallback};
-}
-
-int64_t intValueOf(const Json& value, int64_t fallback = 0) {
-    if (value.is_number_integer() || value.is_number_unsigned()) {
-        return value.get<long long>();
-    }
-    if (value.is_number_float()) {
-        return static_cast<int64_t>(value.get<double>());
-    }
-    if (value.is_string()) {
-        try {
-            return std::stoll(value.get<std::string>());
-        } catch (const std::exception&) {
-            return fallback;
-        }
-    }
-    return fallback;
-}
-
-bool boolValueOf(const Json& value, bool fallback = false) {
-    if (value.is_boolean()) {
-        return value.get<bool>();
-    }
-    if (value.is_number_integer() || value.is_number_unsigned()) {
-        return value.get<long long>() != 0;
-    }
-    if (value.is_string()) {
-        const auto text = value.get<std::string>();
-        return text == "true" || text == "1" || text == "yes";
-    }
-    return fallback;
-}
-
-std::string jsonStringOf(const Json& obj, std::string_view key, std::string_view fallback = {}) {
-    if (!obj.is_object() || !obj.contains(key)) {
-        return std::string{fallback};
-    }
-    return stringValueOf(obj[std::string{key}], fallback);
-}
-
-int64_t jsonIntOf(const Json& obj, std::string_view key, int64_t fallback) {
-    if (!obj.is_object() || !obj.contains(key)) {
-        return fallback;
-    }
-    return intValueOf(obj[std::string{key}], fallback);
-}
-
-bool jsonBoolOf(const Json& obj, std::string_view key, bool fallback) {
-    if (!obj.is_object() || !obj.contains(key)) {
-        return fallback;
-    }
-    return boolValueOf(obj[std::string{key}], fallback);
-}
-
 /// 深度合并两个 JSON 对象: `overlay` 覆盖 `base`
 /// - 映射逐键递归合并; 列表整体替换; 其余标量直接替换
 Json mergeJson(Json base, const Json& overlay) {
@@ -191,6 +91,8 @@ Json mergeJson(Json base, const Json& overlay) {
 
 #if AGENTXX_CHATBOT_HAS_YAML
 
+/// YAML 节点转 JSON (配置文件的 yaml 写法)
+/// - 主程序的 yaml 转换在客户端私有源码里, 插件按 SDK 引用边界只能自己实现这一份
 Json yamlNodeToJson(const YAML::Node& node) {
     if (!node || node.IsNull()) {
         return Json{};
@@ -243,32 +145,10 @@ Json yamlNodeToJson(const YAML::Node& node) {
             return Json(false);
         }
     }
-    return Json(expandEnv(scalar));
+    return Json(expandEnvVars(scalar));
 }
 
 #endif
-
-/// 逐项展开 JSON 里的 `${VAR}` (只处理字符串值, 递归)
-Json expandEnvInJson(const Json& value) {
-    if (value.is_string()) {
-        return Json(expandEnv(value.get<std::string>()));
-    }
-    if (value.is_array()) {
-        Json arr = Json::array();
-        for (const auto& item : value) {
-            arr.push_back(expandEnvInJson(item));
-        }
-        return arr;
-    }
-    if (value.is_object()) {
-        Json obj = Json::object();
-        for (const auto& [key, item] : value.items()) {
-            obj[key] = expandEnvInJson(item);
-        }
-        return obj;
-    }
-    return value;
-}
 
 std::string readWholeFile(std::string_view path) {
     std::ifstream in(std::string{path}, std::ios::binary);
@@ -300,10 +180,10 @@ bool parseAccounts(const Json& root, ChatbotConfig& out, ConfigError& err) {
             return false;
         }
         AccountConfig account;
-        account.id   = jsonStringOf(item, "id");
-        account.type = jsonStringOf(item, "type", "qq");
+        account.id   = jsonTextOf(item, "id");
+        account.type = jsonTextOf(item, "type", "qq");
         account.sandbox = jsonBoolOf(item, "sandbox", false);
-        account.apiBase = jsonStringOf(item, "apiBase");
+        account.apiBase = jsonTextOf(item, "apiBase");
 
         std::vector<int32_t> shard;
         if (item.contains("wsShard") && item["wsShard"].is_array()) {
@@ -365,7 +245,7 @@ bool parseAccounts(const Json& root, ChatbotConfig& out, ConfigError& err) {
             }
         }
         if (account.appId.empty()) {
-            const auto appIdFile = jsonStringOf(item, "appIdFile");
+            const auto appIdFile = jsonTextOf(item, "appIdFile");
             if (!appIdFile.empty()) {
                 account.appId = readKeyFromEnvFile(appIdFile, "QQBOT_APPID");
                 if (account.appId.empty()) {
@@ -379,7 +259,7 @@ bool parseAccounts(const Json& root, ChatbotConfig& out, ConfigError& err) {
             }
         }
         if (account.appSecret.empty()) {
-            const auto secretFile = jsonStringOf(item, "appSecretFile");
+            const auto secretFile = jsonTextOf(item, "appSecretFile");
             if (!secretFile.empty()) {
                 account.appSecret = readKeyFromEnvFile(secretFile, "QQBOT_APPSERCRET");
                 if (account.appSecret.empty()) {
@@ -411,8 +291,8 @@ bool parseBindRule(
         return false;
     }
     // account 由调用方保证 (chats 形态从外层继承, 简化写法自己带)
-    rule.accountId  = jsonStringOf(item, "account");
-    const std::string typeText = jsonStringOf(item, "type", "group");
+    rule.accountId  = jsonTextOf(item, "account");
+    const std::string typeText = jsonTextOf(item, "type", "group");
     if (typeText == "any" || typeText == "*") {
         rule.type     = ChatType::Group;
         rule.wildcardId = true; // type: any + id: "*" 覆盖该账号下所有会话
@@ -420,7 +300,7 @@ bool parseBindRule(
         setError(err, where + ".type", "只能是 group / private / any");
         return false;
     }
-    rule.chatId = jsonStringOf(item, "id");
+    rule.chatId = jsonTextOf(item, "id");
     if (rule.chatId.empty()) {
         setError(err, where + ".id", "必填 (要覆盖全部用 \"*\")");
         return false;
@@ -428,7 +308,7 @@ bool parseBindRule(
     if (rule.chatId == "*") {
         rule.wildcardId = true;
     }
-    const std::string modeText = jsonStringOf(item, "mode", "mention");
+    const std::string modeText = jsonTextOf(item, "mode", "mention");
     if (!chatModeFromString(modeText, rule.mode)) {
         setError(err, where + ".mode", "只能是 mention / always / off");
         return false;
@@ -454,8 +334,8 @@ bool parsePersonas(const Json& root, ChatbotConfig& out, ConfigError& err) {
             return false;
         }
         PersonaConfig persona;
-        persona.name  = jsonStringOf(item, "name");
-        persona.model = jsonStringOf(item, "model");
+        persona.name  = jsonTextOf(item, "name");
+        persona.model = jsonTextOf(item, "model");
         persona.enableSessionStore = jsonBoolOf(item, "enableSessionStore", true);
         if (item.contains("enableSummarization")) {
             persona.enableSummarization = jsonBoolOf(item, "enableSummarization", true);
@@ -463,7 +343,7 @@ bool parsePersonas(const Json& root, ChatbotConfig& out, ConfigError& err) {
 
         if (item.contains("prompt") && item["prompt"].is_object()) {
             const auto& prompt = item["prompt"];
-            persona.prompt.systemPrompt = jsonStringOf(prompt, "systemPrompt");
+            persona.prompt.systemPrompt = jsonTextOf(prompt, "systemPrompt");
             if (prompt.contains("append") && prompt["append"].is_object()) {
                 for (const auto& [key, value] : prompt["append"].items()) {
                     if (value.is_string()) {
@@ -488,7 +368,7 @@ bool parsePersonas(const Json& root, ChatbotConfig& out, ConfigError& err) {
         }
         if (item.contains("mount") && item["mount"].is_object()) {
             const auto& mount = item["mount"];
-            persona.mount.mode = jsonStringOf(mount, "mode", "none");
+            persona.mount.mode = jsonTextOf(mount, "mode", "none");
             if (mount.contains("list") && mount["list"].is_array()) {
                 for (const auto& one : mount["list"]) {
                     if (one.is_string()) {
@@ -516,7 +396,7 @@ bool parsePersonas(const Json& root, ChatbotConfig& out, ConfigError& err) {
                     setError(err, bindWhere, "必须是对象");
                     return false;
                 }
-                const std::string accountId = jsonStringOf(bindItem, "account");
+                const std::string accountId = jsonTextOf(bindItem, "account");
                 if (accountId.empty()) {
                     setError(err, bindWhere + ".account", "必填");
                     return false;
@@ -671,17 +551,17 @@ void parseBehavior(const Json& root, ChatbotConfig& out) {
     for (const auto& field : kBehaviorIntFields) {
         if (const auto* value = behaviorValueAt(j, field.name); value != nullptr) {
             cfg.*(field.member)
-                = static_cast<int32_t>(intValueOf(*value, cfg.*(field.member)));
+                = static_cast<int32_t>(jsonValueInt(*value, cfg.*(field.member)));
         }
     }
     for (const auto& field : kBehaviorBoolFields) {
         if (const auto* value = behaviorValueAt(j, field.name); value != nullptr) {
-            cfg.*(field.member) = boolValueOf(*value, cfg.*(field.member));
+            cfg.*(field.member) = jsonValueBool(*value, cfg.*(field.member));
         }
     }
     for (const auto& field : kBehaviorStringFields) {
         if (const auto* value = behaviorValueAt(j, field.name); value != nullptr) {
-            cfg.*(field.member) = stringValueOf(*value, cfg.*(field.member));
+            cfg.*(field.member) = jsonValueText(*value, cfg.*(field.member));
         }
     }
 }
@@ -744,6 +624,8 @@ const PersonaConfig* ChatbotConfig::findPersona(std::string_view name) const {
 
 /* ==================== .env 形态的键值 ==================== */
 
+/// 从 `.env` 文本取一个键的值 (忽略空行与 `#` 注释, 允许 `export ` 前缀, 去掉值两端引号)
+/// - 主程序的 .env 解析在客户端私有源码里, 插件按 SDK 引用边界只能自己实现这一份
 std::string readKeyFromEnvText(std::string_view text, std::string_view key) {
     size_t pos = 0;
     while (pos <= text.size()) {

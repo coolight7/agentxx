@@ -1496,6 +1496,19 @@
 - 验证（P-5、P-9）：`build_plugins.ps1 agentxx_chatbot` 通过；`windows_debug_build.bat --quick
   all` 通过；`agentxx_test --log-level warn -f chatbot_core`（887 通过）、
   `plugin_example_chatbot`（271 通过）。
+- chatbot 公共取值工具（P-11 其余）：新增 `chatbot_json_util.h`（inline 函数，无静态状态），
+  `jsonValueText` / `jsonValueInt` / `jsonValueBool` 与按字段取值的 `jsonTextOf` / `jsonIntOf` /
+  `jsonBoolOf` / `jsonSizeOf` 收拢字符串、整数、布尔的互转规则；`expandEnvVars` 改为经
+  `utilxx_base::getEnv` 读取环境变量（进程内预设变量优先，其次系统环境变量），
+  `expandEnvInJson` 递归展开字符串值。`chatbot_config.cpp` 删掉本地同形实现改用这份头；
+  `chatbot_tools.cpp` 的 `stringArg` / `boolArg` / `intArg`、`chatbot_task.cpp` 的 `textOf` /
+  `int64Of` / `boolOf`、`chatbot_panel.cpp` 的 `textOf` / `int64Of` / `sizeOf` 都改为调用它。
+  YAML 转 JSON 与 `.env` 文本解析仍留在 `chatbot_config.cpp`（主程序对应实现在客户端私有源码，
+  插件按 SDK 引用边界引用不到，加注释说明）。`test_chatbot_core.cpp` 新增
+  `testJsonValueHelpers`（取值转换与回退、预设变量展开、未定义变量保留原文、配置解析展开）。
+- 验证（P-11 其余）：`build_plugins.ps1 agentxx_chatbot` 通过；`windows_debug_build.bat --quick
+  test` 通过；`agentxx_test --log-level warn -f chatbot_core chatbot_task chatbot_qq
+  chatbot_media chatbot_media_io plugin_example_chatbot boundaries` 全绿（1618 通过）。
 - JS 引擎与 ggml 第一批（Q-2 部分、Q-3、Q-4、Q-5、Q-6、Q-8 部分、Q-9、Q-11 部分、Q-12 部分、Q-13、Q-14 部分）：
   - `agentxx_javascript_engine.cpp`：`propString` 替换 7 处直接拿 `JS_GetPropertyStr` 结果做字符串的写法（引用泄漏）；`settleCapInvoke` 各出口统一释放 resolve / reject 引用；`checkPaths` / `filterPaths` 改用不带自引用的 `PathQueryState`（修掉每批泄漏与跨批使用本地 `sessionId` 视图的风险），`subscribeChannel` 两处选项视图改为在 lambda 内取地址、14 处 `&spec` 捕获改为按值；`JsReply` 从 JS 数字里的裸指针改为引擎 token 表（`retainReply` / `takePendingReply`），重复结算只生效一次，实例销毁与引擎停止时把未结算凭据按失败交回；7 份 `InflightGuard` 合并为 `JsInflightGuard`，`runCommandReply` / `runCallback` 共用 `invokeClientCallbackOnJsThread`；`loadedToolsJsonOnJsThread` 与 `jsKindStart` 的错误文本改走 `jsonEscape`；删掉无引用的 `loadedToolsJson` / `postSync` 与多余的 `toolBindings` `nullptr` 项；`B_CLIENT_UNBIND_ACTION` 补 `argc` 检查，`registerTool` 补接口表判空；文件头“旧版 postSync 已移除”与实现一致。
   - `agentxx_ggml`：`ModelPool` 加载期间同一条目并发 `acquire` 改为等待后重查，加载前快照占用估算、加载完成后按条目代号判断声明是否变过（变了丢弃重试）；新增 `replaceModelSpec` 一次带锁完成“记新声明 + 空闲即卸”，设备切换改走它（不再 addModels/unloadIfIdle/addModels 三次调用），头注释写明真实线程约定；`estimateModelBytes` 支持 `baseDir` 解析相对路径（模型池用它，相对路径模型不再估成 0）；`tav_config` 的 audio `task` 缺省按 kind 推断（`tts` 模型不再按 `asr` 跑），`mergeTavConfig` 与 `parseModels` 共用 `mergeModelList`；`TaskQueue::wait` 超时后把仍在排队的任务直接摘掉并按取消结束；`audio_engine` 的 `transcribe` 设置 `AsrResult::seconds`（工具结果新增 `seconds`）、在构建请求与调用 `audiocpp_session_run` 前再查取消，默认后端/设备读写加锁；`sd_engine` 的 DGL 视频保存把路径作为 `SD_DGL_INPUT_STRING` 输入交给 DGL（不再拼进脚本源码、删掉手写转义），两种生成共用 `SdCancelWatcher` 并在结束后清掉可能残留的取消请求；`selftest` 的设备等待由固定 800ms 改为最多 5 秒轮询。
@@ -1652,12 +1665,12 @@
 - 验证（P-10）：`build_plugins.ps1 agentxx_chatbot` 通过；`agentxx_test --log-level warn -f
   chatbot_core chatbot_task chatbot_qq chatbot_media chatbot_media_io plugin_example_chatbot`
   全绿（1561 通过；`plugin_example_chatbot` 在 `exec` 目录下跑，271 通过）；`boundaries` 25 通过。
-- 未完成（转入后续批次或另开任务）：chatbot（P-11 其余公共工具抽取）、JS 引擎（Q-1）、
+- 未完成（转入后续批次或另开任务）：JS 引擎（Q-1）、
   文件系统与 command / codegraph 其余（S-14 提示词改资源文件（插件无资源目录约定））。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-10、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
-  P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-8、Q-9、Q-10、Q-13、Q-14 及
+  P-11、Q-3、Q-4、Q-5、Q-6、Q-8、Q-9、Q-10、Q-13、Q-14 及
   Q-2/Q-11/Q-12 已做部分、S-1…S-7、S-9…S-15、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
   词法与函数表）、T-5、T-6、T-7、T-8、T-9、T-10、T-11、T-12、U-1、U-3、U-4、U-6、U-7、
   U-8、U-9、U-10、U-11、U-12 本次完成。）
