@@ -234,6 +234,177 @@ double stepOf(const Item& item) {
     return (item.hasStep && item.step > 0.0) ? item.step : 1.0;
 }
 
+/// 交互控件块 (Control: checkbox/switch/文本/数值/buttons/select; 表单提示行)
+void renderControlBlock(const Item& item, RowSink& sink) {
+    const UiRenderCtx& ctx   = sink.ctx;
+    const TUITheme&    theme = sink.theme;
+    const bool         interactive = ctx.form != nullptr;
+    // 禁用态: 不登记命中区域 (点不动) 且整行减淡
+    const bool        disabled    = item.disabled;
+    const std::string label       = textOf(item.label, ctx);
+    const std::string help        = textOf(item.help, ctx);
+    const bool        inlineLabel = (item.control == "checkbox" || item.control == "switch");
+    /// 控件本体那一行（表头/说明行不走它）
+    const auto pushControl
+        = [&](Element el, size_t lines, std::vector<UiHitRegion> regions) {
+              if (disabled) {
+                  el = std::move(el) | theme.dim();
+                  regions.clear();
+              }
+              sink.push(std::move(el), lines, std::move(regions));
+          };
+    // 输入类控件 (text/number/password): help 作为输入框内的占位文本 (空值时显示),
+    // 不再单起一行说明 (与主消息输入框的占位行为一致)
+    const bool inputLike
+        = (item.control == "text" || item.control == "number" || item.control == "password");
+    if (!label.empty() && !inlineLabel) {
+        sink.push(text(label) | color(theme.accentColor) | bold, 1);
+    }
+    if (!help.empty() && !inputLike) {
+        const int helpW = std::max(1, contentWidth(ctx));
+        for (const auto& line : wrapTextToLines(help, helpW)) {
+            sink.push(text(line) | color(theme.hintColor) | theme.dim(), 1);
+        }
+    }
+    const std::string caption = label.empty() ? item.id : label;
+    if (inlineLabel) {
+        const bool checked = controlChecked(item, ctx.form);
+        Element    mark    = text(checked ? "[ ✓ ] " : "[   ] ")
+                       | color(checked ? theme.accentColor : theme.hintColor);
+        if (checked) {
+            mark = mark | bold;
+        }
+        Element el = hbox({std::move(mark), text(caption) | color(theme.normalColor)});
+        std::vector<UiHitRegion> regions;
+        if (interactive && !disabled && !item.id.empty()) {
+            addControlRegion(regions, ctx, item, 0, 0, 0, 0);
+        }
+        pushControl(std::move(el), 1, std::move(regions));
+    } else if (item.control == "text" || item.control == "password") {
+        // 整行输入框: 点击行内任意位置聚焦输入 (w = 0 表示延伸到行右边界)
+        // 密码控件同样是输入框, 只是显示文本打码 (占位文本仍用 help)
+        const std::string        value = controlEditText(item, ctx.form);
+        std::vector<UiHitRegion> regions;
+        if (interactive && !disabled && !item.id.empty()) {
+            addControlRegion(regions, ctx, item, 0, 0, 0, 0);
+        }
+        pushControl(
+            inputFieldRow(
+                item.control == "password" ? maskedText(value) : value,
+                help,
+                item,
+                ctx
+            ),
+            1,
+            std::move(regions)
+        );
+    } else if (item.control == "number") {
+        // 整行输入框 + 两端步进按钮 "[ - ]" / "[ + ]" (值区域撑满其余宽度)
+        const std::string        value  = controlEditText(item, ctx.form);
+        constexpr int            kStepW = 5; // "[ - ]" 与 "[ + ]" 的显示宽度
+        const int                rowW   = contentWidth(ctx);
+        Element                  el     = hbox({
+            inputStepButton("[ - ]", theme),
+            inputFieldRow(value, help, item, ctx) | flex,
+            inputStepButton("[ + ]", theme),
+        });
+        std::vector<UiHitRegion> regions;
+        if (interactive && !disabled && !item.id.empty()) {
+            addControlRegion(regions, ctx, item, 0, 0, kStepW, kControlSubDec);
+            if (rowW > kStepW * 2) {
+                // 宽度可知: "+" 贴右边界, 值区域延伸到 "+" 之前
+                // (顺序在 "+" 之后登记: 命中查询取第一个匹配项)
+                addControlRegion(regions, ctx, item, rowW - kStepW, 0, kStepW, kControlSubInc);
+                addControlRegion(regions, ctx, item, kStepW, 0, 0, kControlSubEdit);
+            } else {
+                // 宽度未知 (不限宽渲染): 按内容宽度估算
+                const int valueW = inputFieldWidth(value.empty() ? help : value);
+                addControlRegion(regions, ctx, item, kStepW, 0, valueW, kControlSubEdit);
+                addControlRegion(regions, ctx, item, kStepW + valueW, 0, kStepW, kControlSubInc);
+            }
+        }
+        pushControl(std::move(el), 1, std::move(regions));
+    } else if (item.control == "buttons") {
+        const int                selected = controlSelected(item, ctx.form);
+        Elements                 els;
+        std::vector<UiHitRegion> regions;
+        int                      x = 0;
+        for (size_t i = 0; i < item.options.size(); ++i) {
+            const auto&       opt      = item.options[i];
+            const std::string optLabel = textOf(opt.label, ctx);
+            const std::string shown    = optLabel.empty() ? caption : optLabel;
+            if (i > 0) {
+                els.push_back(text(" "));
+                ++x;
+            }
+            els.push_back(buttonElement(
+                shown,
+                (static_cast<int>(i) == selected) ? std::string{"accent"} : opt.color,
+                "normal",
+                theme,
+                false,
+                static_cast<int>(i) == selected
+            ));
+            if (interactive && !disabled && !item.id.empty()) {
+                addControlRegion(
+                    regions,
+                    ctx,
+                    item,
+                    x,
+                    0,
+                    buttonWidth(shown),
+                    static_cast<int>(i)
+                );
+            }
+            x += buttonWidth(shown);
+        }
+        if (els.empty()) {
+            els.push_back(text(tr("ui.none")) | color(theme.hintColor));
+        }
+        pushControl(hbox(std::move(els)), 1, std::move(regions));
+    } else if (item.control == "select") {
+        const int                selected = controlSelected(item, ctx.form);
+        Elements                 els;
+        std::vector<UiHitRegion> regions;
+        int                      y = 0;
+        for (size_t i = 0; i < item.options.size(); ++i) {
+            const auto&       opt      = item.options[i];
+            const std::string optLabel = textOf(opt.label, ctx);
+            const std::string shown    = optLabel.empty() ? caption : optLabel;
+            const bool        active   = (static_cast<int>(i) == selected);
+            // 选中项: 指示符 + 反色底 (整行); 未选中: 同宽占位 + 普通色
+            Element entry = hbox({
+                text(active ? "+ " : "  "),
+                text(shown) | color(itemColor(opt.color, theme)),
+            });
+            entry         = active ? entry | bgcolor(theme.buttonActiveBgColor)
+                                 | color(theme.buttonActiveTextColor) | bold
+                                   : entry;
+            els.push_back(std::move(entry));
+            if (interactive && !disabled && !item.id.empty()) {
+                addControlRegion(regions, ctx, item, 0, y, 0, static_cast<int>(i));
+            }
+            ++y;
+        }
+        if (els.empty()) {
+            els.push_back(text(tr("ui.none")) | color(theme.hintColor));
+        }
+        pushControl(
+            vbox(std::move(els)),
+            static_cast<size_t>(std::max(1, y)),
+            std::move(regions)
+        );
+    } else {
+        sink.push(text(fmt::format("[control: {}]", item.control)) | color(theme.hintColor), 1);
+    }
+    if (ctx.form != nullptr) {
+        if (const auto* state = ctx.form->find(item.id);
+            state != nullptr && state->initialized && !state->tip.empty()) {
+            sink.push(text(state->tip) | color(theme.errorColor), 1);
+        }
+    }
+}
+
 } // namespace ui_detail
 
 using namespace agentxx::client::ui_detail;

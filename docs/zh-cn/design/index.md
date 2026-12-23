@@ -2526,10 +2526,13 @@ agent/
 │       │       ├── scrollable.cpp
 │       │       ├── lazy_scrollable.cpp  # LazyScrollable 懒构建渲染实现
 │       │       ├── text_layout.cpp      # 文本布局 (折行/行数估算)
-│       │       ├── ui_components.cpp    # 组件描述唯一渲染入口 (能力段/适配/对外渲染测量入口, 主渲染分发与列表块)
+│       │       ├── ui_components.cpp    # 组件描述唯一渲染入口 (能力段/适配/对外渲染测量入口, 行渲染分发与公共渲染 helper)
 │       │       ├── ui_components_base.cpp # 基础换算 (尺寸, 文案, 文本折行, 行模型, 加载动画)
 │       │       ├── ui_components_blocks.cpp # 块渲染 (diff / 图表 / 按钮 / 表格 / 键值 / 树 / 进度 / 迷你图)
 │       │       ├── ui_components_form.cpp # 交互控件与表单 (控件渲染, 表单初始化/命中/键盘输入/取值)
+│       │       ├── ui_components_item_blocks.cpp # 叶子块渲染 (文本/按钮/徽标/图标/加载动画/折叠/结构化块)
+│       │       ├── ui_components_item_containers.cpp # 容器块渲染 (Row/Column/SizedBox/Padding/Align/Block 等)
+│       │       ├── ui_components_list_block.cpp # 列表块 (ListViewBase / ListView) 与列表行/按钮行
 │       │       ├── ui_components_internal.h # 上面几个文件共用的内部件 (ui_detail 命名空间)
 │       │       ├── tui_sidebar_content.cpp # 侧边栏内容 (日志/信息/Planning)
 │       │       ├── tui_log_sink.cpp        # TUI 日志接收器

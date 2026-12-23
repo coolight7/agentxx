@@ -270,6 +270,137 @@ bool validateNumber(const Item& item, UiFormControlState& state);
 /// 数值控件的步进量 (缺省 1)
 double stepOf(const Item& item);
 
+// ---------------------------------------------------------------------------
+// 组件项渲染 (ui_components*.cpp 共用)
+// ---------------------------------------------------------------------------
+
+/// 单块渲染的公共输出: 缩进、行模型与命中区域坐标平移
+struct RowSink {
+    const UiRenderCtx& ctx;
+    const TUITheme&    theme;
+    UiRenderResult&    out;
+    Rows               rows;
+    /// 每行前面补的缩进空格 (按 ctx.indent)
+    std::string pad;
+    int         padCols = 0;
+
+    RowSink(const UiRenderCtx& renderCtx, UiRenderResult& result);
+
+    /// 给元素补上当前缩进
+    Element padRow(Element el) const;
+
+    /// 追加一行: 元素补缩进, 命中区域 x 坐标按缩进列数平移
+    void push(Element el, size_t lines, std::vector<UiHitRegion> regions = {});
+
+    /// 整行可点区域 (文本/容器类组件的 action; 空动作时返回空列表)
+    std::vector<UiHitRegion> actionRegion(const pluginxx::ui::Action& action, int lines) const;
+};
+
+/// 动作 id 是否为域内的提交/取消 (中断提交行的按钮由描述层表达为普通按钮,
+/// 点击语义仍是"提交/取消整份表单", 命中类型要按提交行登记)
+bool isFormSubmitAction(std::string_view id);
+
+/// 动作是否可点 (按钮、可点文本、列表项与菜单项共用同一判据)
+/// - 域内的提交/取消由主程序处理, 只要求提供了表单状态 (插件不必绑定动作处理器)
+/// - 其余动作要求快照里存在该插件的绑定; 未提供注册表快照时按可点处理
+///   (离屏渲染 / 测试场景没有快照)
+bool isActionable(std::string_view actionId, bool disabled, const UiRenderCtx& ctx);
+
+/// 子项渲染上下文 (指定可用宽度与缩进层数)
+UiRenderCtx childCtx(const UiRenderCtx& ctx, int width, int indent);
+
+/// 渲染一项为行模型 (按 kind 分发; 未知组件降级为 fallback 文本)
+Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& out);
+
+/// 渲染子项列表 (相邻 Text 与 Button 并成一行)
+Rows renderChildren(const std::vector<Item>& items, const UiRenderCtx& ctx, UiRenderResult& out);
+
+/// 相邻的 Text 与 Button 合成一行 (成功时把 index 推进一位, 合并结果写进 row)
+bool mergeAdjacentTextButton(
+    const std::vector<Item>& items,
+    size_t&                  index,
+    const UiRenderCtx&       ctx,
+    UiRenderResult&          out,
+    Row&                     row
+);
+
+/// 相邻的 Text 与 Button 渲染成同一行 (返回空表示不能合并)
+std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton(
+    const Item&        textItem,
+    const Item&        buttonItem,
+    const UiRenderCtx& ctx,
+    UiRenderResult&    out
+);
+
+/// 相邻的 Text 与 Button 合并为一行并追加到 out (返回是否合并)
+bool mergeTextButton(
+    const Item&        textItem,
+    const Item&        buttonItem,
+    const UiRenderCtx& ctx,
+    UiRenderResult&    out
+);
+
+/// 文本类降级行 (fallback / 描述层未支持的组件降级)
+Rows fallbackRows(
+    const Item&        item,
+    const UiRenderCtx& ctx,
+    UiRenderResult&    out,
+    std::string_view   text0 = {}
+);
+
+/// 给内容套上内边距与可选卡片边框 (Block 与列表块共用)
+/// - `leftInset`: 边框外的左侧额外缩进列数 (Block inset 形态)
+/// - `title`: 非空且带边框时画带标题的窗口
+/// 命中区域按返回结果里的坐标平移
+struct FramedBlock {
+    Element                  element;
+    size_t                   lines = 1;
+    std::vector<UiHitRegion> regions;
+};
+
+FramedBlock frameBlock(
+    Row              inner,
+    const Insets&    pad,
+    bool             border,
+    const TUITheme&  theme,
+    std::string_view title     = {},
+    int              leftInset = 0
+);
+
+/// 单块渲染函数 (按 kind 查表分发)
+using BlockRenderer = void (*)(const Item& item, RowSink& sink);
+
+/// 各块渲染函数 (按 kind 引用; 定义在 item_blocks / item_containers / list_block / form)
+void renderTextBlock(const Item& item, RowSink& sink);
+void renderMarkdownBlock(const Item& item, RowSink& sink);
+void renderDiffBlock(const Item& item, RowSink& sink);
+void renderDividerBlock(const Item& item, RowSink& sink);
+void renderGapBlock(const Item& item, RowSink& sink);
+void renderBadgeBlock(const Item& item, RowSink& sink);
+void renderDiagramBlock(const Item& item, RowSink& sink);
+void renderIconBlock(const Item& item, RowSink& sink);
+void renderButtonBlock(const Item& item, RowSink& sink);
+void renderProgressBlock(const Item& item, RowSink& sink);
+void renderSparklineBlock(const Item& item, RowSink& sink);
+void renderKeyValueBlock(const Item& item, RowSink& sink);
+void renderTableBlock(const Item& item, RowSink& sink);
+void renderTreeBlock(const Item& item, RowSink& sink);
+void renderListViewBlock(const Item& item, RowSink& sink);
+void renderRowBlock(const Item& item, RowSink& sink);
+void renderColumnBlock(const Item& item, RowSink& sink);
+void renderExpandedBlock(const Item& item, RowSink& sink);
+void renderSpacerBlock(const Item& item, RowSink& sink);
+void renderSizedBoxBlock(const Item& item, RowSink& sink);
+void renderPaddingBlock(const Item& item, RowSink& sink);
+void renderAlignBlock(const Item& item, RowSink& sink);
+void renderContentBlock(const Item& item, RowSink& sink);
+void renderSpinnerBlock(const Item& item, RowSink& sink);
+void renderCollapseBlock(const Item& item, RowSink& sink);
+void renderControlBlock(const Item& item, RowSink& sink);
+
+/// 列表块 (ListViewBase / ListView)
+Row renderListBlock(const Item& item, const UiRenderCtx& ctx, UiRenderResult& out);
+
 } // namespace ui_detail
 } // namespace client
 } // namespace agentxx

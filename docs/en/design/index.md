@@ -1730,10 +1730,13 @@ agent/
 │       │       ├── markdown_block.cpp, plugin_ui_items.cpp
 │       │       ├── tui_theme.cpp, tui_settings.cpp, tui_i18n.cpp
 │       │       ├── text_layout.cpp          # Text layout (wrapping / line estimation)
-│       │       ├── ui_components.cpp        # Single renderer entry of component descriptors (capabilities/adapt/render+measure entry, main dispatch and list block)
+│       │       ├── ui_components.cpp        # Single renderer entry of component descriptors (capabilities/adapt/render+measure entry, row dispatch and shared render helpers)
 │       │       ├── ui_components_base.cpp   # Base helpers (sizes, text, wrapping, row model, spinner)
 │       │       ├── ui_components_blocks.cpp # Block renderers (diff / diagram / button / table / key-value / tree / progress / sparkline)
 │       │       ├── ui_components_form.cpp   # Interactive controls and forms (control rows, form init/hit/key input/values)
+│       │       ├── ui_components_item_blocks.cpp # Leaf block renderers (text/button/badge/icon/spinner/collapse/structured blocks)
+│       │       ├── ui_components_item_containers.cpp # Container block renderers (Row/Column/SizedBox/Padding/Align/Block etc.)
+│       │       ├── ui_components_list_block.cpp # List block (ListViewBase / ListView) with list rows and button rows
 │       │       ├── ui_components_internal.h # Internal parts shared by the files above (ui_detail namespace)
 │       │       ├── tui_sidebar_content.cpp # Sidebar content (Log / Info / Planning)
 │       │       ├── tui_log_sink.cpp        # TUI log sink

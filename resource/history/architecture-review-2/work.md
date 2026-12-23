@@ -1309,9 +1309,26 @@
   都编译）；`agentxx_test --log-level warn -f boundaries tui_settings tui_input tui_interrupt
   tui_context_overlay tui_surface tui_stream tui_model ui_snapshot tui_ui_items ui_items
   tui_widget tui_scroll client_plugins` 全绿（6930 通过）。
-- 未完成（转入后续批次或另开任务）：N-1（`renderItemRows` 拆分）、O-1。
+- 组件项渲染拆分（N-1）：`ui_components.cpp` 只留能力段 / 适配 / 对外渲染测量入口与共用渲染
+  helper（`RowSink` 缩进与区域平移、`frameBlock` 内边距加边框、`renderChildren`、
+  `mergeAdjacentTextButton` 等）；`renderItemRows` 从 800 多行改成按 `kind` 查表分发
+  （`kBlockRenderers`，27 个条目），各块一个渲染函数：叶子块在
+  `ui_components_item_blocks.cpp`（文本 / Markdown / Diff / 分隔线 / 留白 / 徐标 / 图表 /
+  图标 / 按钮 / 进度 / 迷你图 / KV / 表格 / 树 / 列表入口 / 加载动画 / 折叠），容器块在
+  `ui_components_item_containers.cpp`（Row / Column / Expanded / Spacer / SizedBox / Padding /
+  Align / Block，其中 Block 改用 `frameBlock`），Control 块移入 `ui_components_form.cpp` 的
+  `renderControlBlock`。列表块移到 `ui_components_list_block.cpp`：`renderListBlock` 拆成
+  `buildListHeader` / `buildListItems` / `buildListLines` / `renderListItemLine` /
+  `renderListCellLine` / `listItemRegions` / `listActionButtons`，外框改用 `frameBlock`
+  （与 Block 同一份内边距/边框/区域偏移）。共享声明放在 `ui_components_internal.h`；
+  中英文 `design/index.md` 文件树同步。
+- 验证（N-1）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries ui_items tui_ui_items ui_snapshot ui_capabilities tui_settings tui_surface
+  tui_input tui_interrupt tui_context_overlay tui_stream tui_scroll tui_widget tui_lazy_view
+  tui_model tui_tool_header tui_sidebar client_plugins` 全绿（11049 通过）。
+- 未完成（转入后续批次或另开任务）：O-1。
   （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1、
-  L-3、M-1、M-12 本次完成。）
+  L-3、M-1、M-12、N-1 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 
