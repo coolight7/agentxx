@@ -141,6 +141,37 @@ TestResult testHttpFixtureBasics() {
         );
     }
 
+    // 版本与迁移: 写出的是当前版本; 1 版 JSON 能读入并升到当前版本; 未知版本抛错
+    XX_TEST_EXPECT_EQ(
+        static_cast<int>(json.value("version", int64_t{0})), kHttpFixtureVersion
+    );
+    {
+        auto v1 = json;
+        v1["version"] = 1;
+        const auto migrated = HttpFixture::fromJson(v1);
+        XX_TEST_EXPECT_EQ(migrated.version, kHttpFixtureVersion);
+        XX_TEST_EXPECT_EQ(migrated.note, std::string{"往返用例"});
+        XX_TEST_EXPECT_EQ(migrated.interactions.size(), size_t{1});
+
+        auto vFuture = json;
+        vFuture["version"] = kHttpFixtureVersion + 1;
+        bool threwFuture   = false;
+        try {
+            (void)HttpFixture::fromJson(vFuture);
+        } catch (const std::exception&) {
+            threwFuture = true;
+        }
+        XX_TEST_EXPECT_TRUE(threwFuture);
+
+        bool threwNonObject = false;
+        try {
+            (void)HttpFixture::fromJson(utilxx_base::Json::array());
+        } catch (const std::exception&) {
+            threwNonObject = true;
+        }
+        XX_TEST_EXPECT_TRUE(threwNonObject);
+    }
+
     // 文件往返
     const auto  dir  = makeTempDir();
     const auto  file = (fs::path{dir} / "fixture" / "http.json").string();

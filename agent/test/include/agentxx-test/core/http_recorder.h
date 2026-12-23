@@ -73,51 +73,100 @@ std::string
     return fmt::format("{:016x}", utilxx_base::hash::fnv1a64(mixed));
 }
 
+/// 固定装置文件格式版本 (当前写入的版本)
+/// - 1: 初版 (字段名散在读写两侧, 读不到的字段直接用默认值)
+/// - 2: 字段名集中到 [http_fixture_fields] 一份; 读到 1 版时升级为 2
+inline constexpr int kHttpFixtureVersion = 2;
+
+/// 固定装置 JSON 的字段名 (读写共用一份, 改名只改这里)
+namespace http_fixture_fields {
+inline constexpr std::string_view kVersion        = "version";
+inline constexpr std::string_view kNote           = "note";
+inline constexpr std::string_view kInteractions   = "interactions";
+inline constexpr std::string_view kMethod         = "method";
+inline constexpr std::string_view kPath           = "path";
+inline constexpr std::string_view kRequestDigest  = "requestDigest";
+inline constexpr std::string_view kRequestBytes   = "requestBytes";
+inline constexpr std::string_view kRequestHeaders = "requestHeaders";
+inline constexpr std::string_view kRequestBody    = "requestBody";
+inline constexpr std::string_view kStatus         = "status";
+inline constexpr std::string_view kContentType    = "contentType";
+inline constexpr std::string_view kResponseBody   = "responseBody";
+} // namespace http_fixture_fields
+
+/// 把旧版固定装置 JSON 升到当前版本 (逐版本迁移)
+/// - 1 → 2: 字段未变, 只把版本号写成当前值 (以后改字段在这里逐级补齐或改名)
+/// - 版本小于 1 或大于 [kHttpFixtureVersion] 时抛出 (不再按默认值硬读)
+inline utilxx_base::Json migrateHttpFixtureJson(utilxx_base::Json json, int version) {
+    if (version < 1 || version > kHttpFixtureVersion) {
+        throw std::runtime_error{fmt::format(
+            "unsupported http fixture version {} (supported: 1..{})",
+            version,
+            kHttpFixtureVersion
+        )};
+    }
+    if (version < 2) {
+        json[http_fixture_fields::kVersion] = 2;
+    }
+    return json;
+}
+
 /// 固定装置: 一组按时间顺序的交互 (可写入 JSON 文件入库)
 struct HttpFixture {
-    int                          version = 1;
+    int                          version = kHttpFixtureVersion;
     std::string                  note;
     std::vector<HttpInteraction> interactions;
 
     utilxx_base::Json toJson() const {
+        using namespace http_fixture_fields;
         auto arr = utilxx_base::Json::array();
         for (const auto& it : interactions) {
             arr.push_back(utilxx_base::Json{
-                {"method",         it.method                            },
-                {"path",           it.path                              },
-                {"requestDigest",  it.requestDigest                     },
-                {"requestBytes",   static_cast<int64_t>(it.requestBytes)},
-                {"requestHeaders", it.requestHeaders                    },
-                {"requestBody",    it.requestBody                       },
-                {"status",         it.status                            },
-                {"contentType",    it.contentType                       },
-                {"responseBody",   it.responseBody                      },
+                {kMethod, it.method                                            },
+                {kPath, it.path                                                },
+                {kRequestDigest, it.requestDigest                              },
+                {kRequestBytes, static_cast<int64_t>(it.requestBytes)          },
+                {kRequestHeaders, it.requestHeaders                            },
+                {kRequestBody, it.requestBody                                  },
+                {kStatus, it.status                                            },
+                {kContentType, it.contentType                                  },
+                {kResponseBody, it.responseBody                                },
             });
         }
         utilxx_base::Json root;
-        root["version"]      = version;
-        root["note"]         = note;
-        root["interactions"] = std::move(arr);
+        root[kVersion]      = kHttpFixtureVersion;
+        root[kNote]         = note;
+        root[kInteractions] = std::move(arr);
         return root;
     }
 
     static HttpFixture fromJson(const utilxx_base::Json& json) {
+        using namespace http_fixture_fields;
+        if (!json.is_object()) {
+            throw std::runtime_error{"http fixture must be a JSON object"};
+        }
+        // 没写 version 的旧文件按 1 处理; 版本超出范围时 migrate 抛出
+        const int  version   = static_cast<int>(json.value(kVersion, int64_t{1}));
+        const auto migrated  = migrateHttpFixtureJson(json, version);
         HttpFixture out;
-        out.version = static_cast<int>(json.value("version", 1));
-        out.note    = json.value("note", std::string{});
-        if (json.contains("interactions") && json["interactions"].is_array()) {
-            for (const auto& node : json["interactions"]) {
+        out.version = static_cast<int>(
+            migrated.value(kVersion, int64_t{kHttpFixtureVersion})
+        );
+        out.note = migrated.value(kNote, std::string{});
+        if (migrated.contains(kInteractions) && migrated[kInteractions].is_array()) {
+            for (const auto& node : migrated[kInteractions]) {
                 HttpInteraction it;
-                it.method        = node.value("method", std::string{});
-                it.path          = node.value("path", std::string{});
-                it.requestDigest = node.value("requestDigest", std::string{});
-                it.requestBytes  = static_cast<size_t>(node.value("requestBytes", int64_t{0}));
-                it.requestBody   = node.value("requestBody", std::string{});
-                it.status        = static_cast<int>(node.value("status", 0));
-                it.contentType   = node.value("contentType", std::string{});
-                it.responseBody  = node.value("responseBody", std::string{});
-                if (node.contains("requestHeaders")) {
-                    it.requestHeaders = node["requestHeaders"];
+                it.method        = node.value(kMethod, std::string{});
+                it.path          = node.value(kPath, std::string{});
+                it.requestDigest = node.value(kRequestDigest, std::string{});
+                it.requestBytes
+                    = static_cast<size_t>(node.value(kRequestBytes, int64_t{0}));
+                it.requestBody  = node.value(kRequestBody, std::string{});
+                it.status       = static_cast<int>(node.value(kStatus, 0));
+                it.contentType  = node.value(kContentType, std::string{});
+                it.responseBody = node.value(kResponseBody, std::string{});
+                if (node.contains(kRequestHeaders)) {
+                    it.requestHeaders = node[kRequestHeaders];
                 }
                 out.interactions.push_back(std::move(it));
             }
@@ -314,7 +363,7 @@ public:
     HttpFixture fixture() const {
         std::lock_guard<std::mutex> lock(mutex_);
         HttpFixture                 out;
-        out.version = 1;
+        out.version = kHttpFixtureVersion;
         out.note = "由 http_recorder 录制 (请求头白名单 + 凭据只记存在标记, 正文已脱敏)";
         out.interactions = interactions_;
         return out;

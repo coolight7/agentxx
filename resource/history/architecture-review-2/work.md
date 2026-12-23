@@ -1723,8 +1723,9 @@
 - 验证（X-8）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f boundaries` 全绿（25 通过）；临时在 `agent/lib/include/agentxx/agent/config_map.h` 加含停用词的行后 boundaries 报规则 15 违规、恢复后通过；临时移走 `boundaries.json` 时报“无法读取 agent/schema/boundaries.json”。
 - 跳过统计与白名单（X-9）：`TestResult` 增加 `skipped`，`test_framework.h` 新增 `g_skipCount` 并在 `skipStream()`（`TEST_SKIP` 的流）里计数；测试入口在每个模块前后取差累加到该模块结果，结束时打印 `Skipped modules` 清单与 `Total: passed=… failed=… skipped=…`；新增 `--skip-allow <a,b>`（空表示都不允许，名单外模块报告跳过时打印 `[FAIL] ... not in --skip-allow` 并以非零退出）。`gate.sh` / `gate.ps1` 调测试程序时带 `--skip-allow`（Windows 默认空；Linux/macOS 默认 `screen_capture,text_selection`，`AGENTXX_TEST_SKIP_ALLOW` 可替换）；中英文 `develop.md` 补充说明。
 - 验证（X-9）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn --skip-allow= worktree` 在 PATH 去掉 git 时报 `Skipped modules` 且退出码 1，改 `--skip-allow=worktree` 退出码 0；`boundaries` 25 通过（`skipped=0`）；`test_modules` 5 通过；`gate.ps1` 与 `prepare_windows_deps.ps1` 语法解析 0 错误；`bash -n agent/script/gate.sh` 通过。
+- HTTP 固定装置版本与字段名（X-10）：`http_recorder.h` 新增 `kHttpFixtureVersion`（2）与 `http_fixture_fields` 字段名常量（读写共用一份），`HttpFixture::toJson` / `fromJson` 改用这些常量；`fromJson` 先检查顶层是对象，按 `version` 调 `migrateHttpFixtureJson`（1 → 2 升级版本号；小于 1 或大于当前版本抛错，不再按默认值硬读），`HttpRecorder::fixture()` 写出当前版本；`schema_artifact.h` 的 `artifactDiffLines` 改用 `utilxx::makeUnifiedDiff` 输出统一 diff（超过 60 行截断）；`test_http_recorder.cpp` 新增版本迁移与未知版本抛错的断言。
+- 验证（X-10）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn http_recorder config_keys wire_schema test_modules` 全绿（1427 通过）。
 - 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-2（模块
   注册表单数据化并生成注册代码与 `test-modules.md`）、X-3（测试目标减少直接编译 client/
   插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出模拟器）、
-  X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）、
-  X-10（`HttpFixture` 装置格式版本迁移）。
+  X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）。

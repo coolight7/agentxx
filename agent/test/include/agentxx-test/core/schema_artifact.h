@@ -25,6 +25,7 @@
 #include <string_view>
 #include <vector>
 
+#include "utilxx/diff_util.h"
 #include "utilxx_base/env.h"
 
 namespace agentxx {
@@ -62,36 +63,27 @@ inline bool writeArtifactFile(const std::string& path, std::string_view content)
     return out.good();
 }
 
-/// 逐行比较, 返回首个不同位置的可读说明 (便于定位改了什么)
+/// 逐行比较, 返回基线 → 当前内容的统一 diff 说明 (便于定位改了什么)
+/// - 差异过大时只保留前若干行, 避免占满测试输出
 inline std::string artifactDiffLines(const std::string& expected, const std::string& actual) {
-    auto split = [](const std::string& text) {
-        std::vector<std::string> out;
-        std::string              cur;
-        std::istringstream       in(text);
-        while (std::getline(in, cur)) {
-            if (!cur.empty() && cur.back() == '\r') {
-                cur.pop_back();
-            }
-            out.push_back(cur);
+    auto diff = utilxx::makeUnifiedDiff(expected, actual, "artifact");
+    constexpr size_t kMaxDiffLines = 60;
+    size_t           lines         = 0;
+    size_t           pos           = 0;
+    while (pos < diff.size()) {
+        ++lines;
+        if (lines > kMaxDiffLines) {
+            diff.resize(pos);
+            diff += "... (diff truncated)\n";
+            break;
         }
-        return out;
-    };
-    const auto expLines = split(expected);
-    const auto actLines = split(actual);
-    const auto count    = std::max(expLines.size(), actLines.size());
-    for (size_t i = 0; i < count; ++i) {
-        const std::string e = i < expLines.size() ? expLines[i] : std::string{"<missing>"};
-        const std::string a = i < actLines.size() ? actLines[i] : std::string{"<missing>"};
-        if (e != a) {
-            return fmt::format(
-                "first difference at line {}:\n  baseline: {}\n  generated: {}",
-                i + 1,
-                e,
-                a
-            );
+        const auto nl = diff.find('\n', pos);
+        if (nl == std::string::npos) {
+            break;
         }
+        pos = nl + 1;
     }
-    return "content differs only in line endings";
+    return diff;
 }
 
 /// 更新模式下写回; 否则与仓库内生成物逐字节比对
