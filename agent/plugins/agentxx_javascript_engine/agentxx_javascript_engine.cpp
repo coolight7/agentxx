@@ -609,8 +609,9 @@ struct JsContentReg {
 
 /// client 侧脚本回调登记 (命令 / 动作 / 定时器 / 快捷键共用)
 ///
-/// - 主程序以 `user_data` 持有本结构: 由引擎分配并保留到引擎析构
-///   (`clientCbs_`), 脚本卸载时只标 `dead`, 不就地释放
+/// - 主程序以 `user_data` 持有本结构: 由引擎分配并放在 `clientCbs_` 里, 脚本卸载只标
+///   `dead`; 登记在注销类表调用已完成 (主程序不会再回调它) 后由
+///   [JsEngine::releaseClientCallback] 释放, 其余留到引擎析构
 /// - 脚本函数本体按 `fnToken` 存在实例的 `clientCallbacks` 里,
 ///   因此这里同样不含 JSValue
 struct JsClientCallback {
@@ -2026,6 +2027,12 @@ public:
         }
         return it->second.lock();
     }
+
+    /// 释放一个已注销的 client 回调登记 (任意线程)
+    ///
+    /// 调用方保证主程序不会再以这个指针调用回调: 主程序注销类调用的完成通知在
+    /// 插件执行线程上跑, 早于它的回调派发都已执行。未注销的登记不要释放。
+    void releaseClientCallback(JsClientCallback* cb) noexcept;
 
 private:
 
@@ -3805,10 +3812,28 @@ private:
     }
 
     /// 注销一个脚本回调 (JS 线程): 标记失效并释放脚本函数
+    /// - 登记项仍在 `clientCbs_` 里, 等主程序确实不再回调它后再释放
     void dropClientCallbackOnJsThread(JsPluginCtx* pctx, JsClientCallback* cb);
 
-    /// 按 `clientCbByKey` 的键注销并移除登记 (JS 线程)
-    void dropClientCallbackByKeyOnJsThread(JsPluginCtx* pctx, const std::string& key);
+    /// 按 `clientCbByKey` 的键注销并移除键 (JS 线程)
+    /// - 返回被注销的登记 (没有给 nullptr), 供主程序注销完成后释放
+    JsClientCallback* retireClientCallbackByKeyOnJsThread(
+        JsPluginCtx*       pctx,
+        const std::string& key
+    );
+
+    /// 提交一次注销类表调用, 完成且被受理后释放已注销的登记 (JS 线程调用)
+    ///
+    /// - 主程序注销类调用的完成通知在插件执行线程上跑: 早于它的回调派发都已执行,
+    ///   所以完成后可以释放登记
+    /// - 未受理时保留登记 (主程序可能还持有它), 等引擎析构统一释放
+    template<typename StartFn>
+    static void releaseClientCallbackAfterCall(
+        JsEngine*           engine,
+        const PluginxxHost* host,
+        JsClientCallback*   cb,
+        StartFn&&           start
+    );
 
     /// 把脚本回调的返回值交给主程序 (立即 / 等 Promise)
     /// - 字符串 = 内容; 数组/对象 = JSON 文本; null/undefined = “本次无内容”
@@ -3885,8 +3910,9 @@ private:
 
     /// client 侧回调登记项 (命令 / 动作 / 定时器 / 快捷键)
     ///
-    /// 主程序把 `JsClientCallback*` 当 `user_data` 长期持有, 因此不能在注销时释放:
-    /// 脚本卸载只标 `dead`, 整数留给引擎析构。
+    /// 主程序把 `JsClientCallback*` 当 `user_data` 持有, 因此不能在脚本注销时立刻释放:
+    /// 等主程序注销类表调用完成 (插件执行线程上的完成通知) 后由
+    /// [releaseClientCallback] 摘除, 其余留到引擎析构。
     std::mutex                                        clientCbMtx_;
     std::vector<std::unique_ptr<JsClientCallback>>    clientCbs_;
 
@@ -4562,6 +4588,11 @@ static JSValue tableOpPromise(
 );
 
 /// 提交一次表调用并丢掉结果 (定义在本文件后半)
+/// - `done` 是完成通知 (任意线程调用一次, 含未受理); 不给时只释放记录
+/// - `start` 在本调用内同步执行 (同 [tableOpPromise])
+template<typename StartFn, typename DoneFn>
+static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start, DoneFn&& done);
+
 template<typename StartFn>
 static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start);
 
@@ -5451,12 +5482,12 @@ static JSValue tableJsonPromise(
     );
 }
 
-/// 提交一次表调用并丢掉结果 (撤销 / 回滚类: 结论不影响脚本)
+/// 提交一次表调用并丢掉结果 (撤销 / 回滚 / 注销类: 结论不影响脚本)
 ///
-/// 完成回调在主程序 io 线程, 这里只释放记录, 不碰任何 JSValue。
+/// `done` 是完成通知 (任意线程调用一次, 含未受理的情况); 不给时只释放记录。
 /// `start` 在本调用内同步执行 (同 [tableOpPromise])。
-template<typename StartFn>
-static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start) {
+template<typename StartFn, typename DoneFn>
+static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start, DoneFn&& done) {
     struct HostRef {
         const PluginxxHost* host = nullptr;
     };
@@ -5464,10 +5495,40 @@ static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start) {
         pluginxx::tableOpCallback(
             HostRef{host},
             std::forward<StartFn>(start),
-            [](const pluginxx::detail::TableOpResult&) {}
+            std::forward<DoneFn>(done)
         );
     } catch (...) {
     }
+}
+
+template<typename StartFn>
+static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start) {
+    submitTableOpNoWait(
+        host,
+        std::forward<StartFn>(start),
+        [](const pluginxx::detail::TableOpResult&) {}
+    );
+}
+
+template<typename StartFn>
+void JsEngine::releaseClientCallbackAfterCall(
+    JsEngine*           engine,
+    const PluginxxHost* host,
+    JsClientCallback*   cb,
+    StartFn&&           start
+) {
+    if (engine == nullptr || cb == nullptr) {
+        return;
+    }
+    submitTableOpNoWait(
+        host,
+        std::forward<StartFn>(start),
+        [engine, cb](const pluginxx::detail::TableOpResult& r) {
+            if (r.accepted()) {
+                engine->releaseClientCallback(cb);
+            }
+        }
+    );
 }
 
 namespace {
@@ -5597,8 +5658,6 @@ JSValue JsEngine::bridgeCall(
         return clientBridgeCall(ctx, argc, argv, magic, pctx);
     }
     const PluginxxHost* host = pctx->host;
-    const auto&         vt   = *host->vtable; // 核心: alloc/free/strdup
-    (void)vt;
     // COM 风格接口表查询 (进程级静态数据; 各能力经稳定 IID 分发)
     const agentxx::plugin::AgentIfaces iface  = agentxx::plugin::AgentIfaces::query(host);
     (void)engine;
@@ -5709,6 +5768,9 @@ JSValue JsEngine::bridgeCall(
                                 JSValueConst       fn,
                                 JSValueConst       on_end,
                                 const std::string& optionsJson) -> JSValue {
+        if (!iface.broadcasts || !iface.broadcasts->subscribe_broadcast) {
+            return JS_ThrowInternalError(ctx, "subscribe: host lacks broadcasts interface");
+        }
         auto binding         = std::make_unique<JsHookBinding>();
         binding->engine      = engine;
         binding->instanceKey = pctx->instanceKey;
@@ -5967,6 +6029,9 @@ JSValue JsEngine::bridgeCall(
                     // 脚本初始化事务: 注册成功登记撤销动作 (顶层失败/实例卸载时回滚)
                     pctx->rollbackActions.push_back(
                         [host, toolsIface = iface.tools, pctxRaw = pctx, name]() {
+                            if (toolsIface == nullptr || toolsIface->unregister_tool == nullptr) {
+                                return;
+                            }
                             submitTableOpNoWait(
                                 host,
                                 [toolsIface, host, pctxRaw, nameSvText = std::string(name)](
@@ -5993,6 +6058,9 @@ JSValue JsEngine::bridgeCall(
         }
 
         case B_UNREGISTER_TOOL: {
+            if (!iface.tools || !iface.tools->unregister_tool) {
+                return JS_ThrowInternalError(ctx, "unregisterTool: host lacks tools interface");
+            }
             std::string name = argc >= 1 ? jsToCppString(ctx, argv[0]) : "";
             if (name.empty()) {
                 return JS_ThrowTypeError(ctx, "unregisterTool: name required");
@@ -6087,6 +6155,15 @@ JSValue JsEngine::bridgeCall(
             JS_FreeValue(ctx, entry);
 
             // 2) 主程序插件工具: 异步互调, 完成回调经 JS 线程 settle
+            if (!iface.tools || !iface.tools->call_tool) {
+                JsEngine::rejectCallNow(
+                    ctx,
+                    resolving[0],
+                    resolving[1],
+                    "callTool: host lacks tools interface"
+                );
+                return promise;
+            }
             auto* bridge    = new JsCallBridge{};
             bridge->engine  = engine;
             bridge->ctx     = ctx;
@@ -6122,6 +6199,9 @@ JSValue JsEngine::bridgeCall(
         }
 
         case B_GET_SHARE_STORE: {
+            if (!iface.session || !iface.session->get_share_store) {
+                return JS_ThrowInternalError(ctx, "getShareStore: host lacks session interface");
+            }
             std::string sessionId = argc >= 1 ? jsToCppString(ctx, argv[0]) : "";
             int64_t     id        = 0;
             if (argc >= 2) {
@@ -6170,7 +6250,9 @@ JSValue JsEngine::bridgeCall(
             }
             std::string msg   = argc >= 2 ? jsToCppString(ctx, argv[1]) : "";
             auto        msgSv = agentxx::plugin::PluginStringView::from(msg.data(), msg.size());
-            iface.log->log(host, level, &msgSv);
+            if (iface.log && iface.log->log) {
+                iface.log->log(host, level, &msgSv);
+            }
             return JS_UNDEFINED;
         }
 
@@ -6301,6 +6383,9 @@ JSValue JsEngine::bridgeCall(
         }
 
         case B_LIST_PLUGINS: {
+            if (!iface.plugins || !iface.plugins->list_plugins) {
+                return JS_ThrowInternalError(ctx, "listPlugins: host lacks plugins interface");
+            }
             return tableOpPromise(
                 ctx,
                 host,
@@ -6323,6 +6408,9 @@ JSValue JsEngine::bridgeCall(
         }
 
         case B_GET_PLUGIN: {
+            if (!iface.plugins || !iface.plugins->get_plugin) {
+                return JS_ThrowInternalError(ctx, "getPlugin: host lacks plugins interface");
+            }
             if (argc < 1 || !JS_IsString(argv[0])) {
                 return JS_ThrowTypeError(ctx, "getPlugin: name required");
             }
@@ -6363,6 +6451,11 @@ JSValue JsEngine::bridgeCall(
             }
             std::string p = jsToCppString(ctx, argv[0]);
             const bool  isSkillDir = (magic == B_ADD_SKILL_DIR);
+            if (!iface.resources
+                || (isSkillDir ? iface.resources->register_skill_dir == nullptr
+                               : iface.resources->register_memory_file == nullptr)) {
+                return JS_ThrowInternalError(ctx, "addSkillDir/addMemoryFile: host lacks resources interface");
+            }
             return tableOpPromise(
                 ctx,
                 host,
@@ -6461,6 +6554,11 @@ JSValue JsEngine::bridgeCall(
             }
             std::string p = jsToCppString(ctx, argv[0]);
             const bool  isSkillDir = (magic == B_REMOVE_SKILL_DIR);
+            if (!iface.resources
+                || (isSkillDir ? iface.resources->unregister_skill_dir == nullptr
+                               : iface.resources->unregister_memory_file == nullptr)) {
+                return JS_ThrowInternalError(ctx, "removeSkillDir/removeMemoryFile: host lacks resources interface");
+            }
             return tableOkPromise(
                 ctx,
                 host,
@@ -6517,6 +6615,9 @@ JSValue JsEngine::bridgeCall(
             // spec JSON 拼接经主程序 json_escape (防注入/转义错误)
             if (!iface.json) {
                 return JS_ThrowInternalError(ctx, "addMcpServer: json interface unavailable");
+            }
+            if (!iface.resources || !iface.resources->register_mcp_server) {
+                return JS_ThrowInternalError(ctx, "addMcpServer: host lacks resources interface");
             }
             long long   t    = static_cast<long long>(timeoutSec < 0 ? 0 : timeoutSec);
             std::string spec = fmt::format(
@@ -6584,6 +6685,9 @@ JSValue JsEngine::bridgeCall(
             if (argc < 1 || !JS_IsString(argv[0])) {
                 return JS_ThrowTypeError(ctx, "removeMcpServer: namespace required");
             }
+            if (!iface.resources || !iface.resources->unregister_mcp_server) {
+                return JS_ThrowInternalError(ctx, "removeMcpServer: host lacks resources interface");
+            }
             std::string ns   = jsToCppString(ctx, argv[0]);
             return tableOkPromise(
                 ctx,
@@ -6629,7 +6733,10 @@ JSValue JsEngine::bridgeCall(
         case B_GET_CONFIG:
         case B_GET_PLUGIN_ARGS:
         case B_GET_LANGUAGE: {
-            if (!iface.config) {
+            if (!iface.config
+                || (magic == B_GET_CONFIG         ? !iface.config->get_config
+                    : magic == B_GET_PLUGIN_ARGS ? !iface.config->get_plugin_args
+                                                 : !iface.config->get_language)) {
                 return JS_NULL;
             }
             return tableOpPromise(
@@ -6664,7 +6771,8 @@ JSValue JsEngine::bridgeCall(
         }
 
         case B_SET_LANGUAGE: {
-            if (!iface.config || argc < 1 || !JS_IsString(argv[0])) {
+            if (!iface.config || !iface.config->set_language || argc < 1
+                || !JS_IsString(argv[0])) {
                 return JS_FALSE;
             }
             std::string lang   = jsToCppString(ctx, argv[0]);
@@ -9152,21 +9260,35 @@ JSValue JsEngine::clientBridgeCall(
                     if (!r.ok()) {
                         // 名字冲突 / 参数非法: 回调不会再被调用, 当场释放登记
                         engine->dropClientCallbackOnJsThread(pctx, cb);
+                        engine->releaseClientCallback(cb);
                         return JS_FALSE;
                     }
                     pctx->clientCbByKey[fmt::format("cmd:{}", name)] = cb;
                     pctx->rollbackActions.push_back(
                         [engine, ui = iface.clientUi, host, name, pctx]() {
-                            if (ui && ui->unregister_command) {
-                                auto nv = agentxx::plugin::PluginStringView::from(
-                                    name.data(),
-                                    name.size()
-                                );
-                                ui->unregister_command(host, &nv, nullptr, nullptr, nullptr);
-                            }
-                            engine->dropClientCallbackByKeyOnJsThread(
+                            JsClientCallback* retired = engine->retireClientCallbackByKeyOnJsThread(
                                 pctx,
                                 fmt::format("cmd:{}", name)
+                            );
+                            if (retired == nullptr || ui == nullptr
+                                || ui->unregister_command == nullptr) {
+                                return;
+                            }
+                            engine->releaseClientCallbackAfterCall(
+                                engine,
+                                host,
+                                retired,
+                                [ui, host, nameSvText = std::string(name)](
+                                    PluginxxOperatorCallback cb,
+                                    void*                     ud,
+                                    PluginxxString*           err
+                                ) {
+                                    auto nv = agentxx::plugin::PluginStringView::from(
+                                        nameSvText.data(),
+                                        nameSvText.size()
+                                    );
+                                    return ui->unregister_command(host, &nv, cb, ud, err);
+                                }
                             );
                         }
                     );
@@ -9184,11 +9306,14 @@ JSValue JsEngine::clientBridgeCall(
             if (name.empty()) {
                 return JS_FALSE;
             }
-            engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("cmd:{}", name));
+            JsClientCallback* retired = engine->retireClientCallbackByKeyOnJsThread(
+                pctx,
+                fmt::format("cmd:{}", name)
+            );
             if (!iface.clientUi || !iface.clientUi->unregister_command) {
                 return JS_FALSE;
             }
-            return tableOkPromise(
+            return tableOpPromise(
                 ctx,
                 host,
                 engine,
@@ -9199,6 +9324,12 @@ JSValue JsEngine::clientBridgeCall(
                 ) {
                     auto nv = agentxx::plugin::PluginStringView::from(nvText.data(), nvText.size());
                     return iface.clientUi->unregister_command(host, &nv, cb, ud, err);
+                },
+                [engine, retired](JSContext*, const JsTableResult& r) -> JSValue {
+                    if (r.startError.empty()) {
+                        engine->releaseClientCallback(retired);
+                    }
+                    return r.ok() ? JS_TRUE : JS_FALSE;
                 }
             );
         }
@@ -9242,26 +9373,42 @@ JSValue JsEngine::clientBridgeCall(
                     -> JSValue {
                     if (!r.ok()) {
                         engine->dropClientCallbackOnJsThread(pctx, cb);
+                        engine->releaseClientCallback(cb);
                         return JS_FALSE;
                     }
                     const std::string key = fmt::format("act:{}", target);
                     if (auto old = pctx->clientCbByKey.find(key);
                         old != pctx->clientCbByKey.end()) {
+                        // 新绑定已在主程序生效: 旧处理器的早先派发都已跑完
                         engine->dropClientCallbackOnJsThread(pctx, old->second);
+                        engine->releaseClientCallback(old->second);
                     }
                     pctx->clientCbByKey[key] = cb;
                     pctx->rollbackActions.push_back(
                         [engine, ui = iface.clientUi, host, target, pctx]() {
-                            if (ui && ui->unbind_action_handler) {
-                                auto tv = agentxx::plugin::PluginStringView::from(
-                                    target.data(),
-                                    target.size()
-                                );
-                                ui->unbind_action_handler(host, &tv, nullptr, nullptr, nullptr);
-                            }
-                            engine->dropClientCallbackByKeyOnJsThread(
+                            JsClientCallback* retired = engine->retireClientCallbackByKeyOnJsThread(
                                 pctx,
                                 fmt::format("act:{}", target)
+                            );
+                            if (retired == nullptr || ui == nullptr
+                                || ui->unbind_action_handler == nullptr) {
+                                return;
+                            }
+                            engine->releaseClientCallbackAfterCall(
+                                engine,
+                                host,
+                                retired,
+                                [ui, host, tvText = std::string(target)](
+                                    PluginxxOperatorCallback cb,
+                                    void*                     ud,
+                                    PluginxxString*           err
+                                ) {
+                                    auto tv = agentxx::plugin::PluginStringView::from(
+                                        tvText.data(),
+                                        tvText.size()
+                                    );
+                                    return ui->unbind_action_handler(host, &tv, cb, ud, err);
+                                }
                             );
                         }
                     );
@@ -9275,11 +9422,14 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_ThrowTypeError(ctx, "unbindAction: targetId required");
             }
             const std::string target = jsToCppString(ctx, argv[0]);
-            engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("act:{}", target));
+            JsClientCallback* retired = engine->retireClientCallbackByKeyOnJsThread(
+                pctx,
+                fmt::format("act:{}", target)
+            );
             if (!iface.clientUi || !iface.clientUi->unbind_action_handler) {
                 return JS_FALSE;
             }
-            return tableOkPromise(
+            return tableOpPromise(
                 ctx,
                 host,
                 engine,
@@ -9290,6 +9440,12 @@ JSValue JsEngine::clientBridgeCall(
                 ) {
                     auto tv = agentxx::plugin::PluginStringView::from(tvText.data(), tvText.size());
                     return iface.clientUi->unbind_action_handler(host, &tv, cb, ud, err);
+                },
+                [engine, retired](JSContext*, const JsTableResult& r) -> JSValue {
+                    if (r.startError.empty()) {
+                        engine->releaseClientCallback(retired);
+                    }
+                    return r.ok() ? JS_TRUE : JS_FALSE;
                 }
             );
         }
@@ -9360,6 +9516,7 @@ JSValue JsEngine::clientBridgeCall(
                                  : nullptr;
                     if (handle == nullptr) {
                         engine->dropClientCallbackOnJsThread(pctx, cb);
+                        engine->releaseClientCallback(cb);
                         return JS_NewInt64(c, 0);
                     }
                     const int64_t token = ++pctx->nextCallbackToken;
@@ -9378,10 +9535,30 @@ JSValue JsEngine::clientBridgeCall(
                             }
                             auto* handle = static_cast<AgentxxTimer*>(live->second.handle);
                             pctx->clientHandles.erase(live);
-                            if (tm && tm->cancel_timer) {
-                                tm->cancel_timer(host, handle, nullptr, nullptr, nullptr);
+                            JsClientCallback* retired
+                                = engine->retireClientCallbackByKeyOnJsThread(pctx, key);
+                            if (retired == nullptr || tm == nullptr
+                                || tm->cancel_timer == nullptr) {
+                                return;
                             }
-                            engine->dropClientCallbackByKeyOnJsThread(pctx, key);
+                            engine->releaseClientCallbackAfterCall(
+                                engine,
+                                host,
+                                retired,
+                                [tm, host, handle](
+                                    PluginxxOperatorCallback cb,
+                                    void*                     ud,
+                                    PluginxxString*           err
+                                ) {
+                                    return tm->cancel_timer(
+                                        host,
+                                        static_cast<AgentxxTimer*>(handle),
+                                        cb,
+                                        ud,
+                                        err
+                                    );
+                                }
+                            );
                         }
                     );
                     return JS_NewInt64(c, token);
@@ -9402,14 +9579,28 @@ JSValue JsEngine::clientBridgeCall(
             }
             void* handle = it->second.handle;
             pctx->clientHandles.erase(it);
-            engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("timer:{}", token));
+            JsClientCallback* retired = engine->retireClientCallbackByKeyOnJsThread(
+                pctx,
+                fmt::format("timer:{}", token)
+            );
             if (iface.timer && iface.timer->cancel_timer) {
-                iface.timer->cancel_timer(
+                engine->releaseClientCallbackAfterCall(
+                    engine,
                     host,
-                    static_cast<AgentxxTimer*>(handle),
-                    nullptr,
-                    nullptr,
-                    nullptr
+                    retired,
+                    [iface, host, handle](
+                        PluginxxOperatorCallback cb,
+                        void*                     ud,
+                        PluginxxString*           err
+                    ) {
+                        return iface.timer->cancel_timer(
+                            host,
+                            static_cast<AgentxxTimer*>(handle),
+                            cb,
+                            ud,
+                            err
+                        );
+                    }
                 );
             }
             return JS_TRUE;
@@ -9492,6 +9683,7 @@ JSValue JsEngine::clientBridgeCall(
                     if (handle == nullptr) {
                         // 键位非法 / 已被占用 / 数量超限
                         engine->dropClientCallbackOnJsThread(pctx, cb);
+                        engine->releaseClientCallback(cb);
                         return JS_NewInt64(c, 0);
                     }
                     const int64_t token = ++pctx->nextCallbackToken;
@@ -9514,10 +9706,30 @@ JSValue JsEngine::clientBridgeCall(
                             }
                             auto* handle = static_cast<AgentxxKeybind*>(live->second.handle);
                             pctx->clientHandles.erase(live);
-                            if (kb && kb->unregister_keybind) {
-                                kb->unregister_keybind(host, handle, nullptr, nullptr, nullptr);
+                            JsClientCallback* retired
+                                = engine->retireClientCallbackByKeyOnJsThread(pctx, key);
+                            if (retired == nullptr || kb == nullptr
+                                || kb->unregister_keybind == nullptr) {
+                                return;
                             }
-                            engine->dropClientCallbackByKeyOnJsThread(pctx, key);
+                            engine->releaseClientCallbackAfterCall(
+                                engine,
+                                host,
+                                retired,
+                                [kb, host, handle](
+                                    PluginxxOperatorCallback cb,
+                                    void*                     ud,
+                                    PluginxxString*           err
+                                ) {
+                                    return kb->unregister_keybind(
+                                        host,
+                                        static_cast<AgentxxKeybind*>(handle),
+                                        cb,
+                                        ud,
+                                        err
+                                    );
+                                }
+                            );
                         }
                     );
                     return JS_NewInt64(c, token);
@@ -9538,14 +9750,28 @@ JSValue JsEngine::clientBridgeCall(
             }
             void* handle = it->second.handle;
             pctx->clientHandles.erase(it);
-            engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("keybind:{}", token));
+            JsClientCallback* retired = engine->retireClientCallbackByKeyOnJsThread(
+                pctx,
+                fmt::format("keybind:{}", token)
+            );
             if (iface.keybind && iface.keybind->unregister_keybind) {
-                iface.keybind->unregister_keybind(
+                engine->releaseClientCallbackAfterCall(
+                    engine,
                     host,
-                    static_cast<AgentxxKeybind*>(handle),
-                    nullptr,
-                    nullptr,
-                    nullptr
+                    retired,
+                    [iface, host, handle](
+                        PluginxxOperatorCallback cb,
+                        void*                     ud,
+                        PluginxxString*           err
+                    ) {
+                        return iface.keybind->unregister_keybind(
+                            host,
+                            static_cast<AgentxxKeybind*>(handle),
+                            cb,
+                            ud,
+                            err
+                        );
+                    }
                 );
             }
             return JS_TRUE;
@@ -10318,16 +10544,41 @@ void JsEngine::dropClientCallbackOnJsThread(JsPluginCtx* pctx, JsClientCallback*
     }
 }
 
-void JsEngine::dropClientCallbackByKeyOnJsThread(JsPluginCtx* pctx, const std::string& key) {
+JsClientCallback* JsEngine::retireClientCallbackByKeyOnJsThread(
+    JsPluginCtx*       pctx,
+    const std::string& key
+) {
     if (!pctx) {
-        return;
+        return nullptr;
     }
     auto it = pctx->clientCbByKey.find(key);
     if (it == pctx->clientCbByKey.end()) {
+        return nullptr;
+    }
+    JsClientCallback* cb = it->second;
+    pctx->clientCbByKey.erase(it);
+    dropClientCallbackOnJsThread(pctx, cb);
+    return cb;
+}
+
+void JsEngine::releaseClientCallback(JsClientCallback* cb) noexcept {
+    if (cb == nullptr) {
         return;
     }
-    dropClientCallbackOnJsThread(pctx, it->second);
-    pctx->clientCbByKey.erase(it);
+    std::unique_ptr<JsClientCallback> dead;
+    {
+        std::lock_guard<std::mutex> lk(clientCbMtx_);
+        auto it = std::find_if(
+            clientCbs_.begin(),
+            clientCbs_.end(),
+            [cb](const std::unique_ptr<JsClientCallback>& item) { return item.get() == cb; }
+        );
+        if (it == clientCbs_.end()) {
+            return;
+        }
+        dead = std::move(*it);
+        clientCbs_.erase(it);
+    }
 }
 
 bool JsEngine::postCommandReply(
