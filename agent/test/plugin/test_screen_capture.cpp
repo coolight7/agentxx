@@ -10,6 +10,7 @@
 #include <iostream>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace {
 // 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
@@ -283,6 +284,71 @@ asio::awaitable<agentxx::test::TestResult>
             // 新加载的插件同样要靠挂载才会注册工具
             ctx->pluginMount = co_await ctx->pluginManager->mountAgentAsync(ctx);
             XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("agentxx_ui_control_keyboard_mouse"));
+            // 参数 schema 必须与实际入参一致: 顶层是 `commands` 数组 (不是 `actions`),
+            // action 枚举与 ui_control.cpp 的处理表逐项相同
+            utilxx_base::Json schema;
+            bool              hasSchema
+                = ctx->toolRegistry->parametersOf("agentxx_ui_control_keyboard_mouse", schema);
+            XX_TEST_EXPECT_TRUE(hasSchema);
+            if (hasSchema) {
+                const std::vector<std::string> expectedActions = {
+                    "mouse_move",
+                    "mouse_click",
+                    "mouse_double_click",
+                    "mouse_scroll",
+                    "mouse_drag",
+                    "key_press",
+                    "key_down",
+                    "key_up",
+                    "key_combo",
+                    "key_type",
+                    "wait",
+                    "get_cursor_pos",
+                    "get_screen_size",
+                };
+                XX_TEST_EXPECT_TRUE(schema.is_object());
+                XX_TEST_EXPECT_FALSE(schema.contains("actions"));
+                const auto& props = schema["properties"];
+                XX_TEST_EXPECT_TRUE(props.is_object());
+                XX_TEST_EXPECT_TRUE(props.contains("commands"));
+                XX_TEST_EXPECT_TRUE(props.contains("interval_ms"));
+                XX_TEST_EXPECT_EQ(
+                    schema["required"].get<std::vector<std::string>>(),
+                    std::vector<std::string>{"commands"}
+                );
+                const auto& commands = props["commands"];
+                XX_TEST_EXPECT_EQ(commands["type"].get<std::string>(), std::string{"array"});
+                const auto& items = commands["items"];
+                XX_TEST_EXPECT_TRUE(items.is_object());
+                XX_TEST_EXPECT_EQ(
+                    items["required"].get<std::vector<std::string>>(),
+                    std::vector<std::string>{"action"}
+                );
+                const auto& action = items["properties"]["action"];
+                XX_TEST_EXPECT_EQ(
+                    action["enum"].get<std::vector<std::string>>(),
+                    expectedActions
+                );
+                // 其余字段都是执行体读的参数名 (旧的 clicks / amount / delay_ms 已删除)
+                for (const char* name : {"x",
+                                         "y",
+                                         "x1",
+                                         "y1",
+                                         "x2",
+                                         "y2",
+                                         "delta",
+                                         "key",
+                                         "keys",
+                                         "text",
+                                         "button",
+                                         "ms",
+                                         "durationMs"}) {
+                    XX_TEST_EXPECT_TRUE(items["properties"].contains(name));
+                }
+                XX_TEST_EXPECT_FALSE(items["properties"].contains("clicks"));
+                XX_TEST_EXPECT_FALSE(items["properties"].contains("amount"));
+                XX_TEST_EXPECT_FALSE(items["properties"].contains("delay_ms"));
+            }
         }
         // 卸载 screen_capture 时级联卸载依赖它的 computer_use (依赖方先卸载)
         co_await ctx->pluginManager->unloadAsync("agentxx_screen_capture");

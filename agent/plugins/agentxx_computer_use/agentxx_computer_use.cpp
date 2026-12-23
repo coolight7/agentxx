@@ -11,82 +11,121 @@ agentxx::plugin::ToolResult uiControlExecute(const utilxx_base::Json& arguments)
 struct PluginCtx : public agentxx::plugin::PluginBase {};
 
 static const char* kUiControlDefaultDepict
-    = "Send mouse, keyboard, and scroll commands in a single batch (Windows). "
-      "Commands are executed sequentially in order with optional delays. "
-      "Coordinate system: absolute desktop coordinates across all monitors (x/y in pixels); "
-      "screen (0,0) is primary monitor top-left. "
-      "Text input supports full Unicode, newlines (\\n), emojis, and multiline text. "
-      "Shortcut execution automatically presses modifier keys, presses target key, and releases in reverse order.";
+    = "Send mouse and keyboard commands on Windows in a single batch. Pass `commands`: an array "
+      "of command objects, each with an `action` (mouse_move, mouse_click, mouse_double_click, "
+      "mouse_scroll, mouse_drag, key_press, key_down, key_up, key_combo, key_type, wait, "
+      "get_cursor_pos, get_screen_size) and its fields; optional `interval_ms` sets the delay "
+      "between commands (default 50). Commands run in order and stop at the first failure. "
+      "Coordinates are absolute desktop pixels across all monitors (screen (0,0) is the primary "
+      "monitor top-left). Text input supports full Unicode, newlines and tabs; key_combo presses "
+      "the keys in order and releases them in reverse.";
 
+/// 工具参数 JSON schema (字段名与 ui_control.cpp 的解析/执行一致; action 枚举取自同一张表)
 static std::string makeUiControlSchema() {
-    utilxx_base::Json schema                               = utilxx_base::Json::object();
-    schema["type"]                                         = "object";
-    schema["required"]                                     = utilxx_base::Json::array({"actions"});
-    schema["properties"]                                   = utilxx_base::Json::object();
-    schema["properties"]["actions"]                        = utilxx_base::Json::object();
-    schema["properties"]["actions"]["type"]                = "array";
-    schema["properties"]["actions"]["items"]               = utilxx_base::Json::object();
-    schema["properties"]["actions"]["items"]["type"]       = "object";
-    schema["properties"]["actions"]["items"]["required"]   = utilxx_base::Json::array({"action"});
-    schema["properties"]["actions"]["items"]["properties"] = utilxx_base::Json::object();
-    schema["properties"]["actions"]["items"]["properties"]["action"]      = utilxx_base::Json({
-        {"type", "string"},
-        {"enum",
-         utilxx_base::Json::array(
-             {"move_cursor",
-                   "mouse_down",
-                   "mouse_up",
-                   "click",
-                   "double_click",
-                   "triple_click",
-                   "middle_click",
-                   "right_click",
-                   "drag_and_drop",
-                   "mouse_scroll",
-                   "type_text",
-                   "key_down",
-                   "key_up",
-                   "press_key",
-                   "shortcut",
-                   "wait"}
-         )               }
-    });
-    schema["properties"]["actions"]["items"]["properties"]["x"]           = utilxx_base::Json({
-        {"type", "integer"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["y"]           = utilxx_base::Json({
-        {"type", "integer"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["button"]      = utilxx_base::Json({
-        {"type", "string"                                             },
-        {"enum", utilxx_base::Json::array({"left", "right", "middle"})}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["clicks"]      = utilxx_base::Json({
-        {"type", "integer"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["amount"]      = utilxx_base::Json({
-        {"type", "integer"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["direction"]   = utilxx_base::Json({
-        {"type", "string"                                },
-        {"enum", utilxx_base::Json::array({"up", "down"})}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["text"]        = utilxx_base::Json({
-        {"type", "string"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["key"]         = utilxx_base::Json({
-        {"type", "string"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["keys"]        = utilxx_base::Json({
-        {"type",  "array"                                },
-        {"items", utilxx_base::Json({{"type", "string"}})}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["delay_ms"]    = utilxx_base::Json({
-        {"type", "integer"}
-    });
-    schema["properties"]["actions"]["items"]["properties"]["duration_ms"] = utilxx_base::Json({
-        {"type", "integer"}
-    });
+    utilxx_base::Json actionEnum = utilxx_base::Json::array();
+    for (const auto action : kUiControlActions) {
+        actionEnum.push_back(std::string{action});
+    }
+
+    auto field = [](const char* type, const char* description) {
+        utilxx_base::Json out = utilxx_base::Json::object();
+        out["type"]           = type;
+        out["description"]    = description;
+        return out;
+    };
+
+    utilxx_base::Json properties = utilxx_base::Json::object();
+    properties["action"]          = field(
+        "string",
+        "Command to run. `mouse_move` needs `x` and `y`; `mouse_click` / `mouse_double_click` "
+        "take optional `x`, `y` and `button`; `mouse_scroll` needs `delta` (and optional `x`, "
+        "`y`); `mouse_drag` needs `x1`, `y1`, `x2`, `y2` and optional `button`, `durationMs`; "
+        "`key_press` / `key_down` / `key_up` need `key`; `key_combo` needs `keys`; `key_type` "
+        "needs `text`; `wait` takes `ms`; `get_cursor_pos` and `get_screen_size` take no fields."
+    );
+    properties["action"]["enum"] = actionEnum;
+    properties["x"]              = field(
+        "integer",
+        "X coordinate in absolute desktop pixels (all monitors; the primary monitor top-left is "
+        "0,0)."
+    );
+    properties["y"]              = field(
+        "integer",
+        "Y coordinate in absolute desktop pixels (all monitors; the primary monitor top-left is "
+        "0,0)."
+    );
+    properties["x1"]             = field(
+        "integer",
+        "Drag start X coordinate in absolute desktop pixels."
+    );
+    properties["y1"]             = field(
+        "integer",
+        "Drag start Y coordinate in absolute desktop pixels."
+    );
+    properties["x2"]             = field(
+        "integer",
+        "Drag end X coordinate in absolute desktop pixels."
+    );
+    properties["y2"]             = field(
+        "integer",
+        "Drag end Y coordinate in absolute desktop pixels."
+    );
+    properties["delta"]          = field(
+        "integer",
+        "Wheel delta for `mouse_scroll`: positive scrolls up, negative scrolls down (one notch "
+        "is 120)."
+    );
+    properties["key"]            = field(
+        "string",
+        "Key name for `key_press` / `key_down` / `key_up`, e.g. `a`, `enter`, `esc`, `f5`."
+    );
+    properties["keys"]           = field(
+        "array",
+        "Key names for `key_combo`, pressed in the given order and released in reverse, e.g. "
+        "[\"ctrl\", \"shift\", \"esc\"]; signed characters such as `!` add Shift automatically."
+    );
+    properties["keys"]["items"]  = utilxx_base::Json{{"type", "string"}};
+    properties["text"]           = field(
+        "string",
+        "Text for `key_type`; full Unicode, newlines, tabs and emojis are supported."
+    );
+    properties["button"]         = field(
+        "string",
+        "Mouse button for `mouse_click`, `mouse_double_click` and `mouse_drag`: `left` "
+        "(default), `right` or `middle`."
+    );
+    properties["button"]["enum"] = utilxx_base::Json::array({"left", "right", "middle"});
+    properties["ms"]             = field(
+        "integer",
+        "Wait time for `wait` in milliseconds (default 100, capped at 30000)."
+    );
+    properties["durationMs"]     = field(
+        "integer",
+        "Drag duration for `mouse_drag` in milliseconds (default 200)."
+    );
+
+    utilxx_base::Json item = utilxx_base::Json::object();
+    item["type"]           = "object";
+    item["required"]       = utilxx_base::Json::array({"action"});
+    item["properties"]     = std::move(properties);
+
+    utilxx_base::Json commands = field(
+        "array",
+        "Commands to run sequentially in order; execution stops at the first failed command."
+    );
+    commands["items"]          = std::move(item);
+
+    utilxx_base::Json schema = field(
+        "object",
+        "Arguments of `agentxx_ui_control_keyboard_mouse`."
+    );
+    schema["required"]                  = utilxx_base::Json::array({"commands"});
+    schema["properties"]                = utilxx_base::Json::object();
+    schema["properties"]["commands"]    = std::move(commands);
+    schema["properties"]["interval_ms"] = field(
+        "integer",
+        "Delay between commands in milliseconds (default 50; 0 disables the delay)."
+    );
     return schema.dump();
 }
 

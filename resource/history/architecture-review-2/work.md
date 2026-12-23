@@ -1381,12 +1381,25 @@
   文件的读声明（一个工具只能登记一条声明）。
 - 验证（R-3、R-11）：`build_plugins.ps1 agentxx_mediaxx` 通过；`agentxx_test --log-level
   warn -f plugins client_plugins boundaries` 全绿（2197 通过）。
+- computer_use 工具参数改为真实入参（R-1）：`agentxx_ui_control_keyboard_mouse` 的
+  schema 改成顶层必填 `commands` 数组（每项必填 `action`）与可选 `interval_ms`，字段
+  x / y / x1 / y1 / x2 / y2 / delta / key / keys / text / button / ms / durationMs 与
+  `ui_control.cpp` 的解析一致，删掉旧的 `actions` / `clicks` / `amount` / `direction` /
+  `delay_ms` / `duration_ms` 写法；action 枚举改由 `computer_use_plugin.h` 的
+  `kUiControlActions` 生成，`ui_control.cpp` 的每条命令拆成处理函数并按名查表
+  （`kUiActionEntries`），static_assert 核对处理表与 `kUiControlActions` 的数量、顺序、
+  名字一致；工具描述补上 commands 与 action 列表。测试在 `test_screen_capture.cpp` 里
+  读已注册工具的 schema，核对 commands / interval_ms、action 枚举与处理分支对表、
+  各字段名，并确认旧字段已去掉。
+- 验证（R-1）：`build_plugins.ps1 agentxx_computer_use` 通过；
+  `windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f
+  screen_capture boundaries` 全绿（105 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
-  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-1、R-4、R-6、R-7、R-13 与 R-15 其余）、
+  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-4、R-6、R-7、R-13 与 R-15 其余）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
-  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11 本次完成。）
+  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11、R-1 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

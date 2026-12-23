@@ -3,6 +3,7 @@
 #include "utilxx_base/json.h"
 #include <cctype>
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -931,136 +932,185 @@ static bool uiControlParseCmd(const utilxx_base::Json& v, UiCmdFields& f) {
     return true;
 }
 
+static UICmdResult uiActionMouseMove(const UiCmdFields& f) {
+    if (!f.hasX || !f.hasY) {
+        return UICmdResult{false, "mouse_move requires `x` and `y`"};
+    }
+    return uiControlMouseMove(static_cast<int>(f.x), static_cast<int>(f.y));
+}
+
+static UICmdResult uiMouseClickCommon(const UiCmdFields& f, int count) {
+    auto button = f.hasButton ? f.button : std::string{"left"};
+    bool at     = f.hasX && f.hasY;
+    return uiControlMouseClick(button, static_cast<int>(f.x), static_cast<int>(f.y), at, count);
+}
+
+static UICmdResult uiActionMouseClick(const UiCmdFields& f) {
+    return uiMouseClickCommon(f, 1);
+}
+
+static UICmdResult uiActionMouseDoubleClick(const UiCmdFields& f) {
+    return uiMouseClickCommon(f, 2);
+}
+
+static UICmdResult uiActionMouseScroll(const UiCmdFields& f) {
+    if (!f.hasDelta) {
+        return UICmdResult{false, "mouse_scroll requires `delta`"};
+    }
+    bool at = f.hasX && f.hasY;
+    return uiControlMouseScroll(
+        static_cast<int>(f.delta),
+        static_cast<int>(f.x),
+        static_cast<int>(f.y),
+        at
+    );
+}
+
+static UICmdResult uiActionMouseDrag(const UiCmdFields& f) {
+    if (!f.hasX1 || !f.hasY1 || !f.hasX2 || !f.hasY2) {
+        return UICmdResult{false, "mouse_drag requires `x1`, `y1`, `x2`, `y2`"};
+    }
+    auto button   = f.hasButton ? f.button : std::string{"left"};
+    int  duration = static_cast<int>(f.duration);
+    return uiControlMouseDrag(
+        static_cast<int>(f.x1),
+        static_cast<int>(f.y1),
+        static_cast<int>(f.x2),
+        static_cast<int>(f.y2),
+        button,
+        duration
+    );
+}
+
+static UICmdResult uiActionKeyPress(const UiCmdFields& f) {
+    if (!f.hasKey) {
+        return UICmdResult{false, "key_press requires `key`"};
+    }
+    WORD vk = uiControlKeyNameToVk(f.key);
+    if (vk == 0) {
+        return UICmdResult{false, fmt::format("unknown key: {}", f.key)};
+    }
+    // 符号字符 (如 `!` `@`) 需要按住 Shift 才能输入
+    bool withShift = (f.key.size() == 1 && uiControlNeedsShift(f.key[0]));
+    return uiControlKeyPress(vk, withShift);
+}
+
+static UICmdResult uiActionKeyDown(const UiCmdFields& f) {
+    if (!f.hasKey) {
+        return UICmdResult{false, "key_down requires `key`"};
+    }
+    WORD vk = uiControlKeyNameToVk(f.key);
+    if (vk == 0) {
+        return UICmdResult{false, fmt::format("unknown key: {}", f.key)};
+    }
+    bool withShift = (f.key.size() == 1 && uiControlNeedsShift(f.key[0]));
+    return uiControlKeyDown(vk, withShift);
+}
+
+static UICmdResult uiActionKeyUp(const UiCmdFields& f) {
+    if (!f.hasKey) {
+        return UICmdResult{false, "key_up requires `key`"};
+    }
+    WORD vk = uiControlKeyNameToVk(f.key);
+    if (vk == 0) {
+        return UICmdResult{false, fmt::format("unknown key: {}", f.key)};
+    }
+    bool withShift = (f.key.size() == 1 && uiControlNeedsShift(f.key[0]));
+    return uiControlKeyUp(vk, withShift);
+}
+
+static UICmdResult uiActionKeyCombo(const UiCmdFields& f) {
+    if (!f.hasKeys || f.keys.empty()) {
+        return UICmdResult{false, "key_combo requires `keys` array"};
+    }
+    std::vector<WORD> vks;
+    bool              needShift = false;
+    for (const auto& keyStr : f.keys) {
+        WORD vk = uiControlKeyNameToVk(keyStr);
+        if (vk == 0) {
+            return UICmdResult{false, fmt::format("unknown key in combo: {}", keyStr)};
+        }
+        // 组合中含符号字符 (如 `!` `?`) 时自动补 Shift
+        if (keyStr.size() == 1 && uiControlNeedsShift(keyStr[0])) {
+            needShift = true;
+        }
+        vks.push_back(vk);
+    }
+    if (needShift) {
+        // Shift 在组合最前按下、最后松开 (key_combo 的松开顺序为逆序)
+        vks.insert(vks.begin(), VK_LSHIFT);
+    }
+    return uiControlKeyCombo(vks);
+}
+
+static UICmdResult uiActionKeyType(const UiCmdFields& f) {
+    if (!f.hasText) {
+        return UICmdResult{false, "key_type requires `text`"};
+    }
+    return uiControlKeyType(f.text);
+}
+
+static UICmdResult uiActionWait(const UiCmdFields& f) {
+    int ms = static_cast<int>(f.ms);
+    ms     = std::clamp(ms, 0, 30000);
+    uiControlDelay(ms);
+    return UICmdResult{true, fmt::format("wait {}ms", ms)};
+}
+
+static UICmdResult uiActionGetCursorPos(const UiCmdFields&) {
+    return uiControlGetCursorPos();
+}
+
+static UICmdResult uiActionGetScreenSize(const UiCmdFields&) {
+    return uiControlGetScreenSize();
+}
+
+/// 命令名 -> 处理函数
+struct UiActionEntry {
+    std::string_view name;
+    UICmdResult (*run)(const UiCmdFields&);
+};
+
+/// 命令处理表: 名字顺序与 [kUiControlActions] 一致 (由下方 static_assert 校验)
+static constexpr UiActionEntry kUiActionEntries[] = {
+    {"mouse_move",         &uiActionMouseMove        },
+    {"mouse_click",        &uiActionMouseClick       },
+    {"mouse_double_click", &uiActionMouseDoubleClick },
+    {"mouse_scroll",       &uiActionMouseScroll      },
+    {"mouse_drag",         &uiActionMouseDrag        },
+    {"key_press",          &uiActionKeyPress         },
+    {"key_down",           &uiActionKeyDown          },
+    {"key_up",             &uiActionKeyUp            },
+    {"key_combo",          &uiActionKeyCombo         },
+    {"key_type",           &uiActionKeyType          },
+    {"wait",               &uiActionWait             },
+    {"get_cursor_pos",     &uiActionGetCursorPos     },
+    {"get_screen_size",    &uiActionGetScreenSize    },
+};
+
+constexpr bool uiControlActionsAligned() {
+    if (std::size(kUiActionEntries) != std::size(kUiControlActions)) {
+        return false;
+    }
+    for (size_t i = 0; i < std::size(kUiActionEntries); ++i) {
+        if (kUiActionEntries[i].name != kUiControlActions[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(
+    uiControlActionsAligned(),
+    "ui_control action table does not match kUiControlActions"
+);
+
 static UICmdResult uiControlExecuteOne(const UiCmdFields& f) {
-    const auto& action = f.action;
-
-    if (action == "mouse_move") {
-        if (!f.hasX || !f.hasY) {
-            return UICmdResult{false, "mouse_move requires `x` and `y`"};
+    for (const auto& entry : kUiActionEntries) {
+        if (f.action == entry.name) {
+            return entry.run(f);
         }
-        return uiControlMouseMove(static_cast<int>(f.x), static_cast<int>(f.y));
     }
-
-    if (action == "mouse_click" || action == "mouse_double_click") {
-        auto button = f.hasButton ? f.button : std::string{"left"};
-        bool at     = f.hasX && f.hasY;
-        int  count  = (action == "mouse_double_click") ? 2 : 1;
-        return uiControlMouseClick(button, static_cast<int>(f.x), static_cast<int>(f.y), at, count);
-    }
-
-    if (action == "mouse_scroll") {
-        if (!f.hasDelta) {
-            return UICmdResult{false, "mouse_scroll requires `delta`"};
-        }
-        bool at = f.hasX && f.hasY;
-        return uiControlMouseScroll(
-            static_cast<int>(f.delta),
-            static_cast<int>(f.x),
-            static_cast<int>(f.y),
-            at
-        );
-    }
-
-    if (action == "mouse_drag") {
-        if (!f.hasX1 || !f.hasY1 || !f.hasX2 || !f.hasY2) {
-            return UICmdResult{false, "mouse_drag requires `x1`, `y1`, `x2`, `y2`"};
-        }
-        auto button   = f.hasButton ? f.button : std::string{"left"};
-        int  duration = static_cast<int>(f.duration);
-        return uiControlMouseDrag(
-            static_cast<int>(f.x1),
-            static_cast<int>(f.y1),
-            static_cast<int>(f.x2),
-            static_cast<int>(f.y2),
-            button,
-            duration
-        );
-    }
-
-    if (action == "key_press") {
-        if (!f.hasKey) {
-            return UICmdResult{false, "key_press requires `key`"};
-        }
-        WORD vk = uiControlKeyNameToVk(f.key);
-        if (vk == 0) {
-            return UICmdResult{false, fmt::format("unknown key: {}", f.key)};
-        }
-        // 符号字符 (如 `!` `@`) 需要按住 Shift 才能输入
-        bool withShift = (f.key.size() == 1 && uiControlNeedsShift(f.key[0]));
-        return uiControlKeyPress(vk, withShift);
-    }
-
-    if (action == "key_down") {
-        if (!f.hasKey) {
-            return UICmdResult{false, "key_down requires `key`"};
-        }
-        WORD vk = uiControlKeyNameToVk(f.key);
-        if (vk == 0) {
-            return UICmdResult{false, fmt::format("unknown key: {}", f.key)};
-        }
-        bool withShift = (f.key.size() == 1 && uiControlNeedsShift(f.key[0]));
-        return uiControlKeyDown(vk, withShift);
-    }
-
-    if (action == "key_up") {
-        if (!f.hasKey) {
-            return UICmdResult{false, "key_up requires `key`"};
-        }
-        WORD vk = uiControlKeyNameToVk(f.key);
-        if (vk == 0) {
-            return UICmdResult{false, fmt::format("unknown key: {}", f.key)};
-        }
-        bool withShift = (f.key.size() == 1 && uiControlNeedsShift(f.key[0]));
-        return uiControlKeyUp(vk, withShift);
-    }
-
-    if (action == "key_combo") {
-        if (!f.hasKeys || f.keys.empty()) {
-            return UICmdResult{false, "key_combo requires `keys` array"};
-        }
-        std::vector<WORD> vks;
-        bool              needShift = false;
-        for (const auto& keyStr : f.keys) {
-            WORD vk = uiControlKeyNameToVk(keyStr);
-            if (vk == 0) {
-                return UICmdResult{false, fmt::format("unknown key in combo: {}", keyStr)};
-            }
-            // 组合中含符号字符 (如 `!` `?`) 时自动补 Shift
-            if (keyStr.size() == 1 && uiControlNeedsShift(keyStr[0])) {
-                needShift = true;
-            }
-            vks.push_back(vk);
-        }
-        if (needShift) {
-            // Shift 在组合最前按下、最后松开 (key_combo 的松开顺序为逆序)
-            vks.insert(vks.begin(), VK_LSHIFT);
-        }
-        return uiControlKeyCombo(vks);
-    }
-
-    if (action == "key_type") {
-        if (!f.hasText) {
-            return UICmdResult{false, "key_type requires `text`"};
-        }
-        return uiControlKeyType(f.text);
-    }
-
-    if (action == "wait") {
-        int ms = static_cast<int>(f.ms);
-        ms     = std::clamp(ms, 0, 30000);
-        uiControlDelay(ms);
-        return UICmdResult{true, fmt::format("wait {}ms", ms)};
-    }
-
-    if (action == "get_cursor_pos") {
-        return uiControlGetCursorPos();
-    }
-
-    if (action == "get_screen_size") {
-        return uiControlGetScreenSize();
-    }
-
-    return UICmdResult{false, fmt::format("unknown action: {}", action)};
+    return UICmdResult{false, fmt::format("unknown action: {}", f.action)};
 }
 
 agentxx::plugin::ToolResult uiControlExecute(const utilxx_base::Json& arguments) {
