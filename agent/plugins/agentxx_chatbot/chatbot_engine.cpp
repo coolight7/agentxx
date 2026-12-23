@@ -1,4 +1,6 @@
+#include "chatbot_commands.h"
 #include "chatbot_engine.h"
+#include "chatbot_turn.h"
 
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -8,9 +10,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <ctime>
-#include <filesystem>
-#include <fstream>
 
 namespace agentxx {
 namespace chatbot {
@@ -18,8 +17,6 @@ namespace chatbot {
 namespace {
 
 constexpr const char* kLogTag = "chatbot";
-
-namespace fs = std::filesystem;
 
 using utilxx_base::Json;
 
@@ -40,90 +37,6 @@ asio::awaitable<void> runLogged(const char* tag, asio::awaitable<void> body) {
         XX_LOGW("[{}] dispatcher coroutine threw: {}", tag, e.what());
     }
     co_return;
-}
-
-
-
-/// 小文本文件读取: 成功把内容写进 `out` 并返回 true
-///
-/// - 只读**已经写入磁盘**的本地路径 (远端 URL 不读)
-/// - 上限由 `behavior.attachments.inlineTextMaxBytes` 给 (0 = 关)
-/// - 判文本: 不含 NUL 字节且是合法 UTF-8 (二进制文件混进输入会把后面的内容搅乱)
-/// - 读失败 (权限/文件没了) 一律当"不能内联", 调用方退回只给路径
-bool inlineTextFile(const MediaRef& attachment, std::string& out) {
-    if (attachment.localPath.empty() || attachment.sizeBytes == 0) {
-        return false;
-    }
-    const fs::path path = utilxx_base::utf8ToPath(attachment.localPath);
-    std::error_code ec;
-    const auto      size = fs::file_size(path, ec);
-    if (ec || size == 0) {
-        return false;
-    }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        return false;
-    }
-    std::string content(static_cast<size_t>(size), '\0');
-    in.read(content.data(), static_cast<std::streamsize>(size));
-    const auto read = static_cast<size_t>(in.gcount());
-    content.resize(read);
-    if (content.empty()) {
-        return false;
-    }
-    // 含 NUL 的一律当二进制 (文本可能是任意编码, 但不会是 UTF-8 + NUL)
-    if (content.find('\0') != std::string::npos) {
-        return false;
-    }
-    // 只看"是不是合法 UTF-8": 文件里出现 U+FFFD (合法的替换字符) 不算乱码,
-    // 所以放行占位符 (allowBackstop = true), 只拒真正的非法字节
-    if (!utilxx_base::utf8IsAvail(content, /*allowBackstop=*/true)) {
-        return false;
-    }
-    out = std::move(content);
-    return true;
-}
-
-/// 该附件是否值得内联 (大小与配置允许)
-bool shouldInlineTextFile(const MediaRef& attachment, int32_t limitBytes) {
-    if (limitBytes <= 0) {
-        return false;
-    }
-    if (attachment.localPath.empty()) {
-        return false;
-    }
-    if (attachment.sizeBytes > static_cast<uint64_t>(limitBytes)) {
-        return false;
-    }
-    return true;
-}
-
-/// 取提示词的第一段非空行 (侧边栏面板只显示一行摘录)
-std::string firstLineOf(std::string_view text, size_t maxCodePoints = 60) {
-    std::string line;
-    size_t      begin = 0;
-    while (begin <= text.size()) {
-        const size_t end  = text.find('\n', begin);
-        std::string  part = trimCopy(text.substr(
-            begin,
-            end == std::string_view::npos ? std::string_view::npos : end - begin
-        ));
-        if (!part.empty()) {
-            line = std::move(part);
-            break;
-        }
-        if (end == std::string_view::npos) {
-            break;
-        }
-        begin = end + 1;
-    }
-    if (line.empty()) {
-        return {};
-    }
-    if (utf8CodePointCount(line) > maxCodePoints) {
-        return std::string{utf8Truncate(line, maxCodePoints)} + "…";
-    }
-    return line;
 }
 
 /// 去掉输入 JSON 里的 `attachments` (投递被拒时的重试形态)
@@ -147,35 +60,22 @@ std::string withoutAttachments(const std::string& inputJson) {
 } // namespace
 
 int64_t ChatbotEngine::nowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch()
-    )
-        .count();
+    return monotonicNowMs();
 }
 
 std::string ChatbotEngine::messageClockText(
     int64_t timestampMs,
     int32_t timestampOffsetMinutes
 ) const {
-    return formatTimeInZone(
-        config_.behavior.timezoneSpec,
-        timestampMs,
-        timestampOffsetMinutes,
-        "%m-%d %H:%M"
-    );
+    return messageClockOf(config_, timestampMs, timestampOffsetMinutes);
 }
 
 std::string ChatbotEngine::currentTimeText(std::string_view pattern) const {
-    return formatTimeInZone(
-        config_.behavior.timezoneSpec,
-        systemNowMs(),
-        kUnknownTzOffset,
-        pattern
-    );
+    return nowClockText(config_, pattern);
 }
 
 std::string ChatbotEngine::timezoneText() const {
-    return timezoneLabel(config_.behavior.timezoneSpec, systemNowMs());
+    return timezoneLabelOf(config_);
 }
 
 void ChatbotEngine::init(
@@ -224,7 +124,7 @@ void ChatbotEngine::buildRoutes() {
 
 constexpr size_t kMaxSessionStates = 512;
 
-ChatbotEngine::SessionState& ChatbotEngine::stateOf(const std::string& chatKey) {
+SessionState& ChatbotEngine::stateOf(const std::string& chatKey) {
     if (sessions_.size() >= kMaxSessionStates && sessions_.find(chatKey) == sessions_.end()) {
         // 会话状态按会话键只增不减会随群聊/私聊越积越多: 到上限时回收最久没活动且
         // 当前空闲的一条 (正在跑一轮的、通道还开着的不动)
@@ -246,16 +146,6 @@ ChatbotEngine::SessionState& ChatbotEngine::stateOf(const std::string& chatKey) 
         }
     }
     return sessions_[chatKey];
-}
-
-std::string ChatbotEngine::platformLabelOf(std::string_view accountId) const {
-    if (runtime_.platformLabel) {
-        const std::string label = runtime_.platformLabel(std::string{accountId});
-        if (!label.empty()) {
-            return label;
-        }
-    }
-    return "QQ";
 }
 
 void ChatbotEngine::shutdown() {
@@ -484,12 +374,11 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
     key.chatId    = event.chatId;
     const std::string chatKeyText = key.key();
     auto&             state       = stateOf(chatKeyText);
-    ++state.counters.received;
-    ++globalCounters_.received;
+    CounterSink       tally{state.counters, globalCounters_};
+    tally.bump(&ChatCounters::received);
     if (event.fromFullMode) {
         // 群「全量消息」事件: 平台没开「接收所有消息」时这种事件恒为 0
-        ++state.counters.fullMode;
-        ++globalCounters_.fullMode;
+        tally.bump(&ChatCounters::fullMode);
         accountFullModeSeen_[event.accountId] = true;
     }
 
@@ -500,8 +389,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
             DedupeRing(static_cast<size_t>(std::max(16, config_.behavior.dedupeCapacity)))
         );
         if (it->second.seenOrAdd(event.platformMessageId)) {
-            ++state.counters.duplicated;
-            ++globalCounters_.duplicated;
+            tally.bump(&ChatCounters::duplicated);
             // 全量模式下「@ 了我」的消息会按 `GROUP_MESSAGE_CREATE` 与
             // `GROUP_AT_MESSAGE_CREATE` 各推一次: 两份携带的信息不一样 (一份有正文与附件,
             // 另一份一定带 @ 语义)。直接丢掉后到的那份会让「该唤醒的没唤醒」,
@@ -516,8 +404,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
     // ---- 路由 ----
     auto route = router_ != nullptr ? router_->route(key) : RouteResult{};
     if (!route.found || route.mode == ChatMode::Off) {
-        ++state.counters.ignored;
-        ++globalCounters_.ignored;
+        tally.bump(&ChatCounters::ignored);
         // 第一次碰到这个会话就打成 info 并给出可抄的配置行: 拿到平台 id 本身不容易
         // (群号 / QQ 号都不对, 要用 openid), 这条日志里的 chatId 就是要填的值。
         // 之后降为 debug, 以免没人管的群刷屏。
@@ -539,8 +426,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
         }
         co_return;
     }
-    ++state.counters.routed;
-    ++globalCounters_.routed;
+    tally.bump(&ChatCounters::routed);
 
     if (!event.chatName.empty() && router_ != nullptr) {
         router_->rememberChatName(chatKeyText, event.chatName);
@@ -570,8 +456,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
     state.chars        += chars;
     state.lastActiveMs  = nowMs();
     if (state.items.size() > 1) {
-        ++state.counters.aggregated;
-        ++globalCounters_.aggregated;
+        tally.bump(&ChatCounters::aggregated);
     }
     // 排队条数变了: 侧边栏面板要重画
     notifyChanged();
@@ -627,235 +512,6 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
 
 /* ==================== 拼接与投递 ==================== */
 
-std::string ChatbotEngine::assembleInput(
-    const std::string&               chatKeyText,
-    const std::vector<InboundEvent>& batch,
-    std::string_view                 reason,
-    std::string_view                 delivery,
-    bool*                            hasAttachments
-) {
-    if (hasAttachments != nullptr) {
-        *hasAttachments = false;
-    }
-    const ChatKey key        = parseChatKey(chatKeyText);
-    auto&         state      = stateOf(chatKeyText);
-    const auto    route      = router_ != nullptr ? router_->route(key) : RouteResult{};
-    // 中途插入 (`next-step` 且本轮就在跑): 编号接着上一段排, 本轮记账不复位 ——
-    // 模型看到的是同一轮里又插进来一段, `replyTo` 仍按本轮统一编号取
-    const bool midTurn = delivery == "next-step" && state.turn.active;
-
-    // 缓冲内按平台时间排序 (同一时间保持到达顺序), 再重新编号
-    std::vector<InboundEvent> ordered = batch;
-    std::stable_sort(
-        ordered.begin(),
-        ordered.end(),
-        [](const InboundEvent& a, const InboundEvent& b) {
-            return a.timestampMs < b.timestampMs;
-        }
-    );
-
-    InputBlockOptions blockOpt;
-    blockOpt.type     = key.type;
-    for (const auto& item : ordered) {
-        if (!item.chatName.empty()) {
-            blockOpt.chatName = item.chatName;
-            break;
-        }
-    }
-    blockOpt.chatId             = key.chatId;
-    blockOpt.includeContextHint = config_.behavior.injectContextHint;
-    blockOpt.platformLabel      = platformLabelOf(key.accountId);
-    // 当前时间 + 时区一起告诉模型: 消息前的 `[MM-DD HH:MM]` 与它是什么关系,
-    // 否则模型会拿自己假设的时区去对时间 (总觉得与所在地区对不上)
-    {
-        const std::string nowClock = currentTimeText("%Y-%m-%d %H:%M");
-        if (!nowClock.empty()) {
-            const bool followPlatform
-                = config_.behavior.timezoneSpec.kind == TimezoneSpec::Kind::Auto;
-            blockOpt.currentTimeNote = "当前时间 " + nowClock + " (" + timezoneText()
-                                       + "); 每条消息前的 [MM-DD HH:MM] 是平台给的发送时间"
-                                       + (followPlatform ? ", 时区取自平台时间戳"
-                                                        : ", 与它同一时区");
-        }
-    }
-    if (!state.pendingNotice.empty()) {
-        blockOpt.hintExtra = state.pendingNotice;
-        state.pendingNotice.clear();
-    }
-    if (midTurn) {
-        // 让模型知道这段是插进来的: 不要因为"上一句已经答完了"就忽略它
-        if (!blockOpt.hintExtra.empty()) {
-            blockOpt.hintExtra += "\n";
-        }
-        blockOpt.hintExtra += "这一轮还在执行中, 下面这段是中途插进来的新消息, 现在就可以看到; "
-                              "回复时用到的编号与本轮前面那段是同一套";
-    }
-
-    std::vector<InputMessageView> views;
-    std::vector<TurnMessage>      turnMessages;
-    Json                          attachments = Json::array();
-    size_t                        attachmentBudget
-        = static_cast<size_t>(std::max(0, config_.behavior.attachmentsMaxPerMessage));
-    std::string lastPassiveMsgId;
-    std::string lastMentionMsgId;
-    bool        hadMention = false;
-    /// 本轮里 @ 了机器人的消息编号 (`[#n]` 的 n), 用来写「唤醒原因」
-    std::vector<int> mentionIndexes;
-
-    int index = 0;
-    if (midTurn) {
-        // 接着上一段的编号往下排: 模型手上的 `[#n]` 与 `replyTo` 用同一套
-        for (const auto& existing : state.turn.messages) {
-            index = std::max(index, existing.index);
-        }
-    }
-    for (const auto& item : ordered) {
-        InputMessageView view;
-        view.index         = ++index;
-        view.senderName    = displayNameOf(item.senderName, item.senderId, 64);
-        view.senderRole    = item.senderRole;
-        view.mentionedMe   = item.mentionedMe();
-        view.mentionedOthers = item.mentionOthers;
-        view.mentionedBots   = item.mentionBots;
-        view.hasQuote      = !item.quotedText.empty();
-        view.quotedSender  = item.quotedSender;
-        view.text          = item.text;
-        if (!item.quotedText.empty()) {
-            const std::string quoted = utf8TruncateWithNotice(item.quotedText, 200);
-            view.text = "(回复 " + displayNameOf(item.quotedSender, std::string{}, 64) + ": "
-                        + quoted + ") " + view.text;
-        }
-        const std::string clock = messageClockText(item.timestampMs, item.timestampOffsetMinutes);
-        if (!clock.empty()) {
-            view.text = "[" + clock + "] " + view.text;
-        }
-
-        TurnMessage turnMessage;
-        turnMessage.index             = view.index;
-        turnMessage.platformMessageId = item.platformMessageId;
-        turnMessage.replyRef          = item.replyRef;
-        turnMessage.senderMentionId   = item.senderMentionId;
-        turnMessage.senderName        = view.senderName;
-        turnMessage.mentionedMe       = item.mentionedMe();
-        turnMessage.timestampMs       = item.timestampMs;
-        turnMessages.push_back(turnMessage);
-
-        if (!item.platformMessageId.empty()) {
-            lastPassiveMsgId = item.platformMessageId;
-            if (item.mentionedMe()) {
-                lastMentionMsgId = item.platformMessageId;
-            }
-        }
-        if (item.mentionedMe()) {
-            hadMention = true;
-            mentionIndexes.push_back(view.index);
-        }
-
-        for (const auto& attachment : item.attachments) {
-            AttachmentLine line;
-            line.fileName = attachment.fileName.empty()
-                                ? std::string{"附件"}
-                                : attachment.fileName;
-            const bool hasLocal = !attachment.localPath.empty();
-            line.local          = hasLocal;
-            line.location       = hasLocal ? attachment.localPath : attachment.url;
-
-            const bool wantsAttachment = attachment.kind != MediaKind::File;
-            if (wantsAttachment && attachmentBudget > 0) {
-                Json one = Json::object();
-                one["type"] = mediaKindName(attachment.kind);
-                if (!line.fileName.empty()) {
-                    one["display_name"] = line.fileName;
-                }
-                if (!attachment.mimeType.empty()) {
-                    one["mime_type"] = attachment.mimeType;
-                }
-                one["path_or_url"] = line.location;
-                if (attachment.sizeBytes > 0) {
-                    one["size_bytes"] = static_cast<int64_t>(attachment.sizeBytes);
-                }
-                attachments.push_back(std::move(one));
-                --attachmentBudget;
-                view.attachments.push_back(std::move(line));
-            } else if (wantsAttachment) {
-                line.note = "未随消息传递 (附件数已达上限)";
-                view.attachments.push_back(std::move(line));
-            } else {
-                // 普通文件: 能内联就把内容给模型, 否则只给路径
-                //
-                // 只给路径时模型要靠文件系统工具才能读到, 人设根没挂那个插件就
-                // 彻底读不到 (实测: 群里引用一个 README 问内容, 模型答"看不到文件")。
-                // 小文本文件直接内联, 不依赖任何工具。
-                std::string inlined;
-                const bool  canInline = shouldInlineTextFile(
-                    attachment,
-                    config_.behavior.attachmentsInlineTextMaxBytes
-                );
-                if (canInline && inlineTextFile(attachment, inlined)) {
-                    line.note = "内容已内联在下面";
-                    view.attachments.push_back(std::move(line));
-                    view.attachments.back().inlineText = std::move(inlined);
-                } else {
-                    line.note = canInline
-                                    ? std::string{"普通文件, 可用 agentxx_filesystem_read 读取"}
-                                    : std::string{"文件较大或不是文本, 可用 "
-                                                  "agentxx_filesystem_read 读取"};
-                    view.attachments.push_back(std::move(line));
-                }
-            }
-        }
-        views.push_back(std::move(view));
-    }
-
-    Json input = Json::object();
-    // 「本轮为什么开始」写进输入块: 模型据此知道该不该接话
-    // (被 @ / always 窗口到期 / 缓冲攒满), 而不是一概把最后一句话当问题回答
-    blockOpt.wakeReason = wakeReasonNote(reason, ordered.size(), mentionIndexes);
-    input["text"]       = renderInputBlock(blockOpt, views);
-    input["delivery"]   = std::string{delivery};
-    if (!attachments.empty()) {
-        input["attachments"] = std::move(attachments);
-        if (hasAttachments != nullptr) {
-            *hasAttachments = true;
-        }
-    }
-
-    // 一轮记账: 工具据此定位被动回复 id 与「回哪条」
-    auto& turn       = state.turn;
-    turn.active      = true;
-    turn.wakeReason  = std::string{reason};
-    turn.chatKey     = chatKeyText;
-    turn.personaName = route.personaName;
-    // 兜底策略 `mention` 也要看本轮模式: 私聊的 `mention` 已按 `always` 算
-    turn.mode = (key.type == ChatType::Private && route.mode == ChatMode::Mention)
-                    ? ChatMode::Always
-                    : route.mode;
-    if (midTurn) {
-        // 同一轮里又插进来一段: 额度、是否调过工具、开始时间都不动, 编号接着排
-        turn.turnSerial = ++activitySeq_;
-        turn.messages.insert(turn.messages.end(), turnMessages.begin(), turnMessages.end());
-        turn.hadMention = turn.hadMention || hadMention;
-        const std::string newest
-            = lastMentionMsgId.empty() ? lastPassiveMsgId : lastMentionMsgId;
-        if (!newest.empty()) {
-            turn.lastPassiveMsgId = newest;
-        }
-        ++state.counters.injected;
-        ++globalCounters_.injected;
-    } else {
-        turn.turnSerial   = ++activitySeq_;
-        turn.sentCount    = 0;
-        turn.modelSent    = false;
-        turn.messages     = std::move(turnMessages);
-        turn.hadMention   = hadMention;
-        turn.lastAssistantText.clear();
-        turn.startedAtMs      = nowMs();
-        turn.lastPassiveMsgId = lastMentionMsgId.empty() ? lastPassiveMsgId : lastMentionMsgId;
-    }
-
-    return input.dump();
-}
-
 asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_view reason) {
     if (stopped_) {
         co_return;
@@ -868,12 +524,13 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
     if (state.items.empty()) {
         co_return;
     }
+    CounterSink tally{state.counters, globalCounters_};
     if (state.timer) {
         state.timer->cancel();
     }
 
-    const ChatKey key      = parseChatKey(chatKeyText);
-    const auto    route    = router_ != nullptr ? router_->route(key) : RouteResult{};
+    const ChatKey key   = parseChatKey(chatKeyText);
+    const auto    route = router_ != nullptr ? router_->route(key) : RouteResult{};
     if (!route.found || route.mode == ChatMode::Off) {
         state.items.clear();
         state.chars = 0;
@@ -906,8 +563,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
                                   ? co_await router_->acquire(key, route, title, ++activitySeq_, err)
                                   : 0;
     if (channelId <= 0) {
-        ++state.counters.failed;
-        ++globalCounters_.failed;
+        tally.bump(&ChatCounters::failed);
         state.pendingNotice = "上一条消息投递失败: " + err;
         XX_LOGW("[{}] chat '{}' delivery failed: {}", kLogTag, chatKeyText, err);
         // 保留缓冲 (下次有消息时一起投), 但别无限增长
@@ -916,8 +572,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
         while (state.items.size() > maxItems) {
             state.chars -= utf8CodePointCount(state.items.front().text);
             state.items.pop_front();
-            ++state.counters.dropped;
-            ++globalCounters_.dropped;
+            tally.bump(&ChatCounters::dropped);
         }
         if (state.items.empty()) {
             state.chars = 0;
@@ -930,17 +585,23 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
     state.items.clear();
     state.chars = 0;
     state.stale = false;
-    ++state.counters.woken;
-    ++globalCounters_.woken;
+    tally.bump(&ChatCounters::woken);
     if (reason == "mentioned") {
-        ++state.counters.wakeMentioned;
-        ++globalCounters_.wakeMentioned;
+        tally.bump(&ChatCounters::wakeMentioned);
     }
     // 排队被取走: 面板上的条数要归零
     notifyChanged();
 
-    bool              hasAttachments = false;
-    const std::string inputJson      = assembleInput(
+    bool                 hasAttachments = false;
+    TurnAssembler::Input assemblerInput;
+    assemblerInput.config         = &config_;
+    assemblerInput.router         = router_;
+    assemblerInput.runtime        = &runtime_;
+    assemblerInput.state          = &state;
+    assemblerInput.activitySeq    = &activitySeq_;
+    assemblerInput.globalCounters = &globalCounters_;
+    const std::string inputJson   = TurnAssembler::assemble(
+        assemblerInput,
         chatKeyText,
         batch,
         reason,
@@ -970,8 +631,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
     if (rc != 0) {
         // 投递失败: 把原文标进下一轮元信息, 并计数 (不重投, 避免重复上下文)
         state.pendingNotice = "上一条消息投递失败 (运行时错误码 " + std::to_string(rc) + ")";
-        ++state.counters.failed;
-        ++globalCounters_.failed;
+        tally.bump(&ChatCounters::failed);
         XX_LOGW(
             "[{}] chat '{}' delivery failed (channel {}, code {})",
             kLogTag,
@@ -1003,209 +663,27 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
 
 /* ==================== 命令 ==================== */
 
-std::map<std::string, std::string, std::less<>> ChatbotEngine::commandVars(
-    const std::string&  chatKeyText,
-    const InboundEvent& event
-) const {
-    std::map<std::string, std::string, std::less<>> vars;
-    const ChatKey key   = parseChatKey(chatKeyText);
-    const auto    route = router_ != nullptr ? router_->route(key) : RouteResult{};
-    auto          stateIt = sessions_.find(chatKeyText);
-    const ChatCounters counters
-        = stateIt == sessions_.end() ? ChatCounters{} : stateIt->second.counters;
-
-    vars["platform"]   = platformLabelOf(key.accountId);
-    vars["account"]    = key.accountId;
-    vars["chat"]       = key.chatId;
-    vars["chatType"]   = chatTypeName(key.type);
-    vars["chatName"]   = displayNameOf(event.chatName, key.chatId);
-    vars["persona"]    = route.personaName;
-    vars["mode"]       = chatModeName(route.mode);
-    vars["sender"]     = displayNameOf(event.senderName, event.senderId, 64);
-    vars["senderRole"] = event.senderRole;
-    vars["text"]       = event.text;
-    // `now` 是真正的当前时间 (以前给的也是启动时间, “当前”与“启动于”就分不开了)
-    vars["now"]        = currentTimeText("%Y-%m-%d %H:%M:%S");
-    vars["uptime"]     = startupTimeText_;
-    vars["timezone"]   = timezoneText();
-    vars["received"]   = std::to_string(counters.received);
-    vars["sent"]       = std::to_string(counters.sent);
-    vars["dropped"]    = std::to_string(counters.dropped);
-    vars["failed"]     = std::to_string(counters.failed);
-    vars["duplicated"] = std::to_string(counters.duplicated);
-    if (router_ != nullptr) {
-        const int64_t channelId = router_->find(chatKeyText);
-        // 没有通道时不要显示一个孤立的 `-`: 用户看不出这是"会话还没建"还是"取不到"。
-        // 本地命令不建通道, 所以首条命令必然是未建状态。
-        vars["channelId"] = channelId > 0 ? std::to_string(channelId) : std::string{"未建"};
-        if (!route.personaName.empty()) {
-            const auto* persona = config_.findPersona(route.personaName);
-            vars["model"]       = persona != nullptr ? persona->model : std::string{};
-        }
-    }
-    std::string commandList;
-    for (const auto& command : config_.commands) {
-        // 根命令本身等同 help, 列表里只列带子命令的写法 (不然会重复一项)
-        if (command.name == kCommandRoot) {
-            continue;
-        }
-        if (!commandList.empty()) {
-            commandList += ", ";
-        }
-        commandList += command.name;
-    }
-    vars["commandList"] = commandList;
-    return vars;
-}
-
 asio::awaitable<bool> ChatbotEngine::handleCommand(
     const std::string&   chatKeyText,
     const InboundEvent&  event,
     const ParsedCommand& command
 ) {
-    const CommandDef* def = nullptr;
-    for (const auto& item : config_.commands) {
-        if (item.name == command.name) {
-            def = &item;
-            break;
-        }
-    }
-    if (def == nullptr) {
-        co_return false;
-    }
-    auto  vars = commandVars(chatKeyText, event);
-    vars["args"] = command.args;
-    auto& state  = stateOf(chatKeyText);
-    ++state.counters.routed;
-    XX_LOGI(
-        "[{}] matched command '{}' (mode={}, chat '{}')",
-        kLogTag,
-        def->name,
-        commandModeName(def->mode),
-        chatKeyText
+    CommandHandler::Host host;
+    host.config          = &config_;
+    host.router          = router_;
+    host.outbound        = outbound_;
+    host.runtime         = &runtime_;
+    host.state           = &stateOf(chatKeyText);
+    host.globalCounters  = &globalCounters_;
+    host.activitySeq     = &activitySeq_;
+    host.startupTimeText = &startupTimeText_;
+    host.notifyChanged   = [this]() { notifyChanged(); };
+    co_return co_await CommandHandler::handle(
+        std::move(host),
+        chatKeyText,
+        event,
+        command
     );
-
-    const ChatKey key = parseChatKey(chatKeyText);
-
-    if (def->mode == CommandMode::Local) {
-        OutboundMessage message;
-        message.accountId      = key.accountId;
-        message.type           = key.type;
-        message.chatId         = key.chatId;
-        message.text           = renderTemplate(def->reply, vars);
-        message.passiveReplyTo = event.platformMessageId;
-        message.replyToRef     = event.replyRef;
-        if (outbound_ != nullptr) {
-            outbound_->enqueueDirect(key, std::move(message));
-        }
-        notifyChanged();
-        co_return true;
-    }
-
-    if (def->mode == CommandMode::Action) {
-        if (def->action == kCommandActionCancel) {
-            const int64_t channelId = router_ != nullptr ? router_->find(chatKeyText) : 0;
-            if (channelId > 0 && runtime_.cancel) {
-                runtime_.cancel(channelId);
-            }
-            if (!def->reply.empty()) {
-                OutboundMessage message;
-                message.accountId      = key.accountId;
-                message.type           = key.type;
-                message.chatId         = key.chatId;
-                message.text           = renderTemplate(def->reply, vars);
-                message.passiveReplyTo = event.platformMessageId;
-                if (outbound_ != nullptr) {
-                    outbound_->enqueueDirect(key, std::move(message));
-                }
-            }
-            notifyChanged();
-            co_return true;
-        }
-        if (def->action == kCommandActionTask) {
-            // 后台任务: `submit <要做的事>` / `list` / `status [id]` / `cancel [id|all]`
-            std::string reply;
-            if (runtime_.taskCommand) {
-                reply = co_await runtime_.taskCommand(chatKeyText, command.args);
-            } else {
-                reply = "后台任务不可用 (当前主程序没有 async work 入口)";
-            }
-            OutboundMessage message;
-            message.accountId      = key.accountId;
-            message.type           = key.type;
-            message.chatId         = key.chatId;
-            message.text           = std::move(reply);
-            message.passiveReplyTo = event.platformMessageId;
-            message.replyToRef     = event.replyRef;
-            if (outbound_ != nullptr && !message.text.empty()) {
-                outbound_->enqueueDirect(key, std::move(message));
-            }
-            notifyChanged();
-            co_return true;
-        }
-        // clear (本期未实现: 只提示)
-        XX_LOGW("[{}] command action '{}' is not implemented in this version", kLogTag, def->action);
-        notifyChanged();
-        co_return true;
-    }
-
-    // model: 把渲染后的提示词作为一条单独输入投给会话 (需要通道)
-    const auto route = router_ != nullptr ? router_->route(key) : RouteResult{};
-    std::string err;
-    const int64_t channelId = router_ != nullptr
-                                  ? co_await router_->acquire(
-                                        key,
-                                        route,
-                                        ChatbotRouter::titleOf(event.chatName, key),
-                                        ++activitySeq_,
-                                        err
-                                    )
-                                  : 0;
-    if (channelId <= 0) {
-        XX_LOGW("[{}] model command delivery failed: {}", kLogTag, err);
-        co_return true;
-    }
-    if (router_ != nullptr && router_->isBusy(channelId)) {
-        // 正在跑一轮: 这条命令作为下一条输入排队即可 (不打断当前轮)
-        XX_LOGD("[{}] model command queued while the channel was busy (chat '{}')", kLogTag, chatKeyText);
-    }
-    Json input = Json::object();
-    input["text"]     = renderTemplate(def->prompt, vars);
-    input["delivery"] = "next-turn";
-    if (runtime_.sendInput) {
-        const int32_t rc = co_await runtime_.sendInput(channelId, input.dump());
-        if (rc != 0) {
-            ++state.counters.failed;
-            ++globalCounters_.failed;
-            XX_LOGW("[{}] model command delivery failed (code {})", kLogTag, rc);
-        }
-    }
-    // 这也算一轮: 让工具能拿到被动回复 id
-    auto& turn            = state.turn;
-    turn.active           = true;
-    turn.chatKey          = chatKeyText;
-    turn.personaName      = route.personaName;
-    turn.sentCount        = 0;
-    turn.modelSent        = false;
-    turn.hadMention       = true;
-    turn.wakeReason       = "command";
-    turn.mode             = (key.type == ChatType::Private && route.mode == ChatMode::Mention)
-                                ? ChatMode::Always
-                                : route.mode;
-    turn.startedAtMs      = nowMs();
-    turn.lastPassiveMsgId = event.platformMessageId;
-    turn.messages.clear();
-    TurnMessage commandMessage;
-    commandMessage.index             = 1;
-    commandMessage.platformMessageId = event.platformMessageId;
-    commandMessage.replyRef          = event.replyRef;
-    commandMessage.senderMentionId   = event.senderMentionId;
-    commandMessage.senderName        = event.senderName;
-    commandMessage.mentionedMe       = true;
-    commandMessage.timestampMs       = event.timestampMs;
-    turn.messages.push_back(std::move(commandMessage));
-    notifyChanged();
-    co_return true;
 }
 
 /* ==================== 通道事件 ==================== */
@@ -1238,14 +716,13 @@ void ChatbotEngine::onChannelTurnStart(int64_t channelId) {
         notifyChanged();
         return;
     }
-    auto& state      = stateOf(chatKey);
+    auto&       state = stateOf(chatKey);
     state.turn.active = true;
     state.lastActiveMs = nowMs();
     if (state.turn.startedAtMs == 0) {
         state.turn.startedAtMs = nowMs();
     }
-    ++state.counters.turns;
-    ++globalCounters_.turns;
+    CounterSink{state.counters, globalCounters_}.bump(&ChatCounters::turns);
     // 面板左侧的加载动画靠这次变化启动
     notifyChanged();
 }
@@ -1412,8 +889,7 @@ void ChatbotEngine::fallbackSend(const std::string& chatKey, TurnContext& turn) 
         ++turn.sentCount;
         turn.modelSent = true;
         auto& state    = stateOf(chatKey);
-        ++state.counters.sent;
-        ++globalCounters_.sent;
+        CounterSink{state.counters, globalCounters_}.bump(&ChatCounters::sent);
         outbound_->noteFallback(chatKey);
         notifyChanged();
         XX_LOGI("[{}] the model did not call the send tool, sent the last text block as a fallback (chat '{}')", kLogTag, chatKey);
@@ -1507,8 +983,7 @@ void ChatbotEngine::noteToolSend(std::string_view chatKey) {
     }
     it->second.turn.modelSent = true;
     ++it->second.turn.sentCount;
-    ++it->second.counters.sent;
-    ++globalCounters_.sent;
+    CounterSink{it->second.counters, globalCounters_}.bump(&ChatCounters::sent);
     notifyChanged();
 }
 
@@ -1596,236 +1071,34 @@ bool ChatbotEngine::deliverTaskResult(std::string_view chatKey, std::string_view
     return true;
 }
 
-/* ==================== 侧边栏面板快照 ==================== */
+/* ==================== 面板与状态输出 ==================== */
+
+EngineViews::Input ChatbotEngine::viewsInput() const {
+    EngineViews::Input in;
+    in.config          = &config_;
+    in.router          = router_;
+    in.outbound        = outbound_;
+    in.sessions        = &sessions_;
+    in.accountStatus   = &accountStatus_;
+    in.globalCounters  = &globalCounters_;
+    in.startupTimeText = &startupTimeText_;
+    return in;
+}
 
 bool ChatbotEngine::hasRunningSession() const {
-    for (const auto& [chatKeyText, state] : sessions_) {
-        if (state.turn.active) {
-            return true;
-        }
-        if (router_ == nullptr) {
-            continue;
-        }
-        const auto* entry = router_->entry(chatKeyText);
-        if (entry != nullptr && entry->busy) {
-            return true;
-        }
-    }
-    return false;
+    return EngineViews::hasRunningSession(viewsInput());
 }
 
 PanelSnapshot ChatbotEngine::panelSnapshot() const {
-    PanelSnapshot snapshot;
-    snapshot.startupTime = startupTimeText_;
-    snapshot.received    = globalCounters_.received;
-    snapshot.sent        = globalCounters_.sent;
-    snapshot.failed      = globalCounters_.failed;
-
-    // ---- 账号连接状态 ----
-    for (const auto& account : config_.accounts) {
-        PanelAccountView view;
-        view.id   = account.id;
-        view.type = account.type;
-        auto it   = accountStatus_.find(account.id);
-        if (it == accountStatus_.end()) {
-            view.state = "unknown";
-        } else {
-            try {
-                const auto parsed = Json::parse(it->second);
-                view.state        = parsed.value("state", std::string{"unknown"});
-                view.reason       = parsed.value("reason", std::string{});
-            } catch (const std::exception&) {
-                view.state = "unknown";
-            }
-        }
-        snapshot.accounts.push_back(std::move(view));
-    }
-
-    // ---- 人设 ----
-    for (const auto& persona : config_.personas) {
-        PanelPersonaView view;
-        view.name   = persona.name;
-        view.model  = persona.model;
-        view.rootId = router_ != nullptr ? router_->rootIdOf(persona.name) : std::string{};
-        view.mounted = !view.rootId.empty();
-        view.chats      = router_ != nullptr ? router_->activeCount(persona.name) : 0;
-        view.chatBudget = static_cast<size_t>(std::max(0, config_.behavior.maxChatsPerPersona));
-        view.binds      = persona.binds.size();
-        view.tools      = persona.tools.size();
-        view.promptHead = firstLineOf(persona.prompt.systemPrompt);
-        snapshot.personas.push_back(std::move(view));
-    }
-
-    // ---- 会话 ----
-    std::vector<PanelSessionView> sessions;
-    sessions.reserve(sessions_.size());
-    for (const auto& [chatKeyText, state] : sessions_) {
-        const ChannelEntry* entry = router_ != nullptr ? router_->entry(chatKeyText) : nullptr;
-        const int64_t       channelId = entry != nullptr ? entry->channelId : 0;
-        // 通道没建起来、也没收过消息的条目不算「已创建的会话」
-        if (channelId <= 0 && state.counters.received == 0) {
-            continue;
-        }
-        const ChatKey key   = parseChatKey(chatKeyText);
-        const auto    route = router_ != nullptr ? router_->route(key) : RouteResult{};
-
-        PanelSessionView view;
-        view.chatKey = chatKeyText;
-        view.title   = ChatbotRouter::titleOf(
-            router_ != nullptr ? router_->chatNameOf(chatKeyText) : std::string{},
-            key
-        );
-        view.persona   = route.personaName;
-        view.account   = key.accountId;
-        view.chatType  = chatTypeName(key.type);
-        view.mode      = chatModeName(route.mode);
-        view.sessionId = entry != nullptr ? entry->sessionId : std::string{};
-        view.channelId = channelId;
-        view.ready     = entry != nullptr && entry->ready;
-        view.running   = state.turn.active || (entry != nullptr && entry->busy);
-        view.queued    = state.items.size();
-        view.turns     = state.counters.turns;
-        view.sent      = state.counters.sent;
-        view.lastTurnMs   = state.counters.lastTurnMs;
-        view.lastActiveMs = state.lastActiveMs;
-        sessions.push_back(std::move(view));
-    }
-    // 正在执行的排最前 (用户最关心), 其余按最近活动时间倒序
-    std::sort(
-        sessions.begin(),
-        sessions.end(),
-        [](const PanelSessionView& a, const PanelSessionView& b) {
-            if (a.running != b.running) {
-                return a.running;
-            }
-            if (a.lastActiveMs != b.lastActiveMs) {
-                return a.lastActiveMs > b.lastActiveMs;
-            }
-            return a.chatKey < b.chatKey;
-        }
-    );
-    snapshot.sessions = std::move(sessions);
-    return snapshot;
+    return EngineViews::panelSnapshot(viewsInput());
 }
 
-/* ==================== 状态输出 ==================== */
-
 std::string ChatbotEngine::statusJson() const {
-    Json out = Json::object();
-    out["startupTime"] = startupTimeText_;
-    // 消息时间按哪个时区显示 (排查“时间对不上”先看这两项)
-    out["timezone"] = timezoneText();
-    out["configTimezone"] = config_.behavior.timezone;
-    out["now"] = currentTimeText("%Y-%m-%d %H:%M:%S");
-
-    Json accounts = Json::array();
-    for (const auto& account : config_.accounts) {
-        Json item = Json::object();
-        item["id"]   = account.id;
-        item["type"] = account.type;
-        auto it      = accountStatus_.find(account.id);
-        if (it != accountStatus_.end()) {
-            try {
-                item["state"] = Json::parse(it->second);
-            } catch (const std::exception&) {
-                item["state"] = it->second;
-            }
-        } else {
-            item["state"] = Json{{"state", "unknown"}};
-        }
-        accounts.push_back(std::move(item));
-    }
-    out["accounts"] = std::move(accounts);
-
-    Json personas = Json::array();
-    for (const auto& persona : config_.personas) {
-        Json item = Json::object();
-        item["name"] = persona.name;
-        item["rootId"] = router_ != nullptr ? router_->rootIdOf(persona.name) : std::string{};
-        item["chats"]  = static_cast<int64_t>(
-            router_ != nullptr ? router_->activeCount(persona.name) : 0
-        );
-        item["budget"] = config_.behavior.maxChatsPerPersona;
-        personas.push_back(std::move(item));
-    }
-    out["personas"] = std::move(personas);
-
-    const auto& counters = outbound_ != nullptr ? outbound_->counters() : OutboundCounters{};
-    Json        outboundJson = Json::object();
-    outboundJson["sent"]      = static_cast<int64_t>(counters.sent);
-    outboundJson["sentParts"] = static_cast<int64_t>(counters.sentParts);
-    outboundJson["dropped"]   = static_cast<int64_t>(counters.dropped);
-    outboundJson["failed"]    = static_cast<int64_t>(counters.failed);
-    outboundJson["activeBlocked"] = static_cast<int64_t>(counters.activeBlocked);
-    // 被动回复窗口过期 → 改发 @ 的主动消息的条数
-    outboundJson["passiveFallback"] = static_cast<int64_t>(counters.passiveFallback);
-    outboundJson["pending"]   = static_cast<int64_t>(
-        outbound_ != nullptr ? outbound_->pendingTotal() : 0
-    );
-    out["outbound"] = std::move(outboundJson);
-
-    Json countersJson = Json::object();
-    countersJson["received"]   = static_cast<int64_t>(globalCounters_.received);
-    countersJson["duplicated"] = static_cast<int64_t>(globalCounters_.duplicated);
-    countersJson["routed"]     = static_cast<int64_t>(globalCounters_.routed);
-    countersJson["ignored"]    = static_cast<int64_t>(globalCounters_.ignored);
-    countersJson["woken"]      = static_cast<int64_t>(globalCounters_.woken);
-    countersJson["wakeMentioned"] = static_cast<int64_t>(globalCounters_.wakeMentioned);
-    countersJson["aggregated"] = static_cast<int64_t>(globalCounters_.aggregated);
-    countersJson["turns"]      = static_cast<int64_t>(globalCounters_.turns);
-    // 会话正在执行一轮时按 next-step 插进本轮的条数
-    countersJson["injected"]   = static_cast<int64_t>(globalCounters_.injected);
-    // 群里“非 @ 消息”的条数: 一直为 0 就说明平台没给「接收所有消息」权限
-    countersJson["fullMode"]   = static_cast<int64_t>(globalCounters_.fullMode);
-    out["counters"]            = std::move(countersJson);
-
-    out["channels"] = static_cast<int64_t>(router_ != nullptr ? router_->channelCount() : 0);
-    return out.dump();
+    return EngineViews::statusJson(viewsInput());
 }
 
 std::string ChatbotEngine::chatInfoJson(std::string_view chatKey) const {
-    Json out = Json::object();
-    const ChatKey key = parseChatKey(chatKey);
-    out["chatKey"]    = std::string{chatKey};
-    out["account"]    = key.accountId;
-    out["chat"]       = key.chatId;
-    out["chatType"]   = chatTypeName(key.type);
-    out["timezone"]   = timezoneText();
-    if (router_ == nullptr) {
-        return out.dump();
-    }
-    const auto route = router_->route(key);
-    out["persona"]   = route.personaName;
-    out["mode"]      = chatModeName(route.mode);
-    out["wildcard"]  = route.wildcard;
-    const int64_t channelId = router_->find(chatKey);
-    out["channelId"] = channelId;
-    if (const auto* entry = router_->entry(chatKey); entry != nullptr) {
-        out["sessionId"] = entry->sessionId;
-        out["ready"]     = entry->ready;
-        out["busy"]      = entry->busy;
-    }
-    const auto counters = countersOf(chatKey);
-    Json       countersJson = Json::object();
-    countersJson["received"]   = static_cast<int64_t>(counters.received);
-    countersJson["sent"]       = static_cast<int64_t>(counters.sent);
-    countersJson["dropped"]    = static_cast<int64_t>(counters.dropped);
-    countersJson["failed"]     = static_cast<int64_t>(counters.failed);
-    countersJson["duplicated"] = static_cast<int64_t>(counters.duplicated);
-    countersJson["wakeMentioned"] = static_cast<int64_t>(counters.wakeMentioned);
-    countersJson["turns"]      = static_cast<int64_t>(counters.turns);
-    countersJson["injected"]   = static_cast<int64_t>(counters.injected);
-    countersJson["lastTurnMs"] = counters.lastTurnMs;
-    // 本会话里来自群「全量消息」事件的条数 (`always` 会话靠它判断平台权限)
-    countersJson["fullMode"]   = static_cast<int64_t>(counters.fullMode);
-    out["counters"]            = std::move(countersJson);
-    auto it = sessions_.find(std::string{chatKey});
-    out["buffered"] = it == sessions_.end()
-                          ? 0
-                          : static_cast<int64_t>(it->second.items.size());
-    // 上一轮为什么开始 (`mentioned` / `window_expired` / `buffer_full` ...)
-    out["lastWakeReason"] = it == sessions_.end() ? std::string{} : it->second.turn.wakeReason;
-    return out.dump();
+    return EngineViews::chatInfoJson(viewsInput(), chatKey);
 }
 
 } // namespace chatbot

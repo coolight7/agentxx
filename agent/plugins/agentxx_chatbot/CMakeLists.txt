@@ -26,6 +26,9 @@ set(_CHATBOT_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_net.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_router.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_engine.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_turn.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_commands.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_views.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_outbound.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_tools.cpp
   # 后台任务业务任务记录 (提交/事件/取消/文本渲染; 执行与额度在主程序)
