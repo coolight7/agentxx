@@ -3,6 +3,7 @@
 #include "bench_code_agent.h"
 #include "bench_regex.h"
 #include "bench_render.h"
+#include "bench_report.h"
 #include "bench_resource.h"
 #include "bench_resource_util.h"
 #include "bench_router.h"

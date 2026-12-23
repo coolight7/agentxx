@@ -15,7 +15,7 @@
 #include "agentxx-client/io/tui/markdown_block.h"
 #include "agentxx-client/io/tui/scroll_common.h"
 #include "agentxx-client/io/tui/tui_theme.h"
-#include "bench_util.h"
+#include "bench_report.h"
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/screen.hpp"
 #include "markdown/flow.hpp"

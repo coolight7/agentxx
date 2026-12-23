@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bench_util.h"
+#include "bench_report.h"
 #include "utilxx/router.h"
 #include <memory>
 #include <string>

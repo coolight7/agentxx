@@ -21,6 +21,7 @@
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
 #include "bench_mem_logical.h"
+#include "bench_report.h"
 #include "bench_resource.h"
 #include "bench_resource_util.h"
 #include "bench_util.h"

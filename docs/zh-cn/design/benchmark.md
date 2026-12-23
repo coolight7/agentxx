@@ -266,7 +266,7 @@ process_base → agent_constructed → tui_started → agent_init_done
 
 ## 3. 报告与对比
 
-- JSON: `results` (微基准) + `resource` (每个采样点含 `mem`/`cpu`/`modules`/`logical`/`phases`)
+- JSON: `results` (微基准) + `resource` (每个采样点含 `mem`/`cpu`/`modules`/`logical`/`phases`)，由 `utilxx_base::Json` 生成（非有限浮点写成 `null`）
 - Markdown: 运行环境 → 总览 → 分阶段 → 模块分解 → 逻辑内存 → 与基线对比 (`--baseline`)
 - 控制台: 每个采样点一行 + 分阶段表 + 结束时"资源对比总览"与基线差值/模块级差异
 
@@ -318,7 +318,8 @@ process_base → agent_constructed → tui_started → agent_init_done
 | `bench_resource_util.h` | 内存/CPU 采集入口、子进程与 PTY、mock LLM 服务、固定负载模板、token 校准、yaml 配置生成 |
 | `bench_mem_probe.h` | 进程内存细项、模块分解 (Linux smaps / Windows 区域扫描 + 堆分配统计)、阶段追踪、CPU 细项 |
 | `bench_mem_logical.h` | 逻辑内存统计 (agent/TUI/持久化文件) |
-| `bench_util.h` | 结果结构、报告 (JSON/Markdown)、基线对比、微基准计时与上报 |
+| `bench_util.h` | 结果结构与控制台打印、微基准计时循环 |
+| `bench_report.h` / `bench_report.cpp` | `BenchReporter`：JSON / Markdown 报告、基线对比、子进程报告合并 |
 
 ## 7. 与测试的分工
 

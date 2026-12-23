@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bench_util.h"
+#include "bench_report.h"
 #include "utilxx/aho_corasick.h"
 #include <string>
 #include <vector>

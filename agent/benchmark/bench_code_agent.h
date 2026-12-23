@@ -4,7 +4,7 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
-#include "bench_util.h"
+#include "bench_report.h"
 #include "utilxx_base/env.h"
 #include <algorithm>
 #include <chrono>
