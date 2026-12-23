@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 using namespace agentxx_websearch_plugin;
 using namespace agentxx::plugin;
@@ -235,18 +236,83 @@ static asio::awaitable<void> websearchSetupAsync(WebsearchPluginCtx& ctx, ScopeR
         if (!argsJson.empty()) {
             try {
                 utilxx_base::Json j = utilxx_base::Json::parse(argsJson);
-                if (j.is_object()) {
-                    ctx.convert_html2markdown = j.value("convert_html2markdown", true);
-                    ctx.search_api_url        = j.value("api_url", std::string{});
-                    if (auto it = j.find("model"); it != j.end() && it->is_object()) {
-                        const auto& m           = *it;
-                        ctx.model_cfg.baseUrl   = m.value("base_url", std::string{});
-                        ctx.model_cfg.apiKey    = m.value("api_key", std::string{"EMPTY"});
-                        ctx.model_cfg.modelName = m.value("model_name", std::string{"Agentxx"});
-                        ctx.model_cfg.readChunkTimeoutSeconds
-                            = m.value("read_chunk_timeout", 100);
-                        ctx.use_model_search = !ctx.model_cfg.baseUrl.empty();
+                if (!j.is_object()) {
+                    throw std::invalid_argument{"args is not an object"};
+                }
+                auto asString = [&ctx](
+                                    const utilxx_base::Json& obj,
+                                    std::string_view         key,
+                                    std::string              def
+                                ) {
+                    const auto it = obj.find(key);
+                    if (it == obj.end()) {
+                        return def;
                     }
+                    if (!it->is_string()) {
+                        ctx.log.warn(fmt::format(
+                            "agentxx_websearch: args.{} is not a string, using default", key
+                        ));
+                        return def;
+                    }
+                    return it->get<std::string>();
+                };
+                auto asBool = [&ctx](
+                                  const utilxx_base::Json& obj,
+                                  std::string_view         key,
+                                  bool                     def
+                              ) {
+                    const auto it = obj.find(key);
+                    if (it == obj.end()) {
+                        return def;
+                    }
+                    if (!it->is_bool()) {
+                        ctx.log.warn(fmt::format(
+                            "agentxx_websearch: args.{} is not a bool, using default", key
+                        ));
+                        return def;
+                    }
+                    return it->get<bool>();
+                };
+                auto asPositiveInt = [&ctx](
+                                         const utilxx_base::Json& obj,
+                                         std::string_view         key,
+                                         int                      def
+                                     ) {
+                    const auto it = obj.find(key);
+                    if (it == obj.end()) {
+                        return def;
+                    }
+                    if (!it->is_number()) {
+                        ctx.log.warn(fmt::format(
+                            "agentxx_websearch: args.{} is not a number, using default", key
+                        ));
+                        return def;
+                    }
+                    const double v = it->get<double>();
+                    if (!(v > 0.0)) {
+                        ctx.log.warn(fmt::format(
+                            "agentxx_websearch: args.{} must be positive, using default", key
+                        ));
+                        return def;
+                    }
+                    return static_cast<int>(v);
+                };
+                ctx.convert_html2markdown = asBool(j, "convert_html2markdown", true);
+                ctx.search_api_url        = asString(j, "api_url", "");
+                if (const auto it = j.find("model"); it != j.end() && it->is_object()) {
+                    const auto& m                        = *it;
+                    ctx.model_cfg.baseUrl                = asString(m, "base_url", "");
+                    ctx.model_cfg.apiKey                 = asString(m, "api_key", "EMPTY");
+                    ctx.model_cfg.modelName              = asString(m, "model_name", "Agentxx");
+                    ctx.model_cfg.readChunkTimeoutSeconds
+                        = asPositiveInt(m, "read_chunk_timeout", 100);
+                    ctx.use_model_search = !ctx.model_cfg.baseUrl.empty();
+                }
+                if (ctx.use_model_search && !ctx.search_api_url.empty()) {
+                    ctx.log.warn(
+                        "agentxx_websearch: both `api_url` and `model` are configured; "
+                        "using the model search path"
+                    );
                 }
             } catch (const std::exception& e) {
                 ctx.log.warn(fmt::format("agentxx_websearch: invalid args ({}), search disabled",
@@ -366,6 +432,10 @@ static void* websearchMount(
         return nullptr;
     }
     auto later = finishLater(notify);
+    if (!spec) {
+        later.failed("agentxx_websearch mount: spec is null");
+        return later.provider();
+    }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         later.failed("agentxx_websearch mount: host has no pluginxx.tasks (spawn unavailable)");
         return later.provider();

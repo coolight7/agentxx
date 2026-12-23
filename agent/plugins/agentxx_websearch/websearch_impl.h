@@ -20,6 +20,7 @@
 #include <charconv>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -27,8 +28,7 @@
 
 namespace agentxx_websearch_plugin {
 
-/// 模型搜索配置 (原 ModelWebSearchTool 所需的最小字段集;
-/// 由插件入口从主程序 agentxx.agent.model 接口表 JSON 填充)
+/// 模型搜索配置 (插件参数 `model` 对象里读出的最小字段集)
 struct ModelSearchConfig {
     std::string                        baseUrl;
     std::string                        apiKey                  = "EMPTY";
@@ -72,24 +72,32 @@ namespace detail {
 
 /// 解析 tool 参数中的 `timeout` (秒)
 /// - 支持数字或数字字符串 (部分模型会传字符串)
-/// - 非法/缺失时返回默认值; 返回值 <= 0 表示未指定, 使用默认配置
+/// - 缺失 / 非法 / 非正数时返回 `defaultSeconds` (非正数表示不指定, 交由实现默认值)
 inline int parseTimeoutArg(const utilxx_base::Json& args, int defaultSeconds) {
     if (!args.is_object()) {
         return defaultSeconds;
     }
-    const auto v = args["timeout"];
-    if (v.is_number()) {
-        return static_cast<int>(v.get<double>());
+    const auto it = args.find("timeout");
+    if (it == args.end()) {
+        return defaultSeconds;
     }
-    if (v.is_string()) {
-        int         out = 0;
-        std::string s   = v.get<std::string>();
-        auto [ptr, ec]  = std::from_chars(s.data(), s.data() + s.size(), out);
-        if (ec == std::errc{}) {
-            return out;
+    int seconds = 0;
+    if (it->is_number()) {
+        const double v = it->get<double>();
+        if (! (v > 0.0) || v > static_cast<double>(std::numeric_limits<int>::max())) {
+            return defaultSeconds;
         }
+        seconds = static_cast<int>(v);
+    } else if (it->is_string()) {
+        const std::string s  = it->get<std::string>();
+        auto [ptr, ec]       = std::from_chars(s.data(), s.data() + s.size(), seconds);
+        if (ec != std::errc{} || ptr != s.data() + s.size()) {
+            return defaultSeconds;
+        }
+    } else {
+        return defaultSeconds;
     }
-    return defaultSeconds;
+    return seconds > 0 ? seconds : defaultSeconds;
 }
 
 /// 解析 tool 参数中的 `header` 参数为请求头 JSON 对象文本, 支持三种格式
@@ -260,7 +268,14 @@ inline std::string webSearchExecute(
         encodedQuery.push_back(kHex[(c >> 4) & 0x0F]);
         encodedQuery.push_back(kHex[c & 0x0F]);
     }
-    std::string searchUrl = fmt::format(fmt::runtime(searchApiUrl), encodedQuery);
+    std::string searchUrl;
+    try {
+        searchUrl = fmt::format(fmt::runtime(searchApiUrl), encodedQuery);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(
+            fmt::format("Invalid search api_url template: {}", e.what())
+        );
+    }
 
     HttpRequestSpec spec;
     spec.url            = std::move(searchUrl);
@@ -301,9 +316,10 @@ inline std::string modelWebSearchExecute(
     }
 
     // 统一的 timeout / header 参数: 复制一份模型配置并应用覆盖 (超时 + 自定义请求头)
+    // 未传 timeout 时用配置里的 readChunkTimeoutSeconds (不拿缺省值覆盖它)
     auto       cfg     = modelCfg;
     auto       headers = detail::parseHeaderArg(arguments);
-    const int  timeout = detail::parseTimeoutArg(arguments, 60);
+    const int  timeout = detail::parseTimeoutArg(arguments, 0);
     if (headers.is_object()) {
         for (const auto& [k, v] : headers.items()) {
             if (v.is_string() && !v.get<std::string>().empty()) {
@@ -342,7 +358,11 @@ inline std::string modelWebSearchExecute(
     }
 
     HttpRequestSpec spec;
-    spec.url            = fmt::format("{}/chat/completions", cfg.baseUrl);
+    std::string    baseUrl = cfg.baseUrl;
+    while (!baseUrl.empty() && baseUrl.back() == '/') {
+        baseUrl.pop_back();
+    }
+    spec.url            = fmt::format("{}/chat/completions", baseUrl);
     spec.method         = "POST";
     spec.jsonBody       = body.dump();
     spec.headersJson    = requestHeaders.dump();
@@ -361,8 +381,24 @@ inline std::string modelWebSearchExecute(
         };
     }
     try {
-        auto parsed  = utilxx_base::Json::parse(result.body);
-        auto content = parsed["choices"][0]["message"]["content"].get<std::string>();
+        const auto parsed = utilxx_base::Json::parse(result.body);
+        if (!parsed.is_object() || !parsed.contains("choices")) {
+            throw std::runtime_error{"Model web search: response has no choices"};
+        }
+        const auto& choices = parsed["choices"];
+        if (!choices.is_array() || choices.empty()) {
+            throw std::runtime_error{"Model web search: response has no choices"};
+        }
+        const auto& choice = choices[0];
+        if (!choice.is_object() || !choice.contains("message")) {
+            throw std::runtime_error{"Model web search: response has no message"};
+        }
+        const auto& message = choice["message"];
+        if (!message.is_object() || !message.contains("content")
+            || !message["content"].is_string()) {
+            throw std::runtime_error{"Model web search: response has no message content"};
+        }
+        auto content = message["content"].get<std::string>();
         if (content.empty()) {
             throw std::runtime_error{"The model search succeeded, but the result is empty"};
         }

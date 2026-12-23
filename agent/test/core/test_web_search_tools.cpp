@@ -246,6 +246,92 @@ private:
 namespace agentxx {
 namespace test {
 
+/// 工具参数 timeout 解析: 缺失 / 非正数 / 非法字符串都用调用方默认值
+asio::awaitable<void>
+    test_web_search_timeout_arg_parse(std::weak_ptr<agentxx::agent::AgentContext>) {
+    using agentxx_websearch_plugin::detail::parseTimeoutArg;
+    const auto empty = utilxx_base::Json::object();
+    bool       ok    = parseTimeoutArg(empty, 0) == 0 && parseTimeoutArg(empty, 20) == 20;
+    auto       args  = utilxx_base::Json::object();
+    args["timeout"]  = -1;
+    ok               = ok && parseTimeoutArg(args, 20) == 20;
+    args["timeout"]  = 0;
+    ok               = ok && parseTimeoutArg(args, 20) == 20;
+    args["timeout"]  = 7;
+    ok               = ok && parseTimeoutArg(args, 20) == 7;
+    args["timeout"]  = "9";
+    ok               = ok && parseTimeoutArg(args, 20) == 9;
+    args["timeout"]  = "bad";
+    ok               = ok && parseTimeoutArg(args, 20) == 20;
+    args["timeout"]  = true;
+    ok               = ok && parseTimeoutArg(args, 20) == 20;
+    if (ok) {
+        g_ws_passed++;
+        TEST_PASS << "parseTimeoutArg uses default for missing/invalid/non-positive"
+                  << std::endl;
+    } else {
+        g_ws_failed++;
+        TEST_FAIL << "parseTimeoutArg returned unexpected value" << std::endl;
+    }
+    co_return;
+}
+
+/// 模型搜索: 未传 timeout 时沿用配置的读块超时, 传了才覆盖; base_url 末尾 '/' 不叠双斜线;
+/// 响应缺 choices / 空 choices / 缺 message content 按错误返回
+asio::awaitable<void>
+    test_web_search_model_timeout_and_response_validation(std::weak_ptr<agentxx::agent::AgentContext>) {
+    using namespace agentxx_websearch_plugin;
+    ModelSearchConfig cfg;
+    cfg.baseUrl                 = "https://example.com/v1/";
+    cfg.apiKey                  = "k";
+    cfg.modelName               = "m";
+    cfg.readChunkTimeoutSeconds = 77;
+    HttpRequestSpec last;
+    HttpFn          http = [&last](const HttpRequestSpec& spec) {
+        last              = spec;
+        HttpResult result;
+        result.ok         = true;
+        result.status     = 200;
+        result.body       = R"({"choices":[{"message":{"content":"found"}}]})";
+        return result;
+    };
+    const auto content = modelWebSearchExecute(http, utilxx_base::Json{{"query", "q"}}, cfg);
+    bool       ok      = content == "found";
+    ok                 = ok && last.url == "https://example.com/v1/chat/completions";
+    ok                 = ok && last.timeoutSeconds == 77;
+    (void)modelWebSearchExecute(http, utilxx_base::Json{{"query", "q"}, {"timeout", 12}}, cfg);
+    ok = ok && last.timeoutSeconds == 12;
+    (void)modelWebSearchExecute(http, utilxx_base::Json{{"query", "q"}, {"timeout", -3}}, cfg);
+    ok = ok && last.timeoutSeconds == 77;
+
+    const char* badBodies[] = {R"({})", R"({"choices":[]})", R"({"choices":[{}]})"};
+    for (const char* body : badBodies) {
+        HttpFn badHttp = [body](const HttpRequestSpec&) {
+            HttpResult result;
+            result.ok     = true;
+            result.status = 200;
+            result.body   = body;
+            return result;
+        };
+        bool threw = false;
+        try {
+            (void)modelWebSearchExecute(badHttp, utilxx_base::Json{{"query", "q"}}, cfg);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        ok = ok && threw;
+    }
+    if (ok) {
+        g_ws_passed++;
+        TEST_PASS << "modelWebSearchExecute keeps config timeout and rejects bad responses"
+                  << std::endl;
+    } else {
+        g_ws_failed++;
+        TEST_FAIL << "modelWebSearchExecute timeout/response check failed" << std::endl;
+    }
+    co_return;
+}
+
 asio::awaitable<void>
     test_web_search_get_definition(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
     auto tool
@@ -656,6 +742,8 @@ asio::awaitable<TestResult>
         }
     };
 
+    co_await run(test_web_search_timeout_arg_parse);
+    co_await run(test_web_search_model_timeout_and_response_validation);
     co_await run(test_web_search_get_definition);
     co_await run(test_web_search_empty_query);
     co_await run(test_web_search_definition_has_required_query);

@@ -1356,10 +1356,24 @@
 - 验证：`build_plugins.ps1 agentxx_planning agentxx_execute_command` 通过（2/2）；
   `windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f command plugins`
   全绿（832 通过）；benchmark 目标单独重编通过；`boundaries` 24 条规则通过。
-- 未完成（转入后续批次或另开任务）：chatbot（P-1…P-14）、JS 引擎与 ggml（Q-1…Q-15）、
-  媒体与输入（R-1…R-15）、文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、
-  S-14、S-15 与 S-13 的启动前置公共抽取）、其他插件（T-1…T-4、T-6…T-12 与 T-5 其余）、
-  benchmark（U-1…U-12）。
+- websearch 超时与响应校验（R-9、R-10、R-14 部分、R-15 部分）：`parseTimeoutArg` 只在参数确实
+  给了正数时生效（缺失 / 非法 / 非正数回默认值或 0），模型路径未传 `timeout` 时保留配置的
+  `readChunkTimeoutSeconds`；`baseUrl` 末尾斜线去掉再拼 `/chat/completions`；`api_url`
+  模板格式错误转成明确的错误；模型响应先校验 `choices` 数组非空与 `message.content` 为
+  字符串再取值，缺字段 / 空数组直接报错。插件参数逐个字段容错解析（类型不对记警告并用
+  默认值，不再整份失效），同时配 `api_url` 与 `model` 时记警告；websearch 与 paddle_ocr
+  的 mount 入口补 `spec` 判空返回错误；删掉旧的配置来源注释。
+- 验证（R-9、R-10、R-14 部分、R-15 部分）：`build_plugins.ps1 agentxx_websearch
+  agentxx_paddle_ocr` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test
+  --log-level warn -f web_search plugins boundaries` 全绿（797 通过）；
+  `test_web_search_tools.cpp` 新增 `test_web_search_timeout_arg_parse` 与
+  `test_web_search_model_timeout_and_response_validation`。
+- 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
+  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-1、R-3、R-4、R-6、R-7、R-11、R-13 与 R-15 其余）、
+  文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
+  前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
+  （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
+  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

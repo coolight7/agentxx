@@ -377,6 +377,12 @@ static void* mountEntry(
         }
         return nullptr;
     }
+    if (!spec) {
+        if (error) {
+            PluginString::set(ctx.host, error, "agentxx_paddle_ocr mount: spec is null");
+        }
+        return nullptr;
+    }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         if (error) {
             PluginString::set(
