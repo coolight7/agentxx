@@ -1573,10 +1573,10 @@
 - Windows 堆探针（U-8）：`bench_mem_probe.h` 改用 `<heapapi.h>` 的 `HEAP_SUMMARY` 与
   `PHEAP_SUMMARY`（`HeapSummary` 仍从 kernel32 动态取，老系统不可用时不报错）；
   `sampleHeapBlocks` 在每堆遍历前 `SetLastError(ERROR_SUCCESS)`，`HeapWalk` 循环内不再做
-  堆分配（最大的若干块改成桰上数组维护，循环结束后再写入结果），`GetLastError` 仍在
+  堆分配（最大的若干块改成栈上数组维护，循环结束后再写入结果），`GetLastError` 仍在
   循环结束后读取。
 - 验证（U-8）：benchmark 嵌套工程重编并安装通过；`AGENTXX_SRV_CTX_HEAP_BLOCKS=1` 的
-  `resource_server_longctx` 小负载运行通过（输出“堆 4 个; 忙撙 1170 块 / 0.19 MB; 空闲 460 块”
+  `resource_server_longctx` 小负载运行通过（输出“堆 4 个; 忙碌 1170 块 / 0.19 MB; 空闲 460 块”
   与 `heapapi` 汇总值，退出码 0）。
 - 采样点重复统计（U-9）：`runLongCtxScenario` 每个采样点只调用一次 `collectStoreLogicalMem`，
   同一份 `storeRows` 既取 `__store.session_db` 字节数（`extra.storeBytes`）又交给
@@ -1586,15 +1586,27 @@
   `fillSessionDetail` 注释改为文本形态说明（LLM 上下文取缓存的文本字节数）。
 - 验证（U-9）：benchmark 嵌套工程重编并安装通过；带会话库的 `resource_server_longctx`
   小负载运行通过（日志含“会话库磁盘 36.0KB”与 `__store.session_db 36896 条=4`，退出码 0）。
+- TUI 输出捕获与更新检查引用（U-10）：`StdoutCapture` 打开捕获文件 / NUL / /dev/null 或
+  `dup2` 失败时抛 `runtime_error`（不再静默改到丢弃设备），构造中途失败会关掉已开句柄；
+  `runLongCtxScenario` 只在 `withTui` 时创建捕获（server 形态不重定向 fd 1），用 `unique_ptr`
+  管理，在 `tui->stop()` 后立即恢复再打印延迟输出；`LocalHostRuntime::create` 失败分支恢复
+  捕获后抛错。验证时还发现 `startUpdateCheck` 的协程在等待刷新与网络检查期间一直持有
+  `shared_ptr<TUIClientAgentIO>`，界面退出后对象被拖到 io_context 析构阶段才释放（ASan 报
+  `~TUIClientAgentIO` 访问已释放的 channel service）；改为等待期间只持 `weak_ptr`，网络
+  检查结果回来后再 `lock()` 检查 `running()`。
+- 验证（U-10）：benchmark 嵌套工程重编并安装通过；`resource_real_tui` 单独运行退出码 0
+  （渲染输出 0.87 MB）；`AGENTXX_TUI_CTX_*` 小负载 `resource_tui_longctx` 通过（采样汇总
+  1 点、mock 普通轮次 4 / 压缩 4 次，退出码 0）；`windows_debug_build.bat --quick all` 通过；
+  `agentxx_test --log-level warn -f boundaries update_check` 全绿（101 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-7、U-10）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-7）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
   部分、S-1…S-7、S-9…S-15、T-2 的 netCallWait 合并、T-3、T-4 的三元短路、T-6、T-7、T-8、
-  T-9、T-10、T-11、T-12、U-3、U-4、U-6、U-8、U-9、U-11、U-12 本次完成。）
+  T-9、T-10、T-11、T-12、U-3、U-4、U-6、U-8、U-9、U-10、U-11、U-12 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

@@ -23,13 +23,16 @@ void TUIClientAgentIO::startUpdateCheck() {
     asio::co_spawn(
         ex_,
         [weak]() -> asio::awaitable<void> {
-            auto self = weak.lock();
-            if (!self) {
-                co_return;
+            // 等待期间只持弱引用: 关闭界面后对象可以正常释放, 不被这个协程拖住
+            {
+                auto self = weak.lock();
+                if (!self) {
+                    co_return;
+                }
+                asio::steady_timer timer(co_await asio::this_coro::executor);
+                timer.expires_after(kUpdateCheckDelay);
+                co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
             }
-            asio::steady_timer timer(co_await asio::this_coro::executor);
-            timer.expires_after(kUpdateCheckDelay);
-            co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
 
             auto result = co_await agentxx::client::checkLatestReleaseForCurrentVersion();
 

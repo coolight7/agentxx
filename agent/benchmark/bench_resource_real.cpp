@@ -85,51 +85,83 @@ struct ThreadExitGuard {
 
 // ---------------------------------------------------------------------------
 // 标准输出捕获 (真实 TUI 会把界面绘制到 fd 1, 需要隔离并统计渲染字节)
+//
+// FTXUI 直接写 stdout (没有可注入的输出流), 所以这里只能重定向 fd 1。捕获期间
+// 其它线程写到 stdout 的内容也会进同一份输出, 因此只在 TUI 真正运行的阶段持有它,
+// 且期间不派生子进程 (子进程会继承重定向后的 fd 1); 失败时直接抛错, 不再静默换成
+// 丢弃设备。
 // ---------------------------------------------------------------------------
 
 class StdoutCapture {
 public:
 
-    /// captureToFile=false 时输出丢弃到 /dev/null (仅隔离, 不统计)
+    /// captureToFile=true 时写进 path (可用 capturedBytes 统计); false 时丢弃到
+    /// NUL / /dev/null。打开或重定向失败抛 `std::runtime_error`
     explicit StdoutCapture(bool captureToFile, std::string path) :
         path_(std::move(path)) {
         std::fflush(stdout);
         std::fflush(stderr);
 #if XX_IS_WIN_D
         savedFd_ = ::_dup(1);
-        int fd   = -1;
-        if (captureToFile
-            && ::_sopen_s(
-                   &fd,
-                   path_.c_str(),
-                   _O_CREAT | _O_TRUNC | _O_WRONLY,
-                   _SH_DENYNO,
-                   _S_IREAD | _S_IWRITE
-               ) == 0) {
-            fileFd_ = fd;
+        if (savedFd_ < 0) {
+            throw std::runtime_error("StdoutCapture: _dup(1) failed");
         }
-        if (fileFd_ < 0) {
+        if (captureToFile) {
+            int fd = -1;
+            if (::_sopen_s(
+                    &fd,
+                    path_.c_str(),
+                    _O_CREAT | _O_TRUNC | _O_WRONLY,
+                    _SH_DENYNO,
+                    _S_IREAD | _S_IWRITE
+                )
+                    != 0
+                || fd < 0) {
+                closeHandles();
+                throw std::runtime_error(
+                    fmt::format("StdoutCapture: open capture file failed: {}", path_)
+                );
+            }
+            fileFd_ = fd;
+        } else {
             // 丢弃输出: 打到 NUL 设备 (_sopen_s 代替被 MSVC 标为不安全的 _open)
             int nullFd = -1;
-            if (::_sopen_s(&nullFd, "NUL", _O_WRONLY, _SH_DENYNO, _S_IREAD | _S_IWRITE) == 0) {
-                fileFd_ = nullFd;
+            if (::_sopen_s(&nullFd, "NUL", _O_WRONLY, _SH_DENYNO, _S_IREAD | _S_IWRITE) != 0
+                || nullFd < 0) {
+                closeHandles();
+                throw std::runtime_error("StdoutCapture: open NUL failed");
             }
+            fileFd_ = nullFd;
             path_.clear();
         }
-        if (fileFd_ >= 0) {
-            ::_dup2(fileFd_, 1);
+        if (::_dup2(fileFd_, 1) < 0) {
+            closeHandles();
+            throw std::runtime_error("StdoutCapture: _dup2(fd 1) failed");
         }
 #else
         savedFd_ = ::dup(STDOUT_FILENO);
+        if (savedFd_ < 0) {
+            throw std::runtime_error("StdoutCapture: dup(STDOUT_FILENO) failed");
+        }
         if (captureToFile) {
             fileFd_ = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        }
-        if (fileFd_ < 0) {
+            if (fileFd_ < 0) {
+                closeHandles();
+                throw std::runtime_error(
+                    fmt::format("StdoutCapture: open capture file failed: {}", path_)
+                );
+            }
+        } else {
             fileFd_ = ::open("/dev/null", O_WRONLY);
+            if (fileFd_ < 0) {
+                closeHandles();
+                throw std::runtime_error("StdoutCapture: open /dev/null failed");
+            }
             path_.clear();
         }
-        if (fileFd_ >= 0) {
-            ::dup2(fileFd_, STDOUT_FILENO);
+        if (::dup2(fileFd_, STDOUT_FILENO) < 0) {
+            closeHandles();
+            throw std::runtime_error("StdoutCapture: dup2(STDOUT_FILENO) failed");
         }
 #endif
     }
@@ -182,6 +214,29 @@ public:
     }
 
 private:
+
+    /// 构造失败时关闭已打开的句柄 (不动 fd 1)
+    void closeHandles() {
+#if XX_IS_WIN_D
+        if (fileFd_ >= 0) {
+            ::_close(fileFd_);
+            fileFd_ = -1;
+        }
+        if (savedFd_ >= 0) {
+            ::_close(savedFd_);
+            savedFd_ = -1;
+        }
+#else
+        if (fileFd_ >= 0) {
+            ::close(fileFd_);
+            fileFd_ = -1;
+        }
+        if (savedFd_ >= 0) {
+            ::close(savedFd_);
+            savedFd_ = -1;
+        }
+#endif
+    }
 
     std::string path_;
     int         savedFd_  = -1;
@@ -2091,11 +2146,12 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
     tui->setPluginManager(pluginMgr);
     tui->setEventSink(pluginMgr);
 
-    std::ostringstream console;
-    StdoutCapture      capture(false, "");
+    std::ostringstream             console;
+    std::unique_ptr<StdoutCapture> capture; // 仅 withTui 需要 (不启动界面时不重定向 fd 1)
     if (withTui) {
         // TUI 绘制到 fd 1: 本次只看内存/帧数, 输出直接丢弃
-        // (否则长跑会写出 GB 级转义序列)
+        // (否则长跑会写出 GB 级转义序列); 捕获只在这个作用域内生效
+        capture = std::make_unique<StdoutCapture>(false, "");
         tui->start();
         bool firstFrameOk = waitTuiFrames(tui, 1, 5000);
         phaseTracker.mark(
@@ -2145,12 +2201,14 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
     };
     auto runtime = agent::LocalHostRuntime::create(agent, tui, std::move(rtCfg));
     if (!runtime) {
-        std::cout << "  [resource] LocalHostRuntime::create failed" << std::endl;
         if (withTui) {
             tui->stop();
         }
-        capture.restore();
-        return;
+        if (capture) {
+            capture->restore();
+        }
+        std::cout << "  [resource] LocalHostRuntime::create failed" << std::endl;
+        throw std::runtime_error("longctx: LocalHostRuntime::create failed");
     }
     // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
     auto countingClient = std::make_shared<CountingTransport>(tui->transport());
@@ -2467,7 +2525,9 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
     if (userTokensPerRound == 0) {
         console << fmt::format("  {} token 估算异常 (0), 结束\n", tag);
         tui->stop();
-        capture.restore();
+        if (capture) {
+            capture->restore();
+        }
         std::cout << console.str();
         // 与正常收尾同一顺序: 先停运行壳与两端 io 线程, 再释放绑定它们的对象
         runtime->stop();
@@ -2963,7 +3023,9 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
     }
 
     tui->stop();
-    capture.restore();
+    if (capture) {
+        capture->restore();
+    }
     std::cout << console.str();
 
     runtime->stop();
