@@ -369,10 +369,13 @@ asio::awaitable<void> runBody(
         cfg.permissionMode              = agent::PermissionMode::Pass;
         cfg.pluginMountPolicy           = agent::PluginMountPolicy::None;
         // 人设根开了会话持久化 → 必须有 dataDir, 否则根会退化成内存会话
-        // (用临时目录, 不污染用户数据目录; 用例结束由系统清理)
-        cfg.dataDir = (
-            std::filesystem::temp_directory_path() / "agentxx-chatbot-test-data"
-        ).generic_string();
+        // 固定临时目录每次执行前清掉: 上次留下的会话历史会一直累加,
+        // 请求体积越来越大后 (跑上几十次) 模型请求会被模拟服务拒收
+        const auto dataDir
+            = std::filesystem::temp_directory_path() / "agentxx-chatbot-test-data";
+        std::error_code ec;
+        std::filesystem::remove_all(dataDir, ec);
+        cfg.dataDir = dataDir.generic_string();
         cfg.enableSubagent              = false;
     }
     primaryCtx->bus                     = std::make_shared<events::EventBus>(ex);
