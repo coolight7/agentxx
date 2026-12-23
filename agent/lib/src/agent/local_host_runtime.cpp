@@ -61,6 +61,11 @@ LocalHostRuntime::LocalHostRuntime(
     clientIO_(std::move(clientIO)) {
     if (!cfg_.agentId.empty()) {
         agentId_ = cfg_.agentId;
+        // 请求类方法 (requestSessionFocus 等) 用 clientIO 自己的 agentId 填消息地址;
+        // 插件根的 id 不是默认的 "root", 客户端端点的地址要跟本运行壳一致
+        if (clientIO_) {
+            clientIO_->setAgentId(agentId_);
+        }
     }
     const auto agentEx = agent_->ioCtx->get_executor();
     stopChannel_       = std::make_shared<StopChannel>(agentEx, 4);
