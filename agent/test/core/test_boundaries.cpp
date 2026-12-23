@@ -2144,36 +2144,145 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
 // 规则清单
 // ---------------------------------------------------------------------------
 
-/// 一条边界规则的名称 (编号 = 本表下标 + 1)
-struct BoundaryRule {
-    const char* name;
+/// 规则执行上下文: 源码根、边界配置与各规则累计扫描的文件数
+struct RuleContext {
+    const fs::path&         root;
+    const BoundariesConfig& cfg;
+    size_t                  scannedClient    = 0;
+    size_t                  scannedPlugin    = 0;
+    size_t                  scannedLib       = 0;
+    size_t                  scannedPlatform  = 0;
+    size_t                  scannedLibModule = 0;
 };
 
-/// 规则表: **编号只由本表顺序决定**
-/// - 新增规则时在本表末尾追加, 并在 `testBoundaries` 里按相同顺序调用检查;
-///   两处数量不一致会让本模块失败 (见 `testBoundaries` 末尾的校验)
-/// - 以前每个检查函数在注释里手写"规则 N", 曾出现两个"规则 13", 编号与
-///   执行顺序也对不上; 现在失败输出里的编号与名称都来自这里
-constexpr BoundaryRule kRuleTable[] = {
-    {"client 依赖边界"      }, // 1
-    {"插件依赖边界"        }, // 2
-    {"lib 反向依赖"        }, // 3
-    {"插件导出白名单"      }, // 4
-    {"插件源码导出属性"    }, // 5
-    {"渲染层依赖边界"      }, // 6
-    {"接口表数量"          }, // 7
-    {"接口表名集合"        }, // 8
-    {"接口表四件套"        }, // 9
-    {"接口表成员顺序"      }, // 10
-    {"UI 组件名"            }, // 11
-    {"文档路径"            }, // 12
-    {"客户端模型层边界"    }, // 13
-    {"JSONL 模式 stdout 纪律"}, // 14
-    {"称呼与用词"          }, // 15
-    {"插件表调用形态"      }, // 16
-    {"平台宏"            }, // 17
-    {"lib 子模块依赖方向"  }, // 18
-    {"FFI 导出与绑定一致"  }, // 19
+/// 一条规则的检查函数: 返回本规则的违规列表
+using RuleCheck = Violations (*)(RuleContext&);
+
+/// 一条边界规则: 名称 + 检查函数 (编号 = 本表下标 + 1)
+struct BoundaryRule {
+    const char* name;
+    RuleCheck   check;
+};
+
+/// 规则表: 编号、调用顺序与失败报告都来自本表
+/// - 新增规则在本表末尾追加一项 (名称 + 检查函数), 不需要再改 `testBoundaries`
+/// - 每个检查函数自己往自己的违规列表里写, 规则之间不共用列表
+/// - 以前每个检查函数在注释里手写"规则 N", 曾出现两个"规则 13", 编号与执行顺序也对不上
+const BoundaryRule kRuleTable[] = {
+    {"client 依赖边界",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkClientIncludes(ctx.root, v, ctx.scannedClient);
+         return v;
+     }},
+    {"插件依赖边界",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkPluginIncludes(ctx.root, v, ctx.scannedPlugin);
+         return v;
+     }},
+    {"lib 反向依赖",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkLibIncludes(ctx.root, v, ctx.scannedLib);
+         return v;
+     }},
+    {"插件导出白名单",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkPluginExportConfig(ctx.root, v);
+         return v;
+     }},
+    {"插件源码导出属性",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkPluginRawExport(ctx.root, v, ctx.scannedPlugin);
+         return v;
+     }},
+    {"渲染层依赖边界",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkRenderLayerIncludes(ctx.root, v);
+         return v;
+     }},
+    {"接口表数量",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkInterfaceTableCount(ctx.root, v);
+         return v;
+     }},
+    {"接口表名集合",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkInterfaceTableNames(ctx.root, v);
+         return v;
+     }},
+    {"接口表四件套",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkInterfaceTableQuadruple(ctx.root, v);
+         return v;
+     }},
+    {"接口表成员顺序",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkInterfaceTableLayout(ctx.root, v);
+         return v;
+     }},
+    {"UI 组件名",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkTuiBlockNames(ctx.root, v);
+         return v;
+     }},
+    {"文档路径",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkDocumentedPaths(ctx.root, v);
+         return v;
+     }},
+    {"客户端模型层边界",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkModelLayerIncludes(ctx.root, v);
+         return v;
+     }},
+    {"JSONL 模式 stdout 纪律",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkJsonlModeStdoutDiscipline(ctx.root, v);
+         return v;
+     }},
+    {"称呼与用词",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkTerminology(ctx.root, ctx.cfg.terminology, v);
+         return v;
+     }},
+    {"插件表调用形态",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkPluginTableCallShape(ctx.root, v);
+         return v;
+     }},
+    {"平台宏",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkPlatformMacros(ctx.root, v, ctx.scannedPlatform);
+         return v;
+     }},
+    {"lib 子模块依赖方向",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkLibModuleDirections(ctx.root, v, ctx.scannedLibModule);
+         return v;
+     }},
+    {"FFI 导出与绑定一致",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkFfiBindings(ctx.root, v);
+         return v;
+     }},
 };
 
 /// 规则的报告标签 (形如 `规则 9: 接口表四件套`)
@@ -2207,101 +2316,32 @@ TestResult testBoundaries() {
         return TestResult{g_bd_passed, g_bd_failed};
     }
 
-    size_t scannedClient = 0;
-    size_t scannedPlugin = 0;
-    size_t scannedLib    = 0;
-
-    Violations clientViolations;
-    checkClientIncludes(root, clientViolations, scannedClient);
-
-    Violations pluginViolations;
-    checkPluginIncludes(root, pluginViolations, scannedPlugin);
-
-    Violations libViolations;
-    checkLibIncludes(root, libViolations, scannedLib);
-
-    Violations exportViolations;
-    Violations exportRawViolations;
-    checkPluginExportConfig(root, exportViolations);
-    checkPluginRawExport(root, exportRawViolations, scannedPlugin);
-
-    Violations renderViolations;
-    checkRenderLayerIncludes(root, renderViolations);
-
-    Violations ifaceCountViolations;
-    Violations ifaceNameViolations;
-    Violations ifaceQuadrupleViolations;
-    Violations ifaceLayoutViolations;
-    checkInterfaceTableCount(root, ifaceCountViolations);
-    checkInterfaceTableNames(root, ifaceNameViolations);
-    checkInterfaceTableQuadruple(root, ifaceQuadrupleViolations);
-    checkInterfaceTableLayout(root, ifaceLayoutViolations);
-
-    Violations uiBlockViolations;
-    checkTuiBlockNames(root, uiBlockViolations);
-
-    Violations docPathViolations;
-    checkDocumentedPaths(root, docPathViolations);
-
-    Violations modelViolations;
-    checkModelLayerIncludes(root, modelViolations);
-
-    Violations jsonlViolations;
-    checkJsonlModeStdoutDiscipline(root, jsonlViolations);
-
-    Violations termViolations;
-    checkTerminology(root, cfg.terminology, termViolations);
-
-    Violations shapeViolations;
-    checkPluginTableCallShape(root, shapeViolations);
-
-    Violations platformViolations;
-    size_t     scannedPlatform = 0;
-    checkPlatformMacros(root, platformViolations, scannedPlatform);
-
-    Violations libModuleViolations;
-    size_t     scannedLibModule = 0;
-    checkLibModuleDirections(root, libModuleViolations, scannedLibModule);
-
-    Violations ffiBindingViolations;
-    checkFfiBindings(root, ffiBindingViolations);
+    // 规则表驱动: 依次跑表里的检查函数, 每项各有一份违规列表
+    RuleContext             ctx{root, cfg};
+    std::vector<Violations> results;
+    results.reserve(std::size(kRuleTable));
+    for (const auto& rule : kRuleTable) {
+        results.push_back(rule.check(ctx));
+    }
 
     // 扫描量下限 (来自 agent/schema/boundaries.json 的 scanMinFiles): 防止目录改名/
     // 收集逻辑失效导致"零文件全通过"的假通过
-    XX_TEST_EXPECT_GE(scannedClient, static_cast<size_t>(cfg.minScannedClient));
-    XX_TEST_EXPECT_GE(scannedPlugin, static_cast<size_t>(cfg.minScannedPlugin));
-    XX_TEST_EXPECT_GE(scannedLib, static_cast<size_t>(cfg.minScannedLib));
-
-    // 规则表与调用顺序必须一一对应: 数量不符或编号重复时本模块失败
+    XX_TEST_EXPECT_GE(ctx.scannedClient, static_cast<size_t>(cfg.minScannedClient));
+    XX_TEST_EXPECT_GE(ctx.scannedPlugin, static_cast<size_t>(cfg.minScannedPlugin));
+    XX_TEST_EXPECT_GE(ctx.scannedLib, static_cast<size_t>(cfg.minScannedLib));
+    XX_TEST_EXPECT_GE(ctx.scannedPlatform, static_cast<size_t>(cfg.minScannedPlatform));
+    XX_TEST_EXPECT_GE(ctx.scannedLibModule, static_cast<size_t>(cfg.minScannedLibModule));
+    // 规则数量: 增删规则时一并更新这里的期望值
     XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{19});
-    // 规则 17 的扫描量下限同上: 收集目录都打不开时会变成"零文件全通过"
-    XX_TEST_EXPECT_GE(scannedPlatform, static_cast<size_t>(cfg.minScannedPlatform));
-    // 规则 18 的扫描量下限: lib 子模块下的源文件数
-    XX_TEST_EXPECT_GE(scannedLibModule, static_cast<size_t>(cfg.minScannedLibModule));
 
     // 报告标签带规则编号 (编号来自 kRuleTable 顺序, 不再手写)
-    reportViolations(ruleLabel(1), clientViolations);
-    reportViolations(ruleLabel(2), pluginViolations);
-    reportViolations(ruleLabel(3), libViolations);
-    reportViolations(ruleLabel(4), exportViolations);
-    reportViolations(ruleLabel(5), exportRawViolations);
-    reportViolations(ruleLabel(6), renderViolations);
-    reportViolations(ruleLabel(7), ifaceCountViolations);
-    reportViolations(ruleLabel(8), ifaceNameViolations);
-    reportViolations(ruleLabel(9), ifaceQuadrupleViolations);
-    reportViolations(ruleLabel(10), ifaceLayoutViolations);
-    reportViolations(ruleLabel(11), uiBlockViolations);
-    reportViolations(ruleLabel(12), docPathViolations);
-    reportViolations(ruleLabel(13), modelViolations);
-    reportViolations(ruleLabel(14), jsonlViolations);
-    reportViolations(ruleLabel(15), termViolations);
-    reportViolations(ruleLabel(16), shapeViolations);
-    reportViolations(ruleLabel(17), platformViolations);
-    reportViolations(ruleLabel(18), libModuleViolations);
-    reportViolations(ruleLabel(19), ffiBindingViolations);
+    for (size_t i = 0; i < results.size(); ++i) {
+        reportViolations(ruleLabel(i + 1), results[i]);
+    }
 
-    TEST_INFO << "boundaries: scanned client=" << scannedClient << " plugin=" << scannedPlugin
-              << " lib=" << scannedLib << " files" << std::endl;
+    TEST_INFO << "boundaries: scanned client=" << ctx.scannedClient
+              << " plugin=" << ctx.scannedPlugin << " lib=" << ctx.scannedLib
+              << " files" << std::endl;
     return TestResult{g_bd_passed, g_bd_failed};
 }
 

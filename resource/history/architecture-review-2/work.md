@@ -1758,6 +1758,14 @@
   agentxx_test test_modules` 重新生成文档后 `test_modules` 3 项通过；`boundaries` 25 通过；
   `ui_kit`（249）、`sessionId`（10015，仅 client）、`event_hub`（310，异步）、`math_tools`
   （81，Ctx）经新注册表运行通过。
+- 边界检查规则表驱动（X-6 其余）：`test_boundaries.cpp` 的 `BoundaryRule` 增加检查函数指针
+  （`RuleCheck = Violations (*)(RuleContext&)`），`RuleContext` 带源码根、边界配置与各项扫描
+  文件数；`kRuleTable` 每项直接写名称与该规则的检查（一条小 lambda，调用原有 `checkXxx`），
+  `testBoundaries` 改为遍历规则表依次执行并逐项报告违规、统一检查扫描量下限，不再手写 19 组
+  违规变量与调用 / 报告语句。规则编号仍由表顺序决定。
+- 验证（X-6 其余）：`windows_debug_build.bat --quick test` 通过；`boundaries` 25 项通过；
+  临时在 `config_map.h` 加含停用词的行后只报一条 `[规则 15: 称呼与用词]`（含文件与行号），
+  恢复后通过。
 - 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-3（测试目标
   减少直接编译 client/插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出
-  模拟器）、X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）。
+  模拟器）、X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）。
