@@ -57,13 +57,11 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
     $PSNativeCommandUseErrorActionPreference = $false
 }
 
-# 与构建脚本保持一致的编译环境: 关掉 vcpkg 的用户级集成 (见 AGENTS.md 常见问题),
-# MSVC 输出英文便于定位错误
-$env:VCPKG_ROOT              = ''
-$env:VCPkgLocalAppDataDisabled = '1'
-if (-not $env:VSLANG) { $env:VSLANG = '1033' }
-
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# 与构建脚本保持一致的编译环境 (关掉 vcpkg 集成、MSVC 输出英文): 实现在 deps\win_env.ps1
+. (Join-Path $scriptDir 'deps\win_env.ps1')
+Set-AgentxxWindowsBuildEnv
 $srcDir    = (Resolve-Path (Join-Path $scriptDir '..')).Path
 if ([string]::IsNullOrWhiteSpace($BuildDir)) {
     $BuildDir = Join-Path $srcDir 'build\windows-debug'

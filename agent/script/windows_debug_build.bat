@@ -161,23 +161,20 @@ goto scope_echo_done
 echo [scope] quick nested build
 :scope_echo_done
 
-rem MSVC output english
-set VSLANG=1033
-rem Disable vcpkg entirely: this project builds all deps from third_party
-rem sources, no vcpkg is needed.
-rem 1) VCPKG_ROOT= disables vcpkg CMake toolchain integration.
-rem 2) VCPkgLocalAppDataDisabled=1 (non-empty) disables the USER-LEVEL MSBuild
-rem    integration installed by `vcpkg integrate install` (files
-rem    %LOCALAPPDATA%\vcpkg\vcpkg.user.props / vcpkg.user.targets import
-rem    vcpkg.props/targets only when '$(VCPkgLocalAppDataDisabled)' == '').
-rem    Without it MSBuild auto-imports vcpkg.targets for every project, which
-rem    runs the applocal.ps1 DLL-gathering step and emits the
-rem    "Failed to gather app local DLL dependencies" warning.
-set VCPKG_ROOT=
-set VCPkgLocalAppDataDisabled=1
-
-rem find Ragel (winget links dir kept for fallback)
-set "PATH=%PATH%;%localappdata%\Microsoft\WinGet\Links\"
+rem MSVC output english, vcpkg integration off (VCPKG_ROOT= and
+rem VCPkgLocalAppDataDisabled=1: without them MSBuild auto-imports
+rem vcpkg.targets for every project and runs the applocal.ps1 DLL-gathering
+rem step), WinGet Links on PATH (ragel fallback) and AGENTXX_BUILD_PARALLEL
+rem (default = core count, min 4): all computed by deps\win_env.ps1, shared
+rem with the other Windows scripts.
+set "AGENTXX_ENV_FILE=%TEMP%\agentxx_windows_env_%RANDOM%%RANDOM%.cmd"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%script_dir%\deps\win_env.ps1" env "%AGENTXX_ENV_FILE%"
+if errorlevel 1 (
+    echo [env] failed to write %AGENTXX_ENV_FILE%
+    exit /b 1
+)
+call "%AGENTXX_ENV_FILE%"
+del "%AGENTXX_ENV_FILE%" >nul 2>&1
 
 rem ===== Hermetic deps: self-build/fetch Boost/OpenSSL/ragel (not system installs) =====
 rem - SKIP: set AGENTXX_SKIP_AUTO_DEPS=1 to disable auto-fetch (then the dirs
@@ -186,55 +183,15 @@ rem - Prebuilt dirs under third_party are reused automatically when present.
 rem - OpenSSL is downloaded as slproweb Win64 prebuilt installer (no perl).
 rem - The ps1 is pure ASCII; output goes through powershell stdout.
 if "%AGENTXX_SKIP_AUTO_DEPS%"=="1" goto deps_skip_all
-rem ===== compile environment pre-check (fail fast with clear message) =====
-rem check: cmake, git (boost source fetch), Visual Studio (vswhere or dir scan)
-where cmake >nul 2>&1
+rem pre-check (cmake, git, Visual Studio via vswhere / dir scan) and dependency
+rem artifact check live in deps\win_env.ps1 (shared with the release bat):
+rem exit code 2 = pre-check failed (reason already printed), 1 = prepare failed
+powershell -NoProfile -ExecutionPolicy Bypass -File "%script_dir%\deps\win_env.ps1" ensure-deps Debug "%src_dir%\third_party"
+if errorlevel 2 exit /b 1
 if errorlevel 1 (
-    echo [env] cmake not found, install from https://cmake.org/download/
-    exit /b 1
-)
-where git >nul 2>&1
-if errorlevel 1 (
-    echo [env] git not found ^(needed to fetch boost sources if missing^)
-    exit /b 1
-)
-set "AGENTXX_VS_FOUND="
-if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" set "AGENTXX_VS_FOUND=1"
-if exist "%ProgramFiles%\Microsoft Visual Studio\Installer\vswhere.exe" set "AGENTXX_VS_FOUND=1"
-rem fallback: scan "<pf>\Microsoft Visual Studio\<ver>\<edition>\Common7\Tools\" for
-rem VsDevCmd.bat (VS2022/2026 install under ProgramFiles, VS2019 under (x86)).
-if not defined AGENTXX_VS_FOUND (
-    for %%R in ("%ProgramFiles%" "%ProgramFiles(x86)%") do (
-        if exist "%%~R\Microsoft Visual Studio\" (
-            for /D %%V in ("%%~R\Microsoft Visual Studio\*") do (
-                for /D %%E in ("%%V\*") do (
-                    if exist "%%E\Common7\Tools\VsDevCmd.bat" set "AGENTXX_VS_FOUND=1"
-                )
-            )
-        )
-    )
-)
-if not defined AGENTXX_VS_FOUND (
-    echo [env] Visual Studio with MSVC not found ^(need VsDevCmd.bat, VS2022+ recommended^)
-    exit /b 1
-)
-set "AGENTXX_VS_FOUND="
-set "AGENTXX_DEPS_NEEDED="
-if not exist "%src_dir%\third_party\boost-windows-build-debug\include\boost\version.hpp" set "AGENTXX_DEPS_NEEDED=1"
-if not exist "%src_dir%\third_party\OpenSSL-windows-build\include\openssl\opensslv.h" set "AGENTXX_DEPS_NEEDED=1"
-rem hyperscan needs ragel; if missing let ps1 fetch/build it
-if "%AGENTXX_ENABLE_HYPERSCAN%"=="OFF" goto deps_skip_ragel
-where ragel >nul 2>&1
-if errorlevel 1 set "AGENTXX_DEPS_NEEDED=1"
-:deps_skip_ragel
-if not defined AGENTXX_DEPS_NEEDED goto deps_done
-echo [deps] Boost/OpenSSL/ragel windows artifacts missing, self-building/fetching ...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%script_dir%\deps\prepare_windows_deps.ps1" -Mode Debug -SrcDir "%src_dir%\third_party"
-if %ERRORLEVEL% neq 0 (
     echo [deps] auto deps failed ^(AGENTXX_SKIP_AUTO_DEPS=1 to skip^)
     exit /b 1
 )
-:deps_done
 :deps_skip_all
 rem NOTE: assign WITHOUT a trailing backslash: `set "VAR=...\dir\"` makes the
 rem closing quote part of the value (cmd pairs the quotes), corrupting the
@@ -276,14 +233,11 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 
-rem parallel build jobs: default = CPU core count (min 4);
-rem set AGENTXX_BUILD_PARALLEL to override, e.g. set AGENTXX_BUILD_PARALLEL=8
+rem parallel build jobs: AGENTXX_BUILD_PARALLEL (default = core count, min 4)
+rem was computed by deps\win_env.ps1 into the env file, so it is defined here
 rem - MSBuild /m:N parallelizes across projects; each lib/client/test source is
 rem   split into several object projects (AGENTXX_MSVC_SPLIT_OBJECTS) so the
 rem   compile stage actually uses all cores
-if not defined NUMBER_OF_PROCESSORS set NUMBER_OF_PROCESSORS=4
-if "%AGENTXX_BUILD_PARALLEL%"=="" set AGENTXX_BUILD_PARALLEL=%NUMBER_OF_PROCESSORS%
-if %AGENTXX_BUILD_PARALLEL% LSS 4 set AGENTXX_BUILD_PARALLEL=4
 
 if defined opt_quick goto quick_build
 

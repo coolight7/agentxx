@@ -73,39 +73,8 @@ function Download-File {
     }
 }
 
-function Get-Vswhere {
-    $candidates = @(
-        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe",
-        "${env:ProgramFiles}\Microsoft Visual Studio\Installer\vswhere.exe"
-    )
-    foreach ($c in $candidates) { if (Test-Path $c) { return $c } }
-    return ""
-}
-
-# ===== locate MSVC developer prompt (vswhere first, dir scan fallback) =====
-function Find-VsDevCmd {
-    $vswhere = Get-Vswhere
-    if ($vswhere) {
-        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($vs) {
-            $p = Join-Path $vs "Common7\Tools\VsDevCmd.bat"
-            if (Test-Path $p) { return $p }
-        }
-    }
-    # fallback: scan any "<version>\<edition>" layout under both ProgramFiles
-    # roots (VS2022/2026 use C:\Program Files\Microsoft Visual Studio\NN\...,
-    # VS2019 used C:\Program Files (x86)\...), no hard-coded install paths.
-    foreach ($pf in @(${env:ProgramFiles}, ${env:ProgramFiles(x86)})) {
-        if (-not $pf -or -not (Test-Path $pf)) { continue }
-        foreach ($verDir in Get-ChildItem -Path (Join-Path $pf "Microsoft Visual Studio") -Directory -ErrorAction SilentlyContinue) {
-            foreach ($edDir in Get-ChildItem -Path $verDir.FullName -Directory -ErrorAction SilentlyContinue) {
-                $p = Join-Path $edDir.FullName "Common7\Tools\VsDevCmd.bat"
-                if (Test-Path $p) { return $p }
-            }
-        }
-    }
-    return ""
-}
+# Shared Windows build environment helpers (VS discovery / vcpkg off / parallel default)
+. (Join-Path $PSScriptRoot "win_env.ps1")
 
 # run a command line inside the MSVC developer environment (cmd), return stdout
 function Invoke-InVcEnv {
@@ -147,7 +116,7 @@ function Ensure-Boost {
         Remove-Item -Recurse -Force $tmpDir
         Remove-Item $arc -ErrorAction SilentlyContinue
     }
-    $vsDevCmd = Find-VsDevCmd
+    $vsDevCmd = Get-AgentxxVsDevCmdPath
     if (-not $vsDevCmd) { throw "Visual Studio not found (need VsDevCmd.bat)" }
 
     Write-Info "=============================================="

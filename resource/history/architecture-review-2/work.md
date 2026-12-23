@@ -1700,6 +1700,26 @@
   与 `title` 模板改掉后 `ui_kit` 失败 2 项（版本与模板各一处），恢复后通过；三个脚本
   PowerShell 语法解析 0 错；`gen_all.ps1 -List` 列出三个目标，未知目标退出码 2；
   `gen_all.ps1 ui_kit` 与 `gen_all.ps1 ids` 跑完生成物无变化。
+- Windows 构建环境与 VS 发现共用模块（W-8）：新增 `agent/script/deps/win_env.ps1`（纯 ASCII，
+  Windows PowerShell 5.1 与 pwsh 都能跑）：`Set-AgentxxWindowsBuildEnv`（关 vcpkg 集成与
+  `VSLANG`，把 WinGet Links 加入 PATH）、`Get-AgentxxBuildParallel`（`AGENTXX_BUILD_PARALLEL` →
+  `NUMBER_OF_PROCESSORS`，下限 4）、`Get-AgentxxVsInstallPath` / `Get-AgentxxVsDevCmdPath`
+  （vswhere 优先，再扫两个 ProgramFiles 根）、`Get-AgentxxCrtRedistDir`（`VCToolsRedistDir` →
+  vswhere → 目录扫描）、`Get-AgentxxMissingDeps` 与 `Get-AgentxxPrecheckError`；命令行动作
+  `env <file.cmd>` / `ensure-deps Debug|Release <third_party>` / `check-deps`。
+  `windows_debug_build.bat` 与 `windows_release_build.bat` 删掉 vcpkg / VSLANG / WinGet PATH /
+  并行数默认值 / cmake-git-VS 预检 / 依赖产物判断 / release 侧 CRT 目录查找，改为先由 `env`
+  动作生成环境 `call` 文件、再调 `ensure-deps`（退出码 2 预检失败、1 依赖准备失败）；
+  `prepare_windows_deps.ps1` 复用 `Get-AgentxxVsDevCmdPath`，`build_plugins.ps1` 调
+  `Set-AgentxxWindowsBuildEnv`，`gate.ps1` 用 `Get-AgentxxBuildParallel`。`win_env.ps1` 不带
+  param 块（dot-source 时不会覆盖调用者的 `$SrcDir` / `$Mode`）。
+- 验证（W-8）：`windows_debug_build.bat --quick test` 经新的 env / ensure-deps 路径构建安装
+  通过；`win_env.ps1` 在 Windows PowerShell 5.1 下的 `env` / `check-deps` / `ensure-deps` 分别
+  退出 0（生成的环境文件含 `VSLANG` / `VCPKG_ROOT` / `VCPkgLocalAppDataDisabled` / `PATH` /
+  `AGENTXX_BUILD_PARALLEL` / `AGENTXX_CRT_SRC`），PATH 只剩 System32 时 `ensure-deps` 打印
+  `[env] cmake not found ...` 并退出 2，空依赖目录 `check-deps` 报 `missing deps: boost,
+  openssl` 退出 1；`prepare_windows_deps.ps1` 在 5.1 下复用现有 Boost / OpenSSL / ragel 退出 0；
+  `build_plugins.ps1 -List` 正常列出插件；`gate.ps1 -Modules boundaries,test_modules` 全部通过。
 - 配置键目录（W-7 的旧键删除）：`config_loader` 不再识别 `models` / `plugins` / `use_model`，
   顶层未知键统一记警告并忽略（旧键现在按未知顶层键处理）；`plugin` 段合并保留
   `mount` 与 `thread_pool_workers`；`config_keys` 删除三个旧键条目，补登记
@@ -1715,7 +1735,7 @@
 - 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
   W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的完整共用检查
   清单与各平台实际跑 `gate --build`、
-  W-8（Windows 环境判断与 VS 发现模块化）、W-9 的目标发现与锁单一实现、
+  W-9 的目标发现与锁单一实现、
   W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
   逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-13（JS kit 版本常量与展开器在
   子模块生成器侧）。

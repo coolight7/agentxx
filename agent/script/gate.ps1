@@ -27,6 +27,9 @@ $ErrorActionPreference = "Continue"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir "../..")).Path
 
+# Windows 构建环境的共用实现 (vcpkg 集成关闭、并行数默认值、VS 发现等)
+. (Join-Path $scriptDir "deps/win_env.ps1")
+
 if ([string]::IsNullOrEmpty($BuildDir)) {
     $BuildDir = Join-Path $repoRoot "agent/build/windows-debug"
 }
@@ -48,13 +51,7 @@ Write-Output "[gate] build dir : $BuildDir"
 
 # ---------------- 1. 构建 ----------------
 if ($Build) {
-    $buildParallel = if ($env:AGENTXX_BUILD_PARALLEL) {
-        [int] $env:AGENTXX_BUILD_PARALLEL
-    } elseif ($env:NUMBER_OF_PROCESSORS) {
-        [int] $env:NUMBER_OF_PROCESSORS
-    } else {
-        4
-    }
+    $buildParallel = Get-AgentxxBuildParallel
     Write-Output "[gate] building agentxx_test (top-level target + install) ..."
     & cmake --build $BuildDir --config Debug --target agentxx_test_repo --parallel $buildParallel
     if ($LASTEXITCODE -ne 0) {
