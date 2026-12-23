@@ -1482,15 +1482,28 @@
   plugins client_plugins` 全绿（3640+271 通过）；`plugin_runtime plugin_example_runtime
   plugin_agent_runtime plugin_feature plugin_host_mount plugin_multi_mount feature_points
   remote_agent session_sync tui_stream` 全绿（2137 通过）。
-- 未完成（转入后续批次或另开任务）：chatbot（P-5 按人设建索引、P-9 配置表驱动、P-10 引擎
-  拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
+- chatbot 按人设通道索引（P-5）：`ChatbotRouter` 的 `ChannelEntry` 记住 `personaName`，增加
+  `personaActive_`（人设 → 活跃通道会话键）；`activeCount` 直接读索引，`evictLru` 只在索引
+  内的通道里选，不再对每个会话键 `parseChatKey` + `route` 线性扫；建通道时登记、`release`
+  时删掉。
+- chatbot behavior 配置改字段表驱动（P-9）：`chatbot_config.cpp` 用整数 / 布尔 / 字符串三张
+  字段表描述键名（支持 `attachments.fetch` 这类嵌一层路径）、成员、默认值、范围与允许值；
+  `defaultBehavior()` 从表生成默认值，`parseBehavior` 按表读取，`validateConfig` 按表裁剪
+  并校验允许值；`BehaviorConfig` 去掉成员默认初始值只剩声明，删掉带点键 `attachments.fetch`
+  的无效读取；命令动作名校验改用 `kCommandActionCancel` / `kCommandActionClear` /
+  `kCommandActionTask` 常量（命令表与引擎处理共用）。`test_chatbot_core` 补默认值、嵌套键
+  与表外取值拒绝的用例。
+- 验证（P-5、P-9）：`build_plugins.ps1 agentxx_chatbot` 通过；`windows_debug_build.bat --quick
+  all` 通过；`agentxx_test --log-level warn -f chatbot_core`（887 通过）、
+  `plugin_example_chatbot`（271 通过）。
+- 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1…Q-6、Q-8…Q-15）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
-  R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复、P-11 的
-  标点判定 本次完成。）
+  R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
+  P-11 的标点判定 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

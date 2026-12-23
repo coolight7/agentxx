@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace agentxx {
@@ -108,11 +109,7 @@ bool readIdText(const Json& value, std::string& out, std::string& why) {
     return false;
 }
 
-std::string jsonStringOf(const Json& obj, std::string_view key, std::string_view fallback = {}) {
-    if (!obj.is_object() || !obj.contains(key)) {
-        return std::string{fallback};
-    }
-    const auto& value = obj[std::string{key}];
+std::string stringValueOf(const Json& value, std::string_view fallback = {}) {
     if (value.is_string()) {
         return value.get<std::string>();
     }
@@ -122,11 +119,7 @@ std::string jsonStringOf(const Json& obj, std::string_view key, std::string_view
     return std::string{fallback};
 }
 
-int64_t jsonIntOf(const Json& obj, std::string_view key, int64_t fallback) {
-    if (!obj.is_object() || !obj.contains(key)) {
-        return fallback;
-    }
-    const auto& value = obj[std::string{key}];
+int64_t intValueOf(const Json& value, int64_t fallback = 0) {
     if (value.is_number_integer() || value.is_number_unsigned()) {
         return value.get<long long>();
     }
@@ -143,11 +136,7 @@ int64_t jsonIntOf(const Json& obj, std::string_view key, int64_t fallback) {
     return fallback;
 }
 
-bool jsonBoolOf(const Json& obj, std::string_view key, bool fallback) {
-    if (!obj.is_object() || !obj.contains(key)) {
-        return fallback;
-    }
-    const auto& value = obj[std::string{key}];
+bool boolValueOf(const Json& value, bool fallback = false) {
     if (value.is_boolean()) {
         return value.get<bool>();
     }
@@ -159,6 +148,27 @@ bool jsonBoolOf(const Json& obj, std::string_view key, bool fallback) {
         return text == "true" || text == "1" || text == "yes";
     }
     return fallback;
+}
+
+std::string jsonStringOf(const Json& obj, std::string_view key, std::string_view fallback = {}) {
+    if (!obj.is_object() || !obj.contains(key)) {
+        return std::string{fallback};
+    }
+    return stringValueOf(obj[std::string{key}], fallback);
+}
+
+int64_t jsonIntOf(const Json& obj, std::string_view key, int64_t fallback) {
+    if (!obj.is_object() || !obj.contains(key)) {
+        return fallback;
+    }
+    return intValueOf(obj[std::string{key}], fallback);
+}
+
+bool jsonBoolOf(const Json& obj, std::string_view key, bool fallback) {
+    if (!obj.is_object() || !obj.contains(key)) {
+        return fallback;
+    }
+    return boolValueOf(obj[std::string{key}], fallback);
 }
 
 /// 深度合并两个 JSON 对象: `overlay` 覆盖 `base`
@@ -545,67 +555,135 @@ bool parsePersonas(const Json& root, ChatbotConfig& out, ConfigError& err) {
     return true;
 }
 
+/* ---------- behavior 字段表 ---------- */
+
+/// 整数字段: 名字 (可用 `.` 嵌一层, 如 `attachments.maxPerMessage`)、成员、默认值与范围
+struct BehaviorIntField {
+    const char*               name;
+    int32_t BehaviorConfig::* member;
+    int32_t                   defaultValue;
+    int32_t                   minValue;
+    int32_t                   maxValue;
+};
+
+struct BehaviorBoolField {
+    const char*            name;
+    bool BehaviorConfig::* member;
+    bool                   defaultValue;
+};
+
+struct BehaviorStringField {
+    const char*                   name;
+    std::string BehaviorConfig::* member;
+    const char*                   defaultValue;
+    const std::string_view*       allowed;
+    size_t                        allowedCount;
+};
+
+constexpr std::string_view kAttachmentsFetchValues[] = {"auto", "url", "download"};
+constexpr std::string_view kOverflowPolicyValues[]   = {"active", "truncate", "fail"};
+constexpr std::string_view kFallbackReplyValues[]    = {"mention", "always", "never"};
+constexpr std::string_view kHumanInLoopValues[]      = {"auto-allow", "auto-deny"};
+
+constexpr BehaviorIntField kBehaviorIntFields[] = {
+    {"aggregateWindowMs", &BehaviorConfig::aggregateWindowMs, 800, 0, 60000},
+    {"sendIntervalMs", &BehaviorConfig::sendIntervalMs, 350, 0, 60000},
+    {"sendResultWaitMs", &BehaviorConfig::sendResultWaitMs, 4000, 0, 600000},
+    {"messageSplitLimit", &BehaviorConfig::messageSplitLimit, 1500, 0, 20000},
+    {"maxSplitParts", &BehaviorConfig::maxSplitParts, 8, 1, 64},
+    {"maxRepliesPerTurn", &BehaviorConfig::maxRepliesPerTurn, 5, 1, 64},
+    {"maxChatsPerPersona", &BehaviorConfig::maxChatsPerPersona, 64, 1, 64},
+    {"historyKeep", &BehaviorConfig::historyKeep, 40, 0, 1000},
+    {"attachments.maxPerMessage", &BehaviorConfig::attachmentsMaxPerMessage, 5, 0, 5},
+    {"attachments.inlineTextMaxBytes",
+     &BehaviorConfig::attachmentsInlineTextMaxBytes,
+     64 * 1024,
+     0,
+     4 * 1024 * 1024},
+    {"aggregateMaxItems", &BehaviorConfig::aggregateMaxItems, 30, 1, 500},
+    {"aggregateMaxChars", &BehaviorConfig::aggregateMaxChars, 12000, 100, 2000000},
+    {"outboundQueueMax", &BehaviorConfig::outboundQueueMax, 200, 1, 10000},
+    {"dedupeCapacity", &BehaviorConfig::dedupeCapacity, 512, 16, 65536},
+    {"inboundMaxChars", &BehaviorConfig::inboundMaxChars, 20000, 100, 200000},
+};
+
+constexpr BehaviorBoolField kBehaviorBoolFields[] = {
+    {"splitMarker", &BehaviorConfig::splitMarker, true},
+    {"markdown", &BehaviorConfig::markdown, false},
+    {"exposeToolsOnHost", &BehaviorConfig::exposeToolsOnHost, false},
+    {"injectContextHint", &BehaviorConfig::injectContextHint, true},
+    {"flushStaleOnNextMessage", &BehaviorConfig::flushStaleOnNextMessage, true},
+    {"debugTools", &BehaviorConfig::debugTools, false},
+};
+
+constexpr BehaviorStringField kBehaviorStringFields[] = {
+    {"attachments.fetch",
+     &BehaviorConfig::attachmentsFetch,
+     "auto",
+     kAttachmentsFetchValues,
+     std::size(kAttachmentsFetchValues)},
+    {"overflowPolicy",
+     &BehaviorConfig::overflowPolicy,
+     "active",
+     kOverflowPolicyValues,
+     std::size(kOverflowPolicyValues)},
+    {"fallbackReply",
+     &BehaviorConfig::fallbackReply,
+     "mention",
+     kFallbackReplyValues,
+     std::size(kFallbackReplyValues)},
+    {"humanInLoop",
+     &BehaviorConfig::humanInLoop,
+     "auto-allow",
+     kHumanInLoopValues,
+     std::size(kHumanInLoopValues)},
+    // 时区写法用 [parseTimezoneSpec] 单独校验
+    {"timezone", &BehaviorConfig::timezone, "auto", nullptr, 0},
+};
+
+/// 按字段路径取 JSON 值 (`attachments.fetch` 这类嵌一层的也支持)
+const Json* behaviorValueAt(const Json& behavior, std::string_view path) {
+    const auto dot = path.find('.');
+    if (dot == std::string_view::npos) {
+        if (!behavior.contains(path)) {
+            return nullptr;
+        }
+        return &behavior[std::string{path}];
+    }
+    const std::string parentKey{path.substr(0, dot)};
+    if (!behavior.contains(parentKey) || !behavior[parentKey].is_object()) {
+        return nullptr;
+    }
+    const auto& parent   = behavior[parentKey];
+    const auto  childKey = path.substr(dot + 1);
+    if (!parent.contains(childKey)) {
+        return nullptr;
+    }
+    return &parent[std::string{childKey}];
+}
+
 void parseBehavior(const Json& root, ChatbotConfig& out) {
     if (!root.contains("behavior") || !root["behavior"].is_object()) {
         return;
     }
     const auto& j   = root["behavior"];
     auto&       cfg = out.behavior;
-    cfg.aggregateWindowMs = static_cast<int32_t>(
-        jsonIntOf(j, "aggregateWindowMs", cfg.aggregateWindowMs)
-    );
-    cfg.sendIntervalMs = static_cast<int32_t>(
-        jsonIntOf(j, "sendIntervalMs", cfg.sendIntervalMs)
-    );
-    cfg.sendResultWaitMs = static_cast<int32_t>(
-        jsonIntOf(j, "sendResultWaitMs", cfg.sendResultWaitMs)
-    );
-    cfg.messageSplitLimit = static_cast<int32_t>(
-        jsonIntOf(j, "messageSplitLimit", cfg.messageSplitLimit)
-    );
-    cfg.splitMarker = jsonBoolOf(j, "splitMarker", cfg.splitMarker);
-    cfg.maxSplitParts = static_cast<int32_t>(jsonIntOf(j, "maxSplitParts", cfg.maxSplitParts));
-    cfg.markdown       = jsonBoolOf(j, "markdown", cfg.markdown);
-    cfg.maxRepliesPerTurn = static_cast<int32_t>(
-        jsonIntOf(j, "maxRepliesPerTurn", cfg.maxRepliesPerTurn)
-    );
-    cfg.maxChatsPerPersona = static_cast<int32_t>(
-        jsonIntOf(j, "maxChatsPerPersona", cfg.maxChatsPerPersona)
-    );
-    cfg.historyKeep = static_cast<int32_t>(jsonIntOf(j, "historyKeep", cfg.historyKeep));
-    cfg.attachmentsFetch = jsonStringOf(j, "attachments.fetch", cfg.attachmentsFetch);
-    if (j.contains("attachments") && j["attachments"].is_object()) {
-        const auto& att             = j["attachments"];
-        cfg.attachmentsFetch        = jsonStringOf(att, "fetch", cfg.attachmentsFetch);
-        cfg.attachmentsMaxPerMessage = static_cast<int32_t>(
-            jsonIntOf(att, "maxPerMessage", cfg.attachmentsMaxPerMessage)
-        );
-        cfg.attachmentsInlineTextMaxBytes = static_cast<int32_t>(
-            jsonIntOf(att, "inlineTextMaxBytes", cfg.attachmentsInlineTextMaxBytes)
-        );
+    for (const auto& field : kBehaviorIntFields) {
+        if (const auto* value = behaviorValueAt(j, field.name); value != nullptr) {
+            cfg.*(field.member)
+                = static_cast<int32_t>(intValueOf(*value, cfg.*(field.member)));
+        }
     }
-    cfg.exposeToolsOnHost = jsonBoolOf(j, "exposeToolsOnHost", cfg.exposeToolsOnHost);
-    cfg.overflowPolicy    = jsonStringOf(j, "overflowPolicy", cfg.overflowPolicy);
-    cfg.fallbackReply     = jsonStringOf(j, "fallbackReply", cfg.fallbackReply);
-    cfg.injectContextHint = jsonBoolOf(j, "injectContextHint", cfg.injectContextHint);
-    cfg.flushStaleOnNextMessage
-        = jsonBoolOf(j, "flushStaleOnNextMessage", cfg.flushStaleOnNextMessage);
-    cfg.humanInLoop = jsonStringOf(j, "humanInLoop", cfg.humanInLoop);
-    cfg.aggregateMaxItems = static_cast<int32_t>(
-        jsonIntOf(j, "aggregateMaxItems", cfg.aggregateMaxItems)
-    );
-    cfg.aggregateMaxChars = static_cast<int32_t>(
-        jsonIntOf(j, "aggregateMaxChars", cfg.aggregateMaxChars)
-    );
-    cfg.outboundQueueMax = static_cast<int32_t>(
-        jsonIntOf(j, "outboundQueueMax", cfg.outboundQueueMax)
-    );
-    cfg.dedupeCapacity = static_cast<int32_t>(jsonIntOf(j, "dedupeCapacity", cfg.dedupeCapacity));
-    cfg.inboundMaxChars = static_cast<int32_t>(
-        jsonIntOf(j, "inboundMaxChars", cfg.inboundMaxChars)
-    );
-    cfg.debugTools = jsonBoolOf(j, "debugTools", cfg.debugTools);
-    cfg.timezone   = jsonStringOf(j, "timezone", cfg.timezone);
+    for (const auto& field : kBehaviorBoolFields) {
+        if (const auto* value = behaviorValueAt(j, field.name); value != nullptr) {
+            cfg.*(field.member) = boolValueOf(*value, cfg.*(field.member));
+        }
+    }
+    for (const auto& field : kBehaviorStringFields) {
+        if (const auto* value = behaviorValueAt(j, field.name); value != nullptr) {
+            cfg.*(field.member) = stringValueOf(*value, cfg.*(field.member));
+        }
+    }
 }
 
 /// 装上插件内置的命令表
@@ -631,6 +709,20 @@ void applyBuiltinCommands(const Json& root, ChatbotConfig& out) {
 } // namespace
 
 /* ==================== ChatbotConfig ==================== */
+
+BehaviorConfig defaultBehavior() {
+    BehaviorConfig cfg{};
+    for (const auto& field : kBehaviorIntFields) {
+        cfg.*(field.member) = field.defaultValue;
+    }
+    for (const auto& field : kBehaviorBoolFields) {
+        cfg.*(field.member) = field.defaultValue;
+    }
+    for (const auto& field : kBehaviorStringFields) {
+        cfg.*(field.member) = field.defaultValue;
+    }
+    return cfg;
+}
 
 const AccountConfig* ChatbotConfig::findAccount(std::string_view id) const {
     for (const auto& account : accounts) {
@@ -700,7 +792,8 @@ std::string readKeyFromEnvFile(std::string_view path, std::string_view key) {
 /* ==================== 解析 ==================== */
 
 bool parseConfig(std::string_view argsJson, ChatbotConfig& out, ConfigError& err) {
-    out = ChatbotConfig{};
+    out          = ChatbotConfig{};
+    out.behavior = defaultBehavior();
     Json root;
     try {
         root = argsJson.empty() ? Json::object() : Json::parse(std::string{argsJson});
@@ -945,8 +1038,10 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
                 return false;
             }
         }
-        if (command.mode == CommandMode::Action && command.action != "cancel"
-            && command.action != "clear" && command.action != "task") {
+        if (command.mode == CommandMode::Action
+            && command.action != kCommandActionCancel
+            && command.action != kCommandActionClear
+            && command.action != kCommandActionTask) {
             setError(err, where + ".action", "只能是 cancel / clear / task");
             return false;
         }
@@ -960,31 +1055,24 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
         }
     }
 
-    // ---- behavior: 越界裁剪到合法范围 ----
+    // ---- behavior: 范围裁剪到字段表的边界, 字符串只能是表里的允许值 ----
     auto& behavior = config.behavior;
-    auto  clampInt = [&err](
-                        int32_t&       value,
-                        int32_t        low,
-                        int32_t        high,
-                        const char*    name
-                    ) {
-        const auto before = value;
-        value             = std::clamp(value, low, high);
+    for (const auto& field : kBehaviorIntFields) {
+        int32_t&      value  = behavior.*(field.member);
+        const int32_t before = value;
+        value                = std::clamp(value, field.minValue, field.maxValue);
         if (before != value) {
             XX_LOGW(
                 "[{}] behavior.{} = {} is outside the valid range [{}, {}], clamped to {}",
                 kLogTag,
-                name,
+                field.name,
                 before,
-                low,
-                high,
+                field.minValue,
+                field.maxValue,
                 value
             );
         }
-    };
-    clampInt(behavior.aggregateWindowMs, 0, 60000, "aggregateWindowMs");
-    clampInt(behavior.sendIntervalMs, 0, 60000, "sendIntervalMs");
-    clampInt(behavior.messageSplitLimit, 0, 20000, "messageSplitLimit");
+    }
     if (behavior.messageSplitLimit > 0 && behavior.messageSplitLimit < 100) {
         XX_LOGW(
             "[{}] behavior.messageSplitLimit = {} is too small, raised to 100",
@@ -993,41 +1081,26 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
         );
         behavior.messageSplitLimit = 100;
     }
-    clampInt(behavior.maxSplitParts, 1, 64, "maxSplitParts");
-    clampInt(behavior.maxRepliesPerTurn, 1, 64, "maxRepliesPerTurn");
-    clampInt(behavior.maxChatsPerPersona, 1, 64, "maxChatsPerPersona");
-    clampInt(behavior.historyKeep, 0, 1000, "historyKeep");
-    clampInt(behavior.attachmentsMaxPerMessage, 0, 5, "attachmentsMaxPerMessage");
-    clampInt(
-        behavior.attachmentsInlineTextMaxBytes,
-        0,
-        4 * 1024 * 1024,
-        "attachmentsInlineTextMaxBytes"
-    );
-    clampInt(behavior.aggregateMaxItems, 1, 500, "aggregateMaxItems");
-    clampInt(behavior.aggregateMaxChars, 100, 2000000, "aggregateMaxChars");
-    clampInt(behavior.outboundQueueMax, 1, 10000, "outboundQueueMax");
-    clampInt(behavior.dedupeCapacity, 16, 65536, "dedupeCapacity");
-    clampInt(behavior.inboundMaxChars, 100, 200000, "inboundMaxChars");
-
-    if (behavior.attachmentsFetch != "auto" && behavior.attachmentsFetch != "url"
-        && behavior.attachmentsFetch != "download") {
-        setError(err, "behavior.attachments.fetch", "只能是 auto / url / download");
-        return false;
-    }
-    if (behavior.overflowPolicy != "active" && behavior.overflowPolicy != "truncate"
-        && behavior.overflowPolicy != "fail") {
-        setError(err, "behavior.overflowPolicy", "只能是 active / truncate / fail");
-        return false;
-    }
-    if (behavior.fallbackReply != "mention" && behavior.fallbackReply != "always"
-        && behavior.fallbackReply != "never") {
-        setError(err, "behavior.fallbackReply", "只能是 mention / always / never");
-        return false;
-    }
-    if (behavior.humanInLoop != "auto-allow" && behavior.humanInLoop != "auto-deny") {
-        setError(err, "behavior.humanInLoop", "只能是 auto-allow / auto-deny");
-        return false;
+    for (const auto& field : kBehaviorStringFields) {
+        if (field.allowed == nullptr) {
+            continue;
+        }
+        const std::string& value = behavior.*(field.member);
+        std::string        allowedText;
+        bool               valid = false;
+        for (size_t i = 0; i < field.allowedCount; ++i) {
+            if (!allowedText.empty()) {
+                allowedText += " / ";
+            }
+            allowedText += std::string{field.allowed[i]};
+            if (value == field.allowed[i]) {
+                valid = true;
+            }
+        }
+        if (!valid) {
+            setError(err, std::string{"behavior."} + field.name, "只能是 " + allowedText);
+            return false;
+        }
     }
     // 时区写法在启动时就解析定: 让写错的配置直接报错, 而不是运行期静默按系统时区
     {

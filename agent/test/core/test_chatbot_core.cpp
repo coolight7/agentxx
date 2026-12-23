@@ -743,7 +743,7 @@ void testReplyTo() {
 /// 以前只记一条失败日志 (消息丢掉), 现在改发主动消息并把提示交给工具。
 void testOutboundPassiveFallback() {
     asio::io_context io;
-    BehaviorConfig   behavior;
+    BehaviorConfig   behavior = defaultBehavior();
     behavior.sendIntervalMs     = 0;
     behavior.messageSplitLimit  = 0; // 不切分
     behavior.maxRepliesPerTurn  = 5;
@@ -1004,6 +1004,41 @@ void testConfigParseAndValidate() {
         XX_TEST_EXPECT_EQ(config.personas.size(), size_t{1});
         XX_TEST_EXPECT_TRUE(validateConfig(config, 8, err));
         XX_TEST_EXPECT_TRUE(err.empty());
+    }
+    // behavior: 默认值来自字段表; 嵌套键 (attachments.fetch) 能读到; 表外取值被拒
+    {
+        ChatbotConfig config;
+        ConfigError   err;
+        XX_TEST_EXPECT_TRUE(parseConfig(minimalConfigJson(), config, err));
+        const BehaviorConfig defaults = defaultBehavior();
+        XX_TEST_EXPECT_EQ(config.behavior.aggregateWindowMs, defaults.aggregateWindowMs);
+        XX_TEST_EXPECT_EQ(config.behavior.sendResultWaitMs, defaults.sendResultWaitMs);
+        XX_TEST_EXPECT_EQ(config.behavior.attachmentsFetch, defaults.attachmentsFetch);
+        XX_TEST_EXPECT_EQ(config.behavior.timezone, defaults.timezone);
+        XX_TEST_EXPECT_EQ(config.behavior.debugTools, defaults.debugTools);
+
+        ChatbotConfig nested;
+        XX_TEST_EXPECT_TRUE(parseConfig(
+            R"({"accounts": [{"id": "a", "type": "qq", "appId": "1", "appSecret": "s"}],
+                "personas": [{"name": "p", "bind": [{"account": "a", "chats": [{"type":"group","id":"G"}]}]}],
+                "behavior": {"attachments": {"fetch": "url", "maxPerMessage": 3}}})",
+            nested,
+            err
+        ));
+        XX_TEST_EXPECT_EQ(nested.behavior.attachmentsFetch, std::string{"url"});
+        XX_TEST_EXPECT_EQ(nested.behavior.attachmentsMaxPerMessage, 3);
+        XX_TEST_EXPECT_TRUE(validateConfig(nested, 8, err));
+
+        ChatbotConfig bad;
+        XX_TEST_EXPECT_TRUE(parseConfig(
+            R"({"accounts": [{"id": "a", "type": "qq", "appId": "1", "appSecret": "s"}],
+                "personas": [{"name": "p", "bind": [{"account": "a", "chats": [{"type":"group","id":"G"}]}]}],
+                "behavior": {"attachments": {"fetch": "bogus"}}})",
+            bad,
+            err
+        ));
+        XX_TEST_EXPECT_FALSE(validateConfig(bad, 8, err));
+        XX_TEST_EXPECT_TRUE(contains(err.where, "attachments.fetch"));
     }
     // appId 是 JSON 数字 (主程序展开 ${VAR} 后会变成数字): 必须接受
     {

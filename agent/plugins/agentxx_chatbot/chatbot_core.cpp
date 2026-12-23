@@ -676,7 +676,7 @@ std::vector<CommandDef> builtinCommands() {
         CommandDef def;
         def.name   = root + " stop";
         def.mode   = CommandMode::Action;
-        def.action = "cancel";
+        def.action = std::string{kCommandActionCancel};
         defs.push_back(std::move(def));
     }
     // 后台任务: 耗时的事交给后台 agent 跑, 结果跑完回到会话
@@ -684,7 +684,7 @@ std::vector<CommandDef> builtinCommands() {
         CommandDef def;
         def.name   = root + " task";
         def.mode   = CommandMode::Action;
-        def.action = "task";
+        def.action = std::string{kCommandActionTask};
         defs.push_back(std::move(def));
     }
     return defs;

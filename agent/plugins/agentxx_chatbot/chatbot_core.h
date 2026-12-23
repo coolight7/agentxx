@@ -118,6 +118,11 @@ const char* commandModeName(CommandMode mode) noexcept;
 /// - 子命令名小写, 匹配时大小写不敏感
 inline constexpr std::string_view kCommandRoot = "/agentxx-cmd";
 
+/// 内置 Action 命令的动作名 (命令表、引擎处理与配置校验共用)
+inline constexpr std::string_view kCommandActionCancel = "cancel";
+inline constexpr std::string_view kCommandActionClear  = "clear";
+inline constexpr std::string_view kCommandActionTask   = "task";
+
 /// 一条命令定义
 /// - 表在插件里写死 (见 [builtinCommands]), 不从配置读: 命令是插件自己的交互约定,
 ///   让每个部署各写一套只会让文档与排查对不上
@@ -129,7 +134,7 @@ struct CommandDef {
     std::string reply;
     /// `Model` 的提示词模板
     std::string prompt;
-    /// `Action` 的动作名 (`cancel` / `clear`)
+    /// `Action` 的动作名 (`cancel` / `clear` / `task`, 见 kCommandAction* 常量)
     std::string action;
 };
 

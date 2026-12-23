@@ -1103,7 +1103,7 @@ asio::awaitable<bool> ChatbotEngine::handleCommand(
     }
 
     if (def->mode == CommandMode::Action) {
-        if (def->action == "cancel") {
+        if (def->action == kCommandActionCancel) {
             const int64_t channelId = router_ != nullptr ? router_->find(chatKeyText) : 0;
             if (channelId > 0 && runtime_.cancel) {
                 runtime_.cancel(channelId);
@@ -1122,7 +1122,7 @@ asio::awaitable<bool> ChatbotEngine::handleCommand(
             notifyChanged();
             co_return true;
         }
-        if (def->action == "task") {
+        if (def->action == kCommandActionTask) {
             // 后台任务: `submit <要做的事>` / `list` / `status [id]` / `cancel [id|all]`
             std::string reply;
             if (runtime_.taskCommand) {

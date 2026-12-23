@@ -95,66 +95,69 @@ struct PersonaConfig {
 };
 
 /// 通用行为 (与具体人设无关)
+///
+/// 各字段的默认值由 `chatbot_config.cpp` 的字段表统一给出 (见 [defaultBehavior]);
+/// 这里不写成员初始值, 避免两处默认值不一致。
 struct BehaviorConfig {
     /// 多条消息合并窗口 (毫秒; 仅 `always` 模式用)
-    int32_t aggregateWindowMs = 800;
+    int32_t aggregateWindowMs;
     /// 一轮内多条回复之间的间隔
-    int32_t sendIntervalMs = 350;
+    int32_t sendIntervalMs;
     /// `chatbot_send_message` 等平台发送结果的上限 (毫秒; 0 = 不等)
     ///
     /// 等得到就把"真的发出去了没有、有没有改成 @ 的主动消息"告诉模型;
     /// 等不到就退回"已排队"的说法 (不拖住工具)。
-    int32_t sendResultWaitMs = 4000;
+    int32_t sendResultWaitMs;
     /// 单条发送文本上限 (UTF-8 码点; 0 = 不切分)
-    int32_t messageSplitLimit = 1500;
+    int32_t messageSplitLimit;
     /// 切出多条时追加 `(i/n)` 分段标记
-    bool splitMarker = true;
+    bool splitMarker;
     /// 单条最多切成几段
-    int32_t maxSplitParts = 8;
+    int32_t maxSplitParts;
     /// 群消息是否用 markdown 形态发 (单聊恒为纯文本)
-    bool markdown = false;
+    bool markdown;
     /// 一轮最多发几条
-    int32_t maxRepliesPerTurn = 5;
+    int32_t maxRepliesPerTurn;
     /// 每人设活跃会话上限 (= 每根 64 通道)
-    int32_t maxChatsPerPersona = 64;
+    int32_t maxChatsPerPersona;
     /// 每会话保留最近多少条原始消息 (供 `chatbot_history`)
-    int32_t historyKeep = 40;
+    int32_t historyKeep;
     /// 附件接收策略: `auto` / `url` / `download`
-    std::string attachmentsFetch = "auto";
+    std::string attachmentsFetch;
     /// 单次投给会话的附件上限 (主程序上限就是 5)
-    int32_t attachmentsMaxPerMessage = 5;
+    int32_t attachmentsMaxPerMessage;
     /// 普通文件多大以内把内容直接内联进输入 (字节; 0 = 不内联)
     ///
     /// - 文本文件 (UTF-8, 不含 NUL) 超限或不是文本时只在输入里给路径,
     ///   由模型用文件系统工具自己读 —— 而人设根没挂文件系统插件时就读不到,
     ///   所以小文件默认内联, 让"看看这个文件是什么"这种问法直接可用
-    int32_t attachmentsInlineTextMaxBytes = 64 * 1024;
+    int32_t attachmentsInlineTextMaxBytes;
     /// 是否把 `chatbot_*` 工具也注册到内置 root (调试用)
-    bool exposeToolsOnHost = false;
+    bool exposeToolsOnHost;
     /// 被动回复次数用尽后: `active`(转主动) / `truncate`(放弃) / `fail`(报错给模型)
-    std::string overflowPolicy = "active";
+    std::string overflowPolicy;
     /// 模型没调工具时是否兜底发正文: `mention` / `always` / `never`
-    std::string fallbackReply = "mention";
+    std::string fallbackReply;
     /// 每轮输入头部是否带「你在哪个群」的元信息段
-    bool injectContextHint = true;
+    bool injectContextHint;
     /// 有旧内容没发出时, 下次有人说话顺带补 1 条
-    bool flushStaleOnNextMessage = true;
+    bool flushStaleOnNextMessage;
     /// 工具要人批准时怎么办: `auto-allow` / `auto-deny`
-    std::string humanInLoop = "auto-allow";
+    std::string humanInLoop;
     /// 每会话聚合缓冲上限
-    int32_t aggregateMaxItems = 30;
-    int32_t aggregateMaxChars = 12000;
+    int32_t aggregateMaxItems;
+    int32_t aggregateMaxChars;
     /// 出站队列长度上限 (超出丢最旧)
-    int32_t outboundQueueMax = 200;
+    int32_t outboundQueueMax;
     /// 每账号去重环容量
-    int32_t dedupeCapacity = 512;
+    int32_t dedupeCapacity;
     /// 单条入站原文超过多少码点就截断 (原文仍留在历史里)
-    int32_t inboundMaxChars = 20000;
+    int32_t inboundMaxChars;
     /// 是否注册调试工具 (`chatbot_debug_inject` / `chatbot_debug_outbox`)
     ///
     /// - 只给测试与本地演示用: 直接向调度层投一条假消息、回看平台收到了什么;
     /// - 默认关 (生产环境不暴露这两个工具给模型)
-    bool debugTools = false;
+    bool debugTools;
     /// 消息时间显示用的时区 (写法见 `chatbot_time.h`)
     ///
     /// - `auto` (默认): 用平台消息时间戳自带的偏移, 拿不到时用系统时区 ——
@@ -162,10 +165,13 @@ struct BehaviorConfig {
     /// - `system` / `local`: 系统时区;
     /// - `+08:00` / `UTC+8` / `8`: 固定偏移;
     /// - `Asia/Shanghai`: IANA 时区名 (运行平台没有时区库时退回系统时区)
-    std::string timezone = "auto";
+    std::string timezone;
     /// `timezone` 解析后的结果 (由 [validateConfig] 填, 运行期只读)
     TimezoneSpec timezoneSpec;
 };
+
+/// 默认行为配置 (来自 `chatbot_config.cpp` 的字段表)
+BehaviorConfig defaultBehavior();
 
 /// 完整配置
 struct ChatbotConfig {
