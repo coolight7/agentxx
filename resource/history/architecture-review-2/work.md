@@ -1394,12 +1394,26 @@
 - 验证（R-1）：`build_plugins.ps1 agentxx_computer_use` 通过；
   `windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f
   screen_capture boundaries` 全绿（105 通过）。
+- mediaxx 取消按实例隔离、等待加总超时（R-4、R-7）：`MediaxxLibrary` 用库路径 + 进程号
+  命名的系统互斥量做 fftools 执行权（不放进程级全局变量），`acquireFftools` /
+  `releaseFftools` 让同一进程里的 agent / client 两个实例排队进库；`MediaxxWorker`
+  拿到执行权才进库（`insideFftools`），等权期间被取消直接放弃（`MediaxxJob::requestCancel`
+  / `cancelRequested`）；`cancelRunningFftools` 只在本实例已进库时调库的取消入口，取消
+  工具、`fftools_cancel` 能力、`waitFor` 的取消回调与 `shutdownMediaxx` 都改走它。
+  `waitFor` 增加 `totalTimeoutMs` 总等待上限（超时打一次取消并返回超时失败），配置新增
+  `wait.timeout_ms`（默认 1800000，0 = 不限）；`stop` 先把队列里没开始的任务按已取消
+  结束，再 join 工作线程。`agentxx_mediaxx_selftest` 新增执行权互斥、总超时、stop 丢弃
+  任务三项自检。
+- 验证（R-4、R-7）：`build_plugins.ps1 agentxx_mediaxx` 通过；`agentxx_mediaxx_selftest`
+  全过；`agentxx_test --log-level warn -f plugins client_plugins boundaries` 全绿
+  （2197 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
-  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-4、R-6、R-7、R-13 与 R-15 其余）、
+  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-6、R-13 与 R-15 其余）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
-  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11、R-1 本次完成。）
+  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11、R-1、R-4、
+  R-7 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

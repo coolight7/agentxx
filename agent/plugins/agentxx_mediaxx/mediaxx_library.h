@@ -53,6 +53,14 @@ public:
     /// 实际加载的文件路径 (UTF-8)
     const std::string& path() const noexcept { return path_; }
 
+    /// fftools 调用的跨实例执行权 (同一进程里 agent / client 两个插件实例共用一份库)
+    /// - 库的取消入口没有参数 (取消进程里正在跑的那个调用), 所以同一进程里的实例要
+    ///   排队进库: 谁拿着执行权, 谁的调用才在库里跑, 取消也只对拿着执行权的调用生效
+    /// - 用系统命名互斥量按库路径 + 进程号共享 (不放进程级全局变量, 遵守多实例规则)
+    /// - 没加载库 / 取不到系统对象时 [acquireFftools] 直接返回 true (退化为不限制)
+    bool acquireFftools(int waitMs);
+    void releaseFftools();
+
     using ExecuteFftoolsFn = int (*)(
         const char*  args,
         size_t       argsSize,
@@ -103,7 +111,9 @@ private:
 
     void clearEntries();
 
-    void*       handle_ = nullptr;
+    void*       handle_     = nullptr;
+    /// fftools 执行权的系统互斥量句柄 (Windows 为 HANDLE; 空 = 不限制)
+    void*       fftoolsGate_ = nullptr;
     std::string path_;
 };
 

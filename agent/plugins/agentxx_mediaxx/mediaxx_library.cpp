@@ -3,6 +3,7 @@
 #include "utilxx_base/string_util.h"
 
 #include <filesystem>
+#include <functional>
 #include <utility>
 
 #if XX_IS_WIN_D
@@ -185,13 +186,59 @@ bool MediaxxLibrary::load(std::string_view filePath, std::string& error) {
         unload();
         return false;
     }
+#if XX_IS_WIN_D
+    // fftools 执行权: 同一个进程里的插件实例 (agent / client) 共用一份库的全局状态,
+    // 用名字带库路径与进程号的系统互斥量让它们排队进库
+    {
+        const std::string gateName
+            = "Local\\agentxx_mediaxx_fftools_" + std::to_string(::GetCurrentProcessId()) + "_"
+              + std::to_string(std::hash<std::string>{}(absolute));
+        HANDLE gate = ::CreateMutexW(
+            nullptr,
+            FALSE,
+            utilxx_base::utf8ToPath(gateName).c_str()
+        );
+        if (gate != nullptr) {
+            fftoolsGate_ = gate;
+        }
+    }
+#endif
     path_ = absolute;
     return true;
+}
+
+bool MediaxxLibrary::acquireFftools(int waitMs) {
+#if XX_IS_WIN_D
+    if (fftoolsGate_ == nullptr) {
+        return true;
+    }
+    const DWORD wait = waitMs < 0 ? INFINITE : static_cast<DWORD>(waitMs);
+    const DWORD r    = ::WaitForSingleObject(static_cast<HANDLE>(fftoolsGate_), wait);
+    // WAIT_ABANDONED: 上一个持有者没释放就退出了, 互斥量现在归我们
+    return r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
+#else
+    (void)waitMs;
+    return true;
+#endif
+}
+
+void MediaxxLibrary::releaseFftools() {
+#if XX_IS_WIN_D
+    if (fftoolsGate_ != nullptr) {
+        ::ReleaseMutex(static_cast<HANDLE>(fftoolsGate_));
+    }
+#endif
 }
 
 void MediaxxLibrary::unload() {
     clearEntries();
     path_.clear();
+#if XX_IS_WIN_D
+    if (fftoolsGate_ != nullptr) {
+        ::CloseHandle(static_cast<HANDLE>(fftoolsGate_));
+        fftoolsGate_ = nullptr;
+    }
+#endif
     if (handle_ == nullptr) {
         return;
     }

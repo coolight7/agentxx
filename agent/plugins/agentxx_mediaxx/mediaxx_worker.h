@@ -14,6 +14,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -22,6 +23,8 @@
 #include <thread>
 
 namespace agentxx_mediaxx {
+
+class MediaxxLibrary;
 
 /// 任务类别 (决定能否用 `mediaxx_execute_fftools_cancel` 取消)
 enum class MediaxxJobKind {
@@ -114,6 +117,17 @@ private:
         }
     }
 
+    /// 运行中请求取消: 还在等库的执行权时直接放弃进库; 已进库的由库的取消入口停下
+    void requestCancel() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancelRequested_ = true;
+    }
+
+    bool cancelRequested() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cancelRequested_;
+    }
+
     void finish(MediaxxOutcome outcome) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -129,6 +143,7 @@ private:
     std::condition_variable cv_;
     Phase                   phase_             = Phase::Queued;
     bool                    cancelBeforeStart_ = false;
+    bool                    cancelRequested_   = false;
     MediaxxOutcome          outcome_;
 };
 
@@ -155,6 +170,9 @@ public:
     /// 提交任务; 工作线程没在运行时返回空
     std::shared_ptr<MediaxxJob> submit(MediaxxJobKind kind, Work work);
 
+    /// 绑定库对象: fftools 调用的跨实例执行权由库对象提供 (不设 = 不限制)
+    void setLibrary(MediaxxLibrary* library) { library_ = library; }
+
     /// 队列里还没开始的任务数
     size_t pending() const;
 
@@ -163,15 +181,28 @@ public:
         return fftoolsRunning_.load(std::memory_order_relaxed);
     }
 
+    /// 本实例的 fftools 调用是否已经进入库 (拿着库的执行权)
+    bool insideFftools() const noexcept {
+        return insideFftools_.load(std::memory_order_relaxed);
+    }
+
+    /// 取消本实例正在跑的 fftools 调用
+    /// - 还没拿到库的执行权: 记下取消, 等权时直接放弃 (不调 [libraryCancel]);
+    /// - 已经进了库: 调 [libraryCancel] (库的取消入口)。
+    /// 返回 true 表示本实例确实有一个 fftools 调用在跑 (等权中或已进库)。
+    bool cancelRunningFftools(const std::function<void()>& libraryCancel);
+
     /// 等待任务结束 (在调用方线程上阻塞)
     /// - [isCanceled] 为真时: 还没开始的任务标记为取消 (不再执行);
-    ///   正在执行的 ffmpeg / ffprobe 任务调一次 [onCancel]
+    ///   正在执行的 ffmpeg / ffprobe 任务标取消并调一次 [onCancel]
+    /// - [totalTimeoutMs] > 0 时为总等待上限: 超过后不再等, 同样标一次取消并返回超时失败
     /// - 可重复调用 (任务已结束时立即返回)
     static MediaxxOutcome waitFor(
         const std::shared_ptr<MediaxxJob>& job,
         const std::function<bool()>&       isCanceled,
         int                                pollMs,
-        const std::function<void()>&       onCancel
+        const std::function<void()>&       onCancel,
+        int64_t                            totalTimeoutMs = 0
     );
 
 private:
@@ -183,13 +214,21 @@ private:
 
     void loop();
 
+    /// 等库的 fftools 执行权: 拿到且没被取消返回 true
+    bool waitForFftoolsSlot(MediaxxJob& job);
+    bool stoppingNow() const;
+
     mutable std::mutex      mutex_;
     std::condition_variable cv_;
     std::deque<Pending>     queue_;
     std::thread             thread_;
     bool                    running_  = false;
     bool                    stopping_ = false;
+    /// 正在跑的任务 (fftools 等权 / 取消时定位用; 受 mutex_ 保护)
+    std::shared_ptr<MediaxxJob> currentJob_{};
+    MediaxxLibrary*             library_ = nullptr;
     std::atomic<bool>       fftoolsRunning_{false};
+    std::atomic<bool>       insideFftools_{false};
 };
 
 } // namespace agentxx_mediaxx

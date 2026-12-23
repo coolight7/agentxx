@@ -100,9 +100,13 @@ void applyConfigJson(std::string_view json, MediaxxConfig& config) {
     if (const auto* cancel = child(root, "cancel"); cancel != nullptr) {
         readInt(*cancel, "poll_ms", config.cancelPollMs);
     }
+    if (const auto* wait = child(root, "wait"); wait != nullptr) {
+        readInt(*wait, "timeout_ms", config.waitTimeoutMs);
+    }
     // 上限与 libmediaxx 自己的单路 4MB 一致: 再大也没有意义, 太小则看不到错误原因
     config.maxOutputChars = clampInt(config.maxOutputChars, 1000, 4 * 1024 * 1024);
     config.cancelPollMs   = clampInt(config.cancelPollMs, 10, 5000);
+    config.waitTimeoutMs  = clampInt(config.waitTimeoutMs, 0, 24 * 60 * 60 * 1000);
 }
 
 } // namespace agentxx_mediaxx

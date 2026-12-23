@@ -283,13 +283,17 @@ std::string capabilityError(std::string error) {
 }
 
 /// 把任务交给排队线程并等结果 (在调用方线程上阻塞)
+///
+/// - [pollMs] 取消检查间隔; [waitTimeoutMs] > 0 时为单次调用的总等待上限
+/// - [token] 是调用方的取消令牌 (空 = 不可取消, 只靠总超时)
 template<typename Ctx>
 mx::MediaxxOutcome runQueued(
     Ctx&                                ctx,
     mx::MediaxxJobKind                  kind,
     std::function<mx::MediaxxOutcome()> work,
     const PluginxxCancelToken*          token,
-    int                                 pollMs
+    int                                 pollMs,
+    int                                 waitTimeoutMs
 ) {
     auto* worker = ctx.worker.get();
     if (worker == nullptr) {
@@ -306,11 +310,15 @@ mx::MediaxxOutcome runQueued(
             return pluginxx_cancel_is_requested(token) != 0;
         },
         pollMs,
-        [library]() {
-            if (library != nullptr && library->fftoolsCancel != nullptr) {
+        [worker, library]() {
+            // 取消是库里的进程级状态: 只有本实例的调用已经进库才调它,
+            // 还在等库的执行权时由 waitFor 标好的取消标记直接放弃进库
+            if (worker->insideFftools() && library != nullptr
+                && library->fftoolsCancel != nullptr) {
                 library->fftoolsCancel();
             }
-        }
+        },
+        waitTimeoutMs
     );
 }
 
@@ -477,7 +485,8 @@ ToolResult runFftoolsTool(
             return mx::runFftools(*library, ffmpeg, request);
         },
         token,
-        config.cancelPollMs
+        config.cancelPollMs,
+        config.waitTimeoutMs
     );
     return toToolResult(outcome);
 }
@@ -498,7 +507,8 @@ mx::MediaxxOutcome runVisualizationJob(
             return mx::runAudioVisualization(*library, request);
         },
         token,
-        config.cancelPollMs
+        config.cancelPollMs,
+        config.waitTimeoutMs
     );
 }
 
@@ -518,7 +528,8 @@ mx::MediaxxOutcome runChorusJob(
             return mx::runAudioChorus(*library, request);
         },
         token,
-        config.cancelPollMs
+        config.cancelPollMs,
+        config.waitTimeoutMs
     );
 }
 
@@ -538,7 +549,8 @@ mx::MediaxxOutcome runPictureColorJob(
             return mx::runPictureColor(*library, path);
         },
         token,
-        config.cancelPollMs
+        config.cancelPollMs,
+        config.waitTimeoutMs
     );
 }
 
@@ -582,9 +594,7 @@ ToolResult runPictureColorTool(
     return toToolResult(runPictureColorJob(ctx, config, std::move(path), token));
 }
 
-/// 取消正在跑的调用
-///
-/// 直接调库, 不进队列: 排队的话会排在目标调用之后, 一点用也没有。
+/// 取消本实例正在跑的调用 (不进队列: 排队的话会排在目标调用之后, 一点用也没有)
 ToolResult runCancelTool(MediaxxPluginCtx& ctx) {
     const std::string libraryError = libraryErrorText(ctx);
     if (!libraryError.empty()) {
@@ -594,17 +604,21 @@ ToolResult runCancelTool(MediaxxPluginCtx& ctx) {
     mx::MediaxxWorker*  worker  = ctx.worker.get();
     const bool          running = worker != nullptr && worker->fftoolsRunning();
     const auto          queued  = worker != nullptr ? worker->pending() : size_t{0};
-    if (library->fftoolsCancel != nullptr) {
-        library->fftoolsCancel();
-    }
+    // 只取消本实例的调用: 取消是库里的进程级状态, 别的实例正在跑时不能动它
+    const bool canceled = worker != nullptr && worker->cancelRunningFftools([library]() {
+                              if (library != nullptr && library->fftoolsCancel != nullptr) {
+                                  library->fftoolsCancel();
+                              }
+                          });
     utilxx_base::Json json  = utilxx_base::Json::object();
     json["ok"]              = true;
     json["fftoolsRunning"]  = running;
     json["queuedJobs"]      = static_cast<int64_t>(queued);
-    json["cancelRequested"] = true;
-    json["note"]            = running ? std::string{"cancel requested for the running call"}
-                                      : std::string{"nothing was running; the request is dropped when the "
-                                                    "next call starts"};
+    json["cancelRequested"] = canceled;
+    json["note"]            = canceled
+                                  ? std::string{"cancel requested for the running call"}
+                                  : std::string{"nothing was running; the request is dropped when the "
+                                                "next call starts"};
     return ToolResult::ok(json.dump());
 }
 
@@ -627,15 +641,19 @@ asio::awaitable<std::string>
     }
     const auto config = snapshotConfig(ctx);
     if (name == kCapCancel) {
-        // 取消要在别的线程上做才有意义: 直接调库 (库自己保证线程安全)
+        // 取消要在别的线程上做才有意义: 直接调库, 不走队列; 只取消本实例的调用
         mx::MediaxxLibrary* library = ctx.library.get();
-        const bool          running = ctx.worker != nullptr && ctx.worker->fftoolsRunning();
-        if (library->fftoolsCancel != nullptr) {
-            library->fftoolsCancel();
-        }
-        utilxx_base::Json json = utilxx_base::Json::object();
-        json["ok"]             = true;
-        json["fftoolsRunning"] = running;
+        mx::MediaxxWorker*  worker  = ctx.worker.get();
+        const bool          running = worker != nullptr && worker->fftoolsRunning();
+        const bool canceled = worker != nullptr && worker->cancelRunningFftools([library]() {
+                                  if (library != nullptr && library->fftoolsCancel != nullptr) {
+                                      library->fftoolsCancel();
+                                  }
+                              });
+        utilxx_base::Json json  = utilxx_base::Json::object();
+        json["ok"]              = true;
+        json["fftoolsRunning"]  = running;
+        json["cancelRequested"] = canceled;
         co_return json.dump();
     }
 
@@ -650,7 +668,7 @@ asio::awaitable<std::string>
             co_return json.dump();
         }
         const bool ffmpeg  = name == kCapExecuteFfmpeg;
-        const auto outcome = co_await offloadAsync(ctx, [&ctx, library, request, ffmpeg]() {
+        const auto outcome = co_await offloadAsync(ctx, [&ctx, library, request, ffmpeg, config]() {
             return runQueued(
                 ctx,
                 ffmpeg ? mx::MediaxxJobKind::Ffmpeg : mx::MediaxxJobKind::Ffprobe,
@@ -658,7 +676,8 @@ asio::awaitable<std::string>
                     return mx::runFftools(*library, ffmpeg, request);
                 },
                 nullptr,
-                snapshotConfig(ctx).cancelPollMs
+                config.cancelPollMs,
+                config.waitTimeoutMs
             );
         });
         co_return toCapabilityResult(outcome);
@@ -776,6 +795,7 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     }
 
     ctx.worker = std::make_unique<mx::MediaxxWorker>();
+    ctx.worker->setLibrary(ctx.library.get());
     std::string workerError;
     if (!ctx.worker->start(workerError)) {
         throw std::runtime_error(workerError);
@@ -1112,11 +1132,14 @@ static void
 /// 停止工作线程并卸载库 (两端 stop 共用)
 template<typename Ctx>
 static void shutdownMediaxx(Ctx& ctx) {
-    // 先让正在跑的 ffmpeg 停下, 否则 join 会一直等它
-    if (ctx.library && ctx.library->fftoolsCancel != nullptr) {
-        ctx.library->fftoolsCancel();
-    }
     if (ctx.worker) {
+        // 先让本实例正在跑的 ffmpeg 停下, 否则 join 会一直等它; 取消是进程级的,
+        // 由工作线程判断本实例是否已进库 (还在等库的执行权就直接放弃)
+        ctx.worker->cancelRunningFftools([library = ctx.library.get()]() {
+            if (library != nullptr && library->fftoolsCancel != nullptr) {
+                library->fftoolsCancel();
+            }
+        });
         // 只停线程, 不释放对象: 万一还有收尾中的调用拿着它, 提交会拿到 "worker is not running"
         ctx.worker->stop();
     }

@@ -115,6 +115,7 @@ int main(int argc, char** argv) {
     if (workerError.empty() == false) {
         return 1;
     }
+    worker.setLibrary(&library);
 
     const auto tempDir = makeTempDir();
     std::printf("[INFO] temp dir: %s\n", utilxx_base::pathToUtf8Generic(tempDir).c_str());
@@ -211,6 +212,101 @@ int main(int argc, char** argv) {
                 outcome.canceled,
                 "cancel running ffmpeg",
                 outcome.canceled ? std::string{} : outcome.text.substr(0, 160)
+            );
+        }
+    }
+
+    // ---- 9. fftools 执行权: 同一份库的两个对象互斥, 释放后另一个才拿到 ----
+    {
+        mx::MediaxxLibrary second;
+        std::string        secondError;
+        const bool         loadedSecond = second.load(location.libraryPath, secondError);
+        report(loadedSecond, "second instance loads the same library", secondError);
+        if (loadedSecond) {
+            report(library.acquireFftools(0), "first instance acquires the fftools gate", "");
+            // 系统互斥量按线程归属: 换一个线程来拿才看得出互斥
+            bool waited = true;
+            std::thread waiter([&second, &waited]() {
+                waited = second.acquireFftools(0);
+                if (waited) {
+                    second.releaseFftools();
+                }
+            });
+            waiter.join();
+            report(!waited, "second instance waits while the gate is held", "");
+            library.releaseFftools();
+            bool acquiredAfterRelease = false;
+            std::thread other([&second, &acquiredAfterRelease]() {
+                acquiredAfterRelease = second.acquireFftools(0);
+                if (acquiredAfterRelease) {
+                    second.releaseFftools();
+                }
+            });
+            other.join();
+            report(acquiredAfterRelease, "second instance acquires after release", "");
+        }
+    }
+
+    // ---- 10. 总超时: 时限内没完成按超时失败返回, 任务自己仍然跑完 ----
+    {
+        auto job = worker.submit(mx::MediaxxJobKind::Other, []() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            return mx::MediaxxOutcome::success("{}");
+        });
+        if (!job) {
+            report(false, "waitFor total timeout", "worker rejected the job");
+        } else {
+            const auto outcome = mx::MediaxxWorker::waitFor(job, {}, 20, {}, 60);
+            const bool ok      = !outcome.ok && !outcome.canceled
+                            && outcome.text.find("did not finish within") != std::string::npos;
+            report(ok, "waitFor total timeout", ok ? "" : preview(outcome.text));
+            const auto later = mx::MediaxxWorker::waitFor(job, {}, 20, {}, 0);
+            report(
+                later.ok,
+                "job completes after waiter timed out",
+                later.ok ? "" : preview(later.text)
+            );
+        }
+    }
+
+    // ---- 11. stop: 队列里没开始的任务立刻按已取消结束, 不等正在跑的 ----
+    {
+        auto running = worker.submit(mx::MediaxxJobKind::Other, []() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            return mx::MediaxxOutcome::success("{}");
+        });
+        std::shared_ptr<mx::MediaxxJob> queued;
+        if (running) {
+            while (!running->running()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            queued = worker.submit(mx::MediaxxJobKind::Other, []() {
+                return mx::MediaxxOutcome::success("{}");
+            });
+        }
+        if (!running || !queued) {
+            report(false, "stop finishes dropped jobs first", "worker rejected the job");
+        } else {
+            const auto started = std::chrono::steady_clock::now();
+            std::thread stopper([&worker]() { worker.stop(); });
+            const auto outcome = mx::MediaxxWorker::waitFor(queued, {}, 10, {}, 0);
+            const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started
+            ).count();
+            stopper.join();
+            const bool ok = outcome.canceled && waited < 300;
+            report(
+                ok,
+                "stop finishes dropped jobs first",
+                ok ? ""
+                   : ("canceled=" + std::to_string(outcome.canceled ? 1 : 0)
+                      + " waited=" + std::to_string(waited))
+            );
+            const auto runningOutcome = mx::MediaxxWorker::waitFor(running, {}, 10, {}, 0);
+            report(
+                runningOutcome.ok,
+                "running job completes during stop",
+                runningOutcome.ok ? "" : preview(runningOutcome.text)
             );
         }
     }

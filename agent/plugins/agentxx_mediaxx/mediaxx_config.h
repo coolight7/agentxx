@@ -16,6 +16,8 @@
 ///           max_chars: 30000            # ffmpeg stdout / stderr 单路保留的字符数
 ///         cancel:
 ///           poll_ms: 50                 # 取消检查间隔
+///         wait:
+///           timeout_ms: 1800000         # 单次调用的最长等待 (0 = 不限)
 /// ```
 #ifndef AGENTXX_MEDIAXX_CONFIG_H
 #define AGENTXX_MEDIAXX_CONFIG_H
@@ -37,6 +39,8 @@ struct MediaxxConfig {
     int maxOutputChars = 30000;
     /// 取消检查间隔 (毫秒)
     int cancelPollMs = 50;
+    /// 单次调用的最长等待 (毫秒; 0 = 不限): 超过后不再等, 按超时失败返回
+    int waitTimeoutMs = 30 * 60 * 1000;
 };
 
 /// 解析插件参数; 非法 JSON 只报错不抛异常 (其余字段保留默认值)
