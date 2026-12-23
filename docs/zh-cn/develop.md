@@ -48,6 +48,7 @@ path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGE
 - 头文件仅保留函数声明；断言计数器定义在 `*.cpp` 匿名命名空间内，并在 `cpp` 内 `#define XX_TEST_PASSED g_xxx_passed` / `XX_TEST_FAILED` 映射 `test_framework.h` 宏；末尾 `return TestResult{g_xxx_passed, g_xxx_failed};`
 - 禁止在头文件做宏覆盖或 `extern` 导出计数器 (跨 TU 宏泄漏曾导致多模块计数错乱)
 - 异步模块签名 `asio::awaitable<TestResult> run_xxx_tests()` / 同步模块 `TestResult testXxx()`
+- 用到 `EndpointFixture` 或 `pumpEndpointIos()` 的异步模块在入口函数栈上建 `EndpointIoScope`（`fixtures/endpoint_fixture.h`）；夹具的 io_context 登记到该作用域，模块结束自动丢弃
 
 ### 模拟 LLM (DaSimServer)
 

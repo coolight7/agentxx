@@ -672,6 +672,7 @@ TestResult testPromptSectionOrder() {
 }
 
 asio::awaitable<TestResult> run_prompt_stability_tests() {
+    EndpointIoScope endpointIoScope;
     // 本模块与 testPromptSectionOrder 共用计数器: 只上报本函数内的增量
     const int passedBefore = g_pr_passed;
     const int failedBefore = g_pr_failed;

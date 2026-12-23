@@ -52,7 +52,9 @@
 - 本地 LLM 模拟器（`include/agentxx-test/fixtures/llm_simulator.h`，`startDaSimServer` / `DaSimServer`）：
   与 OpenAI 兼容的本地 HTTP 服务，各模块共用；`core/test_agent.h` 只保留该模块的函数声明。
 - host 端点夹具（`include/agentxx-test/fixtures/endpoint_fixture.h`）：`EndpointFixture`
-  建 AgentHost + 端点连接，并登记要由用例推进的 io_context。
+  建 AgentHost + 端点连接；用到它或 `pumpEndpointIos()` 的异步模块要在入口函数栈上建
+  `EndpointIoScope`，夹具把 agent io_context 登记到该作用域，模块结束自动丢弃（没有作用域时
+  登记与推进都不生效）。
 - 其余共用夹具：`table_op.h`（插件表调用的同步等待）、`plugin_thread_fixture.h`
   （插件执行线程 + 工作池）、`coroutine_runner.h`、`coro_util.h`、`schema_artifact.h`
   （生成物比对）、`ui_snapshot.h`（界面快照）、`foreign_writer_lock.h`（外部目录写锁）。

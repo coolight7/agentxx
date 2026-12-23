@@ -635,6 +635,7 @@ asio::awaitable<void> testJsonlRequiresHello() {
 // ---------------------------------------------------------------------------
 
 asio::awaitable<TestResult> run_jsonl_mode_tests() {
+    EndpointIoScope endpointIoScope;
     const int passedBefore = g_jl_passed;
     const int failedBefore = g_jl_failed;
 

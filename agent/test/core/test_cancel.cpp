@@ -718,6 +718,7 @@ static asio::awaitable<void> test_cancel_queue_paused_backlog_resume() {
 }
 
 asio::awaitable<TestResult> run_cancel_tests() {
+    EndpointIoScope endpointIoScope;
     g_cancel_passed = 0;
     g_cancel_failed = 0;
 

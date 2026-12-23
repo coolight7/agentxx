@@ -1866,6 +1866,7 @@ void testCommandParamValidation() {
 // 入口
 // ---------------------------------------------------------------------------
 asio::awaitable<TestResult> run_control_command_tests() {
+    EndpointIoScope endpointIoScope;
     co_await testBasicCommands();
     co_await testSessionAndInput();
     co_await testQueueAndCancel();

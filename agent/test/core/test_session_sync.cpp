@@ -456,6 +456,7 @@ asio::awaitable<void> test_auto_title_push() {
 } // namespace
 
 asio::awaitable<TestResult> run_session_sync_tests() {
+    EndpointIoScope endpointIoScope;
     co_await test_incremental_replay();
     co_await test_incremental_requires_store();
     co_await test_incremental_after_restart();

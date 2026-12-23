@@ -397,6 +397,7 @@ asio::awaitable<void> test_rename_broadcast_to_other_clients() {
 }
 
 asio::awaitable<TestResult> run_session_admin_tests() {
+    EndpointIoScope endpointIoScope;
     co_await test_rename_and_search();
     co_await test_rename_without_persistence();
     co_await test_rename_broadcast_to_other_clients();

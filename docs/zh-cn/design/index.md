@@ -2572,7 +2572,7 @@ agent/
 │       │   ├── fake_provider.h                # 假 provider (脚本化响应/错误/延迟/工具调用 + 请求记录)
 │       │   ├── http_recorder.h                # HTTP 录制/回放夹具 (HttpRecorder / HttpPlayer / HttpFixture)
 │       │   ├── llm_simulator.h                # 本地 LLM 模拟器 (DaSimServer / startDaSimServer, 被多个模块复用)
-│       │   ├── endpoint_fixture.h             # host 端点夹具 (EndpointFixture)
+│       │   ├── endpoint_fixture.h             # host 端点夹具 (EndpointFixture / EndpointIoScope)
 │       │   ├── schema_artifact.h              # 生成物比对框架 (wire_schema / config_keys / test_modules)
 │       │   ├── table_op.h                     # 插件表调用的同步等待 (tableOpWait / tableOpSubmit)
 │       │   ├── plugin_thread_fixture.h        # 插件执行线程 + 工作池夹具

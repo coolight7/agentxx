@@ -232,8 +232,6 @@ public:
 
 } // namespace
 
-asio::io_context ioCtx;
-
 // ASan 默认选项 (仅链接了 AddressSanitizer 时生效)。
 //
 // macOS/iOS 的 ASan 运行库默认开启 ODR 检查与全局变量红区。本项目架构下每个
@@ -252,6 +250,8 @@ extern "C" const char* __asan_default_options() {
 }
 
 int main(int argn, char** argv) {
+    // 异步模块共用的事件循环: 只在本进程测试入口里用, 不再做成全局变量
+    asio::io_context ioCtx;
 #if XX_IS_WIN_D
     SetConsoleOutputCP(CP_UTF8);
 #endif

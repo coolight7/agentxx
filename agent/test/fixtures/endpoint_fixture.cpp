@@ -11,45 +11,39 @@ namespace test {
 
 namespace {
 
-/// 夹具建的 agent io_context 清单 (只存 weak_ptr, 夹具销毁后自动摘掉)
-std::vector<std::weak_ptr<asio::io_context>>& endpointIoRegistry() {
-    static std::vector<std::weak_ptr<asio::io_context>> registry;
-    return registry;
-}
-
-std::mutex& endpointIoRegistryMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
+/// 当前线程正在生效的推进作用域 (没有则为空)
+thread_local EndpointIoScope* g_currentEndpointIoScope = nullptr;
 
 } // namespace
 
-void registerEndpointIo(const std::shared_ptr<asio::io_context>& ctx) {
+EndpointIoScope::EndpointIoScope() noexcept : previous_(g_currentEndpointIoScope) {
+    g_currentEndpointIoScope = this;
+}
+
+EndpointIoScope::~EndpointIoScope() {
+    g_currentEndpointIoScope = previous_;
+}
+
+void EndpointIoScope::add(const std::shared_ptr<asio::io_context>& ctx) {
     if (!ctx) {
         return;
     }
-    std::lock_guard<std::mutex> lock(endpointIoRegistryMutex());
-    auto&                       list = endpointIoRegistry();
-    for (const auto& weak : list) {
+    for (const auto& weak : contexts_) {
         if (auto alive = weak.lock(); alive == ctx) {
             return;
         }
     }
-    list.push_back(ctx);
+    contexts_.push_back(ctx);
 }
 
-void pumpEndpointIos() {
+void EndpointIoScope::pump() {
     std::vector<std::shared_ptr<asio::io_context>> contexts;
-    {
-        std::lock_guard<std::mutex> lock(endpointIoRegistryMutex());
-        auto&                       list = endpointIoRegistry();
-        for (auto it = list.begin(); it != list.end();) {
-            if (auto alive = it->lock()) {
-                contexts.push_back(std::move(alive));
-                ++it;
-            } else {
-                it = list.erase(it);
-            }
+    for (auto it = contexts_.begin(); it != contexts_.end();) {
+        if (auto alive = it->lock()) {
+            contexts.push_back(std::move(alive));
+            ++it;
+        } else {
+            it = contexts_.erase(it);
         }
     }
     for (auto& ctx : contexts) {
@@ -59,6 +53,18 @@ void pumpEndpointIos() {
             ctx->restart();
         }
         ctx->run_for(std::chrono::milliseconds{1});
+    }
+}
+
+void registerEndpointIo(const std::shared_ptr<asio::io_context>& ctx) {
+    if (g_currentEndpointIoScope != nullptr) {
+        g_currentEndpointIoScope->add(ctx);
+    }
+}
+
+void pumpEndpointIos() {
+    if (g_currentEndpointIoScope != nullptr) {
+        g_currentEndpointIoScope->pump();
     }
 }
 

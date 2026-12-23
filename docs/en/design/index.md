@@ -1774,7 +1774,7 @@ agent/
 │       │   ├── fake_provider.h                # Fake provider (scripted responses / errors / delays / tool calls + request log)
 │       │   ├── http_recorder.h                # HTTP record/replay fixture (HttpRecorder / HttpPlayer / HttpFixture)
 │       │   ├── llm_simulator.h                # Local LLM simulator (DaSimServer / startDaSimServer, shared by many modules)
-│       │   ├── endpoint_fixture.h             # Host endpoint fixture (EndpointFixture)
+│       │   ├── endpoint_fixture.h             # Host endpoint fixture (EndpointFixture / EndpointIoScope)
 │       │   ├── schema_artifact.h              # Generated-artifact comparison framework (wire_schema / config_keys / test_modules)
 │       │   ├── table_op.h                     # Synchronous wait for plugin table calls (tableOpWait / tableOpSubmit)
 │       │   ├── plugin_thread_fixture.h        # Plugin executor thread + worker pool fixture

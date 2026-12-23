@@ -1351,6 +1351,7 @@ asio::awaitable<void> test_oversized_injected_input_offload() {
 } // namespace
 
 asio::awaitable<TestResult> run_input_delivery_tests() {
+    EndpointIoScope endpointIoScope;
     co_await test_input_ack_statuses();
     co_await test_queue_state_machine();
     co_await test_next_step_injection();

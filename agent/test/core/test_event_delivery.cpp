@@ -542,6 +542,7 @@ asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
 }
 
 asio::awaitable<TestResult> run_event_delivery_tests() {
+    EndpointIoScope endpointIoScope;
     TestResult result;
 
     co_await test_delivery_idle_starts_turn();

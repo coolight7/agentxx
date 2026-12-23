@@ -36,14 +36,40 @@
 namespace agentxx {
 namespace test {
 
-/// 登记一个要由用例推进的 agent io_context (重复登记无害)
+/// 一次模块运行的 io_context 推进作用域
+///
+/// - 在模块函数栈上建一个: 期间 [registerEndpointIo] 登记的 io_context 由
+///   [pumpEndpointIos] 推进; 作用域析构后清单随之丢弃, 不带出到下一个模块
+/// - 同一线程上嵌套时内层暂时接替, 析构后恢复外层
+/// - 只存 weak_ptr: 夹具销毁后自动摘掉
+class EndpointIoScope {
+public:
+
+    EndpointIoScope() noexcept;
+    ~EndpointIoScope();
+    EndpointIoScope(const EndpointIoScope&)            = delete;
+    EndpointIoScope& operator=(const EndpointIoScope&) = delete;
+
+    /// 登记一个要由用例推进的 io_context (重复登记无害)
+    void add(const std::shared_ptr<asio::io_context>& ctx);
+
+    /// 推进已登记且仍存活的 io_context 一小会儿 (每个最多 1 ms)
+    void pump();
+
+private:
+
+    std::vector<std::weak_ptr<asio::io_context>> contexts_;
+    EndpointIoScope*                             previous_ = nullptr;
+};
+
+/// 把 io_context 登记到当前线程生效的作用域 (没有作用域时不登记)
 /// - 端点、会话运行时、传输接收循环都投递在 agent 的 io_context 上
 /// - 用例线程上没有别人跑它 (主程序形态另有线程), 所以用例的等待循环要调
 ///   [pumpEndpointIos] 推进它; 用例线程因此就是会话绑定的 io 线程
-/// - 登记表只存 weak_ptr: 夹具销毁后自动摘掉
 void registerEndpointIo(const std::shared_ptr<asio::io_context>& ctx);
 
-/// 推进所有夹具 agent 的 io_context 一小会儿 (每个最多 1 ms)
+/// 推进当前作用域登记的全部 agent io_context 一小会儿 (每个最多 1 ms)
+/// - 没有生效的作用域时不做事
 void pumpEndpointIos();
 
 class EndpointFixture : public std::enable_shared_from_this<EndpointFixture> {

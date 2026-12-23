@@ -4068,6 +4068,7 @@ static asio::awaitable<void> test_delta_replay_oversized_gap() {
 }
 
 asio::awaitable<TestResult> run_remote_agent_tests() {
+    EndpointIoScope endpointIoScope;
     std::cout << "  [remote] transport loopback..." << std::endl;
     co_await test_remote_transport_loopback();
 

@@ -1873,6 +1873,23 @@
   插件模块全绿（5346 通过，skipped=0）；`ui_snapshot update_check` 全绿（98 通过）；
   `boundaries` 25 通过、`test_modules` 3 通过；`git diff --cached --check` 通过，改动文件
   `git ls-files --eol` 均为 `w/lf`。
+- 夹具作用域与 io_context 推进清单（X-5）：`test.cpp` 的 `ioCtx` 改为 `main` 内局部变量；
+  `endpoint_fixture.h` 的进程级登记表（`endpointIoRegistry` 与互斥量）改为 `EndpointIoScope`
+  RAII 作用域对象：构造时接替当前线程的作用域指针，析构时恢复；`registerEndpointIo` 与
+  `pumpEndpointIos` 只作用于当前作用域（没有作用域时不做登记与推进），夹具销毁后
+  weak_ptr 自动摘掉。11 个使用 `EndpointFixture` / `pumpEndpointIos` 的异步模块入口
+  （`run_agent_tests`、`run_cancel_tests`、`run_control_command_tests`、
+  `run_event_delivery_tests`、`run_input_delivery_tests`、`run_jsonl_mode_tests`、
+  `run_prompt_stability_tests`、`run_remote_agent_tests`、`run_session_admin_tests`、
+  `run_session_sync_tests`、`run_shutdown_stage_tests`）在栈上建 `EndpointIoScope`。
+  同步更新 `agent/test/AGENTS.md`、中英文 `develop.md` 与中英文 `design/index.md` 的夹具说明。
+- 验证（X-5）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn`
+  跑相关 14 个模块（`agent`、`cancel`、`control_commands`、`event_delivery`、`input_delivery`、
+  `jsonl_mode`、`jsonl_runner`、`prompt_stability`、`prompt_stability_io`、`remote_agent`、
+  `session_admin`、`session_sync`、`shutdown_stages`、`boundaries`）全绿（1622 通过，
+  skipped=0：`agent` 217、`cancel` 46、`control_commands` 446、`event_delivery` 65、
+  `input_delivery` 152、`jsonl_mode` 78、`jsonl_runner` 18、`prompt_stability` 19、
+  `prompt_stability_io` 53、`remote_agent` 384、`session_admin` 55、`session_sync` 38、
+  `shutdown_stages` 26、`boundaries` 25）。
 - 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-3（测试目标
-  减少直接编译 client/插件源码，改为链接产物）、X-5（夹具按作用域创建销毁，去掉全局登记表与
-  共享 `ioCtx`）。
+  减少直接编译 client/插件源码，改为链接产物）。

@@ -390,6 +390,7 @@ asio::awaitable<void> test_stopped_session_recreated() {
 } // namespace
 
 asio::awaitable<TestResult> run_shutdown_stage_tests() {
+    EndpointIoScope endpointIoScope;
     const int passedBefore = g_sd_passed;
     const int failedBefore = g_sd_failed;
 

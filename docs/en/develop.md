@@ -68,6 +68,9 @@ Test conventions that are easy to get wrong:
   units has caused counters to be mixed up between modules).
 - Async module signature: `asio::awaitable<TestResult> run_xxx_tests()`; sync module:
   `TestResult testXxx()`.
+- Async modules that use `EndpointFixture` or `pumpEndpointIos()` create an `EndpointIoScope`
+  (`fixtures/endpoint_fixture.h`) on the entry function's stack; fixture io_contexts register into
+  that scope and the list is dropped when the module finishes.
 
 ### Mock LLM (DaSimServer)
 
