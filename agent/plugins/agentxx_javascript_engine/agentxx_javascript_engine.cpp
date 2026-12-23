@@ -4615,18 +4615,15 @@ JSValue JsEngine::registerGraphNodeRow(
                 if (graph->unregister_node_type == nullptr) {
                     return;
                 }
-                auto typeSv = agentxx::plugin::PluginStringView::from(
-                    typeName.data(),
-                    typeName.size()
-                );
                 const PluginxxHost* hostForUnreg = rawCtx->host;
                 submitTableOpNoWait(
                     hostForUnreg,
-                    [graph, hostForUnreg, rawCtx, typeSv](
+                    [graph, hostForUnreg, rawCtx, typeSvText = std::string(typeName)](
                         PluginxxOperatorCallback cb,
                         void*                     ud,
                         PluginxxString*           err
                     ) {
+                        auto typeSv = agentxx::plugin::PluginStringView::from(typeSvText.data(), typeSvText.size());
                         return graph->unregister_node_type(
                             hostForUnreg,
                             rawCtx->scope(),
@@ -4673,13 +4670,10 @@ void JsEngine::unregisterGraphNodeRow(
             }
         }
         if (graph != nullptr && graph->unregister_node_type != nullptr) {
-            auto typeSv = agentxx::plugin::PluginStringView::from(
-                typeName.data(),
-                typeName.size()
-            );
             submitTableOpNoWait(
                 pctx->host,
-                [graph, pctx, typeSv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                [graph, pctx, typeSvText = std::string(typeName)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                    auto typeSv = agentxx::plugin::PluginStringView::from(typeSvText.data(), typeSvText.size());
                     return graph->unregister_node_type(
                         pctx->host,
                         pctx->scope(),
@@ -4725,18 +4719,18 @@ void JsEngine::unprovideCapabilityRow(
                 pctx->capCallbacks.erase(it);
             }
         }
-        auto idSv  = agentxx::plugin::PluginStringView::from(id.data(), id.size());
-        auto tagSv = agentxx::plugin::PluginStringView::from(ownerTag.data(), ownerTag.size());
         // 用**脚本实例**的主程序句柄: 行归属于脚本所在插件 (不能落到引擎实例名下)
         // 撤销只需提交, 结论不影响脚本
         const PluginxxHost* hostForUnreg = pctx->host;
         submitTableOpNoWait(
             hostForUnreg,
-            [caps, hostForUnreg, idSv, tagSv](
+            [caps, hostForUnreg, idSvText = std::string(id), tagSvText = std::string(ownerTag)](
                 PluginxxOperatorCallback cb,
                 void*                     ud,
                 PluginxxString*           err
             ) {
+                auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
+                auto tagSv = agentxx::plugin::PluginStringView::from(tagSvText.data(), tagSvText.size());
                 return caps->unregister_capability(
                     hostForUnreg,
                     &idSv,
@@ -4858,19 +4852,16 @@ JSValue JsEngine::provideCapabilityRow(
                         rawCtx->capCallbacks.erase(it);
                     }
                 }
-                auto idSv2  = agentxx::plugin::PluginStringView::from(id.data(), id.size());
-                auto tagSv2 = agentxx::plugin::PluginStringView::from(
-                    ownerTag.data(),
-                    ownerTag.size()
-                );
                 const PluginxxHost* hostForUnreg = rawCtx->host;
                 submitTableOpNoWait(
                     hostForUnreg,
-                    [caps, hostForUnreg, idSv2, tagSv2](
+                    [caps, hostForUnreg, idSv2Text = std::string(id), tagSv2Text = std::string(ownerTag)](
                         PluginxxOperatorCallback cb,
                         void*                     ud,
                         PluginxxString*           err
                     ) {
+                        auto idSv2 = agentxx::plugin::PluginStringView::from(idSv2Text.data(), idSv2Text.size());
+                        auto tagSv2 = agentxx::plugin::PluginStringView::from(tagSv2Text.data(), tagSv2Text.size());
                         return caps->unregister_capability(
                             hostForUnreg,
                             &idSv2,
@@ -5158,13 +5149,13 @@ JSValue JsEngine::capabilityInfoValue(
         return JS_NULL;
     }
     const std::string id   = jsToCppString(ctx, argv[0]);
-    auto              idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
     auto*             engine = pctx->engine;
     return tableOpPromise(
         ctx,
         host,
         engine,
-        [caps, host, idSv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+        [caps, host, idSvText = std::string(id)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
             return caps->capability_info(host, &idSv, cb, ud, err);
         },
         [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -5589,16 +5580,17 @@ JSValue JsEngine::bridgeCall(
         if (sessionId.empty()) {
             return asArray ? JS_NewArray(ctx) : JS_NewInt64(ctx, -1);
         }
-        auto sidSv = agentxx::plugin::PluginStringView::from(sessionId.data(), sessionId.size());
         return tableOpPromise(
             ctx,
             host,
             engine,
-            [host, pctx, fn, sidSv](
+            [host, pctx, fn, sidSvText = std::string(sessionId)](
                 PluginxxOperatorCallback cb,
                 void*                     opUd,
                 PluginxxString*           err
-            ) { return fn(host, pctx->scope(), &sidSv, cb, opUd, err); },
+            ) {
+                auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
+                return fn(host, pctx->scope(), &sidSv, cb, opUd, err); },
             [asArray](JSContext* c, const JsTableResult& r) -> JSValue {
                 if (asArray) {
                     if (!r.ok()) {
@@ -5644,17 +5636,18 @@ JSValue JsEngine::bridgeCall(
         }
         std::string body
             = JS_IsUndefined(messagesArg) ? std::string{} : valueToJsonString(ctx, messagesArg);
-        auto sidSv  = agentxx::plugin::PluginStringView::from(sessionId.data(), sessionId.size());
-        auto bodySv = agentxx::plugin::PluginStringView::from(body.data(), body.size());
         return tableOpPromise(
             ctx,
             host,
             engine,
-            [host, pctx, fn, sidSv, bodySv](
+            [host, pctx, fn, sidSvText = std::string(sessionId), bodySvText = std::string(body)](
                 PluginxxOperatorCallback cb,
                 void*                     opUd,
                 PluginxxString*           err
-            ) { return fn(host, pctx->scope(), &sidSv, &bodySv, cb, opUd, err); },
+            ) {
+                auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
+                auto bodySv = agentxx::plugin::PluginStringView::from(bodySvText.data(), bodySvText.size());
+                return fn(host, pctx->scope(), &sidSv, &bodySv, cb, opUd, err); },
             [](JSContext* c, const JsTableResult& r) -> JSValue {
                 if (!r.ok() || r.payload.empty()) {
                     return JS_NULL;
@@ -5681,11 +5674,6 @@ JSValue JsEngine::bridgeCall(
         binding->engine      = engine;
         binding->instanceKey = pctx->instanceKey;
         binding->topic       = topic;
-        auto     topicSv = agentxx::plugin::PluginStringView::from(topic.data(), topic.size());
-        auto     optSv   = agentxx::plugin::PluginStringView::from(
-            optionsJson.data(),
-            optionsJson.size()
-        );
         const bool hasOptions = !optionsJson.empty();
         // 绑定对象先入表: 它的地址已交给主程序 (user_data), 必须活到实例销毁
         JsHookBinding* rawBinding = binding.get();
@@ -5697,11 +5685,13 @@ JSValue JsEngine::bridgeCall(
             ctx,
             host,
             engine,
-            [host, iface, pctx, topicSv, optSv, hasOptions, rawBinding, wantEnd](
+            [host, iface, pctx, topicSvText = std::string(topic), optSvText = std::string(optionsJson), hasOptions, rawBinding, wantEnd](
                 PluginxxOperatorCallback cb,
                 void*                     opUd,
                 PluginxxString*           err
             ) {
+                auto topicSv = agentxx::plugin::PluginStringView::from(topicSvText.data(), topicSvText.size());
+                auto optSv = agentxx::plugin::PluginStringView::from(optSvText.data(), optSvText.size());
                 const PluginxxStringView* optPtr = hasOptions ? &optSv : nullptr;
                 if (wantEnd && iface.broadcasts->subscribe_broadcast_ex) {
                     return iface.broadcasts->subscribe_broadcast_ex(
@@ -5938,17 +5928,14 @@ JSValue JsEngine::bridgeCall(
                     // 脚本初始化事务: 注册成功登记撤销动作 (顶层失败/实例卸载时回滚)
                     pctx->rollbackActions.push_back(
                         [host, toolsIface = iface.tools, pctxRaw = pctx, name]() {
-                            auto nameSv = agentxx::plugin::PluginStringView::from(
-                                name.data(),
-                                name.size()
-                            );
                             submitTableOpNoWait(
                                 host,
-                                [toolsIface, host, pctxRaw, nameSv](
+                                [toolsIface, host, pctxRaw, nameSvText = std::string(name)](
                                     PluginxxOperatorCallback cb,
                                     void*                     ud,
                                     PluginxxString*           err
                                 ) {
+                                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
                                     return toolsIface->unregister_tool(
                                         host,
                                         pctxRaw->scope(),
@@ -5971,17 +5958,17 @@ JSValue JsEngine::bridgeCall(
             if (name.empty()) {
                 return JS_ThrowTypeError(ctx, "unregisterTool: name required");
             }
-            auto nameSv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
             JS_SetPropertyStr(ctx, pctx->tools, name.c_str(), JS_UNDEFINED);
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [host, iface, pctx, nameSv](
+                [host, iface, pctx, nameSvText = std::string(name)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
                     return iface.tools->unregister_tool(host, pctx->scope(), &nameSv, cb, ud, err);
                 },
                 [](JSContext*, const JsTableResult&) -> JSValue { return JS_UNDEFINED; }
@@ -6099,18 +6086,17 @@ JSValue JsEngine::bridgeCall(
             }
             // 命名空间缺省 = tool
             std::string ns = argc >= 3 ? jsToCppString(ctx, argv[2]) : "";
-            auto        sidSv
-                = agentxx::plugin::PluginStringView::from(sessionId.data(), sessionId.size());
-            auto nsSv = agentxx::plugin::PluginStringView::from(ns.data(), ns.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [host, iface, pctx, sidSv, nsSv, id](
+                [host, iface, pctx, sidSvText = std::string(sessionId), nsSvText = std::string(ns), id](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
+                    auto nsSv = agentxx::plugin::PluginStringView::from(nsSvText.data(), nsSvText.size());
                     return iface.session->get_share_store(
                         host,
                         pctx->scope(),
@@ -6298,16 +6284,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_ThrowTypeError(ctx, "getPlugin: name required");
             }
             std::string name   = jsToCppString(ctx, argv[0]);
-            auto        nameSv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, nameSv](
+                [iface, host, nameSvText = std::string(name)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
                     return iface.plugins->get_plugin(host, &nameSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -6333,17 +6319,17 @@ JSValue JsEngine::bridgeCall(
                 return JS_ThrowTypeError(ctx, "path string required");
             }
             std::string p = jsToCppString(ctx, argv[0]);
-            auto        pSv = agentxx::plugin::PluginStringView::from(p.data(), p.size());
             const bool  isSkillDir = (magic == B_ADD_SKILL_DIR);
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, pSv, isSkillDir](
+                [iface, host, pctx, pSvText = std::string(p), isSkillDir](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto pSv = agentxx::plugin::PluginStringView::from(pSvText.data(), pSvText.size());
                     return isSkillDir
                                ? iface.resources->register_skill_dir(
                                      host,
@@ -6373,21 +6359,18 @@ JSValue JsEngine::bridgeCall(
                     }
                     pctx->rollbackActions.push_back(
                         [host, resIfaces = iface, pctxRaw = pctx, p, isSkillDir]() {
-                            auto pathSv = agentxx::plugin::PluginStringView::from(
-                                p.data(),
-                                p.size()
-                            );
                             if (!resIfaces.resources) {
                                 return;
                             }
                             if (isSkillDir && resIfaces.resources->unregister_skill_dir) {
                                 submitTableOpNoWait(
                                     host,
-                                    [resIfaces, host, pctxRaw, pathSv](
+                                    [resIfaces, host, pctxRaw, pathSvText = std::string(p)](
                                         PluginxxOperatorCallback cb,
                                         void*                     ud,
                                         PluginxxString*           err
                                     ) {
+                                        auto pathSv = agentxx::plugin::PluginStringView::from(pathSvText.data(), pathSvText.size());
                                         return resIfaces.resources->unregister_skill_dir(
                                             host,
                                             pctxRaw->scope(),
@@ -6403,11 +6386,12 @@ JSValue JsEngine::bridgeCall(
                             ) {
                                 submitTableOpNoWait(
                                     host,
-                                    [resIfaces, host, pctxRaw, pathSv](
+                                    [resIfaces, host, pctxRaw, pathSvText = std::string(p)](
                                         PluginxxOperatorCallback cb,
                                         void*                     ud,
                                         PluginxxString*           err
                                     ) {
+                                        auto pathSv = agentxx::plugin::PluginStringView::from(pathSvText.data(), pathSvText.size());
                                         return resIfaces.resources->unregister_memory_file(
                                             host,
                                             pctxRaw->scope(),
@@ -6433,17 +6417,17 @@ JSValue JsEngine::bridgeCall(
                 return JS_ThrowTypeError(ctx, "path string required");
             }
             std::string p = jsToCppString(ctx, argv[0]);
-            auto        pSv = agentxx::plugin::PluginStringView::from(p.data(), p.size());
             const bool  isSkillDir = (magic == B_REMOVE_SKILL_DIR);
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, pSv, isSkillDir](
+                [iface, host, pctx, pSvText = std::string(p), isSkillDir](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto pSv = agentxx::plugin::PluginStringView::from(pSvText.data(), pSvText.size());
                     return isSkillDir
                                ? iface.resources->unregister_skill_dir(
                                      host,
@@ -6498,16 +6482,16 @@ JSValue JsEngine::bridgeCall(
                 agentxx::plugin::jsonEscape(host, iface.json, url),
                 t
             );
-            auto specSv = agentxx::plugin::PluginStringView::from(spec.data(), spec.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, specSv](
+                [iface, host, pctx, specSvText = std::string(spec)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto specSv = agentxx::plugin::PluginStringView::from(specSvText.data(), specSvText.size());
                     return iface.resources->register_mcp_server(
                         host,
                         pctx->scope(),
@@ -6524,21 +6508,18 @@ JSValue JsEngine::bridgeCall(
                     }
                     pctx->rollbackActions.push_back(
                         [host, resIfaces = iface, pctxRaw = pctx, ns]() {
-                            auto nsSv = agentxx::plugin::PluginStringView::from(
-                                ns.data(),
-                                ns.size()
-                            );
                             if (!resIfaces.resources
                                 || !resIfaces.resources->unregister_mcp_server) {
                                 return;
                             }
                             submitTableOpNoWait(
                                 host,
-                                [resIfaces, host, pctxRaw, nsSv](
+                                [resIfaces, host, pctxRaw, nsSvText = std::string(ns)](
                                     PluginxxOperatorCallback cb,
                                     void*                     ud,
                                     PluginxxString*           err
                                 ) {
+                                    auto nsSv = agentxx::plugin::PluginStringView::from(nsSvText.data(), nsSvText.size());
                                     return resIfaces.resources->unregister_mcp_server(
                                         host,
                                         pctxRaw->scope(),
@@ -6561,16 +6542,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_ThrowTypeError(ctx, "removeMcpServer: namespace required");
             }
             std::string ns   = jsToCppString(ctx, argv[0]);
-            auto        nsSv = agentxx::plugin::PluginStringView::from(ns.data(), ns.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, nsSv](
+                [iface, host, pctx, nsSvText = std::string(ns)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto nsSv = agentxx::plugin::PluginStringView::from(nsSvText.data(), nsSvText.size());
                     return iface.resources->unregister_mcp_server(
                         host,
                         pctx->scope(),
@@ -6644,16 +6625,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_FALSE;
             }
             std::string lang   = jsToCppString(ctx, argv[0]);
-            auto        langSv = agentxx::plugin::PluginStringView::from(lang.data(), lang.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, langSv](
+                [iface, host, langSvText = std::string(lang)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto langSv = agentxx::plugin::PluginStringView::from(langSvText.data(), langSvText.size());
                     return iface.config->set_language(host, &langSv, cb, ud, err);
                 }
             );
@@ -6745,17 +6726,14 @@ JSValue JsEngine::bridgeCall(
                             if (!permIface || !permIface->unregister_tool_permission) {
                                 return;
                             }
-                            auto nameSv = agentxx::plugin::PluginStringView::from(
-                                toolName.data(),
-                                toolName.size()
-                            );
                             submitTableOpNoWait(
                                 host,
-                                [permIface, host, pctxRaw, nameSv](
+                                [permIface, host, pctxRaw, nameSvText = std::string(toolName)](
                                     PluginxxOperatorCallback cb,
                                     void*                     ud,
                                     PluginxxString*           err
                                 ) {
+                                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
                                     return permIface->unregister_tool_permission(
                                         host,
                                         pctxRaw->scope(),
@@ -6781,17 +6759,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_ThrowTypeError(ctx, "unregisterToolPermission: toolName required");
             }
             std::string toolName = jsToCppString(ctx, argv[0]);
-            auto        nameSv
-                = agentxx::plugin::PluginStringView::from(toolName.data(), toolName.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, nameSv](
+                [iface, host, pctx, nameSvText = std::string(toolName)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
                     return iface.permission->unregister_tool_permission(
                         host,
                         pctx->scope(),
@@ -6950,16 +6927,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_FALSE;
             }
             const std::string id   = jsToCppString(ctx, argv[0]);
-            auto              idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(id)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
                     return iface.runtime->cancel_async_work(host, &idSv, cb, ud, err);
                 }
             );
@@ -6970,16 +6947,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_NULL;
             }
             const std::string id   = jsToCppString(ctx, argv[0]);
-            auto              idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(id)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
                     return iface.runtime->get_async_work(host, &idSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -6998,19 +6975,16 @@ JSValue JsEngine::bridgeCall(
             }
             const std::string sessionId
                 = argc >= 1 && JS_IsString(argv[0]) ? jsToCppString(ctx, argv[0]) : std::string{};
-            auto sidSv = agentxx::plugin::PluginStringView::from(
-                sessionId.data(),
-                sessionId.size()
-            );
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, sidSv](
+                [iface, host, sidSvText = std::string(sessionId)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
                     return iface.runtime->list_async_work(host, &sidSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -7057,17 +7031,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_FALSE;
             }
             const std::string json = argsJsonText(ctx, argv[0]);
-            auto              jsonSv
-                = agentxx::plugin::PluginStringView::from(json.data(), json.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, jsonSv](
+                [iface, host, pctx, jsonSvText = std::string(json)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto jsonSv = agentxx::plugin::PluginStringView::from(jsonSvText.data(), jsonSvText.size());
                     return iface.prompt->set_prompt(
                         host,
                         pctx->scope(),
@@ -7085,16 +7058,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_NULL;
             }
             const std::string tool = jsToCppString(ctx, argv[0]);
-            auto toolSv = agentxx::plugin::PluginStringView::from(tool.data(), tool.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, toolSv](
+                [iface, host, toolSvText = std::string(tool)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto toolSv = agentxx::plugin::PluginStringView::from(toolSvText.data(), toolSvText.size());
                     return iface.prompt->get_tool_prompt(host, &toolSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -7112,19 +7085,16 @@ JSValue JsEngine::bridgeCall(
             }
             const std::string sessionId
                 = argc >= 1 && JS_IsString(argv[0]) ? jsToCppString(ctx, argv[0]) : std::string{};
-            auto sidSv = agentxx::plugin::PluginStringView::from(
-                sessionId.data(),
-                sessionId.size()
-            );
             return tableTextPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, sidSv](
+                [iface, host, pctx, sidSvText = std::string(sessionId)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
                     return iface.session->get_session_work_dir(
                         host,
                         pctx->scope(),
@@ -7268,17 +7238,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_FALSE;
             }
             const std::string json = argsJsonText(ctx, argv[0]);
-            auto              jsonSv
-                = agentxx::plugin::PluginStringView::from(json.data(), json.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, jsonSv](
+                [iface, host, pctx, jsonSvText = std::string(json)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto jsonSv = agentxx::plugin::PluginStringView::from(jsonSvText.data(), jsonSvText.size());
                     return iface.graph->set_graph_json(
                         host,
                         pctx->scope(),
@@ -7371,19 +7340,16 @@ JSValue JsEngine::bridgeCall(
             if (agentId.empty()) {
                 return JS_NULL;
             }
-            auto agentSv = agentxx::plugin::PluginStringView::from(
-                agentId.data(),
-                agentId.size()
-            );
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, agentSv](
+                [iface, host, agentSvText = std::string(agentId)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto agentSv = agentxx::plugin::PluginStringView::from(agentSvText.data(), agentSvText.size());
                     return iface.mount->get(host, &agentSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -7438,19 +7404,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_FALSE;
             }
             const std::string rootId = jsToCppString(ctx, argv[0]);
-            auto              idSv   = agentxx::plugin::PluginStringView::from(
-                rootId.data(),
-                rootId.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(rootId)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
                     return iface.runtime->unmount_root(host, &idSv, cb, ud, err);
                 }
             );
@@ -7569,19 +7532,16 @@ JSValue JsEngine::bridgeCall(
             JS_ToInt64(ctx, &channelId, argv[0]);
             // 第二个参数: 字符串 = 正文; 对象 = 完整输入 JSON ({text,attachments,...})
             const std::string input = argsJsonText(ctx, argv[1]);
-            auto              inSv  = agentxx::plugin::PluginStringView::from(
-                input.data(),
-                input.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, channelId, inSv](
+                [iface, host, channelId, inSvText = std::string(input)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto inSv = agentxx::plugin::PluginStringView::from(inSvText.data(), inSvText.size());
                     return iface.runtime->send_input(host, channelId, &inSv, cb, ud, err);
                 }
             );
@@ -7594,19 +7554,16 @@ JSValue JsEngine::bridgeCall(
             int64_t channelId = 0;
             JS_ToInt64(ctx, &channelId, argv[0]);
             const std::string modelName = jsToCppString(ctx, argv[1]);
-            auto              modelSv   = agentxx::plugin::PluginStringView::from(
-                modelName.data(),
-                modelName.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, channelId, modelSv](
+                [iface, host, channelId, modelSvText = std::string(modelName)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto modelSv = agentxx::plugin::PluginStringView::from(modelSvText.data(), modelSvText.size());
                     return iface.runtime->select_model(host, channelId, &modelSv, cb, ud, err);
                 }
             );
@@ -7622,19 +7579,16 @@ JSValue JsEngine::bridgeCall(
             JS_ToInt64(ctx, &interruptId, argv[1]);
             // 第三个参数按 {values:{...}} 传 (对象或 JSON 文本)
             const std::string values = argsJsonText(ctx, argv[2]);
-            auto              valSv  = agentxx::plugin::PluginStringView::from(
-                values.data(),
-                values.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, channelId, interruptId, valSv](
+                [iface, host, channelId, interruptId, valSvText = std::string(values)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto valSv = agentxx::plugin::PluginStringView::from(valSvText.data(), valSvText.size());
                     return iface.runtime->respond_interrupt(
                         host,
                         channelId,
@@ -7859,23 +7813,17 @@ JSValue JsEngine::bridgeCall(
             }
             const std::string topic   = jsToCppString(ctx, argv[0]);
             const std::string payload = argc >= 2 ? argsJsonText(ctx, argv[1]) : std::string{"{}"};
-            auto              topicSv = agentxx::plugin::PluginStringView::from(
-                topic.data(),
-                topic.size()
-            );
-            auto paySv = agentxx::plugin::PluginStringView::from(
-                payload.data(),
-                payload.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, topicSv, paySv](
+                [iface, host, topicSvText = std::string(topic), paySvText = std::string(payload)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto topicSv = agentxx::plugin::PluginStringView::from(topicSvText.data(), topicSvText.size());
+                    auto paySv = agentxx::plugin::PluginStringView::from(paySvText.data(), paySvText.size());
                     return iface.runtime->emit_event(host, &topicSv, &paySv, cb, ud, err);
                 }
             );
@@ -7888,19 +7836,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_FALSE;
             }
             const std::string decl = argsJsonText(ctx, argv[0]);
-            auto              declSv = agentxx::plugin::PluginStringView::from(
-                decl.data(),
-                decl.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, declSv](
+                [iface, host, declSvText = std::string(decl)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto declSv = agentxx::plugin::PluginStringView::from(declSvText.data(), declSvText.size());
                     return iface.broadcasts->declare_broadcast(host, &declSv, cb, ud, err);
                 }
             );
@@ -7911,16 +7856,16 @@ JSValue JsEngine::bridgeCall(
                 return JS_NULL;
             }
             const std::string id   = jsToCppString(ctx, argv[0]);
-            auto              idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(id)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
                     return iface.broadcasts->read_broadcast(host, &idSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -7939,20 +7884,17 @@ JSValue JsEngine::bridgeCall(
             }
             const std::string id    = jsToCppString(ctx, argv[0]);
             const std::string reason = argc >= 2 ? argsJsonText(ctx, argv[1]) : std::string{};
-            auto              idSv  = agentxx::plugin::PluginStringView::from(id.data(), id.size());
-            auto              reaSv = agentxx::plugin::PluginStringView::from(
-                reason.data(),
-                reason.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv, reaSv](
+                [iface, host, idSvText = std::string(id), reaSvText = std::string(reason)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
+                    auto reaSv = agentxx::plugin::PluginStringView::from(reaSvText.data(), reaSvText.size());
                     return iface.broadcasts->end_broadcast(host, &idSv, &reaSv, cb, ud, err);
                 }
             );
@@ -7968,18 +7910,18 @@ JSValue JsEngine::bridgeCall(
                                                              : valueToJsonString(ctx, argv[1]);
             // 命名空间缺省 = tool
             std::string ns = argc >= 3 ? jsToCppString(ctx, argv[2]) : "";
-            auto sidSv = agentxx::plugin::PluginStringView::from(sessionId.data(), sessionId.size());
-            auto conSv = agentxx::plugin::PluginStringView::from(content.data(), content.size());
-            auto nsSv  = agentxx::plugin::PluginStringView::from(ns.data(), ns.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, sidSv, nsSv, conSv](
+                [iface, host, pctx, sidSvText = std::string(sessionId), nsSvText = std::string(ns), conSvText = std::string(content)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
+                    auto nsSv = agentxx::plugin::PluginStringView::from(nsSvText.data(), nsSvText.size());
+                    auto conSv = agentxx::plugin::PluginStringView::from(conSvText.data(), conSvText.size());
                     return iface.session->add_share_store(
                         host,
                         pctx->scope(),
@@ -8672,16 +8614,16 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_FALSE;
             }
             std::string lang   = jsToCppString(ctx, argv[0]);
-            auto        langSv = agentxx::plugin::PluginStringView::from(lang.data(), lang.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, langSv](
+                [iface, host, langSvText = std::string(lang)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto langSv = agentxx::plugin::PluginStringView::from(langSvText.data(), langSvText.size());
                     return iface.self->set_language(host, &langSv, cb, ud, err);
                 }
             );
@@ -8708,17 +8650,17 @@ JSValue JsEngine::clientBridgeCall(
             }
             std::string sid  = jsToCppString(ctx, argv[0]);
             std::string text = jsToCppString(ctx, argv[1]);
-            auto        sidSv = agentxx::plugin::PluginStringView::from(sid.data(), sid.size());
-            auto        textSv = agentxx::plugin::PluginStringView::from(text.data(), text.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, sidSv, textSv](
+                [iface, host, sidSvText = std::string(sid), textSvText = std::string(text)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto sidSv = agentxx::plugin::PluginStringView::from(sidSvText.data(), sidSvText.size());
+                    auto textSv = agentxx::plugin::PluginStringView::from(textSvText.data(), textSvText.size());
                     return iface.session->send_user_input(host, &sidSv, &textSv, cb, ud, err);
                 }
             );
@@ -8743,17 +8685,17 @@ JSValue JsEngine::clientBridgeCall(
             std::string payload
                 = JS_IsString(argv[1]) ? jsToCppString(ctx, argv[1])
                                        : valueToJsonString(ctx, argv[1]);
-            auto topicSv = agentxx::plugin::PluginStringView::from(topic.data(), topic.size());
-            auto paySv = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, topicSv, paySv](
+                [iface, host, topicSvText = std::string(topic), paySvText = std::string(payload)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto topicSv = agentxx::plugin::PluginStringView::from(topicSvText.data(), topicSvText.size());
+                    auto paySv = agentxx::plugin::PluginStringView::from(paySvText.data(), paySvText.size());
                     return iface.wire->send_plugin_data(host, &topicSv, &paySv, cb, ud, err);
                 }
             );
@@ -8781,17 +8723,17 @@ JSValue JsEngine::clientBridgeCall(
             std::string decor
                 = JS_IsString(argv[1]) ? jsToCppString(ctx, argv[1])
                                        : valueToJsonString(ctx, argv[1]);
-            auto tcidSv  = agentxx::plugin::PluginStringView::from(tcid.data(), tcid.size());
-            auto decorSv = agentxx::plugin::PluginStringView::from(decor.data(), decor.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, tcidSv, decorSv](
+                [iface, host, tcidSvText = std::string(tcid), decorSvText = std::string(decor)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto tcidSv = agentxx::plugin::PluginStringView::from(tcidSvText.data(), tcidSvText.size());
+                    auto decorSv = agentxx::plugin::PluginStringView::from(decorSvText.data(), decorSvText.size());
                     return iface.clientUi->update_tool_decor(host, &tcidSv, &decorSv, cb, ud, err);
                 }
             );
@@ -8917,16 +8859,17 @@ JSValue JsEngine::clientBridgeCall(
             if (id.empty() || !iface.ui || !iface.ui->unregister_entry) {
                 return JS_FALSE;
             }
-            auto idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(id)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->unregister_entry(host, &idSv, cb, ud, err); }
+                ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
+                    return iface.ui->unregister_entry(host, &idSv, cb, ud, err); }
             );
         }
 
@@ -9043,16 +8986,17 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_FALSE;
             }
             engine->retireContentOnJsThread(pctx->instanceKey, std::string{}, id);
-            auto idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(id)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->unregister_content(host, &idSv, cb, ud, err); }
+                ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
+                    return iface.ui->unregister_content(host, &idSv, cb, ud, err); }
             );
         }
 
@@ -9068,18 +9012,18 @@ JSValue JsEngine::clientBridgeCall(
             if (id.empty() || payload.empty()) {
                 return JS_FALSE;
             }
-            auto idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
-            auto payloadSv
-                = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv, payloadSv](
+                [iface, host, idSvText = std::string(id), payloadSvText = std::string(payload)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->push_content(host, &idSv, &payloadSv, cb, ud, err); }
+                ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
+                    auto payloadSv = agentxx::plugin::PluginStringView::from(payloadSvText.data(), payloadSvText.size());
+                    return iface.ui->push_content(host, &idSv, &payloadSv, cb, ud, err); }
             );
         }
 
@@ -9099,17 +9043,18 @@ JSValue JsEngine::clientBridgeCall(
                 ids = JS_IsString(argv[1]) ? jsToCppString(ctx, argv[1])
                                            : valueToJsonString(ctx, argv[1]);
             }
-            auto slotSv = agentxx::plugin::PluginStringView::from(slot.data(), slot.size());
-            auto idsSv  = agentxx::plugin::PluginStringView::from(ids.data(), ids.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, slotSv, idsSv](
+                [iface, host, slotSvText = std::string(slot), idsSvText = std::string(ids)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->update_slot(host, &slotSv, &idsSv, cb, ud, err); }
+                ) {
+                    auto slotSv = agentxx::plugin::PluginStringView::from(slotSvText.data(), slotSvText.size());
+                    auto idsSv = agentxx::plugin::PluginStringView::from(idsSvText.data(), idsSvText.size());
+                    return iface.ui->update_slot(host, &slotSv, &idsSv, cb, ud, err); }
             );
         }
 
@@ -9135,17 +9080,17 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_FALSE;
             }
             cb->label = name;
-            auto nameSv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
-            auto descSv = agentxx::plugin::PluginStringView::from(desc.data(), desc.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, nameSv, descSv, cb](
+                [iface, host, nameSvText = std::string(name), descSvText = std::string(desc), cb](
                     PluginxxOperatorCallback doneCb,
                     void*                     doneUd,
                     PluginxxString*           err
                 ) {
+                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
+                    auto descSv = agentxx::plugin::PluginStringView::from(descSvText.data(), descSvText.size());
                     return iface.clientUi->register_command(
                         host,
                         &nameSv,
@@ -9198,16 +9143,16 @@ JSValue JsEngine::clientBridgeCall(
             if (!iface.clientUi || !iface.clientUi->unregister_command) {
                 return JS_FALSE;
             }
-            auto nv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, nv](
+                [iface, host, nvText = std::string(name)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto nv = agentxx::plugin::PluginStringView::from(nvText.data(), nvText.size());
                     return iface.clientUi->unregister_command(host, &nv, cb, ud, err);
                 }
             );
@@ -9228,16 +9173,16 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_FALSE;
             }
             cb->label  = target;
-            auto tgtSv = agentxx::plugin::PluginStringView::from(target.data(), target.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, tgtSv, cb](
+                [iface, host, tgtSvText = std::string(target), cb](
                     PluginxxOperatorCallback doneCb,
                     void*                     doneUd,
                     PluginxxString*           err
                 ) {
+                    auto tgtSv = agentxx::plugin::PluginStringView::from(tgtSvText.data(), tgtSvText.size());
                     return iface.clientUi->bind_action_handler(
                         host,
                         &tgtSv,
@@ -9289,16 +9234,16 @@ JSValue JsEngine::clientBridgeCall(
             if (!iface.clientUi || !iface.clientUi->unbind_action_handler) {
                 return JS_FALSE;
             }
-            auto tv = agentxx::plugin::PluginStringView::from(target.data(), target.size());
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, tv](
+                [iface, host, tvText = std::string(target)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto tv = agentxx::plugin::PluginStringView::from(tvText.data(), tvText.size());
                     return iface.clientUi->unbind_action_handler(host, &tv, cb, ud, err);
                 }
             );
@@ -9431,16 +9376,16 @@ JSValue JsEngine::clientBridgeCall(
             }
             const std::string ownerId = JS_IsString(argv[0]) ? jsToCppString(ctx, argv[0])
                                                               : std::string{};
-            auto ownerSv = agentxx::plugin::PluginStringView::from(ownerId.data(), ownerId.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, ownerSv](
+                [iface, host, ownerSvText = std::string(ownerId)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto ownerSv = agentxx::plugin::PluginStringView::from(ownerSvText.data(), ownerSvText.size());
                     return iface.timer->is_visible(host, &ownerSv, cb, ud, err);
                 },
                 [](JSContext*, const JsTableResult& r) -> JSValue {
@@ -9650,17 +9595,16 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_NULL;
             }
             const std::string name = jsToCppString(ctx, argv[0]);
-            auto              nameSv
-                = agentxx::plugin::PluginStringView::from(name.data(), name.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, nameSv](
+                [iface, host, nameSvText = std::string(name)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
                     return iface.plugins->get_plugin(host, &nameSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -9677,19 +9621,16 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_FALSE;
             }
             const std::string decl   = argsJsonText(ctx, argv[0]);
-            auto              declSv = agentxx::plugin::PluginStringView::from(
-                decl.data(),
-                decl.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, declSv](
+                [iface, host, declSvText = std::string(decl)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto declSv = agentxx::plugin::PluginStringView::from(declSvText.data(), declSvText.size());
                     return iface.broadcasts->declare_broadcast(host, &declSv, cb, ud, err);
                 }
             );
@@ -9700,16 +9641,16 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_NULL;
             }
             const std::string id   = jsToCppString(ctx, argv[0]);
-            auto              idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv](
+                [iface, host, idSvText = std::string(id)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
                     return iface.broadcasts->read_broadcast(host, &idSv, cb, ud, err);
                 },
                 [](JSContext* c, const JsTableResult& r) -> JSValue {
@@ -9728,20 +9669,17 @@ JSValue JsEngine::clientBridgeCall(
             }
             const std::string id     = jsToCppString(ctx, argv[0]);
             const std::string reason = argc >= 2 ? argsJsonText(ctx, argv[1]) : std::string{};
-            auto              idSv  = agentxx::plugin::PluginStringView::from(id.data(), id.size());
-            auto              reaSv = agentxx::plugin::PluginStringView::from(
-                reason.data(),
-                reason.size()
-            );
             return tableOkPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, idSv, reaSv](
+                [iface, host, idSvText = std::string(id), reaSvText = std::string(reason)](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
                 ) {
+                    auto idSv = agentxx::plugin::PluginStringView::from(idSvText.data(), idSvText.size());
+                    auto reaSv = agentxx::plugin::PluginStringView::from(reaSvText.data(), reaSvText.size());
                     return iface.broadcasts->end_broadcast(host, &idSv, &reaSv, cb, ud, err);
                 }
             );
@@ -9769,11 +9707,6 @@ JSValue JsEngine::clientBridgeCall(
             binding->engine = engine;
             binding->instanceKey = pctx->instanceKey;
             binding->topic  = topic;
-            auto topicSv    = agentxx::plugin::PluginStringView::from(topic.data(), topic.size());
-            auto optSv      = agentxx::plugin::PluginStringView::from(
-                optionsJson.data(),
-                optionsJson.size()
-            );
             const bool hasOptions = !optionsJson.empty();
             // client 侧没有 agent 作用域: 传 nullptr = 订阅主程序总线
             // 绑定对象先入表: 它的地址已交给主程序 (user_data), 必须活到实例销毁
@@ -9787,11 +9720,13 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, topicSv, optSv, hasOptions, rawBinding, wantEnd](
+                [iface, host, topicSvText = std::string(topic), optSvText = std::string(optionsJson), hasOptions, rawBinding, wantEnd](
                     PluginxxOperatorCallback cb,
                     void*                     opUd,
                     PluginxxString*           err
                 ) {
+                    auto topicSv = agentxx::plugin::PluginStringView::from(topicSvText.data(), topicSvText.size());
+                    auto optSv = agentxx::plugin::PluginStringView::from(optSvText.data(), optSvText.size());
                     const PluginxxStringView* optPtr = hasOptions ? &optSv : nullptr;
                     if (wantEnd && iface.broadcasts->subscribe_broadcast_ex) {
                         return iface.broadcasts->subscribe_broadcast_ex(
