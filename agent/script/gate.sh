@@ -19,6 +19,8 @@
 #   agent/script/gate.sh --build-dir agent/build/linux-debug
 #
 # 退出码: 0 = 全部通过; 1 = 有检查失败; 2 = 用法/环境错误
+# 不加 -e: 各检查逐项记录结果, 最后由 print_summary 统一汇总并给出退出码;
+# 单项检查失败不应中断后续检查。只有用法/环境错误在参数解析与清单读取阶段立即退出。
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,7 +158,7 @@ if command -v dart >/dev/null 2>&1; then
         record "ids" "fail" "run agent/script/gen_ids.ps1 and commit"
     fi
 else
-    record "id headers" "fail" "dart not available"
+    record "ids" "fail" "dart not available"
 fi
 
 # ---------------- 3/4. 单元测试 + 边界 (fail-fast) ----------------

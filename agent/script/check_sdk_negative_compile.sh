@@ -14,6 +14,7 @@
 #
 # 用法: agent/script/check_sdk_negative_compile.sh [compile_commands_dir]
 #   默认目录: agent/build/linux-debug/agentxx_test_repo-prefix/src/agentxx_test_repo-build
+# 不加 -e: 反例片段本就应当编译失败, 逐个编译并记录全部结果后再按失败列表给出退出码。
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
