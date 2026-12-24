@@ -3,9 +3,9 @@
 #
 # 约定 (见 docs/zh-cn/design/plugins.md §5 与各插件 CMakeLists):
 # - 插件动态库只导出主程序按名查找的入口符号:
-#   `agentxx_plugin_agent_{get_info,create,start,stop,destroy}` 或
-#   `agentxx_plugin_client_{get_info,create,start,stop,destroy}`,
-#   每个库至少要完整导出其中一套 (五个入口缺一个都不能加载);
+#   agent 侧 `agentxx_agent_plugin_{get_info,create,stop,destroy}` (另可选 `_mount` / `_unmount`),
+#   client 侧 `agentxx_client_plugin_{get_info,create,stop,destroy}`,
+#   每个库至少要完整导出其中一套 (create / stop / destroy 缺一个都不能加载);
 # - 第三方静态依赖与复用工具库的符号必须隐藏 (ELF: -fvisibility=hidden +
 #   version script; macOS: -exported_symbols_list; MSVC: 仅 dllexport)。
 #
@@ -33,14 +33,14 @@ if ! command -v nm >/dev/null 2>&1; then
     exit 2
 fi
 
-allowed_re='^agentxx_plugin_(agent|client)_(get_info|create|start|stop|destroy)$'
+allowed_re='^agentxx_(agent|client)_plugin_(get_info|create|stop|destroy)$|^agentxx_agent_plugin_(mount|unmount)$'
 
 has_complete_entry_set() {
     local symbols="$1" prefix candidate missing
     for prefix in agent client; do
         missing=0
-        for candidate in get_info create start stop destroy; do
-            if ! printf '%s\n' "$symbols" | grep -qx "agentxx_plugin_${prefix}_${candidate}"; then
+        for candidate in create stop destroy; do
+            if ! printf '%s\n' "$symbols" | grep -qx "agentxx_${prefix}_plugin_${candidate}"; then
                 missing=1
                 break
             fi
@@ -84,8 +84,8 @@ while IFS= read -r so; do
     if ! has_complete_entry_set "$symbols"; then
         lib_failed=1
         echo "[check_plugin_exports] FAIL $(basename "$so") is missing a complete entry set:" >&2
-        echo "    need agentxx_plugin_agent_{get_info,create,start,stop,destroy}" >&2
-        echo "    or   agentxx_plugin_client_{get_info,create,start,stop,destroy}" >&2
+        echo "    need agentxx_agent_plugin_{create,stop,destroy} (get_info 可选)" >&2
+        echo "    or   agentxx_client_plugin_{create,stop,destroy}" >&2
     fi
     if [ "$lib_failed" -ne 0 ]; then
         failed=$((failed + 1))
