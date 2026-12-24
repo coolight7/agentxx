@@ -34,7 +34,14 @@ if (_AGENTXX_ADD_AS_BUILTIN)
   # ===== 内置合并编译分支 =====
   set(_target abp_${PLUGIN_NAME})
   add_library(${_target} OBJECT
-    ${CMAKE_CURRENT_SOURCE_DIR}/agentxx_javascript_engine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_value_util.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_runtime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_capability.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_agent_bridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_net_bridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_client_bridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_callbacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/js_engine_entry.cpp
   )
   target_compile_definitions(${_target} PRIVATE
     "AGENTXX_PLUGIN_BUILTIN=1"
@@ -79,7 +86,14 @@ endif()
 # - 加载后可运行 type: js 脚本插件
 # - 仅当 AGENTXX_ENABLE_PLUGIN_JS 时由 plugins/CMakeLists.txt 添加本子目录
 add_library(${PLUGIN_NAME} SHARED
-  agentxx_javascript_engine.cpp
+  js_value_util.cpp
+  js_engine_runtime.cpp
+  js_engine_capability.cpp
+  js_engine_agent_bridge.cpp
+  js_engine_net_bridge.cpp
+  js_engine_client_bridge.cpp
+  js_engine_callbacks.cpp
+  js_engine_entry.cpp
 )
 target_include_directories(${PLUGIN_NAME} PRIVATE
   "${AGENTXX_LIB_INCLUDE_DIR}"

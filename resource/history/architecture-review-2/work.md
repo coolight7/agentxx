@@ -1523,7 +1523,23 @@
   - 验证（Q-14）：`build_plugins.ps1 agentxx_javascript_engine` 通过；`agentxx_test --log-level warn -f plugins client_plugins` 全绿（2172 通过）。
   - Q-8 完成（音频部分）：`engines/audio_engine.cpp` 的 `AudioModelImpl::transcribe` / `speak` 在每个边界检查取消：`speak` 读入声音参考 WAV 后、`audiocpp_session_run` 返回后丢弃结果并返回 `canceled`、`speak` 取得音频数据后写 WAV 文件前再查一次；上游阻塞调用仍无中途中止入口，运行期间到达的取消在返回后生效。
   - 验证（Q-8）：`build_plugins.ps1 agentxx_ggml` 通过；`agentxx_test --log-level warn -f ggml_runtime` 全绿（93 通过）。
-  - 未完成：Q-1（JS 引擎单文件拆分）。
+  - Q-1 完成（JS 引擎按职责拆文件）：原 11702 行的 `agentxx_javascript_engine.cpp` 拆成 12 个文件：
+    `js_engine_shared.h`（JsWorkerThread / BridgeMagic / 桥与实例结构等共享类型，放在
+    `agentxx_js_detail` 命名空间）、`js_engine.h`（JsEngine 声明；原类内静态值辅助移出）、
+    `js_value_util.{h,cpp}`（JS 值与引用辅助）、`js_engine_helpers.h`（表调用 Promise 模板与
+    上下文取值）、`js_engine_runtime.cpp`（工具执行/事件回调与 JsPluginCtx 释放）、
+    `js_engine_capability.cpp`（能力行、图节点与能力桥）、`js_engine_agent_bridge.cpp`
+    （bridgeCall）、`js_engine_net_bridge.cpp`（netBridgeCall）、`js_engine_client_bridge.cpp`
+    （clientBridgeCall）、`js_engine_callbacks.cpp`（内容生成、回答凭据与脚本回调）、
+    `js_engine_entry.cpp`（双端入口与 type:js 运行器）；插件 CMake 的内置与动态库两分支
+    列出新源文件（并显式包含 `<filesystem>`）。
+  - 验证（Q-1）：`build_plugins.ps1 agentxx_javascript_engine` 通过；
+    `windows_debug_build.bat --quick all` 通过（内置 OBJECT 分支与 lib / test / client 重编）；
+    `agentxx_test --log-level warn -f plugins plugin_sdk plugin_bridge client_plugins
+    plugin_example_runtime plugin_example_chatbot plugin_host_mount plugin_multi_instance
+    plugin_multi_mount plugin_dispatch plugin_executor plugin_broadcast plugin_feature
+    plugin_cleanup plugin_point plugin_net plugin_llm_uncensored plugin_resources
+    plugin_agent_runtime codegraph` 全绿（4567 通过）；`boundaries` 25 通过、`test_modules` 3 通过。
 - codegraph 工具与索引清理（S-11、S-12）：`agentxx_codegraph.cpp` 的 `kToolNames` 提到文件作用域供提示词补全与启动日志共用，日志工具数由表推导（原写 6 个）；索引尾注与 `plugin.yaml` 描述去掉不存在的 `agentxx_codegraph_index` / impact / status，改为说明索引在启动后后台构建、下次启动刷新；`codegraph_manager.cpp` 删掉未接通的 `startFileWatcher` / `stopFileWatcher` / `indexFile` 与对应成员、头文件声明，`shutdown` 改为持独占锁释放查询对象，`should_skip` 去掉被 `/.` 覆盖的死条件，`getStatus` / `getIndexInfo` 文件数改 `count_files()`，`resolveReferences` 写完引用后失效查询缓存；`test_codegraph_tools.cpp` 补尾注不含不存在工具的断言。
 - 验证（S-11、S-12）：`build_plugins.ps1 agentxx_codegraph` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f codegraph boundaries` 全绿（56 通过）。
 - execute_command 探测与提示词（S-14）：`runProbeCommand` 的 Windows 实现改 `CreateProcessA` + 匿名管道 + Job Object，每 20ms 检查退出与截止时间，超时经 `TerminateJobObject` 终止整棵进程树并回收句柄；环境探测从 `execStart` 移出，改为首次挂载时经 `offloadAsync` 在工作池执行（`ExecPluginCtx` 不再存 `env`，start 只记环境变量策略）；原生工具输出说明段改用 `kEnvOemCodePage` / `kEnvAnsiCodePage` 常量生成，不再在原始字符串里重写变量名。提示词文本仍写在 `execute_command_env.h` 的 C++ 字符串里（插件没有运行时提示词资源目录约定）。
