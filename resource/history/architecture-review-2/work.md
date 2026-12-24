@@ -1991,4 +1991,30 @@
   1954 通过；插件模块（`plugins`、`plugin_*`、`client_plugins`、`codegraph`）1369 + 3198
   通过（合并运行时 `plugin_runtime` 曾出现 1 次 `expected 1, got 0`，单独重跑 844 通过，
   拆分重跑也通过）。
-- 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）。
+- 测试用例源码通读（X-1）：新增 `resource/history/architecture-review-2/x1-test-source-review.md`
+  （主报告：范围与方法、统计、总体结论、27 条高优先级逐条说明、287 条中优先级按 12 个主题归纳、
+  低优先级共性、59 条可取做法、按 P0/P1/P2 排的修复清单）与 `x1-test-source-review-findings.md`
+  （附录：按 20 个通读批次汇集全部笔记 737 条，高 27 / 中 287 / 低 423）。
+  - 覆盖：`agent/test` 下 168 个 `.cpp`、161,316 行（含 5 个夹具实现、2 个 DSO 测试插件、4 份负向编译
+    样例）；用例头文件（167 个）不重复通读，沿用 T24 的结构级结果。覆盖核对用脚本把全部 `.cpp`
+    文件名与笔记正文比对，无遗漏。
+  - 主要结论：覆盖面广但失败形态差。多个等待循环无超时（`core/test_agent_host.cpp:70` 全文件 23 处
+    调用、`core/test_async_tools.cpp:50` 40 余处调用、`core/test_event_subagent.cpp:186`、
+    `plugin/test_plugins.cpp:1821/2214/2258/2304/2778`、`core/test_a2a.cpp:222`）会挂死整个测试进程；
+    7 处断言失败后继续解引用空 optional / 空指针（`core/test_event_delivery.cpp:242/306`、
+    `core/test_event_hub.cpp:552`、`core/test_event_subagent.cpp:384`、`core/test_filesystem_tools.cpp:3317`、
+    `core/test_input_delivery.cpp:307`、`core/test_interrupt_ui.cpp:293`）导致崩溃而不是计一条失败；
+    4 个用例实际没验证（`plugin/test_plugin_net.cpp` 的 `test_shutdown_cancels_pending`、
+    `core/test_chatbot_core.cpp:237` 的 `|| true`、`core/test_interrupt_bus.cpp:377` 只断言两者相等、
+    `core/test_agent.cpp:939` 的「大历史」），2 处把被测函数抄进测试只测副本（`core/test_mcp.cpp:85`、
+    `core/test_openai_provider.cpp:1307`）；`core/test_filesystem_tools.cpp:924（含 1266/1452/2916）`
+    把 catch 到的异常计成通过；`core/test_event_delivery.cpp:459`、`core/test_feature_points.cpp:843`
+    等改写全局状态不复原；`plugin/test_client_plugins.cpp` 约 8300 行串在一个协程里没有逐段隔离。
+    中档 287 条里最多的是真实时间依赖与固定等待（60 余条）、弱断言与自证（48 条）、异常与清理无
+    RAII（35 条）。
+  - 修复清单：P0 = 给等待辅助加超时并给 detached 协程包 try/catch、修 7 处失败后解引用、修 4 个
+    空转用例、异常计通过改为失败并删改副本用例；P1 = 全局状态用 RAII 还原、大协程分段隔离、
+    固定等待改「等条件 + 上界」、静默跳过改 `TEST_SKIP`；P2 = 清掉 13 处直接往 stdout/stderr 打印、
+    合并重复夹具（`findPluginDir` 等）、清注释与计数器。与 X-5（夹具全局状态）、X-9（跳过统计）
+    有重叠的部分建议一起做。本轮只出报告，未改测试代码。
+- 未完成（转入后续批次或另开任务）：无（第 8 批 X-1…X-11 全部完成；第 7 批剩余 W-7 / W-11 见第 7 批记录）。
