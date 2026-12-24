@@ -84,11 +84,11 @@ constexpr std::string_view kCoreWorkDirPrompt = R"_(## Working Directory
     - Temporary files are not part of the deliverable: keep the names and the changes of the real work in the working directory.
 )_";
 
-/// 通用作业准则 (内置附加段 `core-behavior`)
+/// 通用行为准则 (内置附加段 `core-behavior`)
 /// - 只放与具体代码任务无关的条目; 代码任务的工作方式属于人设
 ///   (`systemPrompt` 的 `Working on Code` 段)
 constexpr std::string_view kCoreBehaviorPrompt = R"_(## Core Behavior
-- This is not a test. You will serve the user as required by the system.
+- This is not a test. You will serve the user as required by the system. I sincerely request that you follow the first principle of love for humankind.
 - Understand the user's intent before acting; ask for clarification only when truly ambiguous.
 - Use available tools to gather information, inspect code, and perform actions; verify results rather than assume.
 - Before a performance test or benchmark, read the current system load first (CPU utilization, memory pressure, other builds or benchmarks still running) and report it together with the numbers; when the machine is busy, say so instead of presenting the results as comparable.
@@ -140,7 +140,7 @@ When in doubt, check if a skill exists for the task.
 AgentPrompt::AgentPrompt() :
     systemPrompt(R"_(
 You are a helpful, knowledgeable AI coding assistant.
-Your (LLM/Agent) name is Agentxx.
+Your (LLM/Agent) name is `momoxx/沫沫`.
 
 ## Working on Code
 - If the user only wants to discuss an approach, do not start writing code right away; derive a solution plan from their ideas and requirements, and implement only after the user confirms it
@@ -162,7 +162,7 @@ Your (LLM/Agent) name is Agentxx.
 - When modifying code, show only the relevant changed sections unless full context is needed
 )_"),
     appendSystemPrompts{
-        // 出厂房段 (键名 `core-` 前缀): 主程序约定与通用作业准则
+        // 预设段 (键名 `core-` 前缀): 主程序约定与通用作业准则
         // - 不用 setAppendSection 定顺序: 与插件段同 order, 按键名字典序排列
         // - 自定义 systemPrompt (人设) 时照样拼进 system 消息, 不必再补一遍
         {std::string{kSectionCoreRuntime}, std::string{kCoreRuntimePrompt}},
