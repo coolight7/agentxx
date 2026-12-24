@@ -1540,6 +1540,7 @@
     plugin_multi_mount plugin_dispatch plugin_executor plugin_broadcast plugin_feature
     plugin_cleanup plugin_point plugin_net plugin_llm_uncensored plugin_resources
     plugin_agent_runtime codegraph` 全绿（4567 通过）；`boundaries` 25 通过、`test_modules` 3 通过。
+- Q-15 完成（自检程序的离线部分移入测试框架）：`ggml_runtime` 模块（见上「JS 引擎与 ggml 第一批」）覆盖配置解析/合并、相对路径解析与占用估算、`ModelPool` 并发 `acquire` 与声明替换、`TaskQueue` 超时摘除排队任务、面板快照 JSON 往返，含 Q-11 的 `testArgTables` 共 93 项检查；`selftest.cpp` 的 `runDevices` 去掉固定 800ms 等待，改为每 20ms 查一次、最多等 5 秒。
 - codegraph 工具与索引清理（S-11、S-12）：`agentxx_codegraph.cpp` 的 `kToolNames` 提到文件作用域供提示词补全与启动日志共用，日志工具数由表推导（原写 6 个）；索引尾注与 `plugin.yaml` 描述去掉不存在的 `agentxx_codegraph_index` / impact / status，改为说明索引在启动后后台构建、下次启动刷新；`codegraph_manager.cpp` 删掉未接通的 `startFileWatcher` / `stopFileWatcher` / `indexFile` 与对应成员、头文件声明，`shutdown` 改为持独占锁释放查询对象，`should_skip` 去掉被 `/.` 覆盖的死条件，`getStatus` / `getIndexInfo` 文件数改 `count_files()`，`resolveReferences` 写完引用后失效查询缓存；`test_codegraph_tools.cpp` 补尾注不含不存在工具的断言。
 - 验证（S-11、S-12）：`build_plugins.ps1 agentxx_codegraph` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f codegraph boundaries` 全绿（56 通过）。
 - execute_command 探测与提示词（S-14）：`runProbeCommand` 的 Windows 实现改 `CreateProcessA` + 匿名管道 + Job Object，每 20ms 检查退出与截止时间，超时经 `TerminateJobObject` 终止整棵进程树并回收句柄；环境探测从 `execStart` 移出，改为首次挂载时经 `offloadAsync` 在工作池执行（`ExecPluginCtx` 不再存 `env`，start 只记环境变量策略）；原生工具输出说明段改用 `kEnvOemCodePage` / `kEnvAnsiCodePage` 常量生成，不再在原始字符串里重写变量名。提示词文本仍写在 `execute_command_env.h` 的 C++ 字符串里（插件没有运行时提示词资源目录约定）。
@@ -1683,14 +1684,14 @@
 - 验证（P-10）：`build_plugins.ps1 agentxx_chatbot` 通过；`agentxx_test --log-level warn -f
   chatbot_core chatbot_task chatbot_qq chatbot_media chatbot_media_io plugin_example_chatbot`
   全绿（1561 通过；`plugin_example_chatbot` 在 `exec` 目录下跑，271 通过）；`boundaries` 25 通过。
-- 未完成（转入后续批次或另开任务）：JS 引擎（Q-1）。
+- 未完成（转入后续批次或另开任务）：无。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-10、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
-  P-11、Q-3、Q-4、Q-5、Q-6、Q-8、Q-9、Q-10、Q-13、Q-14 及
-  Q-2/Q-11/Q-12 已做部分、S-1…S-7、S-9…S-14（含 S-14 剩余提示词资源化）、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
+  P-11、Q-1、Q-2、Q-3、Q-4、Q-5、Q-6、Q-8、Q-9、Q-10、Q-11、Q-12、Q-13、Q-14、Q-15、
+  S-1…S-15（含 S-8、S-14 剩余提示词资源化）、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
   词法与函数表）、T-5、T-6、T-7、T-8、T-9、T-10、T-11、T-12、U-1、U-3、U-4、U-6、U-7、
-  U-8、U-9、U-10、U-11、U-12 本次完成。）
+  U-8、U-9、U-10、U-11、U-12、U-13 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 
@@ -1905,7 +1906,8 @@
   `test_plugins.cpp:2309`：Linux 上 `sleep 5` 被超时真的杀掉后插件报 `FAILED`，而用例只接受
   `OK` 且正文含 `timed out` / `ExitCode`（Windows 上 `timeout /t 5 >nul` 立刻失败退出，所以那条
   断言在 Windows 成立）；这是平台相关的期望，未改。
-- 未完成（转入后续批次或另开任务）：`ffi_c_api` 的 `testHilInterrupt` 3 条失败（Linux 与 Windows 都
+- 未完成（转入后续批次或另开任务）：无（第 7 批任务 W-1…W-14 均已完成）。下面是已知的遗留问题与
+  平台限制，不属于本批任务：`ffi_c_api` 的 `testHilInterrupt` 3 条失败（Linux 与 Windows 都
   复现）；`plugins` 模块在 Linux 上 1 条平台相关失败（`test_plugins.cpp:2309`）；`gate.ps1 -Build` 在 Windows 上会因 BUILD_ALWAYS 从源码重编第三方依赖（hyperscan 等），
   试跑后中止，Windows 侧仍以 `--quick` 构建加目标模块测试覆盖；WSL 没有 Linux 版 Dart，`gate.sh` 的
   id 检查只能在 Windows 过；macOS / iOS / Android 没有本机实跑。
