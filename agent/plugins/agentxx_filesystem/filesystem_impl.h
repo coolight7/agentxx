@@ -88,11 +88,8 @@ struct Deadline {
     /// 从工具参数 `timeout` (秒) 构造: 缺失用 defaultSeconds; 非正数 = 不限时
     /// - 正小数向上取整到整秒: 0.5 若截断成 0 会变成"不限时", 与调用方预期相反
     static Deadline fromArgs(const utilxx_base::Json& arguments, int64_t defaultSeconds = 60) {
-        const double raw = arguments.value<double>(
-            "timeout",
-            static_cast<double>(defaultSeconds)
-        );
-        int64_t seconds = 0;
+        const double raw = arguments.value<double>("timeout", static_cast<double>(defaultSeconds));
+        int64_t      seconds = 0;
         if (raw > 0.0) {
             const double rounded = std::ceil(raw);
             seconds = (rounded >= 9.0e15) ? defaultSeconds : static_cast<int64_t>(rounded);
@@ -558,10 +555,8 @@ inline std::string makeSiblingTempPath(const std::string& target, std::string_vi
 /// 把原文件的权限位复制到临时文件 (rename 替换前调用)
 /// - POSIX: 保留可执行位与属性位 (属主与 ACL 需特权, 不复制)
 /// - Windows: 保留只读属性
-inline void copyFilePermissions(
-    const std::filesystem::path& from,
-    const std::filesystem::path& to
-) {
+inline void
+    copyFilePermissions(const std::filesystem::path& from, const std::filesystem::path& to) {
     std::error_code ec;
     const auto      perms = std::filesystem::status(from, ec).permissions();
     if (ec) {
@@ -679,8 +674,7 @@ inline std::string formatListEntryLine(const std::filesystem::directory_entry& e
     auto file_time = entity.last_write_time();
 
     auto sys_time = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-        file_time - std::filesystem::file_time_type::clock::now()
-        + std::chrono::system_clock::now()
+        file_time - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now()
     );
 
     // 类型标识列 (仿 ls -l): 首字符为真实类型 (d/-/l/?), 权限位无数据用通用占位
@@ -1102,7 +1096,7 @@ struct LineRange {
     size_t offset  = 0;
     size_t endLine = std::numeric_limits<size_t>::max();
     /// 是否启用分页读取 (给了 offset>=0 或 limit>0)
-    bool   partial = false;
+    bool partial = false;
 };
 
 inline LineRange lineRangeOf(const utilxx_base::Json& arguments) {
@@ -1113,7 +1107,7 @@ inline LineRange lineRangeOf(const utilxx_base::Json& arguments) {
     if (!range.partial) {
         return range;
     }
-    range.offset = (textLineOffset >= 0) ? static_cast<size_t>(textLineOffset) : 0;
+    range.offset     = (textLineOffset >= 0) ? static_cast<size_t>(textLineOffset) : 0;
     const auto limit = (textLineLimit > 0) ? static_cast<size_t>(textLineLimit)
                                            : std::numeric_limits<size_t>::max();
     // 防止相加溢出回绕
@@ -1131,7 +1125,8 @@ inline LineRange lineRangeOf(const utilxx_base::Json& arguments) {
 class ReadRangeCollector {
 public:
 
-    explicit ReadRangeCollector(const LineRange& range) : range_(range) {}
+    explicit ReadRangeCollector(const LineRange& range) :
+        range_(range) {}
 
     /// 还要继续读下一行吗 (读到区间末尾可以停)
     bool more() const noexcept {
@@ -1191,7 +1186,8 @@ inline ToolResult finishReadContent(std::string content) {
 class BoundedLineReader {
 public:
 
-    explicit BoundedLineReader(std::istream& stream) : stream_(stream) {}
+    explicit BoundedLineReader(std::istream& stream) :
+        stream_(stream) {}
 
     /// 读下一行 (包括该行自己的 `\n`, 最后一行可能没有); 返回 false 表示已到文件末尾
     bool nextLine(std::string& line, size_t maxBytes) {
@@ -1203,8 +1199,7 @@ public:
                 const char*  start  = buf_.data() + pos_;
                 const void*  nlPtr  = std::memchr(start, '\n', remain);
                 const size_t take
-                    = nlPtr ? static_cast<size_t>(static_cast<const char*>(nlPtr) - start)
-                            : remain;
+                    = nlPtr ? static_cast<size_t>(static_cast<const char*>(nlPtr) - start) : remain;
                 if (line.size() + take > maxBytes) {
                     throwReadTooLarge(line.size() + take, 1);
                 }
@@ -1242,8 +1237,8 @@ private:
     std::istream&     stream_;
     char              chunk_[8192];
     std::vector<char> buf_;
-    size_t            pos_  = 0;
-    bool              eof_  = false;
+    size_t            pos_ = 0;
+    bool              eof_ = false;
 };
 
 } // namespace detail
@@ -1393,10 +1388,9 @@ inline void prepareWriteTarget(const WriteRequest& request) {
     const auto parent = request.fsPath.parent_path();
     if (!parent.empty() && false == std::filesystem::exists(parent)
         && false == std::filesystem::create_directories(parent)) {
-        throw std::runtime_error{fmt::format(
-            R"_(Can not create `path`({})'s parent dirs.)_",
-            toUtf8(parent)
-        )};
+        throw std::runtime_error{
+            fmt::format(R"_(Can not create `path`({})'s parent dirs.)_", toUtf8(parent))
+        };
     }
 }
 
@@ -1496,10 +1490,9 @@ inline std::vector<EditSegment> parseEditSegments(const utilxx_base::Json& argum
             };
         }
         if (!item.contains("new_str") || !item["new_str"].is_string()) {
-            throw std::invalid_argument{fmt::format(
-                R"_(Arg `new_str` of edit #{} must be a string (pass an empty string to delete the matched text))_",
-                index
-            )};
+            throw std::invalid_argument{
+                fmt::format(R"_(Arg `new_str` of edit #{} must be a string.)_", index)
+            };
         }
         return EditSegment{item["old_str"].get<std::string>(), item["new_str"].get<std::string>()};
     };
@@ -1537,15 +1530,11 @@ inline std::vector<EditSegment> parseEditSegments(const utilxx_base::Json& argum
         }
     } else {
         if (oldStrArg.empty()) {
-            throw std::invalid_argument{
-                "Arg `old_str` is empty (or pass the replacements as `edits`)."
-            };
+            throw std::invalid_argument{"Arg `old_str` is empty."};
         }
         // 旧写法 (单段): 与数组形态同样要求 `new_str` 明确给出
         if (!arguments.contains("new_str") || !arguments["new_str"].is_string()) {
-            throw std::invalid_argument{
-                "Arg `new_str` is missing (pass an empty string to delete the matched text)."
-            };
+            throw std::invalid_argument{"Arg `new_str` is missing."};
         }
         segments.push_back(EditSegment{oldStrArg, newStrArg});
     }
@@ -1683,8 +1672,10 @@ inline void applyEditToContent(std::string& content, const std::vector<EditSegme
 /// 用已写好的同目录临时文件替换原文件
 /// - rename 前把原文件权限位复制到临时文件 (保留可执行位/只读属性)
 /// - 失败时删除临时文件并抛出
-inline void
-    replaceFileWithEdit(const std::filesystem::path& fsPath, const std::filesystem::path& fsTmpPath) {
+inline void replaceFileWithEdit(
+    const std::filesystem::path& fsPath,
+    const std::filesystem::path& fsTmpPath
+) {
     copyFilePermissions(fsPath, fsTmpPath);
     std::error_code renameEc;
     std::filesystem::rename(fsTmpPath, fsPath, renameEc);
@@ -1997,8 +1988,7 @@ inline std::optional<std::string>
     try {
         if (maxFileSizeMb > 0) {
             std::error_code sizeEc;
-            auto            fileSize
-                = std::filesystem::file_size(utilxx_base::utf8ToPath(filepath), sizeEc);
+            auto fileSize = std::filesystem::file_size(utilxx_base::utf8ToPath(filepath), sizeEc);
             if (false == static_cast<bool>(sizeEc)
                 && fileSize
                        > static_cast<uintmax_t>(static_cast<double>(1024 * 1024) * maxFileSizeMb)) {
@@ -2262,9 +2252,9 @@ inline ToolResult fileGrepExecuteImpl(
     // - `files_with_matches`: 每个命中文件一行 `路径:命中数`
     // - `content`: 命中行按文件分组输出 (可带上下文行)
     // - `count`: 只输出汇总数 (命中文件数 + 命中数), 输出行数固定
-    const bool isContentMode = ("content" == output_mode);
-    const bool isCountMode   = ("count" == output_mode);
-    auto       resultStr     = std::ostringstream{};
+    const bool isContentMode   = ("content" == output_mode);
+    const bool isCountMode     = ("count" == output_mode);
+    auto       resultStr       = std::ostringstream{};
     bool       outputTruncated = false;
     // count 模式的累计量 (只有该模式写入)
     size_t countMatchedFiles = 0;
@@ -2616,11 +2606,9 @@ inline void installStagedPath(
         std::filesystem::rename(stagedPath, dstPath, ec);
         if (ec) {
             removePathQuiet(stagedPath);
-            throw std::runtime_error{fmt::format(
-                R"_(Can not move the prepared copy to {}: {})_",
-                dst,
-                ec.message()
-            )};
+            throw std::runtime_error{
+                fmt::format(R"_(Can not move the prepared copy to {}: {})_", dst, ec.message())
+            };
         }
         return;
     }
@@ -2628,22 +2616,18 @@ inline void installStagedPath(
     std::filesystem::rename(dstPath, backup, ec);
     if (ec) {
         removePathQuiet(stagedPath);
-        throw std::runtime_error{fmt::format(
-            R"_(Can not replace the existing destination {}: {})_",
-            dst,
-            ec.message()
-        )};
+        throw std::runtime_error{
+            fmt::format(R"_(Can not replace the existing destination {}: {})_", dst, ec.message())
+        };
     }
     std::filesystem::rename(stagedPath, dstPath, ec);
     if (ec) {
         std::error_code restoreEc;
         std::filesystem::rename(backup, dstPath, restoreEc);
         removePathQuiet(stagedPath);
-        throw std::runtime_error{fmt::format(
-            R"_(Can not replace the existing destination {}: {})_",
-            dst,
-            ec.message()
-        )};
+        throw std::runtime_error{
+            fmt::format(R"_(Can not replace the existing destination {}: {})_", dst, ec.message())
+        };
     }
     removePathQuiet(backup);
 }
@@ -2735,8 +2719,8 @@ inline std::string
     // 源/目标同时排序加锁: 与 write/edit/move/copy/remove 互斥
     auto leases = detail::lockPathsBlocking({src, dst});
     detail::requireTransferSource(src);
-    auto srcPath = utilxx_base::utf8ToPath(src);
-    auto dstPath = utilxx_base::utf8ToPath(dst);
+    auto       srcPath   = utilxx_base::utf8ToPath(src);
+    auto       dstPath   = utilxx_base::utf8ToPath(dst);
     const bool overwrite = arguments.value<bool>("overwrite", false);
     const bool dstExists = detail::checkDestinationForReplace(dst, overwrite);
     detail::ensureParentDir(dstPath);
@@ -2805,8 +2789,8 @@ inline std::string
     detail::resolveTransferArgs(arguments, workDir, src, dst);
     auto leases = detail::lockPathsBlocking({src, dst});
     detail::requireTransferSource(src);
-    auto srcPath = utilxx_base::utf8ToPath(src);
-    auto dstPath = utilxx_base::utf8ToPath(dst);
+    auto       srcPath   = utilxx_base::utf8ToPath(src);
+    auto       dstPath   = utilxx_base::utf8ToPath(dst);
     const bool overwrite = arguments.value<bool>("overwrite", false);
     const bool dstExists = detail::checkDestinationForReplace(dst, overwrite);
     detail::ensureParentDir(dstPath);
@@ -2822,9 +2806,9 @@ inline std::string
 /// 删除文件或目录 (目录默认拒绝, 需显式 `recursive` = true; 符号链接只删链接本身)
 inline std::string
     fileRemoveExecuteImpl(const utilxx_base::Json& arguments, const std::string& workDir) {
-    auto path = detail::requirePathArg(arguments, "path", workDir);
-    auto leases = detail::lockPathsBlocking({path});
-    auto fsPath = utilxx_base::utf8ToPath(path);
+    auto            path   = detail::requirePathArg(arguments, "path", workDir);
+    auto            leases = detail::lockPathsBlocking({path});
+    auto            fsPath = utilxx_base::utf8ToPath(path);
     std::error_code ec;
     if (false == detail::pathExists(fsPath)) {
         throw std::runtime_error{fmt::format("Path does not exist: {}", path)};
@@ -3006,7 +2990,7 @@ inline asio::awaitable<ToolResult>
     if (filepath.empty()) {
         throw std::invalid_argument{"Arg `path` is empty"};
     }
-    auto            fsPath = utilxx_base::utf8ToPath(filepath);
+    auto fsPath = utilxx_base::utf8ToPath(filepath);
     detail::requireExistingFile(fsPath);
     const auto range = detail::lineRangeOf(arguments);
 
@@ -3062,12 +3046,11 @@ inline asio::awaitable<ToolResult>
 /// agentxx_filesystem_write 执行体协程版 (原 FilesystemWriteFileTool::execute_async)
 /// - overwrite=false 且目标存在时报错; 自动创建缺失的父目录;
 ///   stream_file create|truncate 打开后 async_write 全部写入
-inline asio::awaitable<ToolResult>
-    fileWriteExecuteAsyncImpl(
-        const utilxx_base::Json& arguments,
-        const std::string&       workDir,
-        const IsCanceledFn&      isCanceled = nullptr
-    ) {
+inline asio::awaitable<ToolResult> fileWriteExecuteAsyncImpl(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled = nullptr
+) {
     const auto request = detail::writeRequestOf(arguments, workDir);
 
     // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
@@ -3109,12 +3092,11 @@ inline asio::awaitable<ToolResult>
 /// agentxx_filesystem_edit 执行体协程版 (原 FilesystemEditTextFileTool::execute_async)
 /// - 异步读完整文件 → UTF-8/LF 规范化 → 按段顺序替换 → 原子写 (同目录临时文件 +
 ///   rename 覆盖), 与同步版行为一致
-inline asio::awaitable<ToolResult>
-    fileEditExecuteAsyncImpl(
-        const utilxx_base::Json& arguments,
-        const std::string&       workDir,
-        const IsCanceledFn&      isCanceled = nullptr
-    ) {
+inline asio::awaitable<ToolResult> fileEditExecuteAsyncImpl(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled = nullptr
+) {
     const auto request = detail::editRequestOf(arguments, workDir);
     // 全部段都未改动时不读盘/不写盘, 直接返回带警告的成功结果
     if (request.appliedCount == 0) {
@@ -3167,7 +3149,8 @@ inline asio::awaitable<ToolResult>
     }
 
     detail::replaceFileWithEdit(path, fsTmpPath);
-    co_return detail::okText(detail::editResultText(request.appliedCount, request.unchangedSegments));
+    co_return detail::okText(detail::editResultText(request.appliedCount, request.unchangedSegments)
+    );
 }
 
 #else // !ASIO_HAS_FILE && !BOOST_ASIO_HAS_FILE
@@ -3180,21 +3163,19 @@ inline asio::awaitable<ToolResult>
     co_return fileReadExecuteImpl(arguments, workDir);
 }
 
-inline asio::awaitable<ToolResult>
-    fileWriteExecuteAsyncImpl(
-        const utilxx_base::Json& arguments,
-        const std::string&       workDir,
-        const IsCanceledFn&      isCanceled = nullptr
-    ) {
+inline asio::awaitable<ToolResult> fileWriteExecuteAsyncImpl(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled = nullptr
+) {
     co_return fileWriteExecuteImpl(arguments, workDir, isCanceled);
 }
 
-inline asio::awaitable<ToolResult>
-    fileEditExecuteAsyncImpl(
-        const utilxx_base::Json& arguments,
-        const std::string&       workDir,
-        const IsCanceledFn&      isCanceled = nullptr
-    ) {
+inline asio::awaitable<ToolResult> fileEditExecuteAsyncImpl(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled = nullptr
+) {
     co_return fileEditExecuteImpl(arguments, workDir, isCanceled);
 }
 
@@ -3221,12 +3202,11 @@ inline asio::awaitable<ToolResult>
     }
 }
 
-inline asio::awaitable<ToolResult>
-    fileWriteExecuteAsync(
-        const utilxx_base::Json& arguments,
-        const std::string&       workDir,
-        const IsCanceledFn&      isCanceled = nullptr
-    ) {
+inline asio::awaitable<ToolResult> fileWriteExecuteAsync(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled = nullptr
+) {
     try {
         if (utilxx_base::isAsyncFileIoSupported()) {
             co_return co_await fileWriteExecuteAsyncImpl(arguments, workDir, isCanceled);
@@ -3238,12 +3218,11 @@ inline asio::awaitable<ToolResult>
     }
 }
 
-inline asio::awaitable<ToolResult>
-    fileEditExecuteAsync(
-        const utilxx_base::Json& arguments,
-        const std::string&       workDir,
-        const IsCanceledFn&      isCanceled = nullptr
-    ) {
+inline asio::awaitable<ToolResult> fileEditExecuteAsync(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled = nullptr
+) {
     try {
         if (utilxx_base::isAsyncFileIoSupported()) {
             co_return co_await fileEditExecuteAsyncImpl(arguments, workDir, isCanceled);
