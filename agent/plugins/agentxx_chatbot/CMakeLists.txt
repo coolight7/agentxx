@@ -16,41 +16,25 @@ if (NOT _AGENTXX_PLATFORM_OK)
   return()
 endif ()
 
-# 源文件清单 (两分支共用)
+# 源文件清单 (两分支共用; 纯逻辑部分见 plugins/CMakeLists.txt 的 agentxx_chatbot_logic)
 set(_CHATBOT_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_types.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_core.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_time.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_config.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_net.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_router.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_engine.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_turn.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_commands.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_views.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_outbound.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_tools.cpp
-  # 后台任务业务任务记录 (提交/事件/取消/文本渲染; 执行与额度在主程序)
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_task.cpp
-  # 侧边栏「机器人」栏: 快照数据 (agent 侧发布) + 组件渲染 + client 侧入口
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_panel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_panel_ui.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/chatbot_client.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/fake/fake_platform.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/platform/qq/qq_api.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/qq/qq_gateway.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/platform/qq/qq_media.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/platform/qq/qq_media_request.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/platform/qq/qq_normalize.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/qq/qq_platform.cpp
 )
 
 if (_AGENTXX_ADD_AS_BUILTIN)
   # ===== 内置合并编译分支 =====
   set(_target abp_${PLUGIN_NAME})
-  add_library(${_target} OBJECT ${_CHATBOT_SOURCES})
+  add_library(${_target} OBJECT ${_CHATBOT_SOURCES} ${AGENTXX_CHATBOT_LOGIC_SOURCES})
   target_compile_definitions(${_target} PRIVATE
     "AGENTXX_PLUGIN_BUILTIN=1"
     "agentxx_agent_plugin_create=agentxx_plugin_agent_builtin_create_${PLUGIN_NAME}"
@@ -127,6 +111,7 @@ target_link_directories(${PLUGIN_NAME} PRIVATE
 )
 
 target_link_libraries(${PLUGIN_NAME} PRIVATE
+  agentxx_chatbot_logic
   cxx_utilxx_static
   yaml-cpp::yaml-cpp
 )

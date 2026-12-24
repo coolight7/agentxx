@@ -11,6 +11,10 @@
   `agentxx-test/fixtures/` 前缀。`include/` 是测试唯一的 include 根，源码一律写完整路径
   （`#include "agentxx-test/core/test_xxx.h"`），不要用相对路径或短名引用，
   避免与其它库同名头文件歧义。
+- 测试目标不再直接编译 `client/src` 或插件源码: client 实现链接安装前缀的
+  `agentxx_client_static`（`agentxx_client` 包），chatbot / paddle_ocr / ggml 的纯逻辑实现
+  链接 `agentxx_plugin_logic` 包的三个静态库；测试用到的插件 `*_impl.h` 与纯逻辑头由 lib
+  构建安装到安装前缀 `include/` 下，不要把 `plugins/` 源码目录当包含根。
 
 ## 模块注册
 

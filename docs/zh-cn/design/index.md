@@ -946,6 +946,19 @@ bash agent/script/cross_android_release_build.sh
 `libbuild.sh`、`build_common.sh`、`prepare_windows_deps.ps1` 与 `cross_windows_release_build.sh`
 共用这份清单；下载内容按清单校验，缺失或校验不符直接报错。
 
+测试与基准程序不再直接编译 `client/src` 或插件源码，改为链接构建时安装到安装前缀的静态库
+（测试/基准以安装前缀为包含根，不再把 `plugins/` 源码目录当包含根）：
+- `agentxx_client_static`（`agent/client/CMakeLists.txt`，导出包 `agentxx_client`）：客户端实现；
+  `agentxx` 可执行程序与测试/基准链接同一份。测试需要的 `AGENTXX_TUI_TEST_ACCESS` 辅助方法
+  集中在 `agent/client/src/io/tui/tui_test_access.cpp`，只对该文件打开宏；正式程序不引用这些
+  符号，链接静态库时不会带入它的目标文件。
+- `agentxx_chatbot_logic` / `agentxx_paddle_ocr_logic` / `agentxx_ggml_logic`
+  （`agent/plugins/CMakeLists.txt`，导出包 `agentxx_plugin_logic`）：三个插件的纯逻辑实现，
+  插件动态库与测试链接同一份。
+- 测试直接包含的插件 `*_impl.h` 与纯逻辑头（`filesystem` / `execute_command` / `system` /
+  `websearch` / `rag_search` / `string` / `math` / `chatbot` / `paddle_ocr` / `ggml`）由 lib
+  构建装到安装前缀的 `include/` 下。
+
 ### 运行测试
 
 ```bash
@@ -2470,8 +2483,9 @@ agent/
 │   │                             #      加载/启停/卸载/级联框架 (PluginHostLifecycle) 都在此
 │   └── (其余: boost/fmt/simdjson/sqlite3/OpenSSL/neograph/yaml-cpp/...)
 │
-├── client/                       # agentxx 可执行程序
+├── client/                       # agentxx 可执行程序与客户端实现静态库 (agentxx_client_static)
 │   ├── main.cpp                  # 入口: 参数解析 → 配置加载 → 模式分发
+│   ├── cmake/agentxx_clientConfig.cmake.in # 导出包 agentxx_client 的配置模板
 │   ├── include/agentxx-client/
 │   │   ├── config_loader.h       # YAML 配置加载 / .env 解析 / 环境变量替换
 │   │   ├── mode_runners.h        # 运行模式入口 (local/remote × tui/cli, 统一调用)
@@ -2551,6 +2565,7 @@ agent/
 │       │       ├── ui_components_internal.h # 上面几个文件共用的内部件 (ui_detail 命名空间)
 │       │       ├── tui_sidebar_content.cpp # 侧边栏内容 (日志/信息/Planning)
 │       │       ├── tui_log_sink.cpp        # TUI 日志接收器
+│       │       ├── tui_test_access.cpp     # TUI 测试辅助方法 (仅本文件打开 AGENTXX_TUI_TEST_ACCESS, 正式程序不引用)
 │       │       ├── framework/              # TUI 框架层实现 (ui_action_list/tui_settings/...)
 │       │       └── components/             # 渲染组件实现: message_list / sidebar / overlays /
 │       │                                   #   file_picker_overlay / input_bar / status_bar /
@@ -2567,7 +2582,7 @@ agent/
 │       ├── train/train.cpp        # 训练实现
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │
-├── test/                         # agentxx_test 测试程序
+├── test/                         # agentxx_test 测试程序 (链接安装前缀的 agentxx_client_static 与 agentxx_plugin_logic)
 │   ├── test.cpp                  # 测试入口: 模块注册与调度 (同步/异步模块分组)
 │   ├── core/                     # lib (agentxx 核心) 测试实现 (*.cpp)
 │   ├── plugin/                   # 插件测试实现 (*.cpp; dso_plugins/ 与 negative_compile/ 下为独立编译的用例源码)
@@ -2712,7 +2727,10 @@ agent/
 │                                 #   流式渲染/HIL 权限与会话切换/mock LLM 基本功能检查)
 │
 ├── plugins/                      # 插件 (独立动态库/目录, 仅依赖 plugin_api.h;
-│                                 #   编译产物统一输出到 exec/plugins/<插件名>/)
+│                                 #   编译产物统一输出到 exec/plugins/<插件名>/;
+│                                 #   CMakeLists.txt 另编出纯逻辑静态库 agentxx_*_logic 与测试用插件头,
+│                                 #   导出包 agentxx_plugin_logic)
+│   ├── cmake/agentxx_plugin_logicConfig.cmake.in # 导出包 agentxx_plugin_logic 的配置模板
 │   ├── example_plugin/           # 示例 C++ 插件 (双端): 工具/功能埋点订阅/事件/能力/client 入口
 │   ├── example_graph_node/       # Graph 扩展示例插件 (自定义节点类型 + set_graph_json 改图, 依赖 agent.graph 接口)
 │   ├── example_js/               # JS 示例插件 (C++ 壳 + plugin.js; depends: javascript_engine)

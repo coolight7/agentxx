@@ -1938,5 +1938,41 @@
   `input_delivery` 152、`jsonl_mode` 78、`jsonl_runner` 18、`prompt_stability` 19、
   `prompt_stability_io` 53、`remote_agent` 384、`session_admin` 55、`session_sync` 38、
   `shutdown_stages` 26、`boundaries` 25）。
-- 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-3（测试目标
-  减少直接编译 client/插件源码，改为链接产物）。
+- 测试目标改为链接客户端与插件逻辑库（X-3）：
+  - 客户端实现编成静态库 `agentxx_client_static`（`agent/client/CMakeLists.txt`，源码拆
+    OBJECT 并行编译，输出名 Debug 带 `d` 后缀），`agentxx` 可执行程序改为只编 `main.cpp`
+    并链接该库；安装 `include/` 并导出 `agentxx_client` 包
+    （新增 `agent/client/cmake/agentxx_clientConfig.cmake.in`）。测试用的
+    `AGENTXX_TUI_TEST_ACCESS` 辅助方法从 9 个 client 源文件的 `#ifdef` 块集中到新文件
+    `agent/client/src/io/tui/tui_test_access.cpp`，只对该源文件设
+    `COMPILE_DEFINITIONS "AGENTXX_TUI_TEST_ACCESS=1"`；`message_list.cpp` 的
+    `attachmentListLinesOf` 改为 `MessageListComponent` 的静态成员函数（头文件加声明）。
+  - 插件纯逻辑部分在 `agent/plugins/CMakeLists.txt` 编成 `agentxx_chatbot_logic`（14 个源）、
+    `agentxx_paddle_ocr_logic`（5 个源）、`agentxx_ggml_logic`（5 个源）三个静态库，链接
+    `cxx_utilxx*_static` / `yaml-cpp` / UI 描述层，导出 `agentxx_plugin_logic` 包
+    （新增 `agent/plugins/cmake/agentxx_plugin_logicConfig.cmake.in`）；三个插件动态库与
+    ggml / paddle selftest 链接对应逻辑库，内置分支把逻辑源并入 OBJECT 目标。测试用到的
+    插件头安装到安装前缀 `include/` 下（chatbot 整个目录、paddle 6 个、ggml 根 3 个与
+    runtime 5 个、filesystem / execute_command 各 2 个、system / math / rag_search /
+    string / websearch 各 1 个）。
+  - `agent/test/CMakeLists.txt` 删除 chatbot / paddle / ggml 源文件列表与 `client/src`
+    glob，删除以 `plugins/` 为 include 根的目录；改为 `find_package(agentxx_client)`（仅
+    BUILD_CLIENT）、`find_package(agentxx_plugin_logic)` 并链接三个逻辑库与（BUILD_CLIENT 时）
+    `agentxx_client_static`。`agent/benchmark/CMakeLists.txt` 同样改为 `find_package(agentxx_client)`
+    加链接静态库，不再收 `client/src`。
+  - `agent/script/windows_debug_build.bat` 的 `--quick` 把 client 阶段移到 test 阶段之前；
+    请求 test 且 test 的 `CMakeCache.txt` 匹配 `^AGENTXX_BUILD_CLIENT:.*=ON`（同时覆盖
+    `UNINITIALIZED` 与 `BOOL` 类型）时自动带上 client 阶段。
+  - 同步更新中英文 `design/index.md` 的构建说明与目录树。
+- 验证（X-3）：`windows_debug_build.bat --quick client` 通过；
+  `windows_debug_build.bat --quick test` 通过并从日志确认
+  `[quick] stages lib=1 test=1 client=1`（顺序 lib → client → test）；
+  `agentxx_benchmark_repo` 嵌套工程重新配置并构建成功（链接 `agentxx_client_static`）；
+  `agentxx_test --log-level warn -f chatbot_core chatbot_media chatbot_media_io chatbot_qq
+  chatbot_task paddle_ocr ggml_runtime` 1520 通过；client 相关模块（29 个 Client 模块 +
+  `ui_kit`、`ui_items`）26482 通过；插件实现相关模块（`string_tools math_tools rag_search
+  datetime filesystem command web_search boundaries config_keys wire_schema test_modules`）
+  1954 通过；插件模块（`plugins`、`plugin_*`、`client_plugins`、`codegraph`）1369 + 3198
+  通过（合并运行时 `plugin_runtime` 曾出现 1 次 `expected 1, got 0`，单独重跑 844 通过，
+  拆分重跑也通过）。
+- 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）。

@@ -9,6 +9,7 @@ cmake_policy(SET CMP0144 NEW)
 cmake_policy(SET CMP0167 OLD)
 
 project(agentxx_plugins VERSION ${AGENTXX_VERSION} LANGUAGES C CXX)
+include(GNUInstallDirs)
 
 # 平台/编译器/架构宏 (XX_IS_*_D): 全项目同一份脚本 (cxx_utilxx_base 里)
 # - 经 libagentxx 加入 (add_subdirectory) 时变量已就绪, 脚本只补未定义的;
@@ -312,6 +313,169 @@ if (NOT TARGET cxx_pluginxx_ui_static)
   find_package(cxx_pluginxx_ui REQUIRED)
 endif ()
 link_libraries(cxx_pluginxx_ui_static)
+
+# ===== 插件纯逻辑静态库 =====
+# 测试程序直接测试这几组插件的纯逻辑实现 (无需模型文件或外部服务), 这里把它们
+# 编成静态库并随安装前缀导出 (agentxx_plugin_logic 包): 测试链接库, 插件动态库
+# 也链接同一份, 不在测试目标里重复编译插件源码。
+# 目标与插件开关无关, 插件关闭时测试仍能链接到它们。
+if (NOT TARGET cxx_utilxx_base_static)
+  find_package(cxx_utilxx_base REQUIRED)
+endif ()
+if (NOT TARGET cxx_utilxx_static)
+  find_package(cxx_utilxx REQUIRED)
+endif ()
+find_package(yaml-cpp REQUIRED)
+
+set(AGENTXX_CHATBOT_LOGIC_SOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_core.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_time.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_types.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_config.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_router.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_outbound.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_panel.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_panel_ui.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_task.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/platform/qq/qq_normalize.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/platform/qq/qq_media_request.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/chatbot_net.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/platform/qq/qq_api.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/platform/qq/qq_media.cpp"
+)
+set(AGENTXX_PADDLE_OCR_LOGIC_SOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_layout.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_config.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/image_io.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/model_yaml.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/table_codec.cpp"
+)
+set(AGENTXX_GGML_LOGIC_SOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_config.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_panel.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_panel_source.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/model_pool.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/task_queue.cpp"
+)
+
+add_library(agentxx_chatbot_logic STATIC ${AGENTXX_CHATBOT_LOGIC_SOURCES})
+target_include_directories(agentxx_chatbot_logic PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_link_libraries(agentxx_chatbot_logic PUBLIC cxx_utilxx_static yaml-cpp::yaml-cpp)
+
+add_library(agentxx_paddle_ocr_logic STATIC ${AGENTXX_PADDLE_OCR_LOGIC_SOURCES})
+target_include_directories(agentxx_paddle_ocr_logic PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_link_libraries(agentxx_paddle_ocr_logic PUBLIC cxx_utilxx_base_static yaml-cpp::yaml-cpp)
+
+add_library(agentxx_ggml_logic STATIC ${AGENTXX_GGML_LOGIC_SOURCES})
+target_include_directories(agentxx_ggml_logic PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/agentxx_ggml>
+)
+target_link_libraries(agentxx_ggml_logic PUBLIC cxx_utilxx_base_static)
+
+set_target_properties(agentxx_chatbot_logic agentxx_paddle_ocr_logic agentxx_ggml_logic PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_STANDARD 26
+  CXX_STANDARD_REQUIRED OFF
+)
+if (XX_IS_DEBUG_D)
+  set_target_properties(agentxx_chatbot_logic PROPERTIES OUTPUT_NAME "agentxx_chatbot_logicd")
+  set_target_properties(agentxx_paddle_ocr_logic PROPERTIES OUTPUT_NAME "agentxx_paddle_ocr_logicd")
+  set_target_properties(agentxx_ggml_logic PROPERTIES OUTPUT_NAME "agentxx_ggml_logicd")
+else ()
+  set_target_properties(agentxx_chatbot_logic PROPERTIES OUTPUT_NAME "agentxx_chatbot_logic")
+  set_target_properties(agentxx_paddle_ocr_logic PROPERTIES OUTPUT_NAME "agentxx_paddle_ocr_logic")
+  set_target_properties(agentxx_ggml_logic PROPERTIES OUTPUT_NAME "agentxx_ggml_logic")
+endif ()
+
+install(TARGETS agentxx_chatbot_logic agentxx_paddle_ocr_logic agentxx_ggml_logic
+  EXPORT agentxx_plugin_logicTargets
+  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+)
+install(EXPORT agentxx_plugin_logicTargets
+  NAMESPACE ""
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/agentxx_plugin_logic"
+)
+include(CMakePackageConfigHelpers)
+configure_package_config_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/agentxx_plugin_logicConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/agentxx_plugin_logicConfig.cmake"
+  INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/agentxx_plugin_logic"
+)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/agentxx_plugin_logicConfig.cmake"
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/agentxx_plugin_logic"
+)
+
+# ===== 测试用插件头文件 =====
+# 测试直接包含插件的 *_impl.h 与纯逻辑头文件 (与插件共用同一份实现). 统一装到
+# 安装前缀的 include/ 下, 测试以安装前缀为包含根, 不再把插件源目录当作包含根。
+# 与插件开关无关: 插件关闭时这些头文件仍然安装, 测试源码保持可编译。
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_chatbot"
+  FILES_MATCHING PATTERN "*.h"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/image_io.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/model_yaml.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_config.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_layout.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_types.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/table_codec.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_paddle_ocr"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_config.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_panel.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_panel_source.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_ggml"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/engine.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/ggml_env.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/model_pool.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/path_util.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/runtime/task_queue.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_ggml/runtime"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_filesystem/agentxx_fs_plugin.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_filesystem/filesystem_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_filesystem"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_execute_command/execute_command_env.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_execute_command/execute_command_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_execute_command"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_system/system_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_system"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_math/math_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_math"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_rag_search/rag_search_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_rag_search"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_string/string_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_string"
+)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_websearch/websearch_impl.h"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_websearch"
+)
 
 # ===== 各插件加载 (启用开关判定 + 内置/动态库双模式) =====
 # - 平台不支持时由各插件自身 CMakeLists 开头的判定提前 return() 跳过

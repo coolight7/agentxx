@@ -114,16 +114,6 @@ void ModelSelectorOverlay::buildItems() {
     }
 }
 
-#ifdef AGENTXX_TUI_TEST_ACCESS
-std::vector<std::string> ModelSelectorOverlay::itemIds() const {
-    std::vector<std::string> out;
-    for (const auto& item : list_.items()) {
-        out.push_back(item.id);
-    }
-    return out;
-}
-#endif
-
 Element ModelSelectorOverlay::OnRender() {
     const auto& theme      = *ctx_.theme;
     const int   maxVisible = std::max(5, ctx_.terminalSize().dimy / 2);
@@ -687,28 +677,6 @@ void ModelConfigOverlay::submitForm() {
     requestClose();
 }
 
-#ifdef AGENTXX_TUI_TEST_ACCESS
-void ModelConfigOverlay::setControlText(std::string_view id, std::string textValue) {
-    auto& state       = form_.ensure(id);
-    state.initialized = true;
-    state.edited      = true;
-    state.editText    = std::move(textValue);
-    ++form_.version;
-}
-
-bool ModelConfigOverlay::submitByTest() {
-    submitForm();
-    const bool accepted = closeRequested();
-    flushClose();
-    return accepted;
-}
-
-void ModelConfigOverlay::cancelByTest() {
-    requestClose();
-    flushClose();
-}
-#endif
-
 namespace {
 
 /// 模型配置表单的取值读取 (把表单 JSON 转成文本 / 数字 / 开关 / JSON 对象)
@@ -1124,6 +1092,5 @@ void SessionSelectorOverlay::closeFinished() {
         onSelect_(std::move(target));
     }
 }
-
 
 } // namespace agentxx::client

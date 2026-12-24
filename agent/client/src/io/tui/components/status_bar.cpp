@@ -10,30 +10,6 @@ namespace agentxx::client {
 
 using namespace ftxui;
 
-namespace {
-
-#ifdef AGENTXX_TUI_TEST_ACCESS
-/// 命中项查找 (命中表按 id 线性查找; 命中项数量为个位数)
-const agentxx::client::UiHitMap::Entry*
-    findEntry(const agentxx::client::UiHitMap& hits, std::string_view id) {
-    for (const auto& entry : hits.entries()) {
-        if (entry.payload.id == id) {
-            return &entry;
-        }
-    }
-    return nullptr;
-}
-#endif
-
-} // namespace
-
-#ifdef AGENTXX_TUI_TEST_ACCESS
-ftxui::Box StatusBarComponent::hitBox(std::string_view id) const {
-    const auto* entry = findEntry(hits_, id);
-    return entry ? *entry->box : agentxx::client::kNoBox;
-}
-#endif
-
 Element StatusBarComponent::OnRender() {
     const auto& st    = *ctx_.frameState;
     const auto& theme = *ctx_.theme;

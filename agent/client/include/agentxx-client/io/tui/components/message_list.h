@@ -362,6 +362,8 @@ private:
     // ---- LazyScrollable 回调 ----
     size_t   itemCount();
     uint64_t itemKey(size_t index);
+    /// 展开态附件列表占用的行数 (计数头行 + 每条附件一行; 折叠态不占额外行)
+    static size_t attachmentListLinesOf(const TUIMessage& msg);
     /// 未进入视口条目的**粗略**高度估算 (行; O(1) 或轻量线性扫描, 不做渲染):
     /// 只服务总高度/滚动条长度, 进入视口后由布局实测修正。
     /// 不查插件语义渲染 (toolRenderCache)、不 measureItems、不做中断表单 layoutForm

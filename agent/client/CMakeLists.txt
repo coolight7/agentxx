@@ -34,18 +34,33 @@ else()
   list(PREPEND CMAKE_FIND_LIBRARY_SUFFIXES .a)
 endif()
 
-add_executable(agentxx)
+add_executable(agentxx "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
 
-file(GLOB_RECURSE client_SOURCES 
+# ===== 客户端实现静态库 =====
+# client/src 下的实现编成静态库 agentxx_client_static: agentxx 可执行程序与
+# 测试/基准程序链接同一份目标文件, 不再各自编译一遍源码。测试需要的
+# `AGENTXX_TUI_TEST_ACCESS` 辅助方法集中定义在单独文件里, 只对该文件打开宏;
+# 正式程序不引用这些符号, 链接静态库时不会带入。
+file(GLOB_RECURSE client_lib_SOURCES
 	CONFIGURE_DEPENDS
-	"${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/*.cxx"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
 )
-# 源文件在文件末尾统一拆成多个 OBJECT 目标并行编译 (见 cmake/agentxx_split_sources.cmake)
-target_include_directories(agentxx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/")
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/io/tui/tui_test_access.cpp"
+  PROPERTIES COMPILE_DEFINITIONS "AGENTXX_TUI_TEST_ACCESS=1"
+)
+
+add_library(agentxx_client_static STATIC)
+target_include_directories(agentxx_client_static PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
 # neograph/json.h 内部 #include <yyjson.h> (构建期头, 见 lib/CMakeLists 说明):
 # client 经 find_package(agentxx_static) 只得 install/include, 需补 neograph 源码 deps 路径
 if (DEFINED neograph_SOURCE_DIR)
-  target_include_directories(agentxx PRIVATE "${neograph_SOURCE_DIR}/deps/yyjson/")
+  target_include_directories(agentxx_client_static PUBLIC
+    $<BUILD_INTERFACE:${neograph_SOURCE_DIR}/deps/yyjson/>
+  )
 endif()
 
 # 注意: 不要添加 /FS /MP 编译选项 —— 顶层已统一管理; 命令行出现重复 /FS 时
@@ -100,11 +115,11 @@ find_package(cxx_pluginxx REQUIRED)
 find_package(cxx_pluginxx_ui REQUIRED)
 find_package(agentxx_static REQUIRED)
 
-target_link_directories(agentxx PUBLIC
+target_link_directories(agentxx_client_static PUBLIC
   "${AGENTXX_INSTALL_DIR}/lib/"
 )
 
-target_link_libraries(agentxx PUBLIC
+target_link_libraries(agentxx_client_static PUBLIC
   # === neograph vvv 链接顺序是必要的
   neograph_sqlite
   neograph_acp
@@ -120,6 +135,19 @@ target_link_libraries(agentxx PUBLIC
   ftxui::ftxui
   markdown::markdown-ui
 )
+
+if (XX_IS_MSVC_D)
+	target_compile_options(agentxx_client_static PRIVATE
+		"/bigobj"
+	)
+	target_compile_definitions(agentxx_client_static PRIVATE
+		strdup=_strdup
+		strcasecmp=_stricmp
+		strncasecmp=_strnicmp
+	)
+endif ()
+
+target_link_libraries(agentxx PRIVATE agentxx_client_static)
 # 条件依赖显式链接 (目标已在依赖查找段按开关查出; hs_runtime 为 HyperScan
 # 运行期库, 按裸库名经 cxx_utilxx 的 link 目录解析)
 if (AGENTXX_ENABLE_HYPERSCAN)
@@ -160,15 +188,56 @@ agentxx_mimalloc_attach(agentxx)
 # ===== 源文件拆成多个 OBJECT 目标并行编译 =====
 # - VS 生成器只在工程之间并行, 单个 .vcxproj 内的编译是串行的;
 #   GCC/Clang 的 -j 本身就按文件并行, 不拆 (见 cmake/agentxx_split_sources.cmake)
-# - 编译/链接要求用生成器表达式从 agentxx 上拷, 所以本段放在文件末尾
+# - 编译/链接要求用生成器表达式从 agentxx_client_static 上拷, 所以本段放在文件末尾
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/agentxx_split_sources.cmake")
 agentxx_split_object_sources(
-  agentxx_client 8 _agentxx_client_obj_targets _agentxx_client_obj_files ${client_SOURCES})
-target_sources(agentxx PRIVATE ${_agentxx_client_obj_files})
-agentxx_inherit_usage_requirements(agentxx ${_agentxx_client_obj_targets})
+  agentxx_client 8 _agentxx_client_obj_targets _agentxx_client_obj_files ${client_lib_SOURCES})
+target_sources(agentxx_client_static PRIVATE ${_agentxx_client_obj_files})
+agentxx_inherit_usage_requirements(agentxx_client_static ${_agentxx_client_obj_targets})
 if (AGENTXX_ENABLE_PCH)
   agentxx_pch_headers(_agentxx_client_pch_headers)
   agentxx_apply_pch("${_agentxx_client_pch_headers}" ${_agentxx_client_obj_targets})
+  agentxx_apply_pch("${_agentxx_client_pch_headers}" agentxx)
 endif()
 
+# ===== 输出命名 =====
+# Debug 与 Release 产物文件名区分 (与 lib 的 agentxx_static / 工具库一致)
+if (XX_IS_DEBUG_D)
+  set_target_properties(agentxx_client_static PROPERTIES
+    OUTPUT_NAME "agentxx_client_staticd"
+  )
+else()
+  set_target_properties(agentxx_client_static PROPERTIES
+    OUTPUT_NAME "agentxx_client_static"
+  )
+endif()
+set_target_properties(agentxx_client_static PROPERTIES
+  PREFIX "lib"
+  CXX_STANDARD 26
+  CXX_STANDARD_REQUIRED OFF
+  POSITION_INDEPENDENT_CODE ON
+)
+
 install(TARGETS agentxx DESTINATION "${AGENTXX_EXEC_INSTALL_PREFIX}")
+
+# ===== 安装与导出: 供测试/基准经 find_package(agentxx_client) 链接 =====
+install(TARGETS agentxx_client_static
+  EXPORT agentxx_clientTargets
+  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(EXPORT agentxx_clientTargets
+  NAMESPACE ""
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/agentxx_client"
+)
+include(CMakePackageConfigHelpers)
+configure_package_config_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/agentxx_clientConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/agentxx_clientConfig.cmake"
+  INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/agentxx_client"
+)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/agentxx_clientConfig.cmake"
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/agentxx_client"
+)

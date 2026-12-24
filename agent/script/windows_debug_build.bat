@@ -137,6 +137,14 @@ for %%T in (%build_targets%) do (
         set "q_client=1"
     )
 )
+rem Test project links the installed agentxx_client_static when client tests are
+rem enabled; rebuild/install the client project first in that case.
+if defined q_test if not defined q_client (
+    if exist "%build_dir%\agentxx_test_repo-prefix\src\agentxx_test_repo-build\CMakeCache.txt" (
+        findstr /R /C:"^AGENTXX_BUILD_CLIENT:.*=ON" "%build_dir%\agentxx_test_repo-prefix\src\agentxx_test_repo-build\CMakeCache.txt" >NUL 2>&1
+        if not errorlevel 1 set "q_client=1"
+    )
+)
 if not defined q_lib if defined q_test set "q_lib=1"
 if not defined q_lib if defined q_client set "q_lib=1"
 if not defined q_lib if not defined q_test if not defined q_client (
@@ -287,7 +295,8 @@ rem dependency ExternalProjects (each re-running cmake configure and install)
 rem are skipped.
 rem Order matters: the test and client projects compile against the headers and
 rem import libraries in the install prefix, so the library is built and
-rem installed before they start.
+rem installed first; the test project also links agentxx_client_static, so the
+rem client project is built and installed before the test project.
 :quick_build
 set "nested_lib=%build_dir%\agentxx_lib_repo-prefix\src\agentxx_lib_repo-build"
 set "nested_test=%build_dir%\agentxx_test_repo-prefix\src\agentxx_test_repo-build"
@@ -313,6 +322,25 @@ if errorlevel 1 (
 )
 :quick_lib_done
 
+if not "%q_client%"=="1" goto quick_client_done
+if not exist "%nested_client%\CMakeCache.txt" (
+    echo [quick] nested client project is not configured yet, run one normal build first
+    exit /b 1
+)
+echo [quick] client build
+cmake --build "%nested_client%" --config Debug --parallel %AGENTXX_BUILD_PARALLEL%
+if errorlevel 1 (
+    echo [quick] client build failed!
+    exit /b 1
+)
+cmake --install "%nested_client%" --config Debug > "%TEMP%\agentxx_quick_install.log" 2>&1
+if errorlevel 1 (
+    echo [quick] client install failed, tail of the log:
+    powershell -NoProfile -Command "Get-Content -LiteralPath '%TEMP%\agentxx_quick_install.log' -Tail 20"
+    exit /b 1
+)
+:quick_client_done
+
 if not "%q_test%"=="1" goto quick_test_done
 if not exist "%nested_test%\CMakeCache.txt" (
     echo [quick] nested test project is not configured yet, run one normal build first
@@ -333,25 +361,6 @@ if errorlevel 1 (
     exit /b 1
 )
 :quick_test_done
-
-if not "%q_client%"=="1" goto quick_client_done
-if not exist "%nested_client%\CMakeCache.txt" (
-    echo [quick] nested client project is not configured yet, run one normal build first
-    exit /b 1
-)
-echo [quick] client build
-cmake --build "%nested_client%" --config Debug --parallel %AGENTXX_BUILD_PARALLEL%
-if errorlevel 1 (
-    echo [quick] client build failed!
-    exit /b 1
-)
-cmake --install "%nested_client%" --config Debug > "%TEMP%\agentxx_quick_install.log" 2>&1
-if errorlevel 1 (
-    echo [quick] client install failed, tail of the log:
-    powershell -NoProfile -Command "Get-Content -LiteralPath '%TEMP%\agentxx_quick_install.log' -Tail 20"
-    exit /b 1
-)
-:quick_client_done
 
 if "%opt_copy%"=="0" goto quick_done
 xcopy /E /I /H /Y "%build_dir%\exec" "%output_dir%" >NUL 2>&1

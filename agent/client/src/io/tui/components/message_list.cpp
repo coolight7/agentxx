@@ -355,10 +355,9 @@ bool isCollapsibleRole(TUIMessage::Role role) {
     return false;
 }
 
-/// 展开态附件列表占用的行数 (计数头行 + 每条附件一行)
-/// - 折叠态不占额外行: 数量画在折叠头行右端 (collapsible 的消息)
-/// - 不可折叠的消息没有折叠形态, 总是按展开态的列表排版
-size_t attachmentListLinesOf(const TUIMessage& msg) {
+} // namespace
+
+size_t MessageListComponent::attachmentListLinesOf(const TUIMessage& msg) {
     if (msg.attachments.empty()) {
         return 0;
     }
@@ -367,7 +366,6 @@ size_t attachmentListLinesOf(const TUIMessage& msg) {
     }
     return 1 + msg.attachments.size();
 }
-} // namespace
 
 MessageListComponent::MessageListComponent(TUICtx& ctx) :
     // 成员初始化顺序与声明顺序一致: 中断通用视图 (渲染/估算/交互/结果生成;
@@ -875,13 +873,6 @@ size_t MessageListComponent::nextUserMessageIndex() const {
     }
     return kNoMessageIndex;
 }
-
-#ifdef AGENTXX_TUI_TEST_ACCESS
-ftxui::Box MessageListComponent::navButtonBox(NavButton button) const {
-    const size_t index = static_cast<size_t>(button);
-    return index < kNavButtonCount ? navStrip_->boxes[index] : kNoBox;
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // 流式末尾 Think 折叠/展开
@@ -2515,17 +2506,6 @@ void MessageListComponent::appendDecorItems(
     }
 }
 
-#ifdef AGENTXX_TUI_TEST_ACCESS
-ftxui::Box MessageListComponent::retryButtonBox() const {
-    // 测试辅助: banner 命中表仅登记 [重试] 按钮一项
-    const auto& entries = bannerHits_.entries();
-    if (entries.empty()) {
-        return agentxx::client::kNoBox;
-    }
-    return *entries.front().box;
-}
-#endif
-
 bool MessageListComponent::handleRetryClick(const Mouse& mouse) {
     if (bannerHits_.findClick(mouse) == nullptr) {
         return false;
@@ -2729,18 +2709,5 @@ void MessageListComponent::releaseInterruptChannel(int64_t wireId) {
 void MessageListComponent::clearInterruptUiState() {
     interruptView_.clear();
 }
-
-#ifdef AGENTXX_TUI_TEST_ACCESS
-size_t MessageListComponent::interruptEstimate(size_t msgIndex, int width) const {
-    // 取实时快照 (测试辅助路径: 不依赖上一帧 frameState 的刷新时机)
-    auto st = ctx_.state ? ctx_.state->readSnapshot() : ctx_.frameState;
-    if (!st || msgIndex >= st->messages().size()) {
-        return 1;
-    }
-    const auto& msg = *st->messages()[msgIndex];
-    // 中断块本身 + 末尾的附件列表 (中断消息不可折叠, 带附件时总是列表)
-    return interruptView_.estimate(msg, width) + attachmentListLinesOf(msg);
-}
-#endif
 
 } // namespace agentxx::client

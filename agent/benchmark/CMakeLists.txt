@@ -46,19 +46,8 @@ target_include_directories(agentxx_benchmark PRIVATE
   "${neograph_SOURCE_DIR}/deps/yyjson/"
 )
 
-if (AGENTXX_BUILD_CLIENT)
-  set(AGENTXX_CLIENT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../client/")
-  file(GLOB_RECURSE client_SOURCES
-    CONFIGURE_DEPENDS
-    "${AGENTXX_CLIENT_SOURCE_DIR}/src/*.cpp" "${AGENTXX_CLIENT_SOURCE_DIR}/src/*.cc" "${AGENTXX_CLIENT_SOURCE_DIR}/src/*.cxx"
-  )
-  target_sources(agentxx_benchmark PRIVATE
-    ${client_SOURCES}
-  )
-  target_include_directories(agentxx_benchmark PRIVATE
-    "${AGENTXX_CLIENT_SOURCE_DIR}/include/"
-  )
-endif()
+# AGENTXX_BUILD_CLIENT 时 client 实现从 agentxx_client_static 静态库链接 (见依赖查找段),
+# 不再把 client/src 源码编进基准程序.
 
 # ===== 依赖查找 (顺序: 先依赖库的依赖, 再依赖库本体) =====
 # 1) 工具库的条件依赖 (io_uring / HyperScan): 工具库导出接口只声明目标名,
@@ -93,7 +82,7 @@ find_package(SQLite3 CONFIG REQUIRED)
 find_package(html2md REQUIRED)
 find_package(Glob REQUIRED)
 if (AGENTXX_BUILD_CLIENT)
-  # 编译 client 源码 (TUI/CLI) 时需其界面库
+  # 编译 client 测试/基准代码 (TUI/CLI) 时需其界面库
   find_package(ftxui REQUIRED)
   find_package(markdown-ui REQUIRED)
 endif()
@@ -103,6 +92,10 @@ find_package(cxx_utilxx_base REQUIRED)
 find_package(cxx_utilxx REQUIRED)
 find_package(cxx_pluginxx REQUIRED)
 find_package(agentxx_static REQUIRED)
+if (AGENTXX_BUILD_CLIENT)
+  # client 实现静态库 (agentxx_client_static)
+  find_package(agentxx_client REQUIRED)
+endif()
 
 target_link_directories(agentxx_benchmark PUBLIC
   "${AGENTXX_INSTALL_DIR}/lib/"
@@ -133,7 +126,7 @@ if (AGENTXX_LINUX_IO_URING_SUPPORTED)
 endif()
 
 if (AGENTXX_BUILD_CLIENT)
-  target_link_libraries(agentxx_benchmark PRIVATE ftxui::ftxui markdown::markdown-ui)
+  target_link_libraries(agentxx_benchmark PRIVATE agentxx_client_static ftxui::ftxui markdown::markdown-ui)
   target_compile_definitions(agentxx_benchmark PRIVATE AGENTXX_BUILD_CLIENT=1)
 endif()
 

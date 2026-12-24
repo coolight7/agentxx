@@ -154,19 +154,17 @@ function(agentxx_paddle_ocr_link_runtime target)
   endif ()
 endfunction()
 
+# 纯逻辑源文件 (ocr_layout / ocr_config / image_io / model_yaml / table_codec) 在
+# plugins/CMakeLists.txt 里编成 agentxx_paddle_ocr_logic; 这里只列依赖 ONNX Runtime
+# 的核与引擎实现.
 set(_OCR_CORE_SOURCES
-  ${CMAKE_CURRENT_SOURCE_DIR}/ocr_config.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/ocr_layout.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ocr_service.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ocr_worker.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/image_io.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/image_ops.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/layout_engine.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/model_yaml.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/onnx_runtime.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/orient_engine.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ppocr_engine.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/table_codec.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/table_engine.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/unwarp_engine.cpp
 )
@@ -202,7 +200,7 @@ endfunction()
 if (_AGENTXX_ADD_AS_BUILTIN)
   # ===== 内置合并编译分支 =====
   set(_target abp_${PLUGIN_NAME})
-  add_library(${_target} OBJECT ${_OCR_SOURCES})
+  add_library(${_target} OBJECT ${_OCR_SOURCES} ${AGENTXX_PADDLE_OCR_LOGIC_SOURCES})
   target_compile_definitions(${_target} PRIVATE
     "AGENTXX_PLUGIN_BUILTIN=1"
     "agentxx_agent_plugin_create=agentxx_plugin_agent_builtin_create_${PLUGIN_NAME}"
@@ -241,7 +239,7 @@ if (NOT TARGET cxx_utilxx_base_static)
 endif ()
 
 target_include_directories(${PLUGIN_NAME} PRIVATE ${_OCR_INCLUDES})
-target_link_libraries(${PLUGIN_NAME} PRIVATE cxx_utilxx_base_static yaml-cpp::yaml-cpp)
+target_link_libraries(${PLUGIN_NAME} PRIVATE agentxx_paddle_ocr_logic cxx_utilxx_base_static yaml-cpp::yaml-cpp)
 agentxx_paddle_ocr_link_runtime(${PLUGIN_NAME})
 target_link_directories(${PLUGIN_NAME} PRIVATE "${AGENTXX_INSTALL_DIR}/lib/")
 
@@ -273,7 +271,7 @@ add_executable(agentxx_paddle_ocr_selftest EXCLUDE_FROM_ALL
   ${_OCR_CORE_SOURCES}
 )
 target_include_directories(agentxx_paddle_ocr_selftest PRIVATE ${_OCR_INCLUDES})
-target_link_libraries(agentxx_paddle_ocr_selftest PRIVATE cxx_utilxx_base_static yaml-cpp::yaml-cpp)
+target_link_libraries(agentxx_paddle_ocr_selftest PRIVATE agentxx_paddle_ocr_logic cxx_utilxx_base_static yaml-cpp::yaml-cpp)
 agentxx_paddle_ocr_link_runtime(agentxx_paddle_ocr_selftest)
 set_target_properties(agentxx_paddle_ocr_selftest PROPERTIES
   CXX_STANDARD 26

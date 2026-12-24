@@ -493,25 +493,6 @@ const FilePickerOverlay::TabState& FilePickerOverlay::currentTab() const {
     return (activeTab_ == PickerTab::Local) ? localTab_ : serverTab_;
 }
 
-#ifdef AGENTXX_TUI_TEST_ACCESS
-ftxui::Box FilePickerOverlay::hitBox(std::string_view id) const {
-    for (const auto& entry : hits_.entries()) {
-        if (entry.payload.id == id) {
-            return *entry.box;
-        }
-    }
-    return agentxx::client::kNoBox;
-}
-
-ftxui::Box FilePickerOverlay::itemBox(size_t index) const {
-    return hitBox(itemHitId(activeTab_, index));
-}
-
-ftxui::Box FilePickerOverlay::tabButtonBox(bool serverTab) const {
-    return hitBox(serverTab ? kServerTabHitId : kLocalTabHitId);
-}
-#endif
-
 Element FilePickerOverlay::OnRender() {
     const auto& theme         = *ctx_.theme;
     const bool  isCrossDevice = ctx_.isServerDifferentDevice();

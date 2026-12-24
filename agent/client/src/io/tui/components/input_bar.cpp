@@ -31,17 +31,6 @@ int parseAttachDeleteIndex(std::string_view id) {
 
 } // namespace
 
-#ifdef AGENTXX_TUI_TEST_ACCESS
-ftxui::Box InputComponent::hitBox(std::string_view id) const {
-    for (const auto& entry : hits_.entries()) {
-        if (entry.payload.id == id) {
-            return *entry.box;
-        }
-    }
-    return agentxx::client::kNoBox;
-}
-#endif
-
 InputComponent::InputComponent(TUICtx& ctx, Config config) :
     ctx_(ctx),
     config_(std::move(config)) {

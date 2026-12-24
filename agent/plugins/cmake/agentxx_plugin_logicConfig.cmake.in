@@ -1,0 +1,16 @@
+@PACKAGE_INIT@
+
+# agentxx_plugin_logic 包配置: 导入三个插件的纯逻辑静态库
+#   agentxx_chatbot_logic / agentxx_paddle_ocr_logic / agentxx_ggml_logic
+# 依赖库的条件目标 (io_uring / HyperScan) 需由使用方先按开关查找, 再调用本包。
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(cxx_utilxx_base)
+find_dependency(cxx_utilxx)
+find_dependency(cxx_pluginxx_ui)
+find_dependency(yaml-cpp)
+
+include("${CMAKE_CURRENT_LIST_DIR}/agentxx_plugin_logicTargets.cmake")
+
+check_required_components(agentxx_plugin_logic)

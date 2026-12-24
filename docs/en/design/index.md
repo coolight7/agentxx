@@ -499,6 +499,22 @@ centralized in `agent/script/deps/deps.list`, read by `libbuild.sh`, `build_comm
 `prepare_windows_deps.ps1` and `cross_windows_release_build.sh`; downloads are checked against
 the manifest and fail on missing or mismatched checksums.
 
+The test and benchmark programs no longer compile `client/src` or plugin sources directly. They
+link static libraries installed into the install prefix during the build (tests and benchmarks use
+the install prefix as include root instead of `plugins/` as a source include root):
+- `agentxx_client_static` (`agent/client/CMakeLists.txt`, exported package `agentxx_client`):
+  client implementation; the `agentxx` executable and tests/benchmarks link the same copy. The
+  test-only `AGENTXX_TUI_TEST_ACCESS` helpers are defined in
+  `agent/client/src/io/tui/tui_test_access.cpp`, and the macro is enabled for that file only; the
+  production program does not reference these symbols, so its object file is not pulled from the
+  static library.
+- `agentxx_chatbot_logic` / `agentxx_paddle_ocr_logic` / `agentxx_ggml_logic`
+  (`agent/plugins/CMakeLists.txt`, exported package `agentxx_plugin_logic`): pure logic of the
+  three plugins; plugin dynamic libraries and tests link the same copy.
+- Plugin `*_impl.h` and pure logic headers used directly by tests (`filesystem` /
+  `execute_command` / `system` / `websearch` / `rag_search` / `string` / `math` / `chatbot` /
+  `paddle_ocr` / `ggml`) are installed under `include/` of the install prefix by the lib build.
+
 ### Running Tests
 
 ```bash
@@ -1675,8 +1691,9 @@ agent/
 │   └── src/                      # Source files (mirrors include directory structure;
 │                                 #   util/ holds sqlite.cpp / settings_db.cpp, ui/ holds item.cpp / text_width.cpp)
 │
-├── client/                       # agentxx executable
+├── client/                       # agentxx executable and client implementation static library (agentxx_client_static)
 │   ├── main.cpp                  # Entry point: argument parsing -> config loading -> mode dispatch
+│   ├── cmake/agentxx_clientConfig.cmake.in # Config template for the exported agentxx_client package
 │   ├── include/agentxx-client/
 │   │   ├── config_loader.h       # YAML configuration loading / .env parsing / environment variable expansion
 │   │   ├── mode_runners.h        # Execution mode runners (local/remote × tui/cli unified invocation)
@@ -1755,6 +1772,7 @@ agent/
 │       │       ├── ui_components_internal.h # Internal parts shared by the files above (ui_detail namespace)
 │       │       ├── tui_sidebar_content.cpp # Sidebar content (Log / Info / Planning)
 │       │       ├── tui_log_sink.cpp        # TUI log sink
+│       │       ├── tui_test_access.cpp     # TUI test helpers (only this file defines AGENTXX_TUI_TEST_ACCESS; not referenced by the production program)
 │       │       ├── framework/              # TUI framework implementation (ui_action_list/tui_settings/...)
 │       │       └── components/             # Render components implementation: message_list / sidebar / overlays /
 │       │                                   #   file_picker_overlay / input_bar / status_bar / interrupt_view / spinner
@@ -1771,7 +1789,7 @@ agent/
 │       ├── train/train.cpp        # Training implementation
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │
-├── test/                         # agentxx_test test executable
+├── test/                         # agentxx_test test executable (links agentxx_client_static and agentxx_plugin_logic from the install prefix)
 │   ├── test.cpp                  # Test entry point: module registration and scheduling (synchronous/asynchronous grouping)
 │   ├── core/                     # Core library test implementations (*.cpp)
 │   ├── plugin/                   # Plugin test implementations (*.cpp; dso_plugins/ and negative_compile/ hold separately built fixtures)
@@ -1907,7 +1925,10 @@ agent/
 │                                 #   streaming rendering, HITL permissions, session switching, mock LLM smoke checks)
 │
 ├── plugins/                      # Plugins (standalone dynamic libraries/directories, depends only on plugin_api.h;
-│                                 #   artifacts output to exec/plugins/<plugin_name>/)
+│                                 #   artifacts output to exec/plugins/<plugin_name>/; CMakeLists.txt also builds
+│                                 #   the pure logic static libraries agentxx_*_logic and installs test headers,
+│                                 #   exported as package agentxx_plugin_logic)
+│   ├── cmake/agentxx_plugin_logicConfig.cmake.in # Config template for the exported agentxx_plugin_logic package
 │   ├── example_plugin/           # Example C++ plugin (dual-sided): tools, hooks, events, capabilities, client entry
 │   ├── example_graph_node/       # Graph extension sample plugin (custom node types + set_graph_json graph modification; depends on agent.graph)
 │   ├── example_js/               # Example JavaScript plugin (C++ shell wrapper + plugin.js; depends: javascript_engine)

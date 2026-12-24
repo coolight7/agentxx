@@ -252,26 +252,6 @@ std::vector<ScrollItem> ContextOverlay::buildItems() {
     return items;
 }
 
-#ifdef AGENTXX_TUI_TEST_ACCESS
-std::vector<ftxui::Box> ContextOverlay::headerBoxes() const {
-    // 由 Scrollable 上一帧的可见子项区域反推各消息折叠头的屏幕区域 (载荷 =
-    // 消息下标): 未被布局的子项 (视口外) 区域为空, 点击不会误命中
-    const auto&             msgsPtr = ctx_.frameState->contextMessages;
-    const size_t            nMsgs   = (msgsPtr && msgsPtr->is_array()) ? msgsPtr->size() : 0;
-    std::vector<ftxui::Box> boxes(nMsgs, agentxx::client::kNoBox);
-
-    const auto&  vboxes = scrollable_->visibleBoxes();
-    const size_t n      = std::min(vboxes.size(), itemMessages_.size());
-    for (size_t i = 0; i < n; ++i) {
-        const size_t msgIndex = itemMessages_[i];
-        if (msgIndex < boxes.size() && !vboxes[i].IsEmpty()) {
-            boxes[msgIndex] = vboxes[i];
-        }
-    }
-    return boxes;
-}
-#endif
-
 size_t ContextOverlay::headerMessageAt(int x, int y) const {
     // 命中判定用 Scrollable 上一帧的可见子项区域 (与用户当前看到的屏幕内容
     // 一致; 本组件每帧重建子项元素, 该区域与本帧子项列表同源)。
@@ -470,6 +450,5 @@ void ContextOverlay::toggleExpanded(size_t index) {
         expandedKeys_.insert(key);
     }
 }
-
 
 } // namespace agentxx::client

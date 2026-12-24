@@ -244,17 +244,14 @@ if (AGENTXX_GGML_AUDIO)
 endif ()
 
 # ===== 插件目标 =====
+# 纯逻辑源文件 (tav_config / tav_panel / tav_panel_source / model_pool / task_queue)
+# 在 plugins/CMakeLists.txt 里编成 agentxx_ggml_logic; 这里只列引擎与运行时实现.
 set(_GGML_SOURCES
   ${_GGML_DIR}/agentxx_ggml.cpp
-  ${_GGML_DIR}/tav_config.cpp
-  ${_GGML_DIR}/tav_panel.cpp
-  ${_GGML_DIR}/tav_panel_source.cpp
   ${_GGML_DIR}/tav_client.cpp
   ${_GGML_DIR}/runtime/ggml_env.cpp
   ${_GGML_DIR}/runtime/ggml_log.cpp
-  ${_GGML_DIR}/runtime/model_pool.cpp
   ${_GGML_DIR}/runtime/stb_write_impl.cpp
-  ${_GGML_DIR}/runtime/task_queue.cpp
   ${_GGML_DIR}/engines/llama_engine.cpp
   ${_GGML_DIR}/engines/sd_engine.cpp
   ${_GGML_DIR}/engines/audio_engine.cpp
@@ -277,6 +274,7 @@ if (NOT TARGET cxx_utilxx_base_static)
 endif ()
 
 target_link_libraries(${PLUGIN_NAME} PRIVATE
+  agentxx_ggml_logic
   llama
   "${_GGML_SD_LINK}"
   cxx_utilxx_base_static
@@ -309,14 +307,9 @@ endforeach()
 #   cmake --build <build> --target agentxx_ggml_selftest
 add_executable(${PLUGIN_NAME}_selftest EXCLUDE_FROM_ALL
   ${_GGML_DIR}/selftest.cpp
-  ${_GGML_DIR}/tav_config.cpp
-  ${_GGML_DIR}/tav_panel.cpp
-  ${_GGML_DIR}/tav_panel_source.cpp
   ${_GGML_DIR}/runtime/ggml_env.cpp
   ${_GGML_DIR}/runtime/ggml_log.cpp
-  ${_GGML_DIR}/runtime/model_pool.cpp
   ${_GGML_DIR}/runtime/stb_write_impl.cpp
-  ${_GGML_DIR}/runtime/task_queue.cpp
   ${_GGML_DIR}/engines/llama_engine.cpp
   ${_GGML_DIR}/engines/sd_engine.cpp
   ${_GGML_DIR}/engines/audio_engine.cpp
@@ -335,6 +328,7 @@ if (NOT TARGET cxx_pluginxx_ui_static)
   find_package(cxx_pluginxx_ui REQUIRED)
 endif ()
 target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE
+  agentxx_ggml_logic
   llama
   "${_GGML_SD_LINK}"
   cxx_utilxx_base_static

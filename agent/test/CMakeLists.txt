@@ -51,8 +51,8 @@ set(agentxx_test_SOURCES "")
 # - plugin/: 插件测试 (插件系统 PluginManager / 具体插件集成:
 #            plugins, plugin_resources, client_plugins, screen_capture,
 #            text_selection_monitor, cpu_gpu_use(system_monitor), codegraph)
-# - client/: client (TUI/CLI) 测试, 仅 AGENTXX_BUILD_CLIENT 时编译其中的
-#            client/src 实现源码 (见下方 AGENTXX_BUILD_CLIENT 分支)
+# - client/: client (TUI/CLI) 测试, 仅 AGENTXX_BUILD_CLIENT 时编译 (client 实现取自
+#            链接的 agentxx_client_static 库, 见下方 AGENTXX_BUILD_CLIENT 分支)
 # - fixtures/: 各测试共用的夹具实现 (假 provider / HTTP 录制回放 / 本地 LLM 模拟器 /
 #             host 端点夹具 / 外部写锁等)
 # 测试头文件与上述划分一一对应, 位于 include/agentxx-test/{,core/,plugin/,client/,fixtures/}
@@ -148,87 +148,28 @@ endif()
 target_include_directories(agentxx_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${AGENTXX_EXECUTE_COMMAND_PROMPT_INCLUDE_DIR}"
-  # 迁移至插件的内置工具实现 (filesystem/string/system/websearch/rag_search/
-  # execute_command 的 *_impl.h): 测试直测插件同一实现, 保证行为一致;
-  # 以 plugins/ 为单一 include 根, 源码用 "agentxx_xxx/xxx_impl.h" 完整路径,
-  # 避免逐插件添加过深的 ../plugins/agentxx_xxx/ 目录
-  "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/"
 )
+# 测试直接测试插件实现的头文件 (filesystem/execute_command/system/websearch/
+# rag_search 的 *_impl.h 与 chatbot/paddle_ocr/ggml 纯逻辑头) 由 lib 构建时安装到
+# 安装前缀的 include/ 下; 测试经依赖库的包含目录引用, 不再以 plugins/ 源码目录作
+# 包含根。
 
-# chatbot 插件的纯逻辑部分 (切分/命令解析/配置解析与校验/路由表/QQ 事件规范化) 直接编进测试:
-# 这些源文件不碰网络也不碰主程序, 与其他内置工具的 *_impl.h 同一思路 ——
-# 测的是插件真实实现 (源码始终在仓库里, 与插件是否启用编译无关)
-# 例外: qq_api.cpp / qq_media.cpp 会发 HTTP, 但只打本地模拟服务端 (见 chatbot_media_io)
-set(AGENTXX_CHATBOT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/agentxx_chatbot")
-list(APPEND agentxx_test_SOURCES
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_core.cpp"
-  # 时间与时区: 时间戳解析 (带时区后缀) + 按配置时区显示, 纯逻辑
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_time.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_types.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_config.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_router.cpp"
-  # 出站: 切分入队 / 被动回复序号 / 窗口过期改 @ 主动消息 (异步回调都由测试自己驱动,
-  # 不碰网络也不碰主程序), 见 `chatbot_core` 的 `testOutboundPassiveFallback`
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_outbound.cpp"
-  # 侧边栏「机器人」栏: 快照 JSON (panel) 与组件树 (panel_ui) 也是纯逻辑
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_panel.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_panel_ui.cpp"
-  # 后台任务业务层: 提交/事件/取消/渲染都是纯逻辑 (执行与额度在主程序)
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_task.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/platform/qq/qq_normalize.cpp"
-  # 富媒体上传的请求体与分片规划: 纯逻辑 (不碰网络), 见 `chatbot_media` 用例
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/platform/qq/qq_media_request.cpp"
-  # 富媒体上传完整流程 (预上传/PUT/分片完成/合并/直传): 由本地模拟服务端驱动的
-  # `chatbot_media_io` 用例直测同一实现 (只起 127.0.0.1 本地服务, 不访问外网)
-  # 网络经主程序的 `<应用名>.net` 表, 测试里由本目录的 `TestNet` 接一个本地 NetHub
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/chatbot_net.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/platform/qq/qq_api.cpp"
-  "${AGENTXX_CHATBOT_SOURCE_DIR}/platform/qq/qq_media.cpp"
-)
-
-# PaddleOCR 插件的纯逻辑部分 (文本框整理 / 参数解析 / 图片字节工具): 不需要模型文件
-set(AGENTXX_PADDLE_OCR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/agentxx_paddle_ocr")
-list(APPEND agentxx_test_SOURCES
-  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/ocr_layout.cpp"
-  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/ocr_config.cpp"
-  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/image_io.cpp"
-  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/model_yaml.cpp"
-  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/table_codec.cpp"
-)
-
-# ggml 插件的纯逻辑部分 (配置解析 / 模型池 / 任务队列 / 面板快照): 引擎加载由
-# 测试里的替身实现 (test_ggml_runtime.cpp 提供 GgmlEnv 的内存数字)
-set(AGENTXX_GGML_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/agentxx_ggml")
-list(APPEND agentxx_test_SOURCES
-  "${AGENTXX_GGML_SOURCE_DIR}/tav_config.cpp"
-  "${AGENTXX_GGML_SOURCE_DIR}/tav_panel.cpp"
-  "${AGENTXX_GGML_SOURCE_DIR}/tav_panel_source.cpp"
-  "${AGENTXX_GGML_SOURCE_DIR}/runtime/model_pool.cpp"
-  "${AGENTXX_GGML_SOURCE_DIR}/runtime/task_queue.cpp"
-)
-# ggml 源码内的头文件按插件根目录相对引用 (runtime/engine.h 等)
-target_include_directories(agentxx_test PRIVATE "${AGENTXX_GGML_SOURCE_DIR}")
+# 插件纯逻辑部分 (chatbot / paddle_ocr / ggml) 由 lib 构建时编成静态库并随
+# 安装前缀导出 (agentxx_plugin_logic 包): 测试链接这些库, 不再直接编译插件源码。
+# 纯逻辑库里的网络代码 (qq_api.cpp / qq_media.cpp) 只访问本地模拟服务端
+# (见 chatbot_media_io 用例)。
 
 # 注意: 不要添加 /FS /MP 编译选项 —— 顶层已统一管理; 命令行出现重复 /FS 时
 # VS18 FileTracker 失效，每次构建都会全部重编 (勿删此注释)
 
 if (AGENTXX_BUILD_CLIENT)
-  # build client test
+  # client 测试源文件: client 实现链接 agentxx_client_static (见下方链接段)
   file(GLOB test_client_SOURCES 
     CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/client/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/client/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/client/*.cxx"
   )
-  set(AGENTXX_CLIENT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../client/")
-  file(GLOB_RECURSE client_SOURCES 
-    CONFIGURE_DEPENDS
-    "${AGENTXX_CLIENT_SOURCE_DIR}/src/*.cpp" "${AGENTXX_CLIENT_SOURCE_DIR}/src/*.cc" "${AGENTXX_CLIENT_SOURCE_DIR}/src/*.cxx"
-  )
   list(APPEND agentxx_test_SOURCES
     ${test_client_SOURCES}
-    ${client_SOURCES}
-  )
-  target_include_directories(agentxx_test PRIVATE 
-    "${AGENTXX_CLIENT_SOURCE_DIR}/include/"
   )
   # UI 快照基线目录: 固定尺寸纯文本画面 + 命中区清单存在仓库内,
   # 一键更新用 AGENTXX_UPDATE_UI_SNAPSHOTS=1 (见 include/agentxx-test/client/ui_snapshot.h)
@@ -299,7 +240,7 @@ find_package(SQLite3 CONFIG REQUIRED)
 find_package(html2md REQUIRED)
 find_package(Glob REQUIRED)
 if (AGENTXX_BUILD_CLIENT)
-  # 编译 client 源码 (TUI/CLI) 时需其界面库
+  # client 界面库 (TUI/CLI)
   find_package(ftxui REQUIRED)
   find_package(markdown-ui REQUIRED)
 endif()
@@ -311,6 +252,12 @@ find_package(cxx_pluginxx REQUIRED)
 # 插件界面描述层 (组件层解析/容器渲染用例)
 find_package(cxx_pluginxx_ui REQUIRED)
 find_package(agentxx_static REQUIRED)
+if (AGENTXX_BUILD_CLIENT)
+  # client 实现静态库 (agentxx_client_static)
+  find_package(agentxx_client REQUIRED)
+endif()
+# 插件纯逻辑静态库 (chatbot / paddle_ocr / ggml, 测试直接链接)
+find_package(agentxx_plugin_logic REQUIRED)
 
 target_link_directories(agentxx_test PUBLIC
   "${AGENTXX_INSTALL_DIR}/lib/"
@@ -331,6 +278,10 @@ target_link_libraries(agentxx_test PRIVATE
   # 界面描述层静态变体: 组件层解析/降级适配用例直测其实现
   cxx_pluginxx_ui_static
 	agentxx_static
+  # 插件纯逻辑实现 (chatbot / paddle_ocr / ggml)
+  agentxx_chatbot_logic
+  agentxx_paddle_ocr_logic
+  agentxx_ggml_logic
 )
 # 条件依赖显式链接 (目标已在依赖查找段按开关查出; hs_runtime 为 HyperScan
 # 运行期库, 按裸库名经 cxx_utilxx 的 link 目录解析)
@@ -346,9 +297,9 @@ if (AGENTXX_LINUX_IO_URING_SUPPORTED)
   )
 endif()
 if (AGENTXX_BUILD_CLIENT)
-  target_link_libraries(agentxx_test PRIVATE ftxui::ftxui markdown::markdown-ui)
+  target_link_libraries(agentxx_test PRIVATE agentxx_client_static ftxui::ftxui markdown::markdown-ui)
   # 供 test.cpp 条件注册依赖 client 的测试模块
-  # AGENTXX_TUI_TEST_ACCESS: 打开 TUI 组件头里的测试辅助方法 (正式构建不编入)
+  # AGENTXX_TUI_TEST_ACCESS: 打开 TUI 组件头里的测试辅助方法 (实现位于 client 静态库)
   target_compile_definitions(agentxx_test PRIVATE AGENTXX_BUILD_CLIENT=1 AGENTXX_TUI_TEST_ACCESS=1)
 endif()
 

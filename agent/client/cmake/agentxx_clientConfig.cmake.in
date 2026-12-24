@@ -1,0 +1,16 @@
+@PACKAGE_INIT@
+
+# agentxx_client 包配置: 导入客户端实现静态库 agentxx_client_static
+# 依赖库的查找顺序由各包自身的 config 处理; 使用方需先按开关查好工具库的条件依赖
+# (io_uring / HyperScan), 再 find_package(agentxx_client)。
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(agentxx_static)
+find_dependency(cxx_pluginxx_ui)
+find_dependency(ftxui)
+find_dependency(markdown-ui)
+
+include("${CMAKE_CURRENT_LIST_DIR}/agentxx_clientTargets.cmake")
+
+check_required_components(agentxx_client)
