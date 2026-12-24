@@ -1861,11 +1861,54 @@
   sha256 与官方校验信息核对一致，llvm-mingw 的 ucrt 与 msvcrt 包实际下载计算 sha256，
   slproweb 清单核对 OpenSSL 4.1.1 的地址与 sha256；中英文 `design/index.md` 与
   `build/windows.md` 同步说明。
-- 未完成（转入后续批次或另开任务）：W-7 的各平台实际
-  跑 `gate --build`（Windows 顶层目标带 BUILD_ALWAYS 外部工程，整跑耗时长，本次只跑了
-  不带 `--build` 的检查流程）、
-  W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
-  逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建。
+- 实跑 gate --build（W-7 剩余）与干净构建（W-11 剩余）：WSL（Ubuntu）里清空 `agent/build/linux-debug`
+  后从零跑 `bash agent/script/linux_debug_build.sh`（`AGENTXX_BUILD_PARALLEL=10`，日志 5→8 逐轮修
+  编译错误，最后 `BUILD_EXIT=0`）；随后在同一构建目录跑 `bash agent/script/gate.sh --build`
+  （16:16:49Z→16:32:03Z，15 分 14 秒）：
+  - build PASS（顶层 `cmake --build --target agentxx_test_repo` + `cmake --install` + `build_plugins.sh`
+    都过，`exec/plugins` 下 21 个插件动态库）。
+  - id headers FAIL —— WSL 里的 `dart` 是 Windows 版（经 /mnt/c 的 fvm），`fvm` 的 shared.sh 是
+    CRLF，报 `$'\r': command not found`，属于 WSL 环境限制（同一检查在 Windows 侧 `gate.ps1` 为 PASS）；
+    脚本没为它开例外，要让 WSL 跑通必须装 Linux 版 Dart SDK。
+  - unit tests FAIL —— fail-fast 停在 `ffi_c_api`：`testHilInterrupt` 3 条失败（1956 权限中断请求
+    没到、interrupt payload 为空、1993 应答失败，624 通过 / 3 失败），与 Windows 上前几批已记下的
+    同一条未决问题一致，与本次改动无关；失败后的模块（含插件模块）未在 gate 里跑到。
+  - plugin exports FAIL → 查出是 W-6 改写 `check_plugin_exports.sh` 时把入口符号名写错：脚本要求
+    `agentxx_plugin_agent_*` / `agentxx_plugin_client_*`，实际导出的是 `agentxx_agent_plugin_*` /
+    `agentxx_client_plugin_*`（`plugin_api.h` 的 `AGENTXX_AGENT_PLUGIN_SYMBOL_*` 与 pluginxx
+    `entry.h` 的命名约定），而且要求里还带着已经不存在的 `start`、没算可选的 `mount` / `unmount`。
+    已修：允许符号表改为实际入口（`get_info` / `create` / `stop` / `destroy`，agent 侧另有
+    `mount` / `unmount`），必需入口按加载器要求 `create` / `stop` / `destroy`；`AGENTS.md` 同处的
+    旧描述（错误符号名、`create` 只建上下文 / `start` 做注册）一并更正。修完对 `exec/plugins`
+    21 个库跑为 OK，另用 5 个合成 `.so` 验证（只有 agent 入口 / 只有 client 入口 / 带 mount 与
+    unmount / 缺 stop / 多导出符号）得到 OK、OK、OK、FAIL、FAIL。
+  - sdk negative compile PASS；benchmark SKIP（未传 `--bench`）。
+- 干净构建里的 GCC 16 编译错误（W-11 剩余）：
+  - `lib/src/control/builtin_commands.cpp`: 协程里 `co_return co_await (handlers->*handler)(call)`
+    触发 GCC 16 内部错误（gimplify_target_expr → gimple_add_tmp_var），改为先接出 awaitable 再 await；
+  - `lib/src/control/identity.cpp`: POSIX 分支补 `<signal.h>`（`::kill` 未声明）；
+  - `lib/include/agentxx/agent/io/host_endpoint.h`: `serveTransport` 的 `ServeOptions` 默认实参改成
+    单参数重载（GCC 16 在类内求值嵌套结构体默认成员初始化器报错）；子模块 `cxx_pluginxx_ui` 的
+    `ContentRuntime` 同样改成独立默认构造（子模块提交 54cbdcc）；
+  - `test/plugin/test_client_plugins.cpp:7409` 与 `test/client/test_ui_capabilities.cpp:102`:
+    `XX_TEST_EXPECT_TRUE` 多传了一个消息参数（宏只收一个参数），改回单参数并把原消息写成上一行注释。
+- Linux/macOS 脚本 `set -u`（W-11 剩余）：`linux_debug_build.sh` / `macos_debug_build.sh` 的
+  `[[ -z "${BOOST_ROOT}" ... ]]` 与 `-DBOOST_ROOT="${BOOST_ROOT}"` 在变量未定义时直接退出，改为
+  `${BOOST_ROOT:-}` / `${OPENSSL_ROOT_DIR:-}`；`gate.sh` 与 `check_sdk_negative_compile.sh` 在
+  `set -uo pipefail` 前补注释说明故意不加 `-e`（逐项记录后统一给退出码）；`gate.sh` 的 dart 缺失
+  分支记录 id 由 `id headers` 改为清单里的 `ids`（原来会在摘要里多出一项 missing result）。
+- 验证（W-7、W-11）：`bash -n` 检查八个脚本通过；Windows 侧 `windows_debug_build.bat --quick all`
+  通过（8 分 32 秒）；`agentxx_test --log-level warn -f --skip-allow screen_capture,text_selection
+  boundaries control_commands control_identity ui_capabilities client_plugins` 1994 通过 0 失败；
+  WSL 里 `check_plugin_exports.sh` 对 21 个真实插件库 OK + 5 组合成库用例通过；WSL 里另跑了
+  `plugin_runtime`（844 通过）与 `plugins`（729 通过 1 失败）。`plugins` 的失败在
+  `test_plugins.cpp:2309`：Linux 上 `sleep 5` 被超时真的杀掉后插件报 `FAILED`，而用例只接受
+  `OK` 且正文含 `timed out` / `ExitCode`（Windows 上 `timeout /t 5 >nul` 立刻失败退出，所以那条
+  断言在 Windows 成立）；这是平台相关的期望，未改。
+- 未完成（转入后续批次或另开任务）：`ffi_c_api` 的 `testHilInterrupt` 3 条失败（Linux 与 Windows 都
+  复现）；`plugins` 模块在 Linux 上 1 条平台相关失败（`test_plugins.cpp:2309`）；`gate.ps1 -Build` 在 Windows 上会因 BUILD_ALWAYS 从源码重编第三方依赖（hyperscan 等），
+  试跑后中止，Windows 侧仍以 `--quick` 构建加目标模块测试覆盖；WSL 没有 Linux 版 Dart，`gate.sh` 的
+  id 检查只能在 Windows 过；macOS / iOS / Android 没有本机实跑。
 
 ### 第 8 批：测试基础设施
 
@@ -2017,4 +2060,4 @@
     固定等待改「等条件 + 上界」、静默跳过改 `TEST_SKIP`；P2 = 清掉 13 处直接往 stdout/stderr 打印、
     合并重复夹具（`findPluginDir` 等）、清注释与计数器。与 X-5（夹具全局状态）、X-9（跳过统计）
     有重叠的部分建议一起做。本轮只出报告，未改测试代码。
-- 未完成（转入后续批次或另开任务）：无（第 8 批 X-1…X-11 全部完成；第 7 批剩余 W-7 / W-11 见第 7 批记录）。
+- 未完成（转入后续批次或另开任务）：无（第 8 批 X-1…X-11 全部完成）。
