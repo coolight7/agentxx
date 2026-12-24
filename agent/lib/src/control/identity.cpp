@@ -18,6 +18,7 @@
 #if XX_IS_WIN_D
 #include <windows.h>
 #else
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif

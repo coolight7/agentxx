@@ -769,8 +769,15 @@ public:
     // ----- 连接 -----
 
     /// 在给定传输上服务一个连接 (收包循环 + 断线清理); 调用方 co_await
+    /// 不写成 `ServeOptions options = {}` 默认实参: GCC 16 在类内求值嵌套结构体
+    /// ServeOptions 的默认成员初始化器会报 "required before the end of its enclosing class"。
+    asio::awaitable<void> serveTransport(std::shared_ptr<AgentIOTransportBase> transport) {
+        return serveTransport(std::move(transport), ServeOptions{});
+    }
+
+    /// 同上, 带每条连接的覆盖参数
     asio::awaitable<void>
-        serveTransport(std::shared_ptr<AgentIOTransportBase> transport, ServeOptions options = {});
+        serveTransport(std::shared_ptr<AgentIOTransportBase> transport, ServeOptions options);
 
     /// 已接入的连接数 (诊断用)
     size_t connectionCount() const noexcept {

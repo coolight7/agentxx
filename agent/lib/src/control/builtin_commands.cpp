@@ -56,7 +56,11 @@ public:
             if (!plane) {
                 co_return CommandOutcome::failure(CommandError::Internal, "控制面已关闭");
             }
-            co_return co_await (handlers->*handler)(call);
+            // 不写成 `co_return co_await (handlers->*handler)(call)`: GCC 16 对协程里
+            // 这种成员指针调用的 await 表达式会内部错误 (gimplify_target_expr →
+            // gimple_add_tmp_var), 先把 awaitable 接出来再 await 就正常
+            auto pending = (handlers->*handler)(call);
+            co_return co_await std::move(pending);
         };
         std::string error;
         if (!registry_.add(std::move(spec), &error)) {
