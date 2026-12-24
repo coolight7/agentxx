@@ -99,8 +99,9 @@ TestResult testUiCapabilities() {
         caps.values.interpolation
     );
     XX_TEST_EXPECT_FALSE(json["values"].value("expressions", true));
-    XX_TEST_EXPECT_TRUE(caps.values.bind, "终端做构建期求值");
-    XX_TEST_EXPECT_TRUE(caps.values.interpolation, "终端认插值");
+    // 终端能力: 值可做构建期求值、支持插值
+    XX_TEST_EXPECT_TRUE(caps.values.bind);
+    XX_TEST_EXPECT_TRUE(caps.values.interpolation);
     XX_TEST_EXPECT_EQ(parsed.values.var, caps.values.var);
     XX_TEST_EXPECT_EQ(parsed.values.interpolation, caps.values.interpolation);
     XX_TEST_EXPECT_EQ(parsed.values.expressions, caps.values.expressions);

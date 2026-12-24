@@ -7406,10 +7406,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     if (item.is_object() && item.value("itemId", std::string{}) == fullId
                         && item.value("json", std::string{}).find("from-b")
                                != std::string::npos) {
-                        XX_TEST_EXPECT_TRUE(
-                            !handleHasJson(handleA, "from-b"),
-                            "第二个挂载点的快照带 from-b; 第一个挂载点的增量里不应有 from-b"
-                        );
+                        // 第二个挂载点的快照带 from-b 时, 第一个挂载点的增量里不应有 from-b
+                        XX_TEST_EXPECT_TRUE(!handleHasJson(handleA, "from-b"));
                         break;
                     }
                 }
