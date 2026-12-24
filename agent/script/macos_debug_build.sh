@@ -68,10 +68,10 @@ fi
 # ===== 编译加速配置 (ccache; 缓存目录/大小可用环境变量覆盖) =====
 agxx_build_setup_ccache "$src_dir"
 
-if [[ -z "${BOOST_ROOT}" && -d "$src_dir/third_party/boost-macos-build-debug/" ]]; then
+if [[ -z "${BOOST_ROOT:-}" && -d "$src_dir/third_party/boost-macos-build-debug/" ]]; then
     BOOST_ROOT=$(cd "$src_dir/third_party/boost-macos-build-debug/" && pwd)
 fi
-if [[ -z "${OPENSSL_ROOT_DIR}" && -d "$src_dir/third_party/OpenSSL-macos-build/" ]]; then
+if [[ -z "${OPENSSL_ROOT_DIR:-}" && -d "$src_dir/third_party/OpenSSL-macos-build/" ]]; then
     OPENSSL_ROOT_DIR=$(cd "$src_dir/third_party/OpenSSL-macos-build/" && pwd)
 fi
 
@@ -85,8 +85,8 @@ fi
 agxx_build_read_version "$src_dir"
 
 agxx_build_prepare_cmake_args "macos-debug" \
-    -DBOOST_ROOT="${BOOST_ROOT}" \
-    -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}"
+    -DBOOST_ROOT="${BOOST_ROOT:-}" \
+    -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR:-}"
 cmake -B "$build_dir" -S "$src_dir" \
     "${_generator_args[@]}" \
     "${agxx_build_cmake_args[@]}"
