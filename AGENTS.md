@@ -131,13 +131,14 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 ### 3.3 插件
 
 - 主程序与插件之间只能是纯 C ABI；不传递标准库或复用代码里的结构体。
-- 插件必须导出生命周期入口（`agentxx_plugin_agent_{get_info,create,start,stop,destroy}`，
-  client 侧 `agentxx_plugin_client_*`）；`create` 只建上下文，`start` 做注册，`stop` 撤销
-  自管资源，`destroy` 只释放本地对象。缺 start/stop 的插件拒绝加载。
+- 插件必须导出生命周期入口（agent 侧 `agentxx_agent_plugin_{get_info,create,stop,destroy}`，
+  另有可选的 `_mount` / `_unmount`；client 侧 `agentxx_client_plugin_*`）；`create` 合并了
+  构造与注册，`stop` 撤销自管资源，`destroy` 只释放本地对象。缺 create/stop/destroy 任一
+  入口的插件拒绝加载。
 - 同一动态库可被多个 agent 各建一个实例：禁止可变全局/函数级 static；实例状态只放实例
   堆块，回调经 `spec.user_data` 恢复；接口表查询结果存实例上下文（多实例三条硬性规则）。
 - agent 级注册（工具、权限、功能埋点实现行、提示词、图、资源、广播订阅）只能在插件 `mount`
-  回调里做；在 `start` 里做会返回 `AGENTXX_RESULT_ERR_NO_AGENT`。
+  回调里做；在 `create` 里做会返回 `AGENTXX_RESULT_ERR_NO_AGENT`。
 - 接口表只允许在表尾追加成员：基线不动、`VERSION` +1、读取用 `ifaceHas`；重排、改签名、
   删成员要换 IID。每张表四件套（IID / `struct_size` / `VERSION`+`MIN_VERSION` / `BASELINE_SIZE`）
   与成员顺序由 `boundaries` 校验。
