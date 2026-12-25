@@ -5,7 +5,7 @@
 - 修复此前记录的遗留问题：`ffi_c_api` 的 `testHilInterrupt` 3 条失败、`plugins` 在 Linux 上 1 条平台相关失败、`gate.ps1 -Build` 走顶层构建重编第三方依赖。
 
 ## 状态
-- 已完成（Windows debug 验证；WSL/Linux 侧与 macOS/iOS/Android 未实跑，见 work.md 遗留事项）
+- 已完成（Windows debug 与 WSL/Linux debug 全量实跑验证；macOS/iOS/Android 未实跑，见 work.md 遗留事项）
 
 ## 范围
 - `agent/test/**`（用例、夹具、辅助）
@@ -22,4 +22,5 @@
 ## 结论
 - 报告 §8 的 P0-1…P0-4、P1-1…P1-4、P2-1…P2-3 已按清单实施；P2-2 只统一了 `findPluginDir` 与 `pumpIoUntil`，`makeFixture` / 临时目录工厂未合并。
 - 遗留问题已修：FFI 插件加载（`ffi_runtime.cpp`）、`plugins` 超时用例、`gate.ps1 -Build`。
+- WSL/Linux 全量实跑补修了停止态 io 重启、异步事件槽生命周期、Json 按键读取包一层数组、ASan 下堆统计判断等问题；Windows 与 Linux 全量测试均通过，`gate.sh` 已按环境补充跳过名单。
 - 详细改动与验证数据见 `work.md`。

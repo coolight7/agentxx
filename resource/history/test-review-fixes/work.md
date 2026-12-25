@@ -84,6 +84,13 @@
   - Windows 验证：`plugins` 757 通过 0 失败；Linux 侧待 WSL 复验。
 - [x] 遗留：gate.ps1 -Build
   - 默认 windows-debug 且嵌套 lib 工程已配置时改走 `windows_debug_build.bat --quick all`；否则回退原顶层构建路径。
+- [x] WSL/Linux 实跑补修
+  - `bounded_wait.cpp`：`pumpOnce` / `drainReady` 调 `io->restart()`，修复上一轮 `run()` 跑到没工作后 io 保持停止态、后续泵送空转超时。
+  - `test_async_work.cpp`：本地 `pumpIoUntil` 改用 `waitIoUntil`（30s 上限，超时记失败）；入口补 `g_aw_passed/g_aw_failed` 清零（原先把无界 `io->run()` 留在停止态 io 上，Linux 全量跑到该模块时内存持续增长被系统杀掉）。
+  - `test_plugin_agent_runtime.cpp`：4 个 `EventSink` 提到 `PluginThreadFixture threads` 之前声明，保证插件线程先停、事件槽后销毁；`close_channel` / `unmount_root` 后的 `CLOSED` 断言改为 `waitUntil` 等事件到达，消除 Linux ASan heap-use-after-free 与竞态断言。
+  - `llm_simulator.h`：`DaSimValue` 按键 `operator[]` 直接返回子节点副本，不再用 `Value{...}`（Json 有初始化列表构造，大括号会再包一层数组导致 `test_remote_agent` 附件断言找不到 `image_url`）。
+  - `test_ftxui_text.cpp`：glibc/Android 的 `mallinfo2` 统计为 0 时返回 `nullopt`（链接 ASan 运行库但本编译单元未开 ASan 时读不到分配量）。
+  - `gate.sh`：默认 `skip_allow` 增加 `plugins`（Linux 默认不编可选媒体/OCR 插件）与 `http`（DNS 超时用例需 root 且黑洞 DNS 生效，环境不满足时跳过）。
 
 ## 验证记录（Windows debug）
 
@@ -93,11 +100,18 @@
   - core：`boundaries 25、control_identity 59、control_info 116、control_uri 87、control_mcp 51、invisible_text 35、chatbot_core 623、regex 156、json 197、persist_semantics 35、prompt_stability 19、json_view 74、json_reflection 15、diff_util 63、events 21、observability 114、session_schema 123、writer_lease 25、test_modules 3、interrupt_ui 339、ui_items 117、ui_kit 268、event_stream 34、event_hub 318、event_delivery 65、event_subagent 68、async_tools 194、feature_points 170、media_prepare 48、interrupt_bus 217、agent_host 271、string_tools 18、local_host_runtime 66、worktree 25、http 406、network_timeout 49、websocket 254、control_commands 446、remote_agent 384、mcp 420、acp 79、a2a 215、openai_provider 573、input_delivery 152、fake_provider 41、session_admin 55、session_sync 38、prompt_cache_prefix 34、anthropic_provider 294、cancel 46、agent 228、usage_ledger 29、http_recorder 87、util_misc（含在 client 批次）`。
   - plugin：`plugin_runtime 844、plugin_sdk 166、plugin_bridge 72、codegraph 31、plugins 757、plugin_llm_uncensored 34、plugin_cleanup 95、plugin_feature 45、plugin_point 67、plugin_net 40、plugin_broadcast 113、plugin_dispatch 117、plugin_executor 677、plugin_resources 121、plugin_host_mount 148、plugin_agent_runtime 218、plugin_example_runtime 50、plugin_example_chatbot 271、plugin_multi_mount 48、plugin_multi_instance 82、client_plugins 1424`。
   - 全部 failed=0。
-- 全量实跑：`agentxx_test --log-level warn -f` 全部 159 个模块通过（passed=47772 failed=0 skipped=0）。
+- 全量实跑（补修后）：`agentxx_test --log-level warn` 全部 159 个模块通过（passed=47773 failed=0 skipped=0）。
+
+## 验证记录（WSL/Linux debug，12 并行完整构建）
+
+- `linux_debug_build.sh` 完整构建 + 安装通过。
+- 受影响模块实跑：`ffi_c_api 630、ftxui_text 38、event_subagent 68、async_tools 194、agent_host 271、prompt_cache_prefix 34、plugins 735（2 skipped）、plugin_agent_runtime 219、remote_agent 384` 全绿，无 ASan 报错。
+- 全量实跑：`agentxx_test --log-level warn --skip-allow screen_capture,text_selection,plugins,http` 全部模块完成（passed=47586 failed=0 skipped=5；跳过项为 screen_capture 1、text_selection 1、http 1、plugins 2，均在 skip-allow 名单内）。
+- `bash -n agent/script/gate.sh` 通过；带 `http`/`plugins` 的 `--skip-allow` 实跑退出码 0。
 
 ## 遗留事项
 
-- WSL/Linux 侧未重建 `linux-debug` 复验（`plugins`、`ffi_c_api` 及受影响模块）。
+- macOS / iOS / Android 未实跑（环境限制）；Windows 与 WSL/Linux debug 已全量验证。
 - `makeFixture` / 临时目录 `uniqueTempDir()` 工厂未进一步合并（各文件夹具结构不同，本轮只统一 `findPluginDir` 与 `pumpIoUntil`）。
-- `screen_capture` / `text_selection` 等需要平台权限的模块未跑（按既有约定用 `--skip-allow`）。
+- `screen_capture` / `text_selection` 需要平台权限，Linux `http` 的 DNS 超时用例需要 root 且黑洞 DNS 生效，未验证部分按 `--skip-allow` 跳过。
 - `test_fake_provider` 3a 退避用例仍真实等待 2~4s（需要产品提供可配置退避基数或注入时钟，本轮未改产品）。
