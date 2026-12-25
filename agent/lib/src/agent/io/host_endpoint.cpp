@@ -1461,7 +1461,23 @@ void HostEndpoint::handleSessionFocus(
         data.workDir = a->agentContext->getSessionWorkDir(req.sessionId);
     }
     replyOk(transport, req.reqId, io::replyDataFocusToJson(data));
-    runtime->sendFocusState(transport, req, firstOfAgent);
+    // 推状态前先等会话对象加载完: 展示历史还在从会话库读, 没读完就推会把空会话
+    // 当成结果 (新建会话时本来就是空的, 照样回一份空同步让客户端清掉上一条会话)
+    asio::co_spawn(
+        ex_,
+        [weakHost = weak_from_this(), runtime, transport, req, firstOfAgent]()
+            -> asio::awaitable<void> {
+            co_await runtime->awaitSessionLoaded();
+            auto host = weakHost.lock();
+            // 等待期间连接可能已断开或不再关注该会话; 运行时已停也不再推
+            if (!host || runtime->stopped()
+                || !host->isFocused(transport, req.agentId, req.sessionId)) {
+                co_return;
+            }
+            runtime->sendFocusState(transport, req, firstOfAgent);
+        },
+        asio::detached
+    );
 }
 
 void HostEndpoint::handleSessionUnfocus(

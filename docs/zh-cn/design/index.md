@@ -519,7 +519,10 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   加入关注集合（已在集合里则刷新）：先回 `reply`（`data: {workDir, title}`），再只向这条连接
   推该会话的状态——`sync`（完整 / 尾窗 / 增量补拉 / delta 重放）、`model_info`、`context_stats`、
   `async_works`、`queue_update`（能力允许时）、未解决的 `interrupt_request`；这是该根第一个被
-  本连接关注的会话时再补 `model_list` 与 `permission_state`。关注只决定收哪些会话消息；请求按
+  本连接关注的会话时再补 `model_list` 与 `permission_state`。会话对象还没加载时先等它从会话
+  库读出来再推（不能把“还没读出来”当成空会话）；会话还没有展示历史时（新建会话、或还没
+  写入消息）同样回一份零条消息的完整同步：客户端切换会话时靠它把上一会话的展示历史整体
+  替换掉。关注只决定收哪些会话消息；请求按
   地址路由，与是否关注无关（应答只回发起连接）。`session_unfocus` 把会话移出关注集合，之后
   不再收该会话的推送
 - **Wire Protocol (v6)**: 双向 JSON 消息协议。**完整消息类型与字段表以

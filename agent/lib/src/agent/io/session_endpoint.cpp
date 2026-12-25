@@ -201,6 +201,35 @@ std::shared_ptr<Session> SessionRuntime::session() {
     return agent->agentContext->sessions->get(sessionId_);
 }
 
+asio::awaitable<std::shared_ptr<Session>> SessionRuntime::awaitSessionLoaded() {
+    // 已加载好 / 预加载已结束 / 运行已停: 直接返回当前会话 (可能为空)
+    if (auto sess = session(); sess) {
+        co_return sess;
+    }
+    if (sessionLoadedSignaled_ || stopped_.load(std::memory_order_acquire)) {
+        co_return session();
+    }
+    auto waiter = std::make_shared<SessionLoadedWaiter>(ex_, 1);
+    sessionLoadedWaiters_.push_back(waiter);
+    utilxx_base::AsioErrorCode ec;
+    co_await waiter->async_receive(asio::redirect_error(asio::use_awaitable, ec));
+    co_return session();
+}
+
+void SessionRuntime::signalSessionLoaded() {
+    if (sessionLoadedSignaled_) {
+        return;
+    }
+    sessionLoadedSignaled_ = true;
+    auto waiters           = std::move(sessionLoadedWaiters_);
+    sessionLoadedWaiters_.clear();
+    for (auto& waiter : waiters) {
+        if (waiter) {
+            waiter->try_send(utilxx_base::AsioErrorCode{}, true);
+        }
+    }
+}
+
 std::shared_ptr<SessionStore> SessionRuntime::sessionStore() const {
     auto agent = this->agent();
     if (agent && agent->agentContext && agent->agentContext->sessions) {
@@ -463,7 +492,9 @@ void SessionRuntime::sendFocusState(
                 queueSnapshot(),
                 helloTail
             );
-        } else if (deltaBufferMissed) {
+        } else {
+            // 没有展示历史也要回一份同步 (空快照): 客户端切到空会话 (新建会话, 或会话
+            // 还没写入任何消息) 时, 靠这份快照把上一条会话的展示历史整体替换掉
             replaySync = sync_builder::buildFullSync(
                 agentId_,
                 sessionId_,
@@ -1842,8 +1873,18 @@ asio::awaitable<void> SessionRuntime::run() {
     running_.store(true, std::memory_order_release);
     subscribeSessionEvents();
     // 预热会话: 历史从 SQLite 加载是阻塞操作, 先异步预热一次
-    if (auto agent = this->agent(); agent && agent->agentContext) {
-        co_await agent->agentContext->getSessionAsync(sessionId_);
+    // 预热结束 (成功、失败或驱动循环提前结束) 都要唤醒等加载的关注者,
+    // 否则关注方会一直等下去 (见 awaitSessionLoaded)
+    {
+        struct WarmUpGuard {
+            SessionRuntime* self;
+            ~WarmUpGuard() {
+                self->signalSessionLoaded();
+            }
+        } warmUpGuard{this};
+        if (auto agent = this->agent(); agent && agent->agentContext) {
+            co_await agent->agentContext->getSessionAsync(sessionId_);
+        }
     }
     recoverPendingInputs();
     // 事件投递入口: 登记本运行时作为该会话的驱动者
@@ -2039,6 +2080,8 @@ void SessionRuntime::stopImpl() {
         }
     }
     turnWaiters_.clear();
+    // 等会话预加载的等待者: 不再等下去 (关注状态照当前会话推)
+    signalSessionLoaded();
     inbox_.clearCollectEntries();
     if (collectTimer_) {
         collectTimer_->cancel();

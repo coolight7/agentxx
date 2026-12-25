@@ -256,6 +256,12 @@ public:
         bool                                         firstOfAgent
     );
 
+    /// 等会话对象预加载完成 (见 [run] 的异步预热)
+    /// - 关注一个还没加载的会话时, 展示历史还在从会话库读; 读完再推关注状态,
+    ///   否则会把"还没读出来"当成空会话推给客户端
+    /// - 已经加载好时立即返回; 运行时停止后也立即返回 (此时会话可能仍为空)
+    asio::awaitable<std::shared_ptr<Session>> awaitSessionLoaded();
+
     /// 会话标题 (读会话库/内存会话; 空 = 未命名)
     std::string currentTitle();
 
@@ -386,6 +392,8 @@ private:
     using LocalReplyChannel = asio::experimental::concurrent_channel<void(ErrorCode, ServiceResult)>;
     /// 等一轮轮次结束的等待信号 (true = 有新结果, false = 超时)
     using TurnWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
+    /// 等会话预加载结束的等待信号 (true = 预加载结束)
+    using SessionLoadedWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
 
     /// 进行中的中断询问在展示历史里的行 (msgId + 描述 ui 快照)
     /// - 行由 onInterruptAsked 写入展示历史, onInterruptSettled 按 msgId 更新
@@ -413,6 +421,9 @@ private:
 
     /// 失败全部未完成的本地等待项 (运行时停止)
     void failAllLocalReplies(std::string_view error);
+
+    /// 会话预加载结束 (预加载完成或运行停止时调用): 唤醒等会话的等待者 (幂等)
+    void signalSessionLoaded();
 
     /// 回一次请求结果: sender 为空时交给本地等待项, 否则回 WireReply 给发起连接
     void completeRequest(
@@ -526,6 +537,11 @@ private:
     /// 最近一次轮次结果 (直接调用等本轮结束时读)
     std::optional<WireTurnResult>            lastTurnResult_;
     std::vector<std::shared_ptr<TurnWaiter>> turnWaiters_;
+
+    /// 等会话预加载结束的等待者 (预加载结束或运行停止时全部唤醒; 见 [awaitSessionLoaded])
+    std::vector<std::shared_ptr<SessionLoadedWaiter>> sessionLoadedWaiters_;
+    /// 会话预加载是否已经结束 (幂等唤醒用)
+    bool sessionLoadedSignaled_ = false;
 
     bool sessionSubscribed_ = false;
     size_t compactDoneSubId_ = 0;

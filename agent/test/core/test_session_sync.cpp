@@ -84,6 +84,12 @@ struct Recorder {
         return syncs.size();
     }
 
+    /// 丢掉已记录的同步 (夹具用它清掉建会话时那份同步, 内容已在 initialSync 里)
+    void clearSyncs() {
+        std::lock_guard<std::mutex> lock(mu);
+        syncs.clear();
+    }
+
     std::optional<agentxx::agent::WireSyncPayload> sync(size_t index) {
         std::lock_guard<std::mutex> lock(mu);
         return index < syncs.size() ? std::optional<agentxx::agent::WireSyncPayload>{syncs[index]}
@@ -165,6 +171,8 @@ struct Fixture {
 
     bool     helloDone = false;
     int32_t  tailCount = -1; ///< -1 = 用服务端默认值
+    /// 夹具建完会话后的首份同步 (见 makeFixture)
+    std::optional<agentxx::agent::WireSyncPayload> initialSync;
 };
 
 asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, int pollMs = 15) {
@@ -252,11 +260,18 @@ asio::awaitable<std::shared_ptr<Fixture>>
         }),
         asio::detached
     );
-    // 握手 + 关注会话 (之后客户端才能发输入; 空会话不发同步)
+    // 握手 + 关注会话 (之后客户端才能发输入; 空会话也回一份空快照): 首份同步
+    // 留在 initialSync 供用例断言 (关注空会话/还没加载的会话时回的内容), 并从
+    // 记录里清掉, 后续用例只数自己发起的关注所产生的同步
     fx->sendHello(0);
     co_await waitFor([&] {
         return fx->endpoint->endpoint()->findSessionRuntime("root", sessionId) != nullptr;
     });
+    co_await waitFor([&] {
+        return fx->recorder->syncCount() >= 1;
+    });
+    fx->initialSync = fx->recorder->sync(0);
+    fx->recorder->clearSyncs();
     co_return fx;
 }
 
@@ -517,6 +532,72 @@ asio::awaitable<void> test_restored_title_not_repushed() {
     removeTempRoot(root);
 }
 
+// ---------------------------------------------------------------------------
+// 7. 关注空会话 (新建会话 / 还没写入消息): 照样回一份空同步
+// ---------------------------------------------------------------------------
+
+asio::awaitable<void> test_empty_session_focus_sync() {
+    auto fx = co_await makeFixture("sync-empty-session");
+
+    // 首次关注 (lastSeq = 0): 空快照, 不是增量
+    XX_TEST_EXPECT_TRUE(fx->initialSync.has_value());
+    if (fx->initialSync) {
+        XX_TEST_EXPECT_EQ(fx->initialSync->sessionId, std::string{"sync-empty-session"});
+        XX_TEST_EXPECT_FALSE(fx->initialSync->incremental);
+        XX_TEST_EXPECT_TRUE(fx->initialSync->messages.empty());
+        XX_TEST_EXPECT_EQ(fx->initialSync->fromIndex, uint64_t{0});
+        XX_TEST_EXPECT_EQ(fx->initialSync->totalMessages, uint64_t{0});
+        XX_TEST_EXPECT_EQ(fx->initialSync->lastViewSeq, uint64_t{0});
+    }
+
+    // 会话还没产出任何展示消息时再次关注: 同样回空快照
+    fx->sendHello(0);
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return fx->recorder->syncCount() >= 1;
+    }));
+    if (auto sync = fx->recorder->sync(0)) {
+        XX_TEST_EXPECT_FALSE(sync->incremental);
+        XX_TEST_EXPECT_TRUE(sync->messages.empty());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. 关注还没加载的持久化会话 (服务端新进程): 等会话加载完再推同步
+//    - 会话历史要从会话库读, 没读完就推会把空会话当成结果推给客户端
+// ---------------------------------------------------------------------------
+
+asio::awaitable<void> test_focus_unloaded_persisted_session() {
+    const auto        root = makeTempRoot();
+    const std::string sid  = "sync-unloaded-session";
+    {
+        auto fx = co_await makeFixture(sid, root);
+        co_await runOneTurn(fx, "persisted turn");
+    }
+    {
+        // 新端点里会话还没加载: 夹具的首个关注请求应拿到库里的展示历史
+        auto fx = co_await makeFixture(sid, root);
+        XX_TEST_EXPECT_TRUE(fx->initialSync.has_value());
+        if (fx->initialSync) {
+            XX_TEST_EXPECT_FALSE(fx->initialSync->incremental);
+            // 一轮对话至少留下用户消息与模型回复两条展示历史
+            XX_TEST_EXPECT_TRUE(fx->initialSync->messages.size() >= 2);
+            XX_TEST_EXPECT_EQ(
+                fx->initialSync->totalMessages,
+                static_cast<uint64_t>(fx->initialSync->messages.size())
+            );
+            bool hasUserText = false;
+            for (const auto& m : fx->initialSync->messages) {
+                if (m.text.find("persisted turn") != std::string::npos) {
+                    hasUserText = true;
+                    break;
+                }
+            }
+            XX_TEST_EXPECT_TRUE(hasUserText);
+        }
+    }
+    removeTempRoot(root);
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_session_sync_tests() {
@@ -530,6 +611,8 @@ asio::awaitable<TestResult> run_session_sync_tests() {
     co_await test_auto_title_push();
     co_await test_auto_title_before_turn_end();
     co_await test_restored_title_not_repushed();
+    co_await test_empty_session_focus_sync();
+    co_await test_focus_unloaded_persisted_session();
     co_return TestResult{g_sy_passed, g_sy_failed};
 }
 
