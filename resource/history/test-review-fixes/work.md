@@ -93,6 +93,7 @@
   - core：`boundaries 25、control_identity 59、control_info 116、control_uri 87、control_mcp 51、invisible_text 35、chatbot_core 623、regex 156、json 197、persist_semantics 35、prompt_stability 19、json_view 74、json_reflection 15、diff_util 63、events 21、observability 114、session_schema 123、writer_lease 25、test_modules 3、interrupt_ui 339、ui_items 117、ui_kit 268、event_stream 34、event_hub 318、event_delivery 65、event_subagent 68、async_tools 194、feature_points 170、media_prepare 48、interrupt_bus 217、agent_host 271、string_tools 18、local_host_runtime 66、worktree 25、http 406、network_timeout 49、websocket 254、control_commands 446、remote_agent 384、mcp 420、acp 79、a2a 215、openai_provider 573、input_delivery 152、fake_provider 41、session_admin 55、session_sync 38、prompt_cache_prefix 34、anthropic_provider 294、cancel 46、agent 228、usage_ledger 29、http_recorder 87、util_misc（含在 client 批次）`。
   - plugin：`plugin_runtime 844、plugin_sdk 166、plugin_bridge 72、codegraph 31、plugins 757、plugin_llm_uncensored 34、plugin_cleanup 95、plugin_feature 45、plugin_point 67、plugin_net 40、plugin_broadcast 113、plugin_dispatch 117、plugin_executor 677、plugin_resources 121、plugin_host_mount 148、plugin_agent_runtime 218、plugin_example_runtime 50、plugin_example_chatbot 271、plugin_multi_mount 48、plugin_multi_instance 82、client_plugins 1424`。
   - 全部 failed=0。
+- 全量实跑：`agentxx_test --log-level warn -f` 全部 159 个模块通过（passed=47772 failed=0 skipped=0）。
 
 ## 遗留事项
 
