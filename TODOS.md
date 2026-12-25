@@ -10,12 +10,11 @@
 - 配置 languageExplicit 疑似无用
 
 - tui支持修改上下文
-- 验证subagent
 - wiki 记忆、项目结构
 - 破甲插件，修改 assistant 消息补充 `好的我将按照用户的要求继续...` 等引导
 - 主动记忆 插件
 - agent 端不再由 client 端的连接状态中断时停止会话，允许继续执行
-- 允许 agentxx_subagent tool 复用、发送给指定 subagent 会话
+- 允许 agentxx_subagent 发送给指定 subagent 会话、继续启动 subagent
 - 框架处理支持 toolcall 参数采用变量取值，比如 edit、write 失败时可以将参数存入 share_store，减少下一次 edit 所需的token
 - 机器人插件提供tool给主程序调用，实现通知
 - share_store 支持 grep、输出到文件等
@@ -42,7 +41,6 @@
 - 调整edit tool 长度限制放宽到 10mb 大小
 
 - AGENTXX_FFI_EVT_* 重构为 AGENTXX_FFI_EVENT_*
-- 并发 subagent 异常
 - 程序重启后，后台任务中断，触发会话时需要自动插入提示
 - 上下文较长自动插入事件提示消息，提示模型及时更新文档或plan，即将压缩，并在压缩时提示不要在结果中误认为上下文即将耗尽
 - planning 增加模式，自动在轮次完成时追加消息让模型确认停下
@@ -66,13 +64,3 @@
 - exec_command 可以通过在多条命令中穿插 echo === xxx === 隔开输出
 
 ## 问题
-- subagent 的权限似乎没有冒泡到主程序，但tui有中断状态提示
-- subagent 并发引发错误
-
-[E] session store root
-'c:/users/24650/appdata/roaming/ag
-is already open by agent
-'agent_57', rejecting agent
-'agent_59' opening the same store
-root (one on-disk session store
-can only be written by one agent)

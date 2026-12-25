@@ -8,11 +8,11 @@
 #include "agentxx-client/io/tui/plugin_ui_items.h"
 #include "agentxx-client/io/tui/text_layout.h"
 #include "agentxx-client/io/tui/ui_components.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "agentxx/event/text_sections.h"
 #include "agentxx/plugin/client/client_plugin_manager.h" // ClientToolDecor 完整定义 (头文件中仅前置声明)
 #include "agentxx/util/exception.h"
 #include "agentxx/util/invisible_text.h"
-#include "agentxx/agent/share_store_offload.h"
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/terminal.hpp"
@@ -1362,14 +1362,22 @@ void MessageListComponent::onHistoryTrimmed(size_t count) {
     trimHeadHits(
         attachmentHits_,
         count,
-        [](const AttachmentHitBox& hit) { return hit.msgIndex; },
-        [](AttachmentHitBox& hit, size_t index) { hit.msgIndex = index; }
+        [](const AttachmentHitBox& hit) {
+            return hit.msgIndex;
+        },
+        [](AttachmentHitBox& hit, size_t index) {
+            hit.msgIndex = index;
+        }
     );
     trimHeadHits(
         collapsibleHits_,
         count,
-        [](const CollapsibleHit& hit) { return hit.index; },
-        [](CollapsibleHit& hit, size_t index) { hit.index = index; }
+        [](const CollapsibleHit& hit) {
+            return hit.index;
+        },
+        [](CollapsibleHit& hit, size_t index) {
+            hit.index = index;
+        }
     );
 }
 
@@ -1875,8 +1883,7 @@ void MessageListComponent::appendAttachmentList(
         Elements   row;
         row.push_back(text("|- ") | color(theme.accentColor));
         row.push_back(
-            text(fmt::format("{}: {}", tr(iconKey), att.displayName))
-            | color(theme.accentColor)
+            text(fmt::format("{}: {}", tr(iconKey), att.displayName)) | color(theme.accentColor)
         );
         if (const std::string sizeText = attachmentSizeText(att.sizeBytes); !sizeText.empty()) {
             row.push_back(text(" " + sizeText) | color(theme.hintColor));
@@ -2098,12 +2105,8 @@ Element MessageListComponent::buildMessageBlock(
             if (expanded) {
                 // 展开态正文按 markdown 渲染 (与 Assistant/Think 同一套实现):
                 // 压缩提示的 `[Result]` 段就是摘要原文, 里面常有标题/列表/代码块
-                auto [el, builder] = renderMarkdown(
-                    msg.text,
-                    contentColor,
-                    theme.markdownTheme,
-                    maxWidth
-                );
+                auto [el, builder]
+                    = renderMarkdown(msg.text, contentColor, theme.markdownTheme, maxWidth);
                 if (builder) {
                     mdBuilders.push_back(std::move(builder));
                 }
@@ -2360,7 +2363,10 @@ Element MessageListComponent::buildMessageBlock(
                     }
                     if (!finished) {
                         // 运行中与占位行同一句文案 (默认渲染才会走到这里)
-                        lines.push_back(text(tr("msg.genToolCalling")) | color(theme.toolColor));
+                        lines.push_back(
+                            text(fmt::format("  {}", tr("msg.genToolCalling")))
+                            | color(theme.toolColor)
+                        );
                         return;
                     }
                     if (msg.tool->toolResult.empty()) {
@@ -2622,9 +2628,9 @@ void revealPathInFileManager(const TUICtx& ctx, std::string path) {
         return;
     }
     auto launch = [p = std::move(path)] {
-        // 命令参数中的路径加双引号包裹, 防空格/特殊字符截断
-        // (路径本身含双引号属极端情况, 此处不做转义处理)
-        // 路径字符串为 UTF-8: 下面的宽字符 API 调用负责转成 UTF-16
+    // 命令参数中的路径加双引号包裹, 防空格/特殊字符截断
+    // (路径本身含双引号属极端情况, 此处不做转义处理)
+    // 路径字符串为 UTF-8: 下面的宽字符 API 调用负责转成 UTF-16
 #if XX_IS_WIN_D
         auto wpath = utilxx_base::utf8ToPath(p);
         // Explorer 的 /select, 只认反斜杠的原生路径; 附件路径保存的是通用形式
@@ -2639,14 +2645,9 @@ void revealPathInFileManager(const TUICtx& ctx, std::string path) {
         // 直接用 ShellExecuteW 启动 explorer.exe (不经 cmd 解析): 路径中的
         // 空格、&、括号等字符不会被当成命令分隔符; 启动后立即返回
         const std::wstring params = L"/select,\"" + wpath.wstring() + L"\"";
-        const auto         ret    = reinterpret_cast<intptr_t>(ShellExecuteW(
-            nullptr,
-            L"open",
-            L"explorer.exe",
-            params.c_str(),
-            nullptr,
-            SW_SHOWNORMAL
-        ));
+        const auto         ret    = reinterpret_cast<intptr_t>(
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL)
+        );
         // ShellExecuteW 返回值 <= 32 表示启动失败 (见 Win32 文档)
         if (ret <= 32) {
             XX_LOGW("[tui] failed to open file manager for attachment path: {}", p);
