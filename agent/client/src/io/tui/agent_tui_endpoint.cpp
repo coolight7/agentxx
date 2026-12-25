@@ -62,10 +62,7 @@ bool TUIClientAgentIO::sendPluginDataUp(const std::string& topic, const std::str
         XX_LOGW("[tui] sendPluginDataUp dropped (no transport): {}", topic);
         return false;
     }
-    agentxx::agent::WirePluginDataUp up;
-    up.topic = topic;
-    up.data  = json;
-    sendToPeer(std::move(up));
+    requestPluginDataUp(topic, json);
     return true;
 }
 

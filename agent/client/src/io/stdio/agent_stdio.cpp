@@ -363,10 +363,7 @@ bool StdIOClientAgentIO::sendPluginDataUp(const std::string& topic, const std::s
         XX_LOGW("[stdio] sendPluginDataUp dropped (no transport): {}", topic);
         return false;
     }
-    agentxx::agent::WirePluginDataUp up;
-    up.topic = topic;
-    up.data  = json;
-    sendToPeer(std::move(up));
+    requestPluginDataUp(topic, json);
     return true;
 }
 

@@ -2660,6 +2660,66 @@ void test_tui_sync_keeps_session_independent_state() {
     }
 }
 
+/// 插件数据上行 (send_plugin_data / client_interfaces 上报): 请求必须带默认根 id 与 reqId
+///
+/// 这两项漏填时, 服务端按空 agentId 找不到根, 回 agent_not_found; 启动日志里
+/// 会出现 `[tui] request 0 failed: agent '' is not mounted (agent_not_found)`
+void test_tui_plugin_data_up_message_fields() {
+    asio::io_context ioc;
+    auto             ex        = ioc.get_executor();
+    auto             tui       = std::make_shared<TUIClientAgentIO>(ex, "session-1", TUITheme::darkTheme());
+    auto             transport = std::make_shared<MockTestTransport>();
+    tui->setTransport(transport);
+
+    // 1. 默认根 id 为 root; reqId 由请求序号分配 (非 0), 主题与数据原样带上
+    transport->sentMessages.clear();
+    XX_TEST_EXPECT_TRUE(
+        tui->sendPluginDataUp("agentxx.client.host.client_interfaces", R"({"interfaces":[]})")
+    );
+    bool sawUp = false;
+    for (const auto& msg : transport->sentMessages) {
+        if (auto* up = std::get_if<agentxx::agent::WirePluginDataUp>(&msg)) {
+            sawUp = true;
+            XX_TEST_EXPECT_EQ(up->agentId, std::string("root"));
+            XX_TEST_EXPECT_TRUE(up->reqId != 0);
+            XX_TEST_EXPECT_EQ(
+                up->topic,
+                std::string("agentxx.client.host.client_interfaces")
+            );
+            XX_TEST_EXPECT_EQ(up->data, std::string(R"({"interfaces":[]})"));
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawUp);
+
+    // 2. 换了默认根 (hello_ack 里 primary 的那个) 之后, 上行请求跟着用新的根 id,
+    //    且每次请求的 reqId 不同
+    transport->sentMessages.clear();
+    tui->setAgentId("agent-2");
+    XX_TEST_EXPECT_TRUE(tui->sendPluginDataUp("agentxx.client.plugin.demo.refresh", "{}"));
+    XX_TEST_EXPECT_TRUE(tui->sendPluginDataUp("agentxx.client.plugin.demo.refresh", "{}"));
+    uint64_t firstReqId = 0;
+    int      upCount    = 0;
+    for (const auto& msg : transport->sentMessages) {
+        if (auto* up = std::get_if<agentxx::agent::WirePluginDataUp>(&msg)) {
+            ++upCount;
+            XX_TEST_EXPECT_EQ(up->agentId, std::string("agent-2"));
+            XX_TEST_EXPECT_TRUE(up->reqId != 0);
+            if (firstReqId == 0) {
+                firstReqId = up->reqId;
+            } else {
+                XX_TEST_EXPECT_TRUE(up->reqId != firstReqId);
+            }
+        }
+    }
+    XX_TEST_EXPECT_EQ(upCount, 2);
+
+    // 3. 传输已关闭: 不发消息, 返回 false
+    transport->sentMessages.clear();
+    transport->isAlive = false;
+    XX_TEST_EXPECT_FALSE(tui->sendPluginDataUp("agentxx.client.plugin.demo.refresh", "{}"));
+    XX_TEST_EXPECT_TRUE(transport->sentMessages.empty());
+}
+
 TestResult testTuiSettings() {
     g_tui_settings_passed = 0;
     g_tui_settings_failed = 0;
@@ -2712,6 +2772,7 @@ TestResult testTuiSettings() {
     test_tui_add_model_result_switches_model();
     test_tui_pending_request_timeout_and_disconnect();
     test_tui_focus_reply_matched_by_reqid();
+    test_tui_plugin_data_up_message_fields();
     test_tui_sync_keeps_session_independent_state();
 
     return TestResult{g_tui_settings_passed, g_tui_settings_failed};

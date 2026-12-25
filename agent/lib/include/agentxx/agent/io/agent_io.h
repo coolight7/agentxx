@@ -143,6 +143,11 @@ public:
     /// - 服务端把标题持久化到会话库, 以 `reply.data = {title}` 回应成功/失败原因
     virtual uint64_t requestRenameSession(std::string sessionId, std::string title);
 
+    /// 插件数据上行 [client]: 服务端把数据发布到对应根的事件总线
+    /// - `topic` 必须是 `agentxx.client.*` (服务端校验, 不通过回 invalid_args)
+    /// - 返回值是本次请求的 reqId (应答无人配对, 失败时客户端只记日志)
+    virtual uint64_t requestPluginDataUp(std::string topic, std::string data);
+
     /// 发送用户输入到对端 [client]
     /// - 是否首轮由服务端自行管理; 模型切换经 requestSelectModel
     /// - 发送后通知事件接收器 (ClientEventSink::onUserInput)
