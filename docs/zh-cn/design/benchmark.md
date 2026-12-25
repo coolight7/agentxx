@@ -1,7 +1,7 @@
-# 资源基准测试 (agentxx_benchmark)
+# 性能测试 (agentxx_benchmark)
 
 性能基准程序 `agentxx_benchmark` 除微基准 (字符串/正则/路由/CodeAgent 初始化等) 外,
-还包含一组**资源基准测试** (`resource_*` 模块), 目标是在尽量贴近真实运行的形态下
+还包含一组**性能测试** (`resource_*` 模块), 目标是在尽量贴近真实运行的形态下
 采集内存/CPU/渲染数据, 并把内存归属拆到模块级别, 供优化前后对比。
 
 - 编译: 顶层 `-DAGENTXX_BUILD_BENCHMARK=ON` (release 脚本默认开启), 产物 `{build}/exec/agentxx_benchmark`

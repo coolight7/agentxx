@@ -43,6 +43,7 @@
 - 压缩提示词中的 目标 分段明确用户目标意图，强化自行实施任务
 - 增加 bun 探测
 
+- 并发 subagent 异常
 - 程序重启后，后台任务中断，触发会话时需要自动插入提示
 - 上下文较长自动插入事件提示消息，提示模型及时更新文档或plan，即将压缩，并在压缩时提示不要在结果中误认为上下文即将耗尽
 - planning 增加模式，自动在轮次完成时追加消息让模型确认停下
@@ -52,6 +53,7 @@
 - js kit 迁移到 js runtime
 - 插件测试迁移到各自的文件夹内
 - client 端反向注入tool到agent端，调用时转发
+- store/read 的 offset 跟 offload tip 要对应
 
 - SVG/HTML绘制支持
 - 透视UI，虚拟现实/玻璃显示(车挡风玻璃、眼镜)
@@ -77,3 +79,8 @@ root (one on-disk session store
 can only be written by one agent)
 
 - "^#{1,3} "、"^#+" Grep tool 索引结果不对
+
+- tui 滑动到顶部触发加载历史报错：
+[W] [tui] drop non-contiguous
+history page (start=23495,
+count=100, window start=23658)

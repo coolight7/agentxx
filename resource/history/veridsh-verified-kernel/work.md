@@ -1,0 +1,277 @@
+# 实施记录
+
+## 进度
+
+- [x] 建立任务目录与骨架（2026-12-25）
+- [x] veriDSH 理念与总架构通读记录（`veridsh-analysis.md` §0–§2）
+- [x] veriDSH 微内核形态、适配器与证明范围记录（`veridsh-analysis.md` §3–§7）
+- [x] veriDSH 宿主集成点、测试与门禁记录（`veridsh-analysis.md` §8–§9）
+- [x] agentxx 核心源码对照（`agentxx-analysis.md`）
+- [x] 重构设计与验证方案（`plan.md`，初稿）
+- [x] 按用户答复修订方案（`plan.md`、`index.md`、分析分册同步）
+- [x] 核对整理
+- [x] 按用户第二轮答复更新方案（Lean 路径、独立脚本、ESBMC、旧会话处理、阶段自定）
+- [x] 写 `rationale.md`（veriDSH 的理念/原理/预期效果；各模块的缺陷原因与预期效果）
+- [x] 第二轮核对
+- [x] 按用户第三轮意见调整 M2（参数只记摘要、超时 0 保留、fullAuth 与权限模式可注册）
+- [x] 第三轮核对
+- [x] 按第四轮讨论改 M2（按会话 + tool_call_id 授权，状态机不记参数，判定在参数修正后，批准后修改接口）
+- [x] 第四轮核对
+- [x] 按第五轮意见再改 M2：调用身份改为 `declare` 签发的 token（槽位 + 代次），状态机不做 id 检查
+- [x] 第五轮核对
+
+## 第一步：建立任务目录与骨架（2026-12-25）
+
+- 新建 `resource/history/veridsh-verified-kernel/`：`index.md`、`plan.md`、`work.md`、
+  `veridsh-analysis.md`、`agentxx-analysis.md`。
+- 只写文档，不改产品代码。
+
+## 第二步：veriDSH 通读（`veridsh-analysis.md`）
+
+- 读：`README.zh.md`、`AGENTS.md`、`docs/architecture.zh.md`、`docs/sedsh/ARCHITECTURE.md`、
+  `docs/SECURITY_DIFFERENCES.md`、`docs/UPSTREAM_SYNC.zh.md`、`docs/core-guidelines/*`、
+  `docs/defensive-patterns/*`、`docs/testing.zh.md`、`docs/glossary.zh.md`、
+  `docs/subsystems/{tools,approval}.zh.md`、`docs/agent-lifecycle.zh.md`、
+  `docs/tool-execution-pipeline.zh.md`。
+- 读微内核与校验链：`vendor/vharness-dist/runtime.json`、`sdk/dsh/wasm-manifest.json`、
+  `adapters/*.min.d.ts`（surface、tools、runtime、cordis、permission-admission、path-policy、
+  filesystem、compaction、compaction-policy、verified-edit、events、worker-lane、child-runs、
+  agent-registration、driver-lane、run-lane、verified-journal、store-lanes、value-envelope、stream、
+  structured-output、approval-boundary）与 `approval-boundary.min.js`、`runtime.min.js` 片段；
+  `scripts/sedsh/{prepare,runtime,smoke}.mjs`、`apps/cli/src/kernel.ts`。
+- 读宿主接入点：`packages/core/tools/src/pipeline.ts`（ToolControl 调用顺序）、
+  `packages/core/session-store/src/{index,surface}.ts`（发布凭据、DshSurface）、
+  `packages/core/agent-loop/src/{agent,inbox}.ts`（Activity、inbox claims）、
+  `packages/session/session-persistence-jsonl/src/index.ts`（JournalFile/DurableEffects）、
+  `packages/session/session-projection/src/index.ts`（DshProjectionOwners）、
+  `packages/fs/tool-fs`（路径解析与写入判定）、`vendor/cordis/src/{index,events,fiber,context}.ts`
+  的 verified 导入。
+- 记录：`veridsh-analysis.md` §0–§10（总架构、内核形态、适配器分类、证明范围、工程实践、
+  宿主集成点、测试与门禁、对 agentxx 的启示）。
+- 验证：每个结论都带来源文件/行（例如 ABI 导出与 no-import 校验来自 `scripts/sedsh/runtime.mjs`，
+  1,995 条检查与工具链版本来自 `docs/sedsh/ARCHITECTURE.md`）。未跑代码。
+
+## 第三步：agentxx 对照（`agentxx-analysis.md`）
+
+- 读：`agent/lib/include/agentxx` 下的 `agent/{base_agent,context,session_store,writer_lease,
+  llm_context,view_history,session_claims,agent_host,agent_runner,async_work,async_work_delivery}.h`、
+  `nodes/{toolcall,wrap_handle}.h`、`middlewares/{middleware,middleware_handle,permission,
+  summarization}.h`、`event/hub.h`、`plugin/{plugin_manager,plugin_mount}.h`、
+  `agent/io/{host_endpoint,session_inbox,input_ledger}.h`、`tools/tool.h`；
+  对应实现 `src/agent/{base_agent,context,agent_runner,agent_host}.cpp`、`src/nodes/toolcall.cpp`
+  （prepare/run/finalize、取消占位、中断缓存）、`src/middlewares/permission.cpp`、
+  `src/event/hub.cpp`、`src/agent/async_work.cpp`、`src/plugin/{plugin_manager_lifecycle,
+  plugin_mount}.cpp`、`src/agent/io/host_endpoint.h` 的方法表。
+- 记录：按 G1/G2/G3 逐条对照（§3–§6）、状态归属（§7）、对照总表（§8）、可借鉴机制（§9）。
+- 验证：关键结论带文件/函数级位置；发现的缺口都是"实现里没有对应机制的"或"靠多个调用点约定"
+  的位置，没有断言不可能验证的内部行为。
+
+## 第四步：重构设计与验证方案初稿（`plan.md`，已被第五步修订）
+
+- 初稿按「独立验证内核 + 可信宿主」写（C ABI 静态库、Rust+Verus 备选）；用户答复后改为
+  「整个 libagentxx 视为内核 + 选定模块形式化证明、纯 C++ + Lean」。
+
+## 第五步：按用户答复修订（2026-12-25）
+
+用户确认的六点（写入 `plan.md` §1、§8，`index.md` 关键决策）：
+
+1. 无需区分内核：把整个 libagentxx 视为内核，只对部分模块做形式化证明设计；
+2. 实现语言纯 C++；证明部分搭配 Lean；
+3. 已有会话库可以丢弃，无需兼容与迁移；
+4. 插件同步改造；
+5. 事件与订阅重放要做；
+6. 客户端暂不修改；方便的话可同步重构/复用代码。
+
+据此改动：
+
+- `plan.md` 重写：
+  - 标题与 §1/§3.1 改为「libagentxx 整体作为内核」；去掉独立内核库、C ABI 静态库、
+    Rust+Verus 首选与 wasm 取舍；
+  - 受检模块由 K1–K6 改名 M1–M6（`SessionModule`、`ToolModule`+`PolicyModule`、`TaskModule`、
+    `EventModule`、`ExtensionModule`、`SubscriberModule`），状态/转移/不变量基本保留；
+  - §3.5 改为「Lean 4 模型 + 纯 C++ 实现」：Lean 模型与归纳证明、C++ 对齐约定、
+    Lean 生成测试向量回放、可选 CBMC、证明覆盖与可信基说明；
+  - §3.2、§4：旧会话库丢弃、不写迁移；新 schema 从零；
+  - §3.7 取舍表按新口径更新；§5 阶段 0 改为 Lean 证明设施与 C++ 状态机整理；
+  - §6 表格改用 M 编号与 `agent/spec/lean/...`；§7 风险表更新；
+  - §8 改为「已确认（用户 6 条）」+「待确认（4 条）」。
+- `index.md`：目标、状态、关键决策、结论同步为新口径。
+- `veridsh-analysis.md` §10 与 `agentxx-analysis.md` 开头补一句说明：分析里 veriDSH 的做法是
+  参考，本仓库落地口径以 `plan.md` 为准（纯 C++、Lean 证明、整个 libagentxx 为内核）。
+
+## 第六步：核对（2026-12-25）
+
+- 检查标题编号连续（`plan.md` 1–8、`agentxx-analysis.md` 1–9、`veridsh-analysis.md` 0–10），
+  分册之间的引用（§号、文件名）存在且相符。
+- 去重与用词整理：删掉 `veridsh-analysis.md` 中重复列出的 `dshOwnCatalogEvent`；把
+  `agentxx-analysis.md`/`plan.md` 里几处口语化或比喻性的说法改成普通表述。
+- 检查文件格式：5 个文件均为 UTF-8 无 BOM、LF 换行（脚本核对）。
+- 检查范围：只新增 `resource/history/veridsh-verified-kernel/` 下 5 个文件；没有修改
+  `agent/lib`、`docs/` 或 veriDSH 仓库。
+- 修订后复查：`plan.md` 不再含独立内核/跨语言 ABI 方案；M1–M6 编号与 §6 表格一致；
+  §8 已确认与待确认分开列出。
+
+## 第七步：按用户第二轮答复更新（2026-12-25）
+
+用户第二轮答复：
+
+1. Lean 证明代码放 `agent/test/lean/`，用独立脚本执行即可，CI 暂时不用管；
+2. 阶段划分由实施者自己定，能完成任务就行；
+3. 可以增加 ESBMC 做检查；
+4. 旧会话目录：按现有逻辑，加载时记录日志并返回失败，客户端提示版本不兼容。
+
+据此改动：
+
+- `plan.md`：
+  - 路径 `agent/spec/lean/` 全部改为 `agent/test/lean/`（§3.5.1、§3.5.2、§5 阶段 0、§6.1 表格）；
+  - 「CI 里跑」「作为 CI 检查」「在 CI 可复跑」等改为 `agent/script/` 下的独立脚本运行，
+    注明不进普通构建、不进 CI；
+  - §3.5.3 的「可选 CBMC/ESBMC」改为「ESBMC 有界检查（已确认要做）」，写明检查范围与记录方式；
+  - §5 开头注明阶段划分由实施者自行决定；阶段 0 增加 ESBMC 接入项；阶段 1、5 与 §7 同步措辞；
+  - §2.3、§3.2、§4 的旧会话处理改为：加载旧会话目录沿用现有失败路径，记录日志并返回失败，
+    客户端提示版本不兼容；
+  - §6.2 增补 ESBMC 条目；§7 风险表增补 ESBMC 与旧数据不兼容两行；
+  - §8 改为「用户确认（第一轮）」6 条 +「用户确认（第二轮）」4 条，待确认清空。
+- `index.md`：目标、状态、关键决策（规则 1–10）、结论同步；记录分册加入 `rationale.md`。
+
+## 第八步：写 `rationale.md`（2026-12-25）
+
+按用户要求详细说明两组内容，依据都来自前面的通读与分析：
+
+- §1–§3：veriDSH 的理念（证明控制决定、三条保证、主程序可能出错、可信基写清楚、可机检约定）、
+  原理（纯决策内核 + 主程序做效果、凭据、每次等待后重新出示授权、取消推进 epoch、日志与提交
+  前缀、扩展效果的句柄与隔离、wasm 与摘要链）、预期效果（排除的错误、得不到的、代价、对
+  agentxx 的取舍）。
+- §4：agentxx 的五个共同原因；M1–M6 每个模块的现状结构、缺陷原因、预期效果；整体预期效果
+  （行为、结构、验证资产、代价）。
+
+## 第九步：第二轮核对（2026-12-25）
+
+- 全文检索 `agent/spec/lean`、`CI`、`待确认`、`CBMC`：路径已全部改为 `agent/test/lean/`；
+  `CI` 只剩「不进 CI」「暂不接 CI」；`待确认` 只剩「没有待确认的问题」与不变量名
+  「待确认语义」；`CBMC` 已替换为 ESBMC。
+- 6 个文件均为 UTF-8 无 BOM、LF 换行；只改了 `resource/history/veridsh-verified-kernel/`
+  下的文件，没有动产品代码、`docs/` 或 veriDSH 仓库。
+
+## 第十步：按用户第三轮意见调整 M2（2026-12-25）
+
+用户的三点意见：
+
+1. 参数快照若保留正文，长参数会占用大量内存；
+2. 超时默认 0（不限）是预期设计，保留；
+3. 完全授权保留；权限管理模式可自定义实现，供后续内置新增或插件注册。
+
+据此改动：
+
+- `plan.md`：
+  - §1 与 §8 增补第三轮 3 条（编号 11–13）；
+  - §3.3「哈希/规范化」改为：模块只记 `args_id` / `args_len` / `args_digest` 定长字段，
+    正文留在调用方；摘要增量计算，不生成整段规范字符串；逐字节复核由调用方做；
+  - §3.4 M2：槽位说明注明只有定长字段；`snapshot_args` 注释改为“记下编号、长度与摘要”；
+    不变量后补一段说明；`PolicyModule` 增加权限模式（内置按规则判定与完全授权、插件经
+    `register_mode` 登记）、`set_full_auth(true, AskToken)` 与 `disable_full_auth`、
+    `set_mode` / `unregister_mode` / `StaleMode`；
+  - §3.7 改掉表增两行（字节快照改为摘要；固定审批服务改为可注册模式）；
+  - §4 增“等待超时（0 不限保留）”与“权限模式”两条；
+  - §5 阶段 1 改为算摘要不复制正文；`PermissionMiddlewareHandle` 一条写权限模式与 `fullAuth`
+    保留；中间件约定改为“记下参数摘要之后不得再改 arguments”；中断应答一句补“默认超时 0
+    不限，保留”；
+  - §6.1 M2-b / M2-c 行补上相应不变量。
+- `rationale.md` §4.1 第 4 条、§4.2 第 3 / 6 条与预期效果：去掉把超时 0 当缺陷的说法；
+  “批准绑定参数”改为只记长度与摘要；策略模块补权限模式、`fullAuth` 保留、等待与超时。
+- `agentxx-analysis.md` §4.3 第 3、7 条补注：不限时保留；无权限模式概念（`fullAuth` 保留）。
+- `index.md` 关键决策补 3 条与一条设计取舍。
+
+## 第十一步：第三轮核对（2026-12-25）
+
+- 检索确认：文档里不再把“超时 0（不限）”当作缺陷（保留处均注明为预期设计）；
+  `fullAuth` 只作为保留功能出现；参数快照的表述统一为“只记长度与摘要，正文留在调用方”；
+  权限模式在 `plan.md` §3.4、§4、§5、§6.1 与 `rationale.md` §4.2 均有说明。
+- 6 个文件仍为 UTF-8 无 BOM、LF 换行；只改了 `resource/history/veridsh-verified-kernel/` 下的文件。
+
+## 第十二步：第四轮讨论后的 M2 调整（2026-12-25）
+
+讨论中的四点（用户提出，已写进 `plan.md` §8 第四轮 14–17）：
+
+1. 同一份上下文里 `tool_call_id` 唯一，与会话 id 一起可以做调用身份；
+2. 工具参数在批准后被插件、中间件修改是预期效果，授权确认的是这一次调用的意图；
+3. 权限确认放在参数修正、其他模块改参数之后；
+4. 也提供接口让插件在权限确认之后再改参数。
+
+核对代码的事实（用来支撑第 1 点）：
+
+- 提供方在结果缺 id 时补齐：`makeUniqueToolCallId`（`protocol/openai_provider.cpp`、
+  `anthropic_provider.cpp`，形如 `call_{毫秒}_{序号}_{随机}`）；
+- `ModelCallWrapNode::repairMessages`（`modelcall.cpp`，`repairMessages` 默认 true）在请求前
+  把重复的 `tool_call_id` 改成新 id 并同步对应的 tool 结果，修复后通过 `session->replaceMessages`
+  写回会话；注意它的快速体检 `repairNeeded` 只在单条 assistant 消息内查重 id，跨消息重复要靠
+  全局 `seenIds` 的改名段（被其他问题触发修复时才跑到）；
+- 所以状态机自己还要做前提检查：空 id 拒绝、同一会话里同一 id 已有未结束记录时拒绝声明。
+
+据此改动：
+
+- `plan.md`：
+  - §1 规则、§2.2 第 1 条、§3.3 的「状态机 + 凭据」示例与「参数与规范化」一条：去掉摘要/快照，
+    改为调用身份 `tool_call_id`；
+  - §3.4 M2 重写：槽位 `call(tool_call_id)`；状态去掉 `Snapshot` 与 `args_*` 字段；转移去掉
+    `snapshot_args`，`dispatch(grant, args_digest)` 改为 `dispatch(grant)`；不变量增加「调用 id
+    非空且同时只有一条活动记录」「授权不绑定参数内容」；新增「调用身份与一次授权」与
+    「参数修改与权限判定的先后」两段（含批准后修改接口 `onToolcallArgsAfterApproval`）；
+  - §3.6 API 示例去掉 `snapshot_args`，`dispatch(ToolGrant, DispatchToken*)`；
+  - §3.7 改掉表：参数字节快照改为按调用身份 + 意图授权；
+  - §4 边界增加「调用身份」一条；
+  - §5 阶段 0 状态序列去掉 Snapshot；阶段 1 流程改为「解析 → autoFixArgsType → 中间件改参数 →
+    权限判定 → 决策 → grant → 可选批准后修改 → dispatch」；中间件一条改为写清时点并加批准后
+    修改入口；验证一条补重复 id、空 id、批准后修改审计的测试；
+  - §6.1 M2-b 行改为「调用 id 非空且同时只有一条活动记录；授权不绑定参数内容」；
+  - §8：第三轮第 11 条改为「不保存参数正文（第四轮改为按调用身份、参数与摘要都不进状态机）」，
+    新增第四轮 14–17。
+- `rationale.md` §4.2：缺陷 1、2 改为「没有一次性约束、不按会话清理」与「参数修改与判定的先后
+  只写在调用链里」；预期效果改为「一次性授权按调用身份」「调用身份与唯一性」「参数与判定的
+  先后」，删除摘要/快照相关表述。
+- `agentxx-analysis.md` §4.3 第 1、2、6 条按新口径改写。
+- `index.md` 关键决策第 11 条改写，并补第 14、15 条与一条设计取舍。
+
+## 第十三步：第四轮核对（2026-12-25）
+
+- 全文检索 `args_digest`、`snapshot_args`、`args_id`、`ArgsSnapshot`、`Snapshot`：plan 里只剩
+  M1 事件的 `system_snapshot`；`rationale.md` 的「摘要」只剩 wasm 摘要与审计用参数摘要。
+- `plan.md` / `rationale.md` / `agentxx-analysis.md` / `index.md` 的 M2 表述一致：调用身份
+  =（会话, `tool_call_id`）；状态机不记录参数；权限判定在参数修正之后；批准后修改走显式接口。
+- 6 个文件仍为 UTF-8 无 BOM、LF 换行；只改了 `resource/history/veridsh-verified-kernel/` 下的文件。
+
+## 第十四步：第五轮意见后的 M2 再调整（2026-12-25）
+
+用户的意见：
+
+1. 状态机里做 id 检查不合适，又变成散落各处的重复检查；应当先定下同会话同 id 的处理；
+2. 回过头想：状态机为什么需要一个唯一字段跟踪一次工具调用，有没有更好的设计。
+
+结论（写进 `plan.md` §8 第五轮 17–19 与 §3.4 M2）：
+
+- 状态机的调用身份改由自己签发：`declare(step, tool_hash) -> CallToken`（槽位下标 + 代次），
+  后续转移都出示 token；`tool_call_id` 不进模块，也不做任何唯一性检查。
+- 同会话同 id 的处理：按不同的调用处理。每次 `declare` 一个新槽位、一个新 token；槽位
+  回收后复用时序次加一，旧 token 被拒；旧授权无法套到新调用上。
+- 消息层的 id 问题留在消息层：一条消息内的重复 id 由 `RepairMessages` 改名（它的体检正好
+  查单条消息内的重 id），缺失 id 由提供方补齐；都不进状态机。
+- `end_step` / `cancel_all` 返回的缺失项与待补占位是 token，调用方用自己的调用记录对应到
+  `tool_call_id`。
+
+改动：`plan.md` §3.4 M2（槽位、状态、转移、不变量、调用身份说明）、§3.3、§4 边界、§5 阶段 1、
+§6.1 M2-b、§8（第四轮 14–17 改写，新增第五轮 17–19）；`rationale.md` §4.2 预期效果两条；
+`agentxx-analysis.md` §4.3 第 1 条；`index.md` 第 11、15 条与设计取舍。
+
+## 第十五步：第五轮核对（2026-12-25）
+
+- 全文检索「调用身份」「tool_call_id」：plan 里状态机部分不再出现 `tool_call_id` 作为槽位键；
+  它只出现在消息配对、日志定位与消息修复的描述里。
+- 核对 `plan.md` §3.4 M2 的状态/转移/不变量前后一致：`declare -> CallToken`，`grant` 一次性，
+  token 代次、`step_end` 返回 `MissingTokens`。
+- 6 个文件仍为 UTF-8 无 BOM、LF 换行；只改了 `resource/history/veridsh-verified-kernel/` 下的文件。
+
+## 遗留事项
+
+- 方案尚未实施；第五轮后没有待确认的问题，可以直接进入阶段 0。
+- 本次没有逐行读完 `summarization.cpp` 与 `host_endpoint.cpp` 的全部实现（只读了头文件与关键
+  路径）；阶段 2/3 动手前需要按计划再核对细节。
