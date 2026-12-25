@@ -54,9 +54,11 @@ inline bool parseFullNumber(std::string_view text, T& out) {
 // YAML → JSON
 // ---------------------------------------------------------------------------
 
-/// YAML → JSON 并递归展开 ${VAR} (插件 args 专用)
+/// YAML → JSON 并递归展开 ${VAR}
 /// - 标量先经 resolveEnvVars 展开再判断类型 (true/false/数字/字符串)
 /// - 与 yamlToJson 语义一致, 仅多了 env 展开步骤
+/// - 整份配置只在 parseYamlConfigNode 里调用一次, 各段解析共用结果;
+///   再调一次会重新展开每个标量, 缺失变量的警告会跟着重复
 utilxx_base::Json yamlToJsonResolveEnv(
     const YAML::Node&                         node,
     const std::map<std::string, std::string>& dotEnvVars,

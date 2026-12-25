@@ -610,6 +610,74 @@ void test_plugins_sides_list() {
     }
 }
 
+void test_plugins_mount_sections() {
+    // 列表写法 `mount: [{name, args}]`: 只挂列出的插件 (policy = listed),
+    // args 取条目里的那份; 没写 args 的条目不留空对象
+    auto cfg = loadYaml(R"(plugin:
+  mount:
+    - name: agentxx_filesystem
+      args:
+        index_root: "/repo"
+        depth: 2
+    - name: agentxx_command
+)");
+    XX_TEST_EXPECT_TRUE(cfg.plugin.mountPolicy == agent::PluginMountPolicy::Listed);
+    XX_TEST_EXPECT_EQ(cfg.plugin.mountList.size(), size_t{2});
+    if (cfg.plugin.mountList.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.mountList[0], std::string("agentxx_filesystem"));
+        XX_TEST_EXPECT_EQ(cfg.plugin.mountList[1], std::string("agentxx_command"));
+    }
+    XX_TEST_EXPECT_TRUE(cfg.plugin.mountArgs.is_object());
+    if (cfg.plugin.mountArgs.is_object() && cfg.plugin.mountArgs.contains("agentxx_filesystem")) {
+        const auto& args = cfg.plugin.mountArgs["agentxx_filesystem"];
+        XX_TEST_EXPECT_EQ(args["index_root"].get<std::string>(), std::string("/repo"));
+        XX_TEST_EXPECT_EQ(args["depth"].get<int>(), 2);
+    }
+    XX_TEST_EXPECT_FALSE(cfg.plugin.mountArgs.contains("agentxx_command"));
+
+    // 映射写法: list 与 plugins 里写同一个名字只留一条
+    cfg = loadYaml(R"(plugin:
+  mount:
+    policy: listed
+    list: [agentxx_filesystem, agentxx_filesystem]
+    plugins:
+      - name: agentxx_filesystem
+        args:
+          index_root: "/other"
+)");
+    XX_TEST_EXPECT_TRUE(cfg.plugin.mountPolicy == agent::PluginMountPolicy::Listed);
+    XX_TEST_EXPECT_EQ(cfg.plugin.mountList.size(), size_t{1});
+    if (cfg.plugin.mountList.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.mountList[0], std::string("agentxx_filesystem"));
+    }
+
+    // 认不出的 policy: 保留默认值 all
+    cfg = loadYaml("plugin:\n  mount:\n    policy: weird\n");
+    XX_TEST_EXPECT_TRUE(cfg.plugin.mountPolicy == agent::PluginMountPolicy::All);
+
+    // 挂载条目的名字与 args 同样展开 ${VAR}
+    cfg = loadYamlWithDotEnv(
+        R"(plugin:
+  mount:
+    - name: "${AGENTXX_TEST_MOUNT_PLUGIN}"
+      args:
+        index_root: "${AGENTXX_TEST_MOUNT_ROOT}"
+)",
+        {{"AGENTXX_TEST_MOUNT_PLUGIN", "agentxx_filesystem"},
+         {"AGENTXX_TEST_MOUNT_ROOT", "/expanded"}}
+    );
+    XX_TEST_EXPECT_EQ(cfg.plugin.mountList.size(), size_t{1});
+    if (cfg.plugin.mountList.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.mountList[0], std::string("agentxx_filesystem"));
+    }
+    if (cfg.plugin.mountArgs.is_object() && cfg.plugin.mountArgs.contains("agentxx_filesystem")) {
+        XX_TEST_EXPECT_EQ(
+            cfg.plugin.mountArgs["agentxx_filesystem"]["index_root"].get<std::string>(),
+            std::string("/expanded")
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 模型连接池配置 (yaml `models[].max_concurrent_connections`, 默认 5)
 // ---------------------------------------------------------------------------
@@ -2794,6 +2862,7 @@ TestResult testConfigLoader() {
     test_plugins_missing_path_skipped();
     test_plugins_env_expand();
     test_plugins_sides_list();
+    test_plugins_mount_sections();
     test_model_max_concurrent_connections();
     test_model_request_reasoning_summary();
     test_model_multimodal_input();

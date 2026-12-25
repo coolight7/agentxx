@@ -158,6 +158,8 @@ std::string resolveEnvVars(
 // ---------------------------------------------------------------------------
 
 /// 解析合并后的 yaml 根节点为应用配置 (合并规则见 mergeConfigRoots)
+/// - 整棵配置树在这里转一次 JSON 并展开 ${VAR} (yamlToJsonResolveEnv), 各段解析
+///   共用这份文档: 每段各转一次会让同一个缺失变量的警告重复十几次
 /// - 各配置段由 config_loader_sections.cpp 的 parse* 函数负责, 这里只按固定顺序调用
 static YamlAppConfig parseYamlConfigNode(
     const YAML::Node&                         root,
@@ -165,20 +167,21 @@ static YamlAppConfig parseYamlConfigNode(
     const std::map<std::string, std::string>& overrideEnvVars
 ) {
     YamlAppConfig cfg;
+    const auto    doc = yamlToJsonResolveEnv(root, dotEnvVars, overrideEnvVars);
 
-    cfg_sections::parseModelSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parseMcpSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parsePathListSections(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parseBasicOptions(cfg, root, dotEnvVars, overrideEnvVars);
+    cfg_sections::parseModelSection(cfg, doc);
+    cfg_sections::parseMcpSection(cfg, doc);
+    cfg_sections::parsePathListSections(cfg, doc);
+    cfg_sections::parseBasicOptions(cfg, doc);
     // CodeGraph 参数已迁移到插件配置 (yaml `plugin.list` 段 agentxx_codegraph
     // 条目的 args): 主程序不解析其字段语义, 整体原样传递给插件
-    cfg_sections::parseServerSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parseEventSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parseSessionSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parseAsyncWorkSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parseDevModeOption(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parsePermissionSection(cfg, root, dotEnvVars, overrideEnvVars);
-    cfg_sections::parsePluginSections(cfg, root, dotEnvVars, overrideEnvVars);
+    cfg_sections::parseServerSection(cfg, doc);
+    cfg_sections::parseEventSection(cfg, doc);
+    cfg_sections::parseSessionSection(cfg, doc);
+    cfg_sections::parseAsyncWorkSection(cfg, doc);
+    cfg_sections::parseDevModeOption(cfg, doc);
+    cfg_sections::parsePermissionSection(cfg, doc);
+    cfg_sections::parsePluginSections(cfg, doc);
 
     return cfg;
 }
