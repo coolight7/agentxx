@@ -1952,6 +1952,38 @@ inline size_t lineNumberOf(const std::vector<size_t>& lineStarts, size_t pos) {
     return static_cast<size_t>(it - lineStarts.begin()) - 1;
 }
 
+/// 正则模式是否包含行首/行尾锚点 (`^` / `$`, 字符类之外且未转义)
+/// - 整段文本匹配时正则引擎只把 `^` / `$` 当成整段文本的开头与结尾,
+///   有这类锚点时要逐行匹配才能得到 grep -E 那样的按行结果
+inline bool regexHasLineAnchor(std::string_view pattern) {
+    bool escaped = false;
+    bool inClass = false;
+    for (char c : pattern) {
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (c == '\\') {
+            escaped = true;
+            continue;
+        }
+        if (inClass) {
+            if (c == ']') {
+                inClass = false;
+            }
+            continue;
+        }
+        if (c == '[') {
+            inClass = true;
+            continue;
+        }
+        if (c == '^' || c == '$') {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// 提取 text 中第 lineIdx 行 (0-based) 的内容 (不含末尾换行符)
 inline std::string_view
     lineTextOf(std::string_view text, const std::vector<size_t>& lineStarts, size_t lineIdx) {
@@ -2343,6 +2375,17 @@ inline ToolResult fileGrepExecuteImpl(
         );
     }
 
+    // 带行首/行尾锚点的模式要逐行匹配: 整段文本匹配时后端只认整段文本的开头与
+    // 结尾, 会漏掉后面行里的匹配 (grep -E 按行解释 ^ / $); 没有锚点的模式仍一次
+    // 扫描整段文本
+    bool regexLineByLine = false;
+    for (const auto& pattern : regex_patterns) {
+        if (detail::regexHasLineAnchor(pattern)) {
+            regexLineByLine = true;
+            break;
+        }
+    }
+
     bool anyHit = false;
     for (const auto& item : refilelist) {
         if (auto reason = stopReasonNow(); reason != detail::StopReason::None) {
@@ -2367,7 +2410,22 @@ inline ToolResult fileGrepExecuteImpl(
         }
         if (regex) {
             auto matchs = std::vector<utilxx::XXRegexMatchResult>{};
-            if (regex->match(filetext, matchs)) {
+            if (regexLineByLine) {
+                // 逐行匹配后把行内偏移加回行首偏移 (行内容不含换行符)
+                auto lineStarts = detail::lineStartsOf(filetext);
+                auto lineCount  = detail::countTextLines(filetext);
+                for (size_t lineIdx = 0; lineIdx < lineCount; ++lineIdx) {
+                    matchs.clear();
+                    auto lineText = detail::lineTextOf(filetext, lineStarts, lineIdx);
+                    if (regex->match(lineText, matchs)) {
+                        const size_t base = lineStarts[lineIdx];
+                        ranges.reserve(ranges.size() + matchs.size());
+                        for (const auto& m : matchs) {
+                            ranges.push_back({base + m.start, base + m.end});
+                        }
+                    }
+                }
+            } else if (regex->match(filetext, matchs)) {
                 ranges.reserve(ranges.size() + matchs.size());
                 for (const auto& m : matchs) {
                     ranges.push_back({m.start, m.end});

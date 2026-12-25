@@ -2474,6 +2474,68 @@ asio::awaitable<void>
     co_return;
 }
 
+/// grep 正则行首/行尾锚点: 与 grep -E 一样按行匹配, 不是只看整段文本的开头与结尾
+asio::awaitable<void>
+    test_grep_regex_line_anchors(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    const auto dir = testDir + "/grep_line_anchors";
+    removeQuiet(dir);
+    writeTextFileQuiet(
+        dir + "/doc.md",
+        "intro line\n"
+        "# Heading 1\n"
+        "normal text\n"
+        "## Heading 2\n"
+        "### Heading 3\n"
+        "#### Deep heading\n"
+        "#no-space\n"
+        "ends with a hash #\n"
+        "last line\n"
+    );
+    auto tool = agentxx::tools::FilesystemGrepTool{agentContext};
+
+    // ^#{1,3} : 只命中 1~3 个 # 开头且后跟空格的行 (第 2、4、5 行)
+    auto levelContent = co_await tool.execute_async(utilxx_base::Json{
+        {"regex_patterns", utilxx_base::Json::array({"^#{1,3} "})     },
+        {"file_patterns",  utilxx_base::Json::array({dir + "/doc.md"})},
+        {"output_mode",    "content"                                  },
+    });
+    const bool levelOk = levelContent.find("\n2:# Heading 1\n") != std::string::npos
+                      && levelContent.find("\n4:## Heading 2\n") != std::string::npos
+                      && levelContent.find("\n5:### Heading 3\n") != std::string::npos
+                      && levelContent.find("Deep heading") == std::string::npos
+                      && levelContent.find("#no-space") == std::string::npos;
+
+    // ^#+ : 所有以 # 开头的行都命中 (第 2、4、5、6、7 行), 共 5 处
+    auto hashCount = co_await tool.execute_async(utilxx_base::Json{
+        {"regex_patterns", utilxx_base::Json::array({"^#+"})          },
+        {"file_patterns",  utilxx_base::Json::array({dir + "/doc.md"})},
+        {"output_mode",    "files_with_matches"                       },
+    });
+    const bool hashCountOk = hashCount.find("doc.md:5") != std::string::npos
+                          && hashCount.find("[Error:") == std::string::npos;
+
+    // heading$ : 行尾锚点也按行生效, 只命中第 6 行
+    auto endAnchor = co_await tool.execute_async(utilxx_base::Json{
+        {"regex_patterns", utilxx_base::Json::array({"heading$"})     },
+        {"file_patterns",  utilxx_base::Json::array({dir + "/doc.md"})},
+        {"output_mode",    "content"                                  },
+    });
+    const bool endOk = endAnchor.find("\n6:#### Deep heading\n") != std::string::npos
+                    && endAnchor.find("Heading 1") == std::string::npos;
+
+    if (levelOk && hashCountOk && endOk) {
+        g_fs_passed++;
+        TEST_PASS << "FilesystemGrepTool regex line anchors match per line" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "FilesystemGrepTool regex line anchors failed, levelContent: "
+                  << levelContent << " hashCount: " << hashCount << " endAnchor: " << endAnchor
+                  << std::endl;
+    }
+    removeQuiet(dir);
+    co_return;
+}
+
 asio::awaitable<void> test_glob_type_filter(std::weak_ptr<agentxx::agent::AgentContext> agentContext
 ) {
     auto tool = agentxx::tools::FilesystemGlobTool{agentContext};
@@ -5208,6 +5270,7 @@ asio::awaitable<TestResult>
     co_await run(test_grep_case_sensitive_default);
     co_await run(test_grep_max_count_per_file);
     co_await run(test_grep_context_lines);
+    co_await run(test_grep_regex_line_anchors);
     co_await run(test_grep_no_match_fail_fast);
     co_await run(test_grep_skip_directories);
     co_await run(test_grep_mem_stress);

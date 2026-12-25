@@ -152,6 +152,7 @@ Optional if `regex_patterns` is given; `text_patterns` and `regex_patterns` can 
 constexpr std::string_view kGrepRegexPatternsDesc
     = R"_(One or more regular expression patterns (like `grep -E`). A match is found if ANY pattern matches.
 Optional if `text_patterns` is given; `text_patterns` and `regex_patterns` can be specified together, and the result is the union of both matches.
+`^` and `$` match the start and end of each line, like `grep -E`.
 Use this for pattern-based matching (e.g. `line[0-9]+`, `throw|co_return`); use `text_patterns` for literal search.)_";
 constexpr std::string_view kGrepOutputModeDesc = R"_(Default: `files_with_matches`.
 `files_with_matches`: Return file paths with match counts (format: `file:count`).

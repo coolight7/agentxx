@@ -79,8 +79,6 @@ is already open by agent
 root (one on-disk session store
 can only be written by one agent)
 
-- "^#{1,3} "、"^#+" Grep tool 索引结果不对
-
 - tui 滑动到顶部触发加载历史报错：
 [W] [tui] drop non-contiguous
 history page (start=23495,
