@@ -1040,14 +1040,19 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     const std::string subagentModelName
         = (spec != nullptr && !spec->model.empty()) ? spec->model : subCfg->model.name;
 
+    // ---- 保留调用方给的 system 消息 ----
+    // - 同上下文运行: 子代理按自己的配置重建会缺少运行时提示词段落, 前缀在 system
+    //   内部就不一致 (上下文压缩靠它复用父会话的缓存)
+    // - 独立运行: 模型派发的子代理把调用会话的系统提示词原样带过来, 同样要保留
+    //   (没给 system 文本时不保留: 占位文本不能当成子代理的系统提示词)
+    subCfg->overrides.keepProvidedSystemMessage
+        = task.keepProvidedSystemMessage && (sameContext || !task.systemPrompt.empty());
+
     // ---- 同上下文运行: 前缀复用与工具执行策略 ----
-    // - keepProvidedSystemMessage: 保留调用方给的 system 消息 (子代理按自己的配置
-    //   重建时会缺少运行时提示词段落, 前缀在 system 内部就不一致)
     // - inheritRequestTools: 继承父会话上一次请求的工具定义 (请求前缀一致)
     // - toolExecutionDisabled: 本次运行不执行任何工具 (工具定义只用于保持前缀一致)
     if (sameContext) {
-        subCfg->overrides.keepProvidedSystemMessage = task.keepProvidedSystemMessage;
-        subCfg->overrides.toolExecutionDisabled     = task.toolExecutionDisabled;
+        subCfg->overrides.toolExecutionDisabled = task.toolExecutionDisabled;
 
         if (task.inheritRequestTools) {
             // 父会话上一次请求的工具定义 (父上下文优先, 嵌套委派时是上一级子代理)

@@ -407,6 +407,132 @@ asio::awaitable<void> test_host_spawn_same_context() {
     co_return;
 }
 
+/// 验证: 独立运行的子代理保留调用方给的 system 消息 (keepProvidedSystemMessage)
+/// - 模型派发的子代理靠这一项把调用会话的系统提示词固定下来, 不再按子代理配置重建
+/// - 对照: 没有这个开关时 system 消息按子代理配置重建 (默认行为不变)
+asio::awaitable<void> test_host_spawn_keep_provided_system() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    auto cfg     = makeSimConfig(baseUrl);
+
+    g_da_sim_response_content = "keep system result";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_delay_ms         = 0;
+    g_da_sim_requests.clear();
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    auto host     = agentxx::agent::AgentHost::create(hostCfg);
+    std::expected<agentxx::events::RespSubagentBatch, std::string> keptResp;
+    std::expected<agentxx::events::RespSubagentBatch, std::string> rebuiltResp;
+    std::atomic<bool>                                              finished{false};
+
+    const std::string callerPrompt = "CALLER SESSION SYSTEM PROMPT";
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto agent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto parentSession = agent->getContext()->getSession("parent-session");
+            parentSession->bus
+                = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
+
+            // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:841)
+            agentxx::events::ReqSubagentBatch keptReq{
+                .parentAgentName = "root",
+                .parentSessionId  = "parent-session",
+                .cancelToken     = nullptr,
+                .tasks           = {
+                    agentxx::events::SubagentBatchItem{
+                        .name = "subagent_task",
+                        .systemPrompt = callerPrompt,
+                        .message      = "kept system task",
+                        .keepProvidedSystemMessage = true,
+                        .resultId     = "call_keep",
+                    },
+                },
+            };
+            keptResp = co_await agent->getContext()
+                           ->bus->request<
+                               agentxx::events::ReqSubagentBatch,
+                               agentxx::events::RespSubagentBatch>(
+                               agentxx::events::Topic::Subagent,
+                               keptReq,
+                               std::chrono::seconds(30)
+                           );
+
+            // 对照: 同样的 systemPrompt, 但不要保留 → 按子代理配置重建
+            agentxx::events::ReqSubagentBatch rebuiltReq{
+                .parentAgentName = "root",
+                .parentSessionId  = "parent-session",
+                .cancelToken     = nullptr,
+                .tasks           = {
+                    agentxx::events::SubagentBatchItem{
+                        .name = "subagent_task",
+                        .systemPrompt = callerPrompt,
+                        .message      = "rebuilt system task",
+                        .resultId     = "call_rebuild",
+                    },
+                },
+            };
+            rebuiltResp = co_await agent->getContext()
+                              ->bus->request<
+                                  agentxx::events::ReqSubagentBatch,
+                                  agentxx::events::RespSubagentBatch>(
+                                  agentxx::events::Topic::Subagent,
+                                  rebuiltReq,
+                                  std::chrono::seconds(30)
+                              );
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(keptResp.has_value());
+    if (keptResp.has_value()) {
+        XX_TEST_EXPECT_EQ(keptResp->results.size(), size_t{1});
+        XX_TEST_EXPECT_FALSE(keptResp->results[0].hasError);
+        XX_TEST_EXPECT_EQ(keptResp->results[0].content, std::string{"keep system result"});
+    }
+    XX_TEST_EXPECT_TRUE(rebuiltResp.has_value());
+    if (rebuiltResp.has_value()) {
+        XX_TEST_EXPECT_EQ(rebuiltResp->results.size(), size_t{1});
+        XX_TEST_EXPECT_FALSE(rebuiltResp->results[0].hasError);
+    }
+
+    XX_TEST_EXPECT_EQ(g_da_sim_requests.size(), size_t{2});
+    // 请求记录按下标取到的是副本 (DaSimValue::operator[]), 先存成局部变量再取字段
+    const auto keptReqBody    = g_da_sim_requests[0];
+    const auto rebuiltReqBody = g_da_sim_requests[1];
+    // ① 开关打开: 请求里的 system 就是调用方给的原文
+    {
+        const auto& reqMsgs = keptReqBody["messages"];
+        XX_TEST_EXPECT_TRUE(reqMsgs.is_array());
+        XX_TEST_EXPECT_EQ(reqMsgs.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(reqMsgs[0].value("role", std::string{}), std::string{"system"});
+        XX_TEST_EXPECT_EQ(reqMsgs[0].value("content", std::string{}), callerPrompt);
+        XX_TEST_EXPECT_EQ(
+            reqMsgs[1].value("content", std::string{}),
+            std::string{"kept system task"}
+        );
+    }
+    // ② 开关关闭: 按子代理配置重建 (默认行为不变)
+    {
+        const auto& reqMsgs = rebuiltReqBody["messages"];
+        XX_TEST_EXPECT_TRUE(reqMsgs.is_array());
+        XX_TEST_EXPECT_TRUE(
+            reqMsgs[0].value("content", std::string{}).find("You are a helpful assistant.")
+            != std::string::npos
+        );
+    }
+
+    co_return;
+}
+
 /// 验证: 子代理工具策略 (tools 参数)
 /// - [] = 无工具; ["agentxx_share_store"] = 自定义白名单;
 ///   ["*"] = 全部继承父 agent 工具; 缺省 = 子代理默认全部
@@ -2532,6 +2658,7 @@ asio::awaitable<TestResult> run_agent_host_tests() {
         co_await test_host_store_root_conflict();
         co_await test_host_spawn_e2e();
         co_await test_host_spawn_same_context();
+        co_await test_host_spawn_keep_provided_system();
         co_await test_host_spawn_tool_policy();
         co_await test_host_spawn_inherit_env();
         co_await test_host_subagent_async_permission_resume();
