@@ -162,9 +162,11 @@ else
 fi
 
 # ---------------- 3/4. 单元测试 + 边界 (fail-fast) ----------------
-# 允许跳过的模块 (逗号分隔): 默认只有仅 Windows 可跑的 screen_capture / text_selection;
+# 允许跳过的模块 (逗号分隔): 默认是仅 Windows 可跑的 screen_capture / text_selection,
+# 以及环境不满足时跳过的用例: plugins 里 Linux 默认不编的媒体/OCR 插件集成用例,
+# http 里依赖 root + 黑洞 DNS 生效的超时用例;
 # 可用 AGENTXX_TEST_SKIP_ALLOW 替换; 名单外模块报告跳过时测试程序返回非零
-skip_allow="${AGENTXX_TEST_SKIP_ALLOW:-screen_capture,text_selection}"
+skip_allow="${AGENTXX_TEST_SKIP_ALLOW:-screen_capture,text_selection,plugins,http}"
 if [ ! -x "${test_exe}" ]; then
     record "tests" "fail" "missing ${test_exe}"
 else
