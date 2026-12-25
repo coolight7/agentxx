@@ -419,7 +419,8 @@ Info tab 内容区 (`renderInfoSidebar()`, 见
     `requestSessionFocus` 里登记待应答条目, `onReply` 按 reqId 命中后写入, 已切走
     会话的迟到应答丢弃);
   - 之后标题变化走 `session_title` 推送 (按会话, 只发关注该会话的连接; 改名与自动标题
-    都会推, 空串不发);
+    都会推, 空串不发); 自动标题在首条用户消息写入时立即推 (先于这条消息的插入增量),
+    不等轮次结束; 关注应答已带的标题记入已推值, 之后不重复推同一标题;
   - 会话加载时从库里恢复进 `ContextStats::title` (`LoadedSession::title`), 自动标题在
     首条用户消息写入磁盘时同步 (`onAppendViewMessage` 回调), 用户改名在
     `handleRenameSession` 里写入并推 `session_title`。
