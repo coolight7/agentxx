@@ -114,6 +114,11 @@ public:
     ftxui::Box attachButtonBox() const {
         return hitBox(kAttachHitId);
     }
+
+    /// 测试辅助: 替换内部时钟 (用于粘贴超时等时间相关用例; 空 = 真实时钟)
+    void setClockForTest(std::function<std::chrono::steady_clock::time_point()> fn) {
+        nowFn_ = std::move(fn);
+    }
 #endif
 
     /// 命中 id (供测试与命中处理引用)
@@ -133,6 +138,10 @@ private:
 
     /// 处理左键释放命中 (返回是否处理)
     bool handleClick(const ftxui::Mouse& mouse);
+    /// 取当前时间 (测试注入假时钟时取注入值, 否则取 steady_clock)
+    std::chrono::steady_clock::time_point nowTime() const {
+        return nowFn_ ? nowFn_() : std::chrono::steady_clock::now();
+    }
     /// 取指定命中 id 的屏幕区域 (不存在返回空区域; 测试辅助方法用)
 #ifdef AGENTXX_TUI_TEST_ACCESS
     ftxui::Box hitBox(std::string_view id) const;
@@ -163,6 +172,8 @@ private:
     std::string pasteBuffer_;
     /// 上一次粘贴事件时间 (用于粘贴中断超时检测)
     std::chrono::steady_clock::time_point lastPasteEventTime_;
+    /// 测试注入的时钟 (空 = 使用真实 steady_clock)
+    std::function<std::chrono::steady_clock::time_point()> nowFn_;
 };
 
 } // namespace agentxx::client

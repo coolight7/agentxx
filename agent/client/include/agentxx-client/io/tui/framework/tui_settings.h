@@ -186,6 +186,11 @@ public:
         }
     }
 
+    /// 解除数据库绑定 (测试收尾用: 释放全局单例持有的临时 db 连接; 当前内存设置不变)
+    inline void detachDb() noexcept {
+        db_.reset();
+    }
+
     /// 当前主题 (ThemeKind 枚举值; 越界值视为 Dark)
     ThemeKind themeKind() const noexcept {
         const int v = themeKind_.load(std::memory_order_acquire);

@@ -229,6 +229,13 @@ public:
     /// 当前是否忽略滚轮事件 (分页屏遮中, 或恢复后的忽略时间内)
     bool wheelIgnored() const;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
+    /// 测试辅助: 立刻结束恢复后的滚轮忽略窗口 (不必等真实时间过去)
+    void expireWheelIgnoreWindow() {
+        wheelIgnoreUntil_ = {};
+    }
+#endif
+
     /// 头部插入子项后的滚动锚定 (历史分页前插场景; UI 线程, 帧间调用)
     ///
     /// 在并行数组头部插入 count 个新条目 —— 既有条目的缓存 Element 与实测

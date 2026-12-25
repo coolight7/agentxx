@@ -216,7 +216,7 @@ bool InputComponent::OnEvent(Event event) {
     // 若不拦截, 多行粘贴会在首个换行处触发发送。此处将粘贴内容累积到缓冲区,
     // 在结束标记处一次性插入光标位置 (光标随后移动到粘贴内容末尾)。
     if (inPaste_) {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = nowTime();
         // 安全阀: 粘贴中断 (结束标记丢失) 超时后退出粘贴模式,
         // 当前事件按正常流程继续处理
         if (now - lastPasteEventTime_ > kPasteTimeout) {
@@ -247,7 +247,7 @@ bool InputComponent::OnEvent(Event event) {
     if (event.input() == kPasteStartSeq) {
         inPaste_ = true;
         pasteBuffer_.clear();
-        lastPasteEventTime_ = std::chrono::steady_clock::now();
+        lastPasteEventTime_ = nowTime();
         return true;
     }
 

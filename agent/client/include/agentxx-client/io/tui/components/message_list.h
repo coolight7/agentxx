@@ -148,6 +148,11 @@ public:
     bool wheelIgnored() const {
         return scrollable_->wheelIgnored();
     }
+
+    /// 测试辅助: 立刻结束恢复后的滚轮忽略窗口 (不必等真实时间过去)
+    void expireWheelIgnoreWindow() {
+        scrollable_->expireWheelIgnoreWindow();
+    }
 #endif
 
     /// 本地消息条数上限清理: 头部被移除 count 条消息后的状态同步
