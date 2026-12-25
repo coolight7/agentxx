@@ -26,6 +26,9 @@ namespace agentxx {
 namespace test {
 
 TestResult testInvisibleText() {
+    g_it_passed = 0;
+    g_it_failed = 0;
+
     using agentxx::util::isInvisibleCodePoint;
     using agentxx::util::isVisuallyBlank;
 

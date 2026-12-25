@@ -338,19 +338,12 @@ public:
     }
 
     asio::awaitable<agentxx::util::ToolResult> execute_async(const utilxx_base::Json&) override {
-        std::fprintf(stderr, "[cancel-test-dbg] CancelSlowTool execute_async called!\n");
         executed_->store(true, std::memory_order_release);
-        try {
-            // 模拟耗时 IO: 5s 等待, 取消时被 operation_aborted 立即中断 (避免高负载下 2s
-            // 偶发自然跑完)
-            asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::seconds(5));
-            co_await timer.async_wait(asio::use_awaitable);
-            finished_->store(true, std::memory_order_release);
-            std::fprintf(stderr, "[cancel-slow-dbg] timer naturally finished!\n");
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "[cancel-slow-dbg] timer threw: %s\n", e.what());
-            throw;
-        }
+        // 模拟耗时 IO: 5s 等待, 取消时被 operation_aborted 立即中断 (避免高负载下 2s
+        // 偶发自然跑完)
+        asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::seconds(5));
+        co_await timer.async_wait(asio::use_awaitable);
+        finished_->store(true, std::memory_order_release);
         co_return agentxx::util::ToolResult::ok("slow done");
     }
 
@@ -455,29 +448,19 @@ asio::awaitable<void> test_agent_cancel_toolcall() {
         // 串行 toolcall: 先执行 slow (2s 执行中), 取消发生在 slow 执行期间:
         // - slow 被取消信号立即中断 (未自然完成) → 经取消检查点补 [Canceled]
         // - marker 排在 slow 之后, 取消后不再执行
-        bool foundSlow = false;
         for (int i = 0; i < 2000; ++i) {
             if (agent.slowExecuted.load(std::memory_order_acquire)) {
-                foundSlow = true;
                 break;
             }
             timer.expires_after(std::chrono::milliseconds(5));
             co_await timer.async_wait(asio::use_awaitable);
         }
-        std::fprintf(stderr, "[cancel-test-dbg] foundSlow=%d\n", (int)foundSlow);
         auto session = agent.agentContext->sessions->get("cancel_tool_test");
         if (session) {
             auto token = session->getCancelToken();
             if (token) {
-                std::fprintf(stderr, "[cancel-test-dbg] cancelling token=%p\n", (void*)token.get());
-                std::fflush(stderr);
-
                 token->cancel();
-            } else {
-                std::fprintf(stderr, "[cancel-test-dbg] NO TOKEN\n");
             }
-        } else {
-            std::fprintf(stderr, "[cancel-test-dbg] NO SESSION\n");
         }
         co_return;
     };
@@ -502,16 +485,6 @@ asio::awaitable<void> test_agent_cancel_toolcall() {
                                std::chrono::steady_clock::now() - startAt
     )
                                .count();
-
-    std::fprintf(
-        stderr,
-        "[cancel-test-dbg] turnResult: hasError=%d, err=%s, slowExec=%d, slowFinish=%d, elapsed=%lld\n",
-        (int)turnResult.hasError,
-        turnResult.errorMessage.c_str(),
-        (int)agent.slowExecuted.load(),
-        (int)agent.slowFinished.load(),
-        (long long)elapsedMs
-    );
 
     XX_TEST_EXPECT_TRUE(turnExc == nullptr);
     XX_TEST_EXPECT_TRUE(watcherExc == nullptr);

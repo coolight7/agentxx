@@ -150,6 +150,9 @@ std::string
 } // namespace
 
 TestResult testMarkdownBlock() {
+    g_markdown_block_passed = 0;
+    g_markdown_block_failed = 0;
+
     // ---------------- 超宽代码行折行 (内容不丢失) ----------------
     {
         constexpr int     W    = 40;    // 总宽度

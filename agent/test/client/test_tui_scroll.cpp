@@ -32,7 +32,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -664,24 +663,23 @@ static void testHistoryPrependAnchoring() {
 // 发起新的分页请求; 另外只有上滚才拉更早历史 —— 停在列表开头时下滚不拉页。
 // ---------------------------------------------------------------------------
 
-/// 把"恢复滚动后忽略滚轮"的窗口调短 (测试不必等默认的 300ms)
-static void useShortWheelIgnoreWindow(ScrollFixture& f) {
-    f.comp->setWheelIgnoreAfterResume(std::chrono::milliseconds{20});
+/// 把"恢复滚动后忽略滚轮"的窗口设得足够长 (由测试显式结束, 不等真实时间:
+/// debug 构建渲染一帧就可能超过几十毫秒的短窗口, 窗口内的断言会随机失败)
+static void useLongWheelIgnoreWindow(ScrollFixture& f) {
+    f.comp->setWheelIgnoreAfterResume(std::chrono::minutes{5});
 }
 
-/// 等到恢复后的忽略窗口过去 (窗口内滚轮被丢弃, 见 LazyScrollable::wheelIgnored)
-static void waitWheelIgnoreWindowGone(ScrollFixture& f) {
-    // 上限 1s: 忽略时间没结束 (或被别的原因挡住) 时让后面的断言失败, 不卡死测试
-    for (int i = 0; i < 200 && f.comp->wheelIgnored(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds{5});
-    }
+/// 显式结束恢复后的忽略窗口 (等价于忽略时间已过; 见 LazyScrollable::wheelIgnored)
+static void expireWheelIgnoreWindow(ScrollFixture& f) {
+    f.comp->expireWheelIgnoreWindow();
+    XX_TEST_EXPECT_FALSE(f.comp->wheelIgnored());
 }
 
 static void testScrollSuspensionDuringHistoryLoad() {
     // ---- 屏遮: 滚轮被忽略, 视口与待落实行数都不变 ----
     {
         ScrollFixture f;
-        useShortWheelIgnoreWindow(f);
+        useLongWheelIgnoreWindow(f);
         f.addHistory(8);
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.history.reset(100, 108, st.messages().size());
@@ -717,7 +715,7 @@ static void testScrollSuspensionDuringHistoryLoad() {
         XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), offset);
 
         // 忽略时间过去后又能滚动: 上滑一样就是一行的位移
-        waitWheelIgnoreWindowGone(f);
+        expireWheelIgnoreWindow(f);
         XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
         f.render();
         XX_TEST_EXPECT_TRUE(f.comp->scrollOffset() < offset);
@@ -726,7 +724,7 @@ static void testScrollSuspensionDuringHistoryLoad() {
     // ---- 屏遮与恢复后的忽略时间内不发起新的分页请求 ----
     {
         ScrollFixture f;
-        useShortWheelIgnoreWindow(f);
+        useLongWheelIgnoreWindow(f);
         f.addHistory(8);
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.history.reset(100, 108, st.messages().size());
@@ -751,7 +749,7 @@ static void testScrollSuspensionDuringHistoryLoad() {
         f.comp->setScrollSuspended(false);
         (void)f.wheel(ftxui::Mouse::WheelUp);
         XX_TEST_EXPECT_EQ(requested, 0); // 恢复后的忽略时间内: 同样不发起
-        waitWheelIgnoreWindowGone(f);
+        expireWheelIgnoreWindow(f);
         (void)f.wheel(ftxui::Mouse::WheelUp);
         XX_TEST_EXPECT_EQ(requested, 1); // 忽略时间过后回到正常预取
         f.ctx.requestMoreHistory = nullptr;
@@ -789,7 +787,7 @@ static void testScrollSuspensionDuringHistoryLoad() {
     // ---- 屏遮期间进来一页 (前插 + 锚点平移), 恢复后从同一位置继续上滑 ----
     {
         ScrollFixture f;
-        useShortWheelIgnoreWindow(f);
+        useLongWheelIgnoreWindow(f);
         f.addHistory(8);
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.history.reset(100, 108, st.messages().size());
@@ -836,7 +834,7 @@ static void testScrollSuspensionDuringHistoryLoad() {
         XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), resumedOffset);
 
         // 忽略时间过后上滑一行就是一行的位移 (不会一次跨过整页)
-        waitWheelIgnoreWindowGone(f);
+        expireWheelIgnoreWindow(f);
         const int beforeRow = f.comp->scrollOffset();
         XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
         f.render();
@@ -1989,7 +1987,8 @@ static void testNavStripButtons() {
 }
 
 TestResult testTuiScroll() {
-    XX_TEST_EXPECT_TRUE(true);
+    g_tui_scroll_passed = 0;
+    g_tui_scroll_failed = 0;
 
     // 消息列表头部角色标签 ([Think]/[Tool]/[System]/[Tip]) 随界面语言切换
     // (见翻译表): 本模块断言英文标签, 固定界面语言为英文, 避免跟随系统语言
@@ -2261,17 +2260,6 @@ TestResult testTuiScroll() {
         // 模拟 onSync: 整体重建 state (指针全变, 内容相同)
         f.rebuildState();
         std::string rebuilt = f.render(); // 全部重建帧
-        if (rebuilt.find("short line 29") == std::string::npos) {
-            fprintf(stderr, "[DBG8c] rebuilt missing short line 29, dump:\n");
-            // 分行打印 (转义序列干扰行内查找, 但可看行分布)
-            std::string s   = rebuilt;
-            size_t      pos = 0, lineNo = 0;
-            while ((pos = s.find('\n')) != std::string::npos) {
-                fprintf(stderr, "  L%02zu: %s\n", lineNo++, s.substr(0, pos).c_str());
-                s.erase(0, pos + 1);
-            }
-            fprintf(stderr, "  L%02zu: %s\n", lineNo, s.c_str());
-        }
         // 历史消息完整显示 (无整行消失)
         XX_TEST_EXPECT_TRUE(rebuilt.find("short line 29") != std::string::npos);
         // 同内容再渲染帧一致
@@ -2511,9 +2499,6 @@ TestResult testTuiScroll() {
             f.render();
         }
         const int totalH = f.comp->totalHeight();
-        if (totalH >= 250 || totalH <= 60) {
-            fprintf(stderr, "[DBG10] softbreak totalHeight=%d (expect ~130)\n", totalH);
-        }
         XX_TEST_EXPECT_TRUE(totalH < 250);
         XX_TEST_EXPECT_TRUE(totalH > 60);
         // 吸附底部: 最后一条消息完整可见 (底部贴底, 消息尾部带空行标记在倒数第二行)
@@ -2675,13 +2660,6 @@ TestResult testTuiScroll() {
             }
         }
 
-        if (!unseen.empty()) {
-            fprintf(stderr, "[DBG11] %zu messages never rendered:\n", unseen.size());
-            for (const auto& m : unseen) {
-                fprintf(stderr, "  missing: %s\n", m.c_str());
-            }
-            fprintf(stderr, "[DBG11] totalHeight=%d\n", f.comp->totalHeight());
-        }
         XX_TEST_EXPECT_TRUE(unseen.empty());
     }
 
@@ -2735,17 +2713,6 @@ TestResult testTuiScroll() {
         // mermaid 之后的普通消息必须正常显示 (不被 mermaid 低估的高度错位)
         XX_TEST_EXPECT_TRUE(frame.find("history paragraph 1000") != std::string::npos);
         // 底部最新消息必须完整可见
-        XX_TEST_EXPECT_TRUE(
-            ScrollFixture::lastLines(frame, 4).find("LAST_MK_9ZQ") != std::string::npos
-        );
-        if (frame.find("LAST_MK_9ZQ") == std::string::npos) {
-            fprintf(
-                stderr,
-                "[DBG12] last message NOT visible! totalHeight=%d\n",
-                f.comp->totalHeight()
-            );
-            fprintf(stderr, "[DBG12] frame:\n%s\n", frame.c_str());
-        }
         XX_TEST_EXPECT_TRUE(
             ScrollFixture::lastLines(frame, 4).find("LAST_MK_9ZQ") != std::string::npos
         );
@@ -2891,30 +2858,6 @@ TestResult testTuiScroll() {
     }
 
     {
-        // 场景 15a (诊断): 单条 Tool 折叠消息的渲染结果
-        ScrollFixture g;
-        g.sharedState.mutate([&](TUIRenderState& st) {
-            auto m                = std::make_shared<TUIMessage>();
-            m->collapsed          = true;
-            m->role               = TUIMessage::Role::Tool;
-            m->tool               = TUIMessage::ToolData{};
-            m->tool->toolName     = "agentxx_filesystem_read";
-            m->tool->toolFinished = true;
-            m->tool->toolResult   = "some result with marker COLX_ZZ";
-            m->text               = "{\"path\":\"/a/b/c\"}";
-            pushRow(st, std::move(*m));
-        });
-        g.render();
-        std::string gframe = g.render();
-        fprintf(
-            stderr,
-            "[DBG15a] single collapsed Tool: totalH=%d frame:\n%s\n",
-            g.comp->totalHeight(),
-            gframe.c_str()
-        );
-    }
-
-    {
         // 场景 15 (诊断): 全折叠消息列表 (Think/Tool/System 折叠, 仅 header) +
         // 正常上下滚动 —— 所有折叠 header 必须渲染; 复现用户报告
         // "消息都是折叠的, 上下滚动到某些位置时连续几条不显示, 但可以
@@ -2995,18 +2938,6 @@ TestResult testTuiScroll() {
                     ++it;
                 }
             }
-        }
-        if (!unseen.empty()) {
-            fprintf(stderr, "[DBG15] %zu folded messages never rendered:\n", unseen.size());
-            for (const auto& m : unseen) {
-                fprintf(stderr, "  missing: %s\n", m.c_str());
-            }
-            fprintf(
-                stderr,
-                "[DBG15] totalHeight=%d scrollOffset=%d\n",
-                f.comp->totalHeight(),
-                f.comp->scrollOffset()
-            );
         }
         XX_TEST_EXPECT_TRUE(unseen.empty());
     }
@@ -3131,13 +3062,6 @@ TestResult testTuiScroll() {
                 }
             }
         }
-        if (!unseen.empty()) {
-            fprintf(stderr, "[DBG16] %zu folded messages never rendered:\n", unseen.size());
-            for (const auto& m : unseen) {
-                fprintf(stderr, "  missing: %s\n", m.c_str());
-            }
-            fprintf(stderr, "[DBG16] totalHeight=%d\n", f.comp->totalHeight());
-        }
         XX_TEST_EXPECT_TRUE(unseen.empty());
     }
 
@@ -3196,9 +3120,6 @@ TestResult testTuiScroll() {
                 missing += (missing.empty() ? "" : ",") + std::to_string(i);
             }
         }
-        if (!missing.empty()) {
-            fprintf(stderr, "[DBG17] missing visible markers: %s\n", missing.c_str());
-        }
         XX_TEST_EXPECT_TRUE(missing.empty());
     }
 
@@ -3230,9 +3151,6 @@ TestResult testTuiScroll() {
             if (frame.find(mk) == std::string::npos) {
                 missing += (missing.empty() ? "" : ",") + std::to_string(i);
             }
-        }
-        if (!missing.empty()) {
-            fprintf(stderr, "[DBG17b] missing visible collapsed markers: %s\n", missing.c_str());
         }
         XX_TEST_EXPECT_TRUE(missing.empty());
     }

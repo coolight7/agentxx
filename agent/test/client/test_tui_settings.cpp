@@ -698,6 +698,31 @@ void test_persist_to_db() {
     }
 
     auto db = std::make_shared<agentxx::util::SettingsDb>(dbPath);
+
+    // 守卫: 中途失败或提前返回时也恢复默认设置并解除数据库绑定, 不把单例留在挂库状态
+    struct PersistGuard {
+        TUISettings&                  settings;
+        std::shared_ptr<agentxx::util::SettingsDb>& dbRef;
+        bool                          done = false;
+
+        void finish() {
+            if (done) {
+                return;
+            }
+            done = true;
+            settings.setAnimationLevel(TUISettings::kDefaultAnimationLevel);
+            settings.setLogLevel(TUISettings::kDefaultLogLevel);
+            settings.setTailThinkingMode(TUISettings::kDefaultTailThinkingMode);
+            settings.setLanguage(TUISettings::kDefaultLanguage);
+            settings.detachDb();
+            dbRef.reset();
+        }
+
+        ~PersistGuard() {
+            finish();
+        }
+    } persistGuard{settings, db};
+
     settings.attachDb(db);
 
     // 校验 attachDb 成功从数据库恢复已存设置
@@ -765,16 +790,11 @@ void test_persist_to_db() {
         );
     }
 
-    // 恢复默认, 避免影响其他用例
-    settings.setAnimationLevel(TUISettings::kDefaultAnimationLevel);
-    settings.setLogLevel(TUISettings::kDefaultLogLevel);
-    settings.setTailThinkingMode(TUISettings::kDefaultTailThinkingMode);
-    settings.setLanguage(TUISettings::kDefaultLanguage);
-
-    // 注意: TUISettings 单例持有 db 连接 (进程生命周期), Windows 上无法删除
-    // 被占用文件, 故清理失败时忽略 (仅临时目录残留, 不影响测试结果)
+    // 恢复默认并解除数据库绑定 (释放 sqlite 连接后才能删掉临时目录)
+    persistGuard.finish();
     std::error_code ec;
     fs::remove_all(root, ec);
+    XX_TEST_EXPECT_FALSE(static_cast<bool>(ec));
 }
 
 void test_model_selector_overlay_esc_and_confirm() {
@@ -1112,12 +1132,6 @@ void test_tui_model_change_broadcast_adopted() {
     );
 
     transport->close();
-}
-
-/// 多 client-io 同步: 另一个 client-io 切换了服务端会话 -> 同步载荷带新 sessionId,
-/// 本地会话 id 跟随切换, 旧会话的标题与待应用模型选择作废
-void test_tui_sync_follows_server_session_id() {
-    // v6: 连接不再绑定会话, 也没有"一端切会话、其它端跟着切" —— 删掉该用例
 }
 
 
@@ -2674,7 +2688,6 @@ TestResult testTuiSettings() {
     test_tui_model_retention_on_wire_model_info_and_switch_session();
     test_tui_multimodal_capability_survives_session_sync();
     test_tui_model_change_broadcast_adopted();
-    test_tui_sync_follows_server_session_id();
     test_tui_permission_state_sync_and_toggle();
     test_tui_info_footer_auth_button();
     test_tui_info_footer_update_notice();

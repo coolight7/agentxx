@@ -2298,6 +2298,9 @@ std::string ruleLabel(size_t index) {
 // 测试入口
 // ---------------------------------------------------------------------------
 TestResult testBoundaries() {
+    g_bd_passed = 0;
+    g_bd_failed = 0;
+
     const auto root = agentSourceRoot();
     if (root.empty()) {
         XX_TEST_FAILED++;

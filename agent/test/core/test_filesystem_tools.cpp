@@ -922,8 +922,15 @@ asio::awaitable<void>
                       << result << std::endl;
         }
     } catch (const std::exception& e) {
-        g_fs_passed++;
-        TEST_PASS << "FilesystemReadTextFileTool throws for empty path: " << e.what() << std::endl;
+        if (utilxx_base::isIgnoreCaseContains(e.what(), "empty")) {
+            g_fs_passed++;
+            TEST_PASS << "FilesystemReadTextFileTool throws for empty path: " << e.what()
+                      << std::endl;
+        } else {
+            g_fs_failed++;
+            TEST_FAIL << "FilesystemReadTextFileTool unexpected exception for empty path: "
+                      << e.what() << std::endl;
+        }
     }
     co_return;
 }
@@ -1264,10 +1271,17 @@ asio::awaitable<void>
                       << result << std::endl;
         }
     } catch (const std::exception& e) {
-        g_fs_passed++;
-        TEST_PASS << "FilesystemWriteFileTool throws when file exists and "
-                     "overwrite=false: "
-                  << e.what() << std::endl;
+        if (utilxx_base::isIgnoreCaseContains(e.what(), "already exist")) {
+            g_fs_passed++;
+            TEST_PASS << "FilesystemWriteFileTool throws when file exists and "
+                         "overwrite=false: "
+                      << e.what() << std::endl;
+        } else {
+            g_fs_failed++;
+            TEST_FAIL << "FilesystemWriteFileTool unexpected exception when file exists and "
+                         "overwrite=false: "
+                      << e.what() << std::endl;
+        }
     }
     co_return;
 }
@@ -1450,9 +1464,15 @@ asio::awaitable<void>
                       << result << std::endl;
         }
     } catch (const std::exception& e) {
-        g_fs_passed++;
-        TEST_PASS << "FilesystemEditTextFileTool throws when no match found: " << e.what()
-                  << std::endl;
+        if (utilxx_base::isIgnoreCaseContains(e.what(), "no match")) {
+            g_fs_passed++;
+            TEST_PASS << "FilesystemEditTextFileTool throws when no match found: " << e.what()
+                      << std::endl;
+        } else {
+            g_fs_failed++;
+            TEST_FAIL << "FilesystemEditTextFileTool unexpected exception when no match found: "
+                      << e.what() << std::endl;
+        }
     }
     co_return;
 }
@@ -2913,8 +2933,15 @@ asio::awaitable<void>
             || utilxx_base::isIgnoreCaseContains(out, "already exist")) {
             noOverwriteThrew = true;
         }
+    } catch (const std::exception& e) {
+        noOverwriteThrew = utilxx_base::isIgnoreCaseContains(e.what(), "already exist")
+                           || utilxx_base::isIgnoreCaseContains(e.what(), "error");
+        if (!noOverwriteThrew) {
+            TEST_FAIL << "unexpected exception on overwrite=false: " << e.what() << std::endl;
+        }
     } catch (...) {
-        noOverwriteThrew = true;
+        // 非标准异常不算通过
+        noOverwriteThrew = false;
     }
 
     // 3) overwrite=true 成功覆盖
@@ -3310,25 +3337,35 @@ asio::awaitable<void> test_plugin_real_link() {
         XX_TEST_EXPECT_TRUE(linkCtx->toolRegistry->contains(name));
     }
 
+    // 工具没注册时返回空串 (与声明值不等 => 记失败), 不去解引用空指针
+    auto toolFlag = [&](const char* name, const char* key) -> std::string {
+        auto tool = linkCtx->toolRegistry->find(name);
+        if (!tool) {
+            return {};
+        }
+        auto it = tool->extra.find(key);
+        return it == tool->extra.end() ? std::string{} : it->second;
+    };
+
     // 验证 list/glob/grep 启用了 autoSummaryOutput (经 flags 传入 ToolcallNode 自动截断压缩):
     // 三个工具输出可能很大, 超过 [AgentConfig::toolcallSummaryLimitOutputLength] 时由主程序压缩
     // (原文经 share_store 卸载, 见 kReadOnlyFlags)
     XX_TEST_EXPECT_EQ(
-        linkCtx->toolRegistry->find("agentxx_filesystem_glob")->extra["autoSummaryOutput"],
+        toolFlag("agentxx_filesystem_glob", "autoSummaryOutput"),
         std::string{"true"}
     );
     XX_TEST_EXPECT_EQ(
-        linkCtx->toolRegistry->find("agentxx_filesystem_grep")->extra["autoSummaryOutput"],
+        toolFlag("agentxx_filesystem_grep", "autoSummaryOutput"),
         std::string{"true"}
     );
     XX_TEST_EXPECT_EQ(
-        linkCtx->toolRegistry->find("agentxx_filesystem_list")->extra["autoSummaryOutput"],
+        toolFlag("agentxx_filesystem_list", "autoSummaryOutput"),
         std::string{"true"}
     );
     // read 自带 offset/limit 分页参数, 读多少行由调用方决定:
     // 注册时只声明并行安全 (见 kReadFlags), 结果不做自动摘要, 原样交给调用方
     XX_TEST_EXPECT_EQ(
-        linkCtx->toolRegistry->find("agentxx_filesystem_read")->extra["autoSummaryOutput"],
+        toolFlag("agentxx_filesystem_read", "autoSummaryOutput"),
         std::string{"false"}
     );
 
@@ -3336,15 +3373,19 @@ asio::awaitable<void> test_plugin_real_link() {
     // - 参数名与描述都取自注册进注册表的定义: 描述来自主程序提示词表
     //   (AgentPrompt::toolPrompt), 两侧 key 不一致时描述会变空, 故一并校对
     {
-        auto        def = linkCtx->toolRegistry->find("agentxx_filesystem_read")->get_definition();
-        auto        params = agentxx::util::fromNeographJson(def.parameters);
-        const auto& props  = params["properties"];
-        XX_TEST_EXPECT_TRUE(props.contains("offset"));
-        XX_TEST_EXPECT_TRUE(props.contains("limit"));
-        XX_TEST_EXPECT_FALSE(props.contains("line_offset"));
-        XX_TEST_EXPECT_FALSE(props.contains("line_limit"));
-        XX_TEST_EXPECT_TRUE(!props["offset"]["description"].get<std::string>().empty());
-        XX_TEST_EXPECT_TRUE(!props["limit"]["description"].get<std::string>().empty());
+        auto readTool = linkCtx->toolRegistry->find("agentxx_filesystem_read");
+        XX_TEST_EXPECT_TRUE(readTool != nullptr);
+        if (readTool) {
+            auto        def    = readTool->get_definition();
+            auto        params = agentxx::util::fromNeographJson(def.parameters);
+            const auto& props  = params["properties"];
+            XX_TEST_EXPECT_TRUE(props.contains("offset"));
+            XX_TEST_EXPECT_TRUE(props.contains("limit"));
+            XX_TEST_EXPECT_FALSE(props.contains("line_offset"));
+            XX_TEST_EXPECT_FALSE(props.contains("line_limit"));
+            XX_TEST_EXPECT_TRUE(!props["offset"]["description"].get<std::string>().empty());
+            XX_TEST_EXPECT_TRUE(!props["limit"]["description"].get<std::string>().empty());
+        }
     }
 
     // 重复调用检查 (repeatCallCheck; 对应注册 flags 里的
@@ -3357,13 +3398,10 @@ asio::awaitable<void> test_plugin_real_link() {
           "agentxx_filesystem_glob",
           "agentxx_filesystem_grep",
           "agentxx_filesystem_write"}) {
-        XX_TEST_EXPECT_EQ(
-            linkCtx->toolRegistry->find(name)->extra["repeatCallCheck"],
-            std::string{"true"}
-        );
+        XX_TEST_EXPECT_EQ(toolFlag(name, "repeatCallCheck"), std::string{"true"});
     }
     XX_TEST_EXPECT_EQ(
-        linkCtx->toolRegistry->find("agentxx_filesystem_edit")->extra["repeatCallCheck"],
+        toolFlag("agentxx_filesystem_edit", "repeatCallCheck"),
         std::string{"false"}
     );
 
@@ -5075,6 +5113,9 @@ asio::awaitable<void>
 
 asio::awaitable<TestResult>
     run_filesystem_tools_tests(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    g_fs_passed = 0;
+    g_fs_failed = 0;
+
     setupTestDir();
     auto run = [agentContext](auto testFn) -> asio::awaitable<void> {
         try {

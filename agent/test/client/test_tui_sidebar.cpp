@@ -243,6 +243,9 @@ struct SidebarFixture {
 } // namespace
 
 TestResult testTuiSidebar() {
+    g_tui_sidebar_passed = 0;
+    g_tui_sidebar_failed = 0;
+
     auto savedLang = TUISettings::instance().language();
     TUISettings::instance().setLanguage(TuiLanguage::ZhCn);
 

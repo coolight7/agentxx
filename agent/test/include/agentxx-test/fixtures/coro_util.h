@@ -12,7 +12,9 @@
 /// 已释放内存。表现为偶发 SIGSEGV (无输出、虚调用跳野指针) 或 ASan 报 use-after-free,
 /// 且只在"分离协程比用例函数活得久"的时序下出现, 很难复现。
 
+#include "agentxx-test/test_framework.h"
 #include "asio/awaitable.hpp"
+#include <exception>
 
 namespace asio = ::boost::asio;
 
@@ -38,7 +40,15 @@ namespace test {
 /// ```
 template<class Fn>
 asio::awaitable<void> keepAliveRun(Fn fn) {
-    co_await fn();
+    // 分离协程里抛出的异常会被 asio::detached 丢弃, 调用方的完成标志也不会置位;
+    // 这里接住并记一条失败文本, 让失败原因能打印出来 (等待侧另有超时)
+    try {
+        co_await fn();
+    } catch (const std::exception& e) {
+        TEST_FAIL << "[detached coroutine threw] " << e.what() << std::endl;
+    } catch (...) {
+        TEST_FAIL << "[detached coroutine threw] unknown exception" << std::endl;
+    }
 }
 
 } // namespace test

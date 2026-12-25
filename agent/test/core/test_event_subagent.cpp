@@ -2,6 +2,7 @@
 #include "agentxx-test/core/test_event_hub.h"
 #include "agentxx-test/core/test_event_naming.h"
 #include "agentxx-test/fixtures/coro_util.h"
+#include "agentxx-test/fixtures/bounded_wait.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
@@ -128,13 +129,44 @@ std::expected<agentxx::events::EventWait, std::string> watchSubagent(
 
 /// 驱动 io 直到 done 置位 (5ms 定时器保活, 见 test_agent_host.cpp)
 void pumpIoUntil(const std::shared_ptr<asio::io_context>& io, const std::atomic<bool>& done) {
-    while (!done.load()) {
-        asio::steady_timer t(*io);
-        t.expires_after(std::chrono::milliseconds(5));
-        t.async_wait([](const utilxx_base::AsioErrorCode&) {});
-        io->run();
+    if (!agentxx::test::waitIoUntil(io, done)) {
+        TEST_FAIL << "pumpIoUntil timed out after 30s (event_subagent)" << std::endl;
+        ++XX_TEST_FAILED;
     }
-    io->run();
+}
+
+/// 在 io 上跑一段协程并等它结束 (其余用例都这么用, 避免线程切换)
+template<typename Fn>
+bool runOnIo(const std::shared_ptr<asio::io_context>& io, Fn fn) {
+    struct RunState {
+        std::atomic<bool> done{false};
+        std::atomic<bool> ok{false};
+        std::string       error;
+    };
+    auto st = std::make_shared<RunState>();
+    asio::co_spawn(
+        *io,
+        keepAliveRun([fn, st]() mutable -> asio::awaitable<void> {
+            try {
+                st->ok = co_await fn();
+            } catch (const std::exception& e) {
+                st->error = e.what();
+            } catch (...) {
+                st->error = "unknown exception";
+            }
+            st->done = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, st->done);
+    if (!st->done.load()) {
+        return true; // 超时已在 pumpIoUntil 计失败, 不再叠加一条
+    }
+    if (!st->error.empty()) {
+        TEST_FAIL << "runOnIo coroutine threw: " << st->error << std::endl;
+        return false;
+    }
+    return st->ok.load();
 }
 
 /// 建夹具 + 挂根 (在 io 上完成, 内部自己泵 io)
@@ -156,46 +188,19 @@ bool buildFixture(const std::shared_ptr<SubagentFixture>& fx) {
     cfg->permissionMode      = agentxx::agent::PermissionMode::Pass;
     cfg->llmMaxRetry         = 1;
 
-    auto              io = fx->io;
-    std::atomic<bool> done{false};
-    std::atomic<bool> ok{false};
-    asio::co_spawn(
-        *io,
-        keepAliveRun([fx, cfg, &done, &ok]() -> asio::awaitable<void> {
-            agentxx::agent::AgentHost::Config hostCfg;
-            hostCfg.ioCtx = fx->io;
-            fx->host      = agentxx::agent::AgentHost::create(hostCfg);
-            fx->agent     = std::make_shared<agentxx::agent::CodeAgent>(cfg);
-            co_await fx->agent->init();
-            fx->host->attachRoot(fx->agent);
-            // 父会话 (事件投递与子代理继承总线都要用到)
-            auto session       = fx->agent->getContext()->getSession(fx->sessionId);
-            fx->sink           = std::make_shared<FakeSink>();
-            session->inputSink = fx->sink;
-            ok                 = true;
-            done               = true;
-        }),
-        asio::detached
-    );
-    pumpIoUntil(io, done);
-    return ok.load();
-}
-
-/// 在 io 上跑一段协程并等它结束 (其余用例都这么用, 避免线程切换)
-template<typename Fn>
-bool runOnIo(const std::shared_ptr<asio::io_context>& io, Fn fn) {
-    std::atomic<bool> done{false};
-    std::atomic<bool> ok{false};
-    asio::co_spawn(
-        *io,
-        keepAliveRun([fn, &done, &ok]() mutable -> asio::awaitable<void> {
-            ok   = co_await fn();
-            done = true;
-        }),
-        asio::detached
-    );
-    pumpIoUntil(io, done);
-    return ok.load();
+    return runOnIo(fx->io, [fx, cfg]() -> asio::awaitable<bool> {
+        agentxx::agent::AgentHost::Config hostCfg;
+        hostCfg.ioCtx = fx->io;
+        fx->host      = agentxx::agent::AgentHost::create(hostCfg);
+        fx->agent     = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+        co_await fx->agent->init();
+        fx->host->attachRoot(fx->agent);
+        // 父会话 (事件投递与子代理继承总线都要用到)
+        auto session       = fx->agent->getContext()->getSession(fx->sessionId);
+        fx->sink           = std::make_shared<FakeSink>();
+        session->inputSink = fx->sink;
+        co_return true;
+    });
 }
 
 asio::awaitable<void> sleepMs(int64_t ms) {
@@ -245,7 +250,8 @@ asio::awaitable<void> test_async_dispatch_returns_immediately() {
     XX_TEST_EXPECT_TRUE(hub != nullptr);
 
     // 子代理慢一点: 受理响应必须先回来, 结果后到
-    g_da_sim_delay_ms = 300;
+    // (延迟拉到 1200ms, 受理耗时的断言才有足够余量, 不会因机器忙而抖动)
+    g_da_sim_delay_ms = 1200;
 
     bool              accepted = false;
     Json              acceptedValue;
@@ -292,8 +298,8 @@ asio::awaitable<void> test_async_dispatch_returns_immediately() {
     XX_TEST_EXPECT_TRUE(accepted);
     XX_TEST_EXPECT_TRUE(acceptedValue["started"].get<bool>());
     XX_TEST_EXPECT_EQ(acceptedEvent, std::string{kAsyncDone});
-    // 受理不等子代理: 300ms 的延迟下必须快速返回
-    XX_TEST_EXPECT_TRUE(acceptCostMs < 250);
+    // 受理不等子代理: 子代理 1200ms 后才出结果, 受理必须远早于此返回
+    XX_TEST_EXPECT_TRUE(acceptCostMs < 1000);
     XX_TEST_EXPECT_FALSE(valueArrived.load());
 
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
@@ -380,10 +386,16 @@ asio::awaitable<void> test_async_result_wakes_session() {
     XX_TEST_EXPECT_TRUE(contains(text, "[Event] " + std::string{kAsyncDone}));
     XX_TEST_EXPECT_TRUE(contains(text, "async child result"));
     XX_TEST_EXPECT_EQ(fx->sink->lastSource(), std::string{"event:"} + std::string{kAsyncDone});
-    XX_TEST_EXPECT_EQ(
-        hub->queryWait(watched->waitId)->state,
-        agentxx::events::WaitState::Satisfied
-    );
+    if (watched.has_value()) {
+        auto stored = hub->queryWait(watched->waitId);
+        XX_TEST_EXPECT_TRUE(stored.has_value());
+        if (stored.has_value()) {
+            XX_TEST_EXPECT_EQ(
+                stored->state,
+                agentxx::events::WaitState::Satisfied
+            );
+        }
+    }
     co_return;
 }
 

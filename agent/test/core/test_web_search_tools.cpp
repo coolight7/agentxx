@@ -733,6 +733,9 @@ asio::awaitable<void>
 
 asio::awaitable<TestResult>
     run_web_search_tools_tests(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    g_ws_passed = 0;
+    g_ws_failed = 0;
+
     auto run = [agentContext](auto testFn) -> asio::awaitable<void> {
         try {
             co_await testFn(agentContext);

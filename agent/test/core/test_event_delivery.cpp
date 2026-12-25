@@ -240,6 +240,9 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
         .delivery      = "next-step",
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
+    if (!watched.has_value()) {
+        co_return;
+    }
     XX_TEST_EXPECT_TRUE(watched->state == agentxx::events::WaitState::Armed);
 
     std::string err;
@@ -287,6 +290,9 @@ asio::awaitable<void> test_delivery_busy_steps() {
     auto hub = fx->hub();
     auto runtime = fx->runtime();
     XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    if (!runtime) {
+        co_return;
+    }
     runtime->setTurnActiveForTest(true);
 
     auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
@@ -304,10 +310,12 @@ asio::awaitable<void> test_delivery_busy_steps() {
     {
         auto inputs = session->takePendingInputs(agentxx::agent::InputDelivery::NextStep);
         XX_TEST_EXPECT_TRUE(inputs.size() == 1);
-        XX_TEST_EXPECT_TRUE(
-            contains(inputs.front().text, "[Event] " + evName("build.done") + "\n[Info]\n")
-        );
-        XX_TEST_EXPECT_TRUE(inputs.front().source == "event:" + evName("build.done"));
+        if (!inputs.empty()) {
+            XX_TEST_EXPECT_TRUE(
+                contains(inputs.front().text, "[Event] " + evName("build.done") + "\n[Info]\n")
+            );
+            XX_TEST_EXPECT_TRUE(inputs.front().source == "event:" + evName("build.done"));
+        }
     }
     runtime->setTurnActiveForTest(false);
     co_return;
@@ -319,6 +327,9 @@ asio::awaitable<void> test_delivery_busy_inject() {
     auto hub = fx->hub();
     auto runtime = fx->runtime();
     XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    if (!runtime) {
+        co_return;
+    }
     runtime->setTurnActiveForTest(true);
 
     auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
@@ -333,7 +344,9 @@ asio::awaitable<void> test_delivery_busy_inject() {
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
     auto injects = session->takePendingInputs(agentxx::agent::InputDelivery::Inject);
     XX_TEST_EXPECT_TRUE(injects.size() == 1);
-    XX_TEST_EXPECT_TRUE(contains(injects.front().text, "[Event] " + evName("notice.item")));
+    if (!injects.empty()) {
+        XX_TEST_EXPECT_TRUE(contains(injects.front().text, "[Event] " + evName("notice.item")));
+    }
     runtime->setTurnActiveForTest(false);
     co_return;
 }
@@ -362,6 +375,7 @@ asio::awaitable<void> test_delivery_no_driver() {
 /// 5. 轮末补入下一轮: 落在最后一次 modelcall 之后的 next-step 输入提升为下一轮
 asio::awaitable<void> test_delivery_rollover() {
     auto fx      = co_await makeDeliveryFixture("ev-rollover");
+    DaSimStateGuard simState;
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
 
     // 待注入输入只在 modelcall 开头被取用: 要造出"轮末残留", 必须在本次请求
@@ -405,6 +419,9 @@ asio::awaitable<void> test_delivery_after_stop() {
     auto hub = fx->hub();
     auto runtime = fx->runtime();
     XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    if (!runtime) {
+        co_return;
+    }
     runtime->stop();
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
@@ -437,9 +454,12 @@ asio::awaitable<void> test_delivery_close_all() {
 
     hub->closeAll("test-shutdown");
     XX_TEST_EXPECT_TRUE(hub->closed());
-    XX_TEST_EXPECT_TRUE(
-        hub->queryWait(watched->waitId)->state == agentxx::events::WaitState::Canceled
-    );
+    if (watched.has_value()) {
+        auto closedWait = hub->queryWait(watched->waitId);
+        XX_TEST_EXPECT_TRUE(
+            closedWait.has_value() && closedWait->state == agentxx::events::WaitState::Canceled
+        );
+    }
     std::string err;
     XX_TEST_EXPECT_FALSE(hub->publishValue(evName("closing.event"), Json("x"), &err));
     co_return;
@@ -452,8 +472,12 @@ asio::awaitable<void> test_delivery_close_all() {
 asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
     // llmMaxRetry=0: 让第一轮一次就失败 (否则要等 3 秒退避)
     auto fx  = co_await makeDeliveryFixture("ev-paused", /*startEndpoint=*/true, /*llmMaxRetry=*/0);
+    DaSimStateGuard simState;
     auto hub = fx->hub();
     XX_TEST_EXPECT_TRUE(hub != nullptr);
+    if (!hub) {
+        co_return;
+    }
 
     // 一轮失败: 驱动端轮末把队列置为暂停
     g_da_sim_fail_count = 100;
@@ -504,6 +528,7 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
 ///   失败收尾 —— 残留输入若只按"不解除暂停"处理, 就要等用户下次发消息才被执行
 asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
     auto fx      = co_await makeDeliveryFixture("ev-rollover-async", true, /*llmMaxRetry=*/0);
+    DaSimStateGuard simState;
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
 
     // 第一轮: 响应慢一点, 留出"请求已发出"的窗口塞残留输入, 再取消本轮

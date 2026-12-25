@@ -3,16 +3,19 @@
 /// 背景: 现有 LLM 交互用例多经本地 HTTP 模拟服务器验证, 依赖端口、服务线程与
 /// HTTP 协议栈。本模块改为经 `ModelProviderRegistry::setProvider` 注入假 provider
 /// (与真实 provider 完全相同的调用路径, 见 `nodes/modelcall.cpp` 的
-/// `resolveCurrentProvider`), 于是重试、压缩、取消与工具循环都能在不联网、
+/// `resolveCurrentProvider`), 于是重试、取消、工具循环与用量记账都能在不联网、
 /// 不占端口的前提下断言。
 ///
 /// 覆盖:
 /// - 固定流: 分片正文与思考片段的生成结果、请求体结构 (system 首条 / 工具 schema)
 /// - 工具循环: 模型给出 tool_call → 工具真实执行 → 第二次请求带回 tool 结果
-/// - 错误注入: 不可重试 (401) 立即结束; 可重试 (500 + retry_after) 退避后成功
-/// - 溢出压缩: 400 + context_length_exceeded 触发一次压缩后重试成功
+/// - 错误注入: 任何错误都重试 (401 鉴权类也一样), 次数到 llm.max_retry 才停;
+///   500 + retry_after 退避后成功
 /// - 取消: 等待期间的取消立即中断未完成的请求 (不必等延迟走完)
 /// - 用量记账: 假 provider 上报的用量进入会话用量记录
+///
+/// 上下文压缩不在这里覆盖: 它由 summarization 中间件按 token 阈值 (75% 上限)
+/// 自动触发, 不看上游错误文本; 相关用例在 summarization 模块。
 #include "agentxx-test/core/test_fake_provider.h"
 
 #include "agentxx-test/fixtures/fake_provider.h"
@@ -407,6 +410,9 @@ asio::awaitable<void> test_fake_provider_usage_ledger() {
 }
 
 asio::awaitable<TestResult> run_fake_provider_tests() {
+    g_fp_passed = 0;
+    g_fp_failed = 0;
+
     co_await test_fake_provider_stream();
     co_await test_fake_provider_tool_loop();
     co_await test_fake_provider_error_policy();

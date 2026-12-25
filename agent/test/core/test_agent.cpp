@@ -938,6 +938,7 @@ asio::awaitable<void> test_agent_multi_turn() {
 
 asio::awaitable<void> test_agent_large_history() {
     auto sim     = startDaSimServer();
+    DaSimStateGuard simState;
     auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
 
     auto cfg                 = std::make_shared<agentxx::agent::AgentConfig>();
@@ -952,9 +953,61 @@ asio::awaitable<void> test_agent_large_history() {
     agentxx::agent::CodeAgent agent(cfg);
     co_await agent.init();
 
+    // 预置一段真实的长会话: 50 轮 user/assistant, 每条带唯一标记与大段正文
+    constexpr int kRounds = 50;
+    auto session = agent.agentContext->sessions->getOrCreate("history_test");
+    XX_TEST_EXPECT_TRUE(session != nullptr);
+    if (!session) {
+        co_return;
+    }
+    std::vector<neograph::ChatMessage> seeded;
+    seeded.reserve(kRounds * 2);
+    for (int i = 0; i < kRounds; ++i) {
+        seeded.push_back(neograph::ChatMessage{
+            .role    = "user",
+            .content = fmt::format("seed question #{} {}", i, std::string(300, 'q')),
+        });
+        seeded.push_back(neograph::ChatMessage{
+            .role    = "assistant",
+            .content = fmt::format("seed answer #{} {}", i, std::string(300, 'a')),
+        });
+    }
+    session->replaceMessages(std::move(seeded), false);
+    const size_t beforeCount = session->messagesCount();
+    XX_TEST_EXPECT_EQ(beforeCount, size_t{kRounds * 2});
+
     auto result = co_await agent.runTurnAsync("history_test", "Final question", nullptr);
 
     XX_TEST_EXPECT_FALSE(result.hasError);
+    XX_TEST_EXPECT_FALSE(result.interrupted);
+
+    // 长历史保留在上下文里 (未被截断): 预置的首尾标记仍在, 本轮再追加
+    // user / assistant 两条 (上下文原先没有 system 消息时模型调用前会补一条)
+    XX_TEST_EXPECT_TRUE(session->messagesCount() >= beforeCount + 2);
+    bool hasSeedFirst = false;
+    bool hasSeedLast  = false;
+    for (const auto& m : session->messages()) {
+        if (m.content.find("seed question #0") != std::string::npos) {
+            hasSeedFirst = true;
+        }
+        if (m.content.find("seed answer #49") != std::string::npos) {
+            hasSeedLast = true;
+        }
+    }
+    XX_TEST_EXPECT_TRUE(hasSeedFirst);
+    XX_TEST_EXPECT_TRUE(hasSeedLast);
+    XX_TEST_EXPECT_TRUE(
+        session->messages().back().content.find("Final response after long history.")
+        != std::string::npos
+    );
+
+    // 发往模型的请求体确实带上了全部长历史 (而不是只发本轮短输入)
+    const std::string requestBody = daSimLastRequestText();
+    XX_TEST_EXPECT_TRUE(requestBody.find("seed question #0") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(requestBody.find("seed answer #49") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(requestBody.find("Final question") != std::string::npos);
+    // 100 条 * 300+ 字节的正文: 请求体明显大于单轮输入
+    XX_TEST_EXPECT_TRUE(requestBody.size() > 30 * 1024);
 
     co_return;
 }
@@ -1811,6 +1864,9 @@ asio::awaitable<void> test_agent_graph_build_fallback() {
 }
 
 asio::awaitable<TestResult> run_agent_tests() {
+    g_da_passed = 0;
+    g_da_failed = 0;
+
     EndpointIoScope endpointIoScope;
     // 注: g_da_* 为本编译单元匿名命名空间私有变量,
     // 其他模块 (test_agent_host/session_persistence/remote_agent 等) 的断言

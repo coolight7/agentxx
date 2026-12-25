@@ -101,6 +101,9 @@ control::RuntimeIdentity makeIdentity(std::string_view dir, int32_t pid) {
 } // namespace
 
 TestResult testControlIdentity() {
+    g_ci_passed = 0;
+    g_ci_failed = 0;
+
     // ---- ID 格式 ----
     {
         const auto id = control::generateRuntimeId();

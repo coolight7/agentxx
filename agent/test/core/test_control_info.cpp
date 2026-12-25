@@ -65,6 +65,9 @@ control::InfoInputs sampleInputs() {
 } // namespace
 
 TestResult testControlInfo() {
+    g_ci_passed = 0;
+    g_ci_failed = 0;
+
     // ---- 可执行文件名 ----
     {
         XX_TEST_EXPECT_EQ(

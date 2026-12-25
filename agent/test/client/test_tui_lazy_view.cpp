@@ -291,6 +291,9 @@ struct ViewFixture {
 } // namespace
 
 TestResult testTuiLazyView() {
+    g_tui_lazy_view_passed = 0;
+    g_tui_lazy_view_failed = 0;
+
     // ---------------- 每帧成本与列表长度无关 ----------------
     {
         ViewFixture f(2000, 1);

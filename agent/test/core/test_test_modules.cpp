@@ -104,6 +104,9 @@ std::string buildModulesDoc(std::span<const ModuleEntry> modules) {
 } // namespace
 
 TestResult testTestModules() {
+    g_tm_passed = 0;
+    g_tm_failed = 0;
+
     const std::span<const ModuleEntry> modules{kModuleEntries};
     // 扫描量下限: 清单宏失效时不能"零模块全通过"
     XX_TEST_EXPECT_GE(modules.size(), size_t{120});

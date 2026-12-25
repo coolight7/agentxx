@@ -88,6 +88,74 @@ void daSimSetDelayMs(int ms) {
     g_da_sim_delay_ms = ms;
 }
 
+struct DaSimStateGuard::Snapshot {
+    std::string                            responseContent;
+    int                                    promptTokens     = 0;
+    int                                    completionTokens = 0;
+    utilxx_base::Json                      toolCalls;
+    std::vector<utilxx_base::Json>         responseScript;
+    utilxx_base::Json                      lastRequest;
+    std::vector<utilxx_base::Json>         requests;
+    std::string                            reasoningContent;
+    int                                    delayMs              = 0;
+    int                                    requestCount         = 0;
+    int                                    failCount            = 0;
+    int                                    failStatus           = 0;
+    std::string                            failBody;
+    int                                    toolCallsRemaining   = -1;
+    bool                                   prefixCacheEnabled   = false;
+    double                                 lastCacheRatio       = 0.0;
+    int                                    lastCachedTokens     = 0;
+    int                                    lastPromptTokens     = 0;
+};
+
+DaSimStateGuard::DaSimStateGuard() : snapshot_(std::make_unique<Snapshot>()) {
+    std::lock_guard<std::recursive_mutex> lock(daSimMutex());
+    snapshot_->responseContent     = g_da_sim_response_content.raw();
+    snapshot_->promptTokens        = g_da_sim_prompt_tokens.raw();
+    snapshot_->completionTokens    = g_da_sim_completion_tokens.raw();
+    snapshot_->toolCalls           = g_da_sim_tool_calls.raw();
+    snapshot_->responseScript      = g_da_sim_response_script.raw();
+    snapshot_->lastRequest         = g_da_sim_last_request.raw();
+    snapshot_->requests            = g_da_sim_requests.raw();
+    snapshot_->reasoningContent    = g_da_sim_reasoning_content.raw();
+    snapshot_->delayMs             = g_da_sim_delay_ms.raw();
+    snapshot_->requestCount        = g_da_sim_request_count.load();
+    snapshot_->failCount           = g_da_sim_fail_count.raw();
+    snapshot_->failStatus          = g_da_sim_fail_status.raw();
+    snapshot_->failBody            = g_da_sim_fail_body.raw();
+    snapshot_->toolCallsRemaining  = g_da_sim_tool_calls_remaining.raw();
+    snapshot_->prefixCacheEnabled  = g_da_sim_prefix_cache_enabled.raw();
+    snapshot_->lastCacheRatio      = g_da_sim_last_cache_ratio.raw();
+    snapshot_->lastCachedTokens    = g_da_sim_last_cached_tokens.raw();
+    snapshot_->lastPromptTokens    = g_da_sim_last_prompt_tokens.raw();
+}
+
+DaSimStateGuard::~DaSimStateGuard() {
+    if (!snapshot_) {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(daSimMutex());
+    g_da_sim_response_content.raw()     = snapshot_->responseContent;
+    g_da_sim_prompt_tokens.raw()        = snapshot_->promptTokens;
+    g_da_sim_completion_tokens.raw()    = snapshot_->completionTokens;
+    g_da_sim_tool_calls.raw()           = snapshot_->toolCalls;
+    g_da_sim_response_script.raw()      = snapshot_->responseScript;
+    g_da_sim_last_request.raw()         = snapshot_->lastRequest;
+    g_da_sim_requests.raw()             = snapshot_->requests;
+    g_da_sim_reasoning_content.raw()    = snapshot_->reasoningContent;
+    g_da_sim_delay_ms.raw()             = snapshot_->delayMs;
+    g_da_sim_request_count.store(snapshot_->requestCount);
+    g_da_sim_fail_count.raw()           = snapshot_->failCount;
+    g_da_sim_fail_status.raw()          = snapshot_->failStatus;
+    g_da_sim_fail_body.raw()            = snapshot_->failBody;
+    g_da_sim_tool_calls_remaining.raw() = snapshot_->toolCallsRemaining;
+    g_da_sim_prefix_cache_enabled.raw() = snapshot_->prefixCacheEnabled;
+    g_da_sim_last_cache_ratio.raw()     = snapshot_->lastCacheRatio;
+    g_da_sim_last_cached_tokens.raw()   = snapshot_->lastCachedTokens;
+    g_da_sim_last_prompt_tokens.raw()   = snapshot_->lastPromptTokens;
+}
+
 /// 默认模拟器配置
 static DaSimConfig g_defaultSimConfig;
 
@@ -131,6 +199,7 @@ void DaSimServer::stop() {
         g_da_sim_fail_body.clear();
         g_da_sim_tool_calls           = utilxx_base::Json::array();
         g_da_sim_tool_calls_remaining = -1;
+        g_da_sim_response_script.clear();
     }
 }
 
@@ -152,6 +221,7 @@ DaSimServer startDaSimServer() {
         g_da_sim_fail_status   = 0;
         g_da_sim_fail_body.clear();
         g_da_sim_tool_calls_remaining = -1;
+        g_da_sim_response_script.clear();
         g_da_sim_prefix_cache_enabled = false;
         g_da_sim_last_cache_ratio     = 0.0;
         g_da_sim_last_cached_tokens   = 0;

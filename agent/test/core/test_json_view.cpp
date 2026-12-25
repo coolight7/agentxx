@@ -191,6 +191,9 @@ namespace agentxx {
 namespace test {
 
 TestResult testJsonView() {
+    g_jv_passed = 0;
+    g_jv_failed = 0;
+
     test_jv_parse_type();
     test_jv_get();
     test_jv_nav();

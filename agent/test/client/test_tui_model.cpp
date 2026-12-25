@@ -313,6 +313,9 @@ void testQueueMirror() {
 } // namespace
 
 TestResult testTuiModels() {
+    g_tm_passed = 0;
+    g_tm_failed = 0;
+
     testHistoryWindow();
     testLocalMessageTrimPlan();
     testQueueMirror();

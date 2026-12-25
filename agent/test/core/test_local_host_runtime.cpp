@@ -617,6 +617,9 @@ asio::awaitable<void> testStandaloneSessionServerIO() {
 // 入口
 // ---------------------------------------------------------------------------
 asio::awaitable<TestResult> run_local_host_runtime_tests() {
+    g_srt_passed = 0;
+    g_srt_failed = 0;
+
     testParseUserInputJson();
     co_await testRuntimeLifecycle();
     co_await testRuntimeTurn();

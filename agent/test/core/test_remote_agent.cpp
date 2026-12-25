@@ -4068,115 +4068,118 @@ static asio::awaitable<void> test_delta_replay_oversized_gap() {
 }
 
 asio::awaitable<TestResult> run_remote_agent_tests() {
+    g_remote_passed = 0;
+    g_remote_failed = 0;
+
     EndpointIoScope endpointIoScope;
-    std::cout << "  [remote] transport loopback..." << std::endl;
+    TEST_INFO << "  [remote] transport loopback..." << std::endl;
     co_await test_remote_transport_loopback();
 
-    std::cout << "  [remote] client handshake..." << std::endl;
+    TEST_INFO << "  [remote] client handshake..." << std::endl;
     co_await test_remote_client_handshake();
 
-    std::cout << "  [remote] session controller replay..." << std::endl;
+    TEST_INFO << "  [remote] session controller replay..." << std::endl;
     co_await test_session_controller_replay();
 
-    std::cout << "  [remote] session controller replay fallback..." << std::endl;
+    TEST_INFO << "  [remote] session controller replay fallback..." << std::endl;
     co_await test_session_controller_replay_fallback();
 
-    std::cout << "  [remote] session controller seq regression fallback..." << std::endl;
+    TEST_INFO << "  [remote] session controller seq regression fallback..." << std::endl;
     co_await test_session_controller_seq_regression_fallback();
 
-    std::cout << "  [remote] delta replay oversized gap..." << std::endl;
+    TEST_INFO << "  [remote] delta replay oversized gap..." << std::endl;
     co_await test_delta_replay_oversized_gap();
 
-    std::cout << "  [remote] session controller interrupt timeout..." << std::endl;
+    TEST_INFO << "  [remote] session controller interrupt timeout..." << std::endl;
     co_await test_session_controller_interrupt_timeout();
 
-    std::cout << "  [remote] session controller grace period..." << std::endl;
+    TEST_INFO << "  [remote] session controller grace period..." << std::endl;
     co_await test_session_controller_grace();
 
-    std::cout << "  [remote] session controller disconnect keeps running..." << std::endl;
+    TEST_INFO << "  [remote] session controller disconnect keeps running..." << std::endl;
     co_await test_session_controller_disconnect_keeps_running();
 
-    std::cout << "  [remote] session scope validation..." << std::endl;
+    TEST_INFO << "  [remote] session scope validation..." << std::endl;
     co_await test_session_scope_validation();
 
-    std::cout << "  [remote] client auto-reconnect..." << std::endl;
+    TEST_INFO << "  [remote] client auto-reconnect..." << std::endl;
     co_await test_remote_client_reconnect();
 
-    std::cout << "  [remote] channel transport loopback..." << std::endl;
+    TEST_INFO << "  [remote] channel transport loopback..." << std::endl;
     co_await test_channel_transport_loopback();
     co_await test_channel_transport_send_status();
 
-    std::cout << "  [remote] run transport loop replace transport..." << std::endl;
+    TEST_INFO << "  [remote] run transport loop replace transport..." << std::endl;
     co_await test_run_transport_loop_replace_transport();
 
-    std::cout << "  [remote] client context stats..." << std::endl;
+    TEST_INFO << "  [remote] client context stats..." << std::endl;
     co_await test_remote_client_context_stats();
 
-    std::cout << "  [remote] channel client integration..." << std::endl;
+    TEST_INFO << "  [remote] channel client integration..." << std::endl;
     co_await test_channel_client_integration();
 
-    std::cout << "  [remote] echo multi-turn..." << std::endl;
+    TEST_INFO << "  [remote] echo multi-turn..." << std::endl;
     co_await test_remote_echo();
 
-    std::cout << "  [remote] concurrent writes..." << std::endl;
+    TEST_INFO << "  [remote] concurrent writes..." << std::endl;
     co_await test_remote_concurrent_writes();
 
-    std::cout << "  [remote] multi reconnect..." << std::endl;
+    TEST_INFO << "  [remote] multi reconnect..." << std::endl;
     co_await test_remote_multi_reconnect();
 
-    std::cout << "  [remote] cancel..." << std::endl;
+    TEST_INFO << "  [remote] cancel..." << std::endl;
     co_await test_remote_cancel();
 
-    std::cout << "  [remote] reconnect sync..." << std::endl;
+    TEST_INFO << "  [remote] reconnect sync..." << std::endl;
     co_await test_remote_reconnect_sync();
     co_await test_remote_reconnect_sync_watermark();
 
-    std::cout << "  [remote] auth timeout..." << std::endl;
+    TEST_INFO << "  [remote] auth timeout..." << std::endl;
     co_await test_remote_auth_timeout();
 
-    std::cout << "  [remote] auth rejected..." << std::endl;
+    TEST_INFO << "  [remote] auth rejected..." << std::endl;
     co_await test_remote_auth_rejected();
 
-    std::cout << "  [remote] model info before init..." << std::endl;
+    TEST_INFO << "  [remote] model info before init..." << std::endl;
     co_await test_model_info_before_init();
 
-    std::cout << "  [remote] model switch with next input..." << std::endl;
+    TEST_INFO << "  [remote] model switch with next input..." << std::endl;
     co_await test_model_switch_with_next_input();
 
-    std::cout << "  [remote] session controller message queue..." << std::endl;
+    TEST_INFO << "  [remote] session controller message queue..." << std::endl;
     co_await test_session_controller_message_queue();
 
-    std::cout << "  [remote] session controller queue resume after abort..." << std::endl;
+    TEST_INFO << "  [remote] session controller queue resume after abort..." << std::endl;
     co_await test_session_controller_queue_resume_after_abort();
 
-    std::cout << "  [remote] session controller one to many..." << std::endl;
+    TEST_INFO << "  [remote] session controller one to many..." << std::endl;
     co_await test_session_controller_one_to_many();
 
-    std::cout << "  [remote] agent server multi client..." << std::endl;
+    TEST_INFO << "  [remote] agent server multi client..." << std::endl;
     co_await test_agent_server_multi_client();
 
-    std::cout << "  [remote] view messages pagination..." << std::endl;
+    TEST_INFO << "  [remote] view messages pagination..." << std::endl;
     co_await test_view_messages_pagination();
 
-    std::cout << "  [remote] view paging with session store..." << std::endl;
+    TEST_INFO << "  [remote] view paging with session store..." << std::endl;
     co_await test_view_paging_with_store();
 
-    std::cout << "  [remote] add model config via wire..." << std::endl;
+    TEST_INFO << "  [remote] add model config via wire..." << std::endl;
     co_await test_add_model_config_via_wire();
 
-    std::cout << "  [remote] session controller multi client sync..." << std::endl;
+    TEST_INFO << "  [remote] session controller multi client sync..." << std::endl;
     co_await test_session_controller_multi_client_sync();
 
-    std::cout << "  [remote] user input attachments..." << std::endl;
+    TEST_INFO << "  [remote] user input attachments..." << std::endl;
     co_await test_remote_user_input_attachments();
 
-    std::cout << "  [remote] user input attachment oversize..." << std::endl;
+    TEST_INFO << "  [remote] user input attachment oversize..." << std::endl;
     co_await test_remote_user_input_attachment_oversize();
 
-    std::cout << "  [remote] user input attachment count limit..." << std::endl;
+    TEST_INFO << "  [remote] user input attachment count limit..." << std::endl;
     co_await test_remote_user_input_attachment_count_limit();
 
-    std::cout << "  [remote] user input attachment to llm..." << std::endl;
+    TEST_INFO << "  [remote] user input attachment to llm..." << std::endl;
     co_await test_remote_user_input_attachment_to_llm();
 
     co_return TestResult{g_remote_passed, g_remote_failed};

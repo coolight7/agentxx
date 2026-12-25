@@ -290,7 +290,11 @@ void test_preset_input_form() {
         preset::InputSpec{.label = "Q", .type = "string"},
     });
     XX_TEST_EXPECT_EQ(countControls(single, "text"), size_t{1});
-    XX_TEST_EXPECT_EQ(findControl(single, "text")->id, std::string("value"));
+    const auto* singleControl = findControl(single, "text");
+    XX_TEST_EXPECT_TRUE(singleControl != nullptr);
+    if (singleControl) {
+        XX_TEST_EXPECT_EQ(singleControl->id, std::string("value"));
+    }
 
     // 空输入项: 仅提交行 (仅确认类询问)
     const auto empty = preset::inputForm({});

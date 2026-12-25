@@ -154,6 +154,9 @@ asio::awaitable<void>
 
 asio::awaitable<TestResult>
     run_datetime_tool_tests(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    g_dt_passed = 0;
+    g_dt_failed = 0;
+
     auto run = [agentContext](auto testFn) -> asio::awaitable<void> {
         try {
             co_await testFn(agentContext);

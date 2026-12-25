@@ -200,6 +200,9 @@ void testDimWithoutColorSupport() {
 } // namespace
 
 TestResult testTuiTheme() {
+    g_tui_theme_passed = 0;
+    g_tui_theme_failed = 0;
+
     testDimElementOutlivesTheme();
     testDimDarkTheme();
     testDimLightTheme();

@@ -1,6 +1,7 @@
 #include "agentxx-test/core/test_async_tools.h"
 #include "agentxx-test/fixtures/llm_simulator.h"
 #include "agentxx-test/fixtures/coro_util.h"
+#include "agentxx-test/fixtures/bounded_wait.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/async_work.h"
@@ -48,29 +49,43 @@ using Json = utilxx_base::Json;
 namespace {
 
 void pumpIoUntil(const std::shared_ptr<asio::io_context>& io, const std::atomic<bool>& done) {
-    while (!done.load()) {
-        asio::steady_timer t(*io);
-        t.expires_after(std::chrono::milliseconds(5));
-        t.async_wait([](const utilxx_base::AsioErrorCode&) {});
-        io->run();
+    if (!agentxx::test::waitIoUntil(io, done)) {
+        TEST_FAIL << "pumpIoUntil timed out after 30s (async_tools)" << std::endl;
+        ++XX_TEST_FAILED;
     }
-    io->run();
 }
 
 template<typename Fn>
 bool runOnIo(const std::shared_ptr<asio::io_context>& io, Fn fn) {
-    std::atomic<bool> done{false};
-    std::atomic<bool> ok{false};
+    struct RunState {
+        std::atomic<bool> done{false};
+        std::atomic<bool> ok{false};
+        std::string       error;
+    };
+    auto st = std::make_shared<RunState>();
     asio::co_spawn(
         *io,
-        keepAliveRun([fn, &done, &ok]() mutable -> asio::awaitable<void> {
-            ok   = co_await fn();
-            done = true;
+        keepAliveRun([fn, st]() mutable -> asio::awaitable<void> {
+            try {
+                st->ok = co_await fn();
+            } catch (const std::exception& e) {
+                st->error = e.what();
+            } catch (...) {
+                st->error = "unknown exception";
+            }
+            st->done = true;
         }),
         asio::detached
     );
-    pumpIoUntil(io, done);
-    return ok.load();
+    pumpIoUntil(io, st->done);
+    if (!st->done.load()) {
+        return true; // 超时已在 pumpIoUntil 计失败, 不再叠加一条
+    }
+    if (!st->error.empty()) {
+        TEST_FAIL << "runOnIo coroutine threw: " << st->error << std::endl;
+        return false;
+    }
+    return st->ok.load();
 }
 
 asio::awaitable<void> sleepMs(int64_t ms) {

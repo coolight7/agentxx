@@ -6,7 +6,6 @@
 #include <asio/awaitable.hpp>
 #include <asio/redirect_error.hpp>
 #include <asio/use_awaitable.hpp>
-#include <iostream>
 #include <string>
 
 namespace {
@@ -113,9 +112,9 @@ asio::awaitable<void> test_fixed_length_utf8() {
         g_rag_failed++;
         TEST_FAIL << "splitStringByFixedLength utf8, got " << result.size() << " chunks:";
         for (auto& s : result) {
-            std::cout << " [" << s << "]";
+            TEST_FAIL << " [" << s << "]";
         }
-        std::cout << std::endl;
+        TEST_FAIL << std::endl;
     }
     co_return;
 }
@@ -171,9 +170,9 @@ asio::awaitable<void> test_fixed_length_mixed_ascii_utf8() {
         TEST_FAIL << "splitStringByFixedLength mixed ascii utf8, got " << result.size()
                   << " chunks:";
         for (auto& s : result) {
-            std::cout << " [" << s << "]";
+            TEST_FAIL << " [" << s << "]";
         }
-        std::cout << std::endl;
+        TEST_FAIL << std::endl;
     }
     co_return;
 }
@@ -1180,9 +1179,9 @@ asio::awaitable<void> test_apply_chunk_overlap_basic() {
         g_rag_failed++;
         TEST_FAIL << "applyChunkOverlap basic, got " << result.size() << " chunks:";
         for (auto& s : result) {
-            std::cout << " [" << s << "]";
+            TEST_FAIL << " [" << s << "]";
         }
-        std::cout << std::endl;
+        TEST_FAIL << std::endl;
     }
     co_return;
 }
@@ -1238,9 +1237,9 @@ asio::awaitable<void> test_apply_chunk_overlap_short_prev() {
         g_rag_failed++;
         TEST_FAIL << "applyChunkOverlap short prev, got " << result.size() << " chunks:";
         for (auto& s : result) {
-            std::cout << " [" << s << "]";
+            TEST_FAIL << " [" << s << "]";
         }
-        std::cout << std::endl;
+        TEST_FAIL << std::endl;
     }
     co_return;
 }
@@ -1534,6 +1533,9 @@ asio::awaitable<void> test_cosine_zero_vector() {
 
 asio::awaitable<TestResult>
     run_rag_search_tools_tests(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    g_rag_passed = 0;
+    g_rag_failed = 0;
+
     auto run = [](auto testFn) -> asio::awaitable<void> {
         try {
             co_await testFn();

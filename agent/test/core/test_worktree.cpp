@@ -75,6 +75,9 @@ std::string initTestRepo(const std::filesystem::path& dir) {
 } // namespace
 
 asio::awaitable<TestResult> run_worktree_tests() {
+    g_wt_passed = 0;
+    g_wt_failed = 0;
+
     namespace fw = agentxx::tools::worktree;
 
     // ---- 前置: git 可用性 ----

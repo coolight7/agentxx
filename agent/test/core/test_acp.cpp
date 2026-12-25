@@ -1014,6 +1014,9 @@ asio::awaitable<void> test_acp_prompt_and_cancel() {
 }
 
 asio::awaitable<TestResult> run_acp_tests() {
+    g_acp_passed = 0;
+    g_acp_failed = 0;
+
     // HTTP 相关测试已停用: 协程 / io_context 线程与测试框架的全局 ioCtx
     // 存在交互问题。
     co_await test_acp_server_integration();

@@ -198,6 +198,9 @@ std::string selectText(const Element& el, int w, int h, int x0, int y0, int x1, 
 } // namespace
 
 TestResult testFtxuiText() {
+    g_ftxui_text_passed = 0;
+    g_ftxui_text_failed = 0;
+
     // ---------------- 行数与列宽 ----------------
     {
         auto req = [](std::string_view s) {

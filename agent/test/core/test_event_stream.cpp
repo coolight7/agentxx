@@ -265,6 +265,9 @@ asio::awaitable<void> test_eventbus_prefix_subscribe() {
 }
 
 asio::awaitable<TestResult> run_event_stream_tests() {
+    g_es_passed = 0;
+    g_es_failed = 0;
+
     try {
         co_await test_eventstream_publish();
         co_await test_requestresponse_normal();

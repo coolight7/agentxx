@@ -196,6 +196,36 @@ private:
     std::string saved_;
 };
 
+/// RAII: 设置程序内置环境变量 (预设值), 析构时恢复进入前的预设状态
+class BuiltinEnvGuard {
+public:
+    BuiltinEnvGuard(std::string_view name, std::string value) :
+        name_(name) {
+        auto& env = utilxx_base::ApplicationEnv::instance();
+        auto  old = env.getPreset(name_);
+        hadPreset_ = old.has_value();
+        saved_     = old.value_or(std::string{});
+        agentxx::client::setBuiltinEnvVar(name_, std::move(value));
+    }
+
+    ~BuiltinEnvGuard() {
+        auto& env = utilxx_base::ApplicationEnv::instance();
+        if (hadPreset_) {
+            env.set(name_, saved_);
+        } else {
+            env.remove(name_);
+        }
+    }
+
+    BuiltinEnvGuard(const BuiltinEnvGuard&)            = delete;
+    BuiltinEnvGuard& operator=(const BuiltinEnvGuard&) = delete;
+
+private:
+    std::string name_;
+    bool        hadPreset_ = false;
+    std::string saved_;
+};
+
 // ---------------------------------------------------------------------------
 // permission.mode 解析 (yaml `permission` 块)
 // ---------------------------------------------------------------------------
@@ -1119,23 +1149,23 @@ void test_plugins_config_path_parse() {
 // ---------------------------------------------------------------------------
 
 void test_builtin_work_dir_default() {
-    // 未注入时惰性回退当前工作目录 (正斜杠)
-    agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinWorkDirEnv, "");
+    // 未注入时惰性回退当前工作目录 (正斜杠); 守卫在结束时恢复进入前的预设值
+    BuiltinEnvGuard guard(kBuiltinWorkDirEnv, "");
     auto cfg      = loadYaml("data_dir: ${AGENTXX_WORK_DIR}/agentxx-data\n");
     auto expected = (std::filesystem::current_path() / "agentxx-data").generic_string();
     XX_TEST_EXPECT_EQ(cfg.basic.dataDir, expected);
 }
 
 void test_builtin_work_dir_inject() {
-    // main 启动时注入的值生效
-    agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinWorkDirEnv, "C:/custom/work");
+    // main 启动时注入的值生效; 守卫在结束时恢复进入前的预设值
+    BuiltinEnvGuard guard(kBuiltinWorkDirEnv, "C:/custom/work");
     auto cfg = loadYaml("data_dir: ${AGENTXX_WORK_DIR}/agentxx-data\n");
     XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("C:/custom/work/agentxx-data"));
 }
 
 void test_builtin_work_dir_priority() {
     // 内置变量优先于 .env (dotEnvVars) / 系统环境变量: 同名 .env 值不生效
-    agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinWorkDirEnv, "C:/builtin/work");
+    BuiltinEnvGuard guard(kBuiltinWorkDirEnv, "C:/builtin/work");
     auto path = fs::temp_directory_path()
                 / fmt::format(
                     "agentxx_config_loader_test_{}.yaml",
@@ -1170,17 +1200,15 @@ void test_builtin_work_dir_priority() {
 }
 
 void test_builtin_exec_dir_inject() {
-    // main 注入的可执行目录生效 (与 AGENTXX_WORK_DIR 独立)
-    agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinExecDirEnv, "C:/tools/agentxx/bin");
-    auto cfg = loadYaml("data_dir: ${AGENTXX_EXEC_DIR}/data\n");
+    // main 注入的可执行目录生效 (与 AGENTXX_WORK_DIR 独立); 结束时由守卫还原
+    BuiltinEnvGuard guard(kBuiltinExecDirEnv, "C:/tools/agentxx/bin");
+    auto            cfg = loadYaml("data_dir: ${AGENTXX_EXEC_DIR}/data\n");
     XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("C:/tools/agentxx/bin/data"));
-    // 清理注入, 避免影响后续测试
-    agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinExecDirEnv, "");
 }
 
 void test_builtin_exec_dir_uninjected_kept() {
     // 未注入且无系统/.env 变量: 保留 ${AGENTXX_EXEC_DIR} 原样 (可执行目录无法惰性推导)
-    agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinExecDirEnv, "");
+    BuiltinEnvGuard guard(kBuiltinExecDirEnv, "");
     utilxx_base::ApplicationEnv::instance().remove("AGENTXX_EXEC_DIR");
     auto        cfg    = loadYaml("data_dir: ${AGENTXX_EXEC_DIR}/data\n");
     auto        curOpt = utilxx_base::ApplicationEnv::instance().getSystem("AGENTXX_EXEC_DIR");

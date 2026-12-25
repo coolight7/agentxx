@@ -319,6 +319,9 @@ struct SurfaceFixture {
 } // namespace
 
 TestResult testTuiSurface() {
+    g_tui_surface_passed = 0;
+    g_tui_surface_failed = 0;
+
     // 颜色断言按具体 RGB 值比较: 测试进程无终端色彩能力探测 (无 COLORTERM) 时
     // FTXUI 会把主题各色降级为终端默认色, 断言随之失真 (区分度的断言全部落空);
     // 固定声明真彩色支持, 结束时恢复原探测值 (与 test_tui_theme 同一做法)

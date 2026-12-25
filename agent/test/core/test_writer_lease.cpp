@@ -106,6 +106,9 @@ bool osLockHeld(const std::string& dir) {
 } // namespace
 
 TestResult testWriterLease() {
+    g_wl_passed = 0;
+    g_wl_failed = 0;
+
     auto root = makeTempRoot();
 
     // ---- 获取租约: 锁文件建立, 本进程持有一个目录 ----

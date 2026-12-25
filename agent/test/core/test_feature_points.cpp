@@ -12,12 +12,14 @@
 /// - 两处超时 (implTimeoutMs 到点取消实现并继续链; 调用方 timeoutMs 到点返回 failed);
 /// - 清单字段与开发者模式门控 (`stat` 段只在开发者模式下出现)。
 #include "agentxx-test/core/test_feature_points.h"
+#include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/feature/points.h"
 #include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/summarization.h"
+#include "asio/post.hpp"
 #include "asio/this_coro.hpp"
 #include "utilxx/async_offload.h"
 #include "utilxx_base/json.h"
@@ -804,6 +806,14 @@ asio::awaitable<void> test_timeouts() {
 // ==================== 声明校验 / 清单 / 开发者模式 ====================
 
 asio::awaitable<void> test_list_and_dev_mode() {
+    // 保存进入时的开关, 退出时恢复: 中途失败也不会把全局 devMode 留给后续用例
+    struct DevModeGuard {
+        bool saved = agentxx::agent::AgentConfigStatic::devMode;
+        ~DevModeGuard() {
+            agentxx::agent::AgentConfigStatic::devMode = saved;
+        }
+    } devModeGuard;
+
     Registry     registry;
     PointOptions opts;
     opts.title    = "清单测试";
@@ -854,7 +864,6 @@ asio::awaitable<void> test_list_and_dev_mode() {
     XX_TEST_EXPECT_TRUE(stats.find("\"asks\":2") != std::string::npos);
     XX_TEST_EXPECT_TRUE(stats.find("\"calls\":1") != std::string::npos);
     XX_TEST_EXPECT_TRUE(stats.find("lastCaller\":\"plugin:x") != std::string::npos);
-    agentxx::agent::AgentConfigStatic::devMode = false;
     co_return;
 }
 
@@ -1116,7 +1125,7 @@ asio::awaitable<void> test_inflight_reset_wakes_waiters() {
     PointOptions opts;
     opts.title     = "in-flight 重置";
     opts.cache     = agentxx::feature::CacheMode::None;
-    ResettablePoint point("test.inflight.reset", opts, [](const PingRequest& req) {
+    auto point = std::make_shared<ResettablePoint>("test.inflight.reset", opts, [](const PingRequest& req) {
         return req.key;
     });
 
@@ -1126,12 +1135,14 @@ asio::awaitable<void> test_inflight_reset_wakes_waiters() {
 
     ImplSpec spec;
     spec.owner = "plugin:hold";
-    spec.fn    = [release](std::string) -> asio::awaitable<std::optional<std::string>> {
+    auto implEntered = std::make_shared<std::atomic<bool>>(false);
+    spec.fn    = [release, implEntered](std::string) -> asio::awaitable<std::optional<std::string>> {
+        implEntered->store(true);
         boost::system::error_code ec;
         co_await release->async_wait(asio::redirect_error(asio::use_awaitable, ec));
         co_return std::string{R"({"value":9})"};
     };
-    point.addImpl(std::move(spec));
+    point->addImpl(std::move(spec));
 
     auto initiatorDone  = std::make_shared<std::atomic<bool>>(false);
     auto initiatorValue = std::make_shared<std::atomic<int>>(-1);
@@ -1139,35 +1150,46 @@ asio::awaitable<void> test_inflight_reset_wakes_waiters() {
     auto waiterError    = std::make_shared<std::atomic<int>>(-1);
     auto waiterMessage  = std::make_shared<std::string>();
 
+    // point 与完成标志都按值捕获 (协程可能比用例函数活得久); keepAliveRun 把闭包
+    // 复制进协程帧, 接住异常并打一条失败
     asio::co_spawn(
         ex,
-        [&point, initiatorDone, initiatorValue]() -> asio::awaitable<void> {
-            auto r          = co_await point.ask(PingRequest{"same"});
+        keepAliveRun([point, initiatorDone, initiatorValue]() -> asio::awaitable<void> {
+            auto r          = co_await point->ask(PingRequest{"same"});
             *initiatorValue = (r.ok() && r.value.has_value()) ? r.value->value : -1;
             initiatorDone->store(true);
-        },
+        }),
         asio::detached
     );
+    // 先等发起方真的进入实现 (有界轮询, 不靠固定 sleep 猜)
+    for (int i = 0; i < 2000 && !implEntered->load(); ++i) {
+        co_await sleepMs(1);
+    }
+    XX_TEST_EXPECT_TRUE(implEntered->load());
+
+    // 发起方已挂在实现里时再派等待方; 它和本协程在同一执行器上,
+    // 让出几次执行权就足以让它跑到挂在 in-flight 项上 (其首个挂起点)
     asio::co_spawn(
         ex,
-        [&point, waiterDone, waiterError, waiterMessage]() -> asio::awaitable<void> {
-            auto r         = co_await point.ask(PingRequest{"same"});
+        keepAliveRun([point, waiterDone, waiterError, waiterMessage]() -> asio::awaitable<void> {
+            auto r         = co_await point->ask(PingRequest{"same"});
             *waiterError   = static_cast<int>(r.error);
             *waiterMessage = r.message;
             waiterDone->store(true);
-        },
+        }),
         asio::detached
     );
-
-    // 等发起方进入实现、等待方挂到同一个 in-flight 项上
-    co_await sleepMs(30);
+    for (int i = 0; i < 4; ++i) {
+        co_await asio::post(ex, asio::use_awaitable);
+    }
     XX_TEST_EXPECT_FALSE(initiatorDone->load());
     XX_TEST_EXPECT_FALSE(waiterDone->load());
 
-    point.resetForTest();
+    point->resetForTest();
 
-    for (int i = 0; i < 200 && !waiterDone->load(); ++i) {
-        co_await sleepMs(1);
+    const auto waiterDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (!waiterDone->load() && std::chrono::steady_clock::now() < waiterDeadline) {
+        co_await sleepMs(2);
     }
     XX_TEST_EXPECT_TRUE(waiterDone->load());
     XX_TEST_EXPECT_EQ(waiterError->load(), static_cast<int>(CallError::Failed));
@@ -1176,8 +1198,9 @@ asio::awaitable<void> test_inflight_reset_wakes_waiters() {
     // 发起方还在实现里: 放行后仍能正常拿到值
     XX_TEST_EXPECT_FALSE(initiatorDone->load());
     release->cancel();
-    for (int i = 0; i < 200 && !initiatorDone->load(); ++i) {
-        co_await sleepMs(1);
+    const auto initiatorDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (!initiatorDone->load() && std::chrono::steady_clock::now() < initiatorDeadline) {
+        co_await sleepMs(2);
     }
     XX_TEST_EXPECT_TRUE(initiatorDone->load());
     XX_TEST_EXPECT_EQ(initiatorValue->load(), 9);
@@ -1316,6 +1339,9 @@ asio::awaitable<void> test_plugin_layer_value_owner() {
 } // namespace
 
 asio::awaitable<TestResult> run_feature_points_tests() {
+    g_fp_passed = 0;
+    g_fp_failed = 0;
+
     try {
         co_await test_order_and_priority_band();
         co_await test_no_registration_limit();

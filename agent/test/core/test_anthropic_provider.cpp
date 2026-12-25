@@ -2713,7 +2713,7 @@ asio::awaitable<TestResult> run_anthropic_provider_tests() {
         co_return TestResult{g_anthropic_passed, g_anthropic_failed};
     }
 
-    std::cout << "Mock Anthropic server on port " << port << std::endl;
+    TEST_INFO << "Mock Anthropic server on port " << port << std::endl;
 
     co_await test_non_streaming_completion(*mock, port);
     co_await test_anthropic_non_streaming_cancel(*mock, port);

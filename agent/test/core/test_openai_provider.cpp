@@ -1307,151 +1307,48 @@ void test_messages_to_json_multimodal_roundtrip() {
 void test_extract_think_tags_basic() {
     std::string content = "<think>Let me reason</think>The answer is 42.";
     std::string thinking;
-    // 与 OpenAIProvider 里的逻辑一致
-    std::string cleaned;
-    size_t      pos = 0;
-    while (pos < content.size()) {
-        auto start = content.find("<think>", pos);
-        if (start == std::string::npos) {
-            cleaned += content.substr(pos);
-            break;
-        }
-        cleaned  += content.substr(pos, start - pos);
-        auto end  = content.find("</think>", start + 7);
-        if (end == std::string::npos) {
-            thinking += content.substr(start + 7);
-            content.erase(start);
-            break;
-        }
-        thinking += content.substr(start + 7, end - start - 7);
-        pos       = end + 8;
-    }
-    XX_TEST_EXPECT_EQ(cleaned, "The answer is 42.");
+    server::OpenAIProvider::extractThinkTags(content, thinking);
+    XX_TEST_EXPECT_EQ(content, "The answer is 42.");
     XX_TEST_EXPECT_EQ(thinking, "Let me reason");
 }
 
 void test_extract_think_tags_no_tags() {
     std::string content = "Plain content without think tags.";
     std::string thinking;
-    std::string cleaned;
-    size_t      pos = 0;
-    while (pos < content.size()) {
-        auto start = content.find("<think>", pos);
-        if (start == std::string::npos) {
-            cleaned += content.substr(pos);
-            break;
-        }
-        cleaned  += content.substr(pos, start - pos);
-        auto end  = content.find("</think>", start + 7);
-        if (end == std::string::npos) {
-            thinking += content.substr(start + 7);
-            content.erase(start);
-            break;
-        }
-        thinking += content.substr(start + 7, end - start - 7);
-        pos       = end + 8;
-    }
-    XX_TEST_EXPECT_EQ(cleaned, "Plain content without think tags.");
+    server::OpenAIProvider::extractThinkTags(content, thinking);
+    XX_TEST_EXPECT_EQ(content, "Plain content without think tags.");
     XX_TEST_EXPECT_TRUE(thinking.empty());
 }
 
 void test_extract_think_tags_unclosed() {
     std::string content = "Start<think>Unclosed thinking";
     std::string thinking;
-    std::string cleaned;
-    size_t      pos = 0;
-    while (pos < content.size()) {
-        auto start = content.find("<think>", pos);
-        if (start == std::string::npos) {
-            cleaned += content.substr(pos);
-            break;
-        }
-        cleaned  += content.substr(pos, start - pos);
-        auto end  = content.find("</think>", start + 7);
-        if (end == std::string::npos) {
-            thinking += content.substr(start + 7);
-            content.erase(start);
-            break;
-        }
-        thinking += content.substr(start + 7, end - start - 7);
-        pos       = end + 8;
-    }
-    XX_TEST_EXPECT_EQ(cleaned, "Start");
+    server::OpenAIProvider::extractThinkTags(content, thinking);
+    XX_TEST_EXPECT_EQ(content, "Start");
     XX_TEST_EXPECT_EQ(thinking, "Unclosed thinking");
 }
 
 void test_extract_think_tags_multiple_blocks() {
     std::string content = "<think>First</think>Middle<think>Second</think>End";
     std::string thinking;
-    std::string cleaned;
-    size_t      pos = 0;
-    while (pos < content.size()) {
-        auto start = content.find("<think>", pos);
-        if (start == std::string::npos) {
-            cleaned += content.substr(pos);
-            break;
-        }
-        cleaned  += content.substr(pos, start - pos);
-        auto end  = content.find("</think>", start + 7);
-        if (end == std::string::npos) {
-            thinking += content.substr(start + 7);
-            content.erase(start);
-            break;
-        }
-        thinking += content.substr(start + 7, end - start - 7);
-        pos       = end + 8;
-    }
-    XX_TEST_EXPECT_EQ(cleaned, "MiddleEnd");
+    server::OpenAIProvider::extractThinkTags(content, thinking);
+    XX_TEST_EXPECT_EQ(content, "MiddleEnd");
     XX_TEST_EXPECT_EQ(thinking, "FirstSecond");
 }
 
 void test_extract_think_tags_empty_block() {
     std::string content = "<think></think>Just answer.";
     std::string thinking;
-    std::string cleaned;
-    size_t      pos = 0;
-    while (pos < content.size()) {
-        auto start = content.find("<think>", pos);
-        if (start == std::string::npos) {
-            cleaned += content.substr(pos);
-            break;
-        }
-        cleaned  += content.substr(pos, start - pos);
-        auto end  = content.find("</think>", start + 7);
-        if (end == std::string::npos) {
-            thinking += content.substr(start + 7);
-            content.erase(start);
-            break;
-        }
-        thinking += content.substr(start + 7, end - start - 7);
-        pos       = end + 8;
-    }
-    XX_TEST_EXPECT_EQ(cleaned, "Just answer.");
+    server::OpenAIProvider::extractThinkTags(content, thinking);
+    XX_TEST_EXPECT_EQ(content, "Just answer.");
     XX_TEST_EXPECT_TRUE(thinking.empty());
 }
 
 void test_extract_think_tags_only_think() {
     std::string content = "<think>Only thinking, no visible content</think>";
     std::string thinking;
-    std::string cleaned;
-    size_t      pos = 0;
-    while (pos < content.size()) {
-        auto start = content.find("<think>", pos);
-        if (start == std::string::npos) {
-            cleaned += content.substr(pos);
-            break;
-        }
-        cleaned  += content.substr(pos, start - pos);
-        auto end  = content.find("</think>", start + 7);
-        if (end == std::string::npos) {
-            thinking += content.substr(start + 7);
-            content.erase(start);
-            break;
-        }
-        thinking += content.substr(start + 7, end - start - 7);
-        pos       = end + 8;
-    }
-    XX_TEST_EXPECT_TRUE(cleaned.empty());
+    server::OpenAIProvider::extractThinkTags(content, thinking);
+    XX_TEST_EXPECT_TRUE(content.empty());
     XX_TEST_EXPECT_EQ(thinking, "Only thinking, no visible content");
 }
 
@@ -5837,7 +5734,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
         co_return TestResult{g_openai_passed, g_openai_failed};
     }
 
-    std::cout << "Mock OpenAI server on port " << port << std::endl;
+    TEST_INFO << "Mock OpenAI server on port " << port << std::endl;
 
     co_await test_non_streaming_completion(*mock, port);
     co_await test_non_streaming_cancel(*mock, port);

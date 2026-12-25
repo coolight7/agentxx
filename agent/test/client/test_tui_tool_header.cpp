@@ -578,8 +578,33 @@ void pushRow(TUIRenderState& st, TUIMessage row) {
     st.replica.applyDelta(d);
 }
 
+/// 终端色彩能力作用域: 构造时设为 TrueColor, 析构时恢复原值
+///
+/// 主题颜色 (ftxui::Color) 在构造时会按当前色彩能力降级 (真彩 → 调色板),
+/// 所以必须在构造 TUITheme 之前就设好 TrueColor (见 ToolHeaderFixture 的成员顺序)
+class TerminalTrueColorScope {
+public:
+    TerminalTrueColorScope() :
+        saved_(ftxui::Terminal::ColorSupport()) {
+        ftxui::Terminal::SetColorSupport(ftxui::Terminal::Color::TrueColor);
+    }
+
+    ~TerminalTrueColorScope() {
+        ftxui::Terminal::SetColorSupport(saved_);
+    }
+
+    TerminalTrueColorScope(const TerminalTrueColorScope&)            = delete;
+    TerminalTrueColorScope& operator=(const TerminalTrueColorScope&) = delete;
+
+private:
+    ftxui::Terminal::Color saved_;
+};
+
 /// 测试夹具: 固定视口的消息列表 (单条 Tool 消息即可完整展示头部)
 struct ToolHeaderFixture {
+    /// 声明在最前: 构造时先设 TrueColor, 后面的 theme = darkTheme() 才能保留 RGB 颜色值
+    TerminalTrueColorScope colorScope;
+
     asio::io_context io;
     TUISharedState   sharedState;
     TUITheme         theme = TUITheme::darkTheme();
@@ -595,8 +620,7 @@ struct ToolHeaderFixture {
         height(h) {
         // 颜色断言依赖真彩色 ANSI 序列 (如 "102;204;255"); FTXUI 会按运行
         // 环境检测色彩能力, 无 COLORTERM=truecolor 时降级 256 色 (38;5;N)
-        // 导致断言随环境变化 —— 测试内强制声明 TrueColor 支持
-        ftxui::Terminal::SetColorSupport(ftxui::Terminal::Color::TrueColor);
+        // 导致断言随环境变化 —— colorScope 已强制声明 TrueColor 支持
         sharedState.mutate([&](TUIRenderState& st) {
             st.pluginRegistry = makeTestToolRegistry();
         });
@@ -2116,6 +2140,9 @@ void testTuiToolHeaderEditDiffStat() {
 }
 
 TestResult testTuiToolHeader() {
+    g_tui_tool_header_passed = 0;
+    g_tui_tool_header_failed = 0;
+
     // 消息列表头部角色标签 ([Tool]/[Think] 等) 随界面语言切换 (见翻译表):
     // 本模块断言英文标签, 固定界面语言为英文, 避免跟随系统语言
     auto&      tuiSettings = TUISettings::instance();

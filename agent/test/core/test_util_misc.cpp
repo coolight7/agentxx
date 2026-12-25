@@ -232,8 +232,12 @@ void test_stream_throttle_debounce() {
         auto remaining = throttle.time_until_acquire();
         XX_TEST_EXPECT_TRUE(remaining > std::chrono::steady_clock::duration::zero());
         XX_TEST_EXPECT_TRUE(remaining <= seconds{1});
-        // 等待满间隔后放行
-        std::this_thread::sleep_for(milliseconds{1100});
+        // 等间隔过去 (有界轮询剩余时间, 不睡固定时长)
+        const auto deadline = std::chrono::steady_clock::now() + seconds{5};
+        while (throttle.time_until_acquire() > std::chrono::steady_clock::duration::zero()
+               && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(milliseconds{5});
+        }
         XX_TEST_EXPECT_TRUE(throttle.try_acquire());
     }
     {
@@ -250,17 +254,21 @@ void test_stream_throttle_debounce() {
 
     // --- Debounce: 静默满 wait 后才 ready, 期间触发重置计时 ---
     {
-        utilxx_base::Debounce debounce(milliseconds{200});
+        // 间隔取长一点, 检查"重置后仍未 ready"时留出足够余量
+        utilxx_base::Debounce debounce(milliseconds{1000});
         // 未触发过: 不 ready
         XX_TEST_EXPECT_FALSE(debounce.ready());
         debounce.trigger();
-        std::this_thread::sleep_for(milliseconds{100});
-        debounce.trigger(); // 重置计时
-        std::this_thread::sleep_for(milliseconds{150});
-        // 距最后一次触发 150ms < 200ms: 不 ready
+        std::this_thread::sleep_for(milliseconds{400});
+        debounce.trigger(); // 重置计时 (从此刻起算)
+        std::this_thread::sleep_for(milliseconds{700});
+        // 距最后一次触发 700ms < 1000ms: 不 ready (没有重置则已过 1100ms)
         XX_TEST_EXPECT_FALSE(debounce.ready());
-        std::this_thread::sleep_for(milliseconds{100});
-        // 静默满 200ms: ready
+        // 静默满间隔: ready (有界轮询, 不睡固定时长)
+        const auto deadline = std::chrono::steady_clock::now() + seconds{5};
+        while (!debounce.ready() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(milliseconds{5});
+        }
         XX_TEST_EXPECT_TRUE(debounce.ready());
         debounce.reset();
         XX_TEST_EXPECT_FALSE(debounce.ready());

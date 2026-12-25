@@ -342,7 +342,8 @@ asio::awaitable<void> test_permission_relative_path() {
         = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(agentContext);
 
     // 注册绝对路径规则 (与 code_agent.cpp 的默认注册方式一致)
-    auto cwd = std::filesystem::current_path().generic_string();
+    auto cwd    = std::filesystem::current_path().generic_string();
+    auto parent = std::filesystem::path{cwd}.parent_path().generic_string();
     permission->setFilesystemPermission(
         fmt::format("{}/*", cwd),
         agentxx::middleware::PermissionOperator::ALLOW,
@@ -354,8 +355,9 @@ asio::awaitable<void> test_permission_relative_path() {
         agentxx::middleware::PermissionOperator::DENY,
         agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE
     );
+    // cwd 的上一级目录: 落在 cwd 外的路径命中 INTERRUPT (无 prompter 时拒绝)
     permission->setFilesystemPermission(
-        "/*",
+        fmt::format("{}/*", parent),
         agentxx::middleware::PermissionOperator::INTERRUPT,
         agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE
     );
@@ -363,7 +365,8 @@ asio::awaitable<void> test_permission_relative_path() {
     // 按插件方式声明工具权限 (写作用域, 目标参数 `path`): 目标从 args 解析
     declareFilesystemPermissions(*permission);
 
-    auto check = [&](std::string_view rel, std::string_view abs) -> asio::awaitable<void> {
+    auto check = [&](std::string_view rel, std::string_view abs, bool expected)
+        -> asio::awaitable<void> {
         // 相对路径访问
         auto relArgs = utilxx_base::Json{
             {"path", std::string{rel}}
@@ -374,21 +377,21 @@ asio::awaitable<void> test_permission_relative_path() {
             {"path", std::string{abs}}
         };
         auto absOk = co_await permission->checkToolPermission("agentxx_filesystem_write", absArgs);
-        XX_TEST_EXPECT_EQ(relOk, absOk);
+        // 两种写法都要命中期望结论, 且彼此一致
+        XX_TEST_EXPECT_EQ(relOk, expected);
+        XX_TEST_EXPECT_EQ(absOk, expected);
     };
 
     // 1. cwd 下的相对路径 -> 命中 {cwd}/* ALLOW (绝对/相对一致)
-    co_await check("src/main.cpp", fmt::format("{}/src/main.cpp", cwd));
-    co_await check("./a.txt", fmt::format("{}/a.txt", cwd));
+    co_await check("src/main.cpp", fmt::format("{}/src/main.cpp", cwd), true);
+    co_await check("./a.txt", fmt::format("{}/a.txt", cwd), true);
 
     // 2. cwd 下 secret 目录 -> 命中 {cwd}/secret/* DENY (最长前缀优先于外层 ALLOW)
-    co_await check("secret/x.log", fmt::format("{}/secret/x.log", cwd));
+    co_await check("secret/x.log", fmt::format("{}/secret/x.log", cwd), false);
 
-    // 3. 带 .. 的相对路径 -> 词法规范化后命中 /* INTERRUPT (无 prompter 时拒绝)
+    // 3. 带 .. 的相对路径 -> 词法规范化后落在 cwd 外, 命中 INTERRUPT (无 prompter 时拒绝)
     {
-        std::error_code ec;
-        auto            parent = std::filesystem::path{cwd}.parent_path().generic_string();
-        co_await check("../outside.txt", fmt::format("{}/outside.txt", parent));
+        co_await check("../outside.txt", fmt::format("{}/outside.txt", parent), false);
     }
 
     // 4. 空路径 (目标缺省, 不参与判定) 与 cwd 路径 (按规则处理) 均放行:
@@ -401,7 +404,8 @@ asio::awaitable<void> test_permission_relative_path() {
         {"path", cwd}
     };
     auto cwdOk = co_await permission->checkToolPermission("agentxx_filesystem_write", cwdArgs);
-    XX_TEST_EXPECT_EQ(emptyOk, cwdOk);
+    XX_TEST_EXPECT_TRUE(emptyOk);
+    XX_TEST_EXPECT_TRUE(cwdOk);
 
     co_return;
 }

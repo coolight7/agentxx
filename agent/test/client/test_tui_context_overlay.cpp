@@ -184,6 +184,9 @@ utilxx_base::Json makeContextMessages() {
 } // namespace
 
 TestResult testTuiContextOverlay() {
+    g_tui_context_overlay_passed = 0;
+    g_tui_context_overlay_failed = 0;
+
     auto savedLang = TUISettings::instance().language();
     TUISettings::instance().setLanguage(TuiLanguage::ZhCn);
 

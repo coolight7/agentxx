@@ -21,6 +21,7 @@
 #include "ftxui/screen/screen.hpp"
 #include "pluginxx/ui.h"
 #include "utilxx_base/json.h"
+#include <chrono>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -209,6 +210,9 @@ void renderOnce(const ftxui::Component& comp, int w = 60, int h = 12) {
 } // namespace
 
 TestResult testTuiUiItems() {
+    g_tui_ui_items_passed = 0;
+    g_tui_ui_items_failed = 0;
+
     // ---------------- 文本与样式 ----------------
     {
         auto res = renderJson(
@@ -524,8 +528,16 @@ TestResult testTuiUiItems() {
 
         // 取帧在绘制阶段: 同一个元素隔一帧再绘会换字 (元素被内容缓存复用时动画继续转;
         // 建元素时取帧的写法会一直停在第一帧)
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        const std::string secondFrame = renderToText(active, 20);
+        // 帧按时间推进: 有界轮询等它换帧, 不假定固定睡眠后正好换帧
+        const auto  frameDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        std::string secondFrame;
+        while (std::chrono::steady_clock::now() < frameDeadline) {
+            secondFrame = renderToText(active, 20);
+            if (secondFrame != firstFrame) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
         XX_TEST_EXPECT_TRUE(hasSpinnerFrame(secondFrame));
         XX_TEST_EXPECT_TRUE(firstFrame != secondFrame);
 

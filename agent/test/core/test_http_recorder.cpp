@@ -517,6 +517,9 @@ asio::awaitable<void> testStreamingReplay() {
 // ---------------------------------------------------------------------------
 
 asio::awaitable<TestResult> run_http_recorder_tests() {
+    g_hr_passed = 0;
+    g_hr_failed = 0;
+
     (void)testHttpFixtureBasics();
     (void)testHttpFixtureRedaction();
     co_await testRecordThenReplay();

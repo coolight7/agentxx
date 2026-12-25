@@ -14,6 +14,7 @@
 
 #include "agentxx-test/fixtures/llm_simulator.h" // 本地 LLM 模拟器 startDaSimServer/g_da_sim_*
 #include "agentxx-test/fixtures/coro_util.h"
+#include "agentxx-test/fixtures/bounded_wait.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
@@ -141,13 +142,10 @@ void seedLongHistory(agentxx::agent::CodeAgent& agent, std::string_view sessionI
 
 /// 驱动 io 直到 done 置位 (子代理/HTTP 都在别的线程上推进, 需要自己泵事件循环)
 void pumpIoUntil(std::shared_ptr<asio::io_context> io, const std::atomic<bool>& done) {
-    while (!done.load()) {
-        asio::steady_timer t(*io);
-        t.expires_after(std::chrono::milliseconds(5));
-        t.async_wait([](const utilxx_base::AsioErrorCode&) {});
-        io->run();
+    if (!agentxx::test::waitIoUntil(std::move(io), done)) {
+        TEST_FAIL << "pumpIoUntil timed out after 30s (prompt_cache_prefix)" << std::endl;
+        ++XX_TEST_FAILED;
     }
-    io->run();
 }
 
 /// 用例主体 (运行在自建的 io_context 上, 供 AgentHost 共享同一事件循环)

@@ -1490,76 +1490,79 @@ asio::awaitable<void> test_ws_destroy_with_pending_op() {
 }
 
 asio::awaitable<TestResult> run_websocket_tests() {
-    std::cout << "  [ws] echo..." << std::endl;
+    g_websocket_passed = 0;
+    g_websocket_failed = 0;
+
+    TEST_INFO << "  [ws] echo..." << std::endl;
     co_await test_ws_echo();
 
-    std::cout << "  [ws] multiple messages..." << std::endl;
+    TEST_INFO << "  [ws] multiple messages..." << std::endl;
     co_await test_ws_multiple_messages();
 
-    std::cout << "  [ws] binary..." << std::endl;
+    TEST_INFO << "  [ws] binary..." << std::endl;
     co_await test_ws_binary();
 
-    std::cout << "  [ws] large message..." << std::endl;
+    TEST_INFO << "  [ws] large message..." << std::endl;
     co_await test_ws_large_message();
 
-    std::cout << "  [ws] ping/pong..." << std::endl;
+    TEST_INFO << "  [ws] ping/pong..." << std::endl;
     co_await test_ws_ping_pong();
 
-    std::cout << "  [ws] server close..." << std::endl;
+    TEST_INFO << "  [ws] server close..." << std::endl;
     co_await test_ws_server_close();
 
-    std::cout << "  [ws] invalid path..." << std::endl;
+    TEST_INFO << "  [ws] invalid path..." << std::endl;
     co_await test_ws_invalid_path();
 
-    std::cout << "  [ws] connect refused..." << std::endl;
+    TEST_INFO << "  [ws] connect refused..." << std::endl;
     co_await test_ws_connect_refused();
 
-    std::cout << "  [ws] invalid url..." << std::endl;
+    TEST_INFO << "  [ws] invalid url..." << std::endl;
     co_await test_ws_invalid_url();
 
-    std::cout << "  [ws] url without port..." << std::endl;
+    TEST_INFO << "  [ws] url without port..." << std::endl;
     co_await test_ws_url_without_port();
 
-    std::cout << "  [ws] concurrent clients..." << std::endl;
+    TEST_INFO << "  [ws] concurrent clients..." << std::endl;
     co_await test_ws_concurrent_clients();
 
-    std::cout << "  [ws] client disconnect..." << std::endl;
+    TEST_INFO << "  [ws] client disconnect..." << std::endl;
     co_await test_ws_client_disconnect();
 
-    std::cout << "  [ws] startAsync mode..." << std::endl;
+    TEST_INFO << "  [ws] startAsync mode..." << std::endl;
     co_await test_ws_start_async_mode();
 
-    std::cout << "  [ws] recv timeout..." << std::endl;
+    TEST_INFO << "  [ws] recv timeout..." << std::endl;
     co_await test_ws_recv_timeout();
 
-    std::cout << "  [ws] empty message..." << std::endl;
+    TEST_INFO << "  [ws] empty message..." << std::endl;
     co_await test_ws_empty_message();
 
-    std::cout << "  [ws] unicode..." << std::endl;
+    TEST_INFO << "  [ws] unicode..." << std::endl;
     co_await test_ws_unicode();
 
-    std::cout << "  [ws] http+ws coexist..." << std::endl;
+    TEST_INFO << "  [ws] http+ws coexist..." << std::endl;
     co_await test_ws_http_and_ws_coexist();
 
-    std::cout << "  [ws] send after close..." << std::endl;
+    TEST_INFO << "  [ws] send after close..." << std::endl;
     co_await test_ws_send_after_close();
 
-    std::cout << "  [ws] close code/reason..." << std::endl;
+    TEST_INFO << "  [ws] close code/reason..." << std::endl;
     co_await test_ws_close_code_reason();
 
-    std::cout << "  [ws] ping too large..." << std::endl;
+    TEST_INFO << "  [ws] ping too large..." << std::endl;
     co_await test_ws_ping_too_large();
 
-    std::cout << "  [ws] url edge cases..." << std::endl;
+    TEST_INFO << "  [ws] url edge cases..." << std::endl;
     co_await test_ws_url_edge_cases();
 
-    std::cout << "  [ws] ipv6 url..." << std::endl;
+    TEST_INFO << "  [ws] ipv6 url..." << std::endl;
     co_await test_ws_ipv6_url();
 
-    std::cout << "  [ws] custom headers..." << std::endl;
+    TEST_INFO << "  [ws] custom headers..." << std::endl;
     co_await test_ws_custom_headers();
 
-    std::cout << "  [ws] destroy with pending op..." << std::endl;
+    TEST_INFO << "  [ws] destroy with pending op..." << std::endl;
     co_await test_ws_destroy_with_pending_op();
 
     co_return TestResult{g_websocket_passed, g_websocket_failed};

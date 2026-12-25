@@ -60,6 +60,9 @@ Item sampleTable() {
 } // namespace
 
 TestResult testUiItems() {
+    g_ui_items_passed = 0;
+    g_ui_items_failed = 0;
+
     using namespace agentxx::middleware;
 
     // ---------------- 块 → 组件项 (itemOf) ----------------

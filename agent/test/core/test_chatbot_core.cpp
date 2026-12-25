@@ -25,6 +25,7 @@
 #include "agentxx_chatbot/chatbot_time.h"
 #include "agentxx_chatbot/chatbot_types.h"
 #include "utilxx_base/env.h"
+#include "utilxx_base/string_util.h"
 
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
@@ -232,10 +233,8 @@ void testSplit() {
         size_t totalChars = 0;
         for (const auto& part : parts) {
             XX_TEST_EXPECT_TRUE(utf8CodePointCount(part) <= 30);
-            for (char c : part) {
-                XX_TEST_EXPECT_TRUE((static_cast<unsigned char>(c) & 0xC0) != 0x80
-                                    || true); // 结构上无非法半字节: 见下断言
-            }
+            // 硬切不能把多字节序列切开: 每段本身必须是合法 UTF-8
+            XX_TEST_EXPECT_TRUE(utilxx_base::utf8IsAvail(part));
             totalChars += utf8CodePointCount(part);
         }
         // 拼回来仍是 100 个中文字

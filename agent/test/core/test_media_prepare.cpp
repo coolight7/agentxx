@@ -370,6 +370,9 @@ asio::awaitable<void> test_detect() {
 } // namespace
 
 asio::awaitable<TestResult> run_media_prepare_tests() {
+    g_mp_passed = 0;
+    g_mp_failed = 0;
+
     TEST_INFO << "media_prepare: 编解码与准备流程" << std::endl;
     test_media_codec();
     co_await test_prepare_without_point();

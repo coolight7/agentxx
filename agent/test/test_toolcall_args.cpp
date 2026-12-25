@@ -1,5 +1,6 @@
 #include "agentxx-test/test_toolcall_args.h"
 
+#include "agentxx/agent/config.h"
 #include "agentxx/nodes/toolcall.h"
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/tools/tool.h"
@@ -756,7 +757,8 @@ TestResult testToolcallArgs() {
     }
 
     // ---- findConsecutiveRepeatCallKeys ----
-    constexpr size_t T5 = 5; // 与 AgentConfig::toolcallRepeatCheckThreshold 默认值一致
+    // 取实现里的默认阈值, 不自己写死一个数
+    const size_t T5 = agentxx::agent::AgentConfig{}.toolcallRepeatCheckThreshold;
 
     // #39 空入参 / 阈值为 0 (禁用) 防御
     {

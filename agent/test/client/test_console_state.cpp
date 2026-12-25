@@ -85,6 +85,49 @@ bool inHandleHasVt() {
     DWORD           mode     = 0;
     return consoleModeOf(::GetStdHandle(STD_INPUT_HANDLE), mode) && (mode & required) == required;
 }
+
+/// 控制台状态还原守卫: 代码页 / 控制台模式 / std 句柄在作用域退出时原样恢复
+/// (中途异常或提前返回也不会把终端留在被改过的状态)
+struct ConsoleTestRestore {
+    UINT   outCp       = 0;
+    UINT   inCp        = 0;
+    HANDLE hOut        = INVALID_HANDLE_VALUE;
+    HANDLE hIn         = INVALID_HANDLE_VALUE;
+    bool   hasOutMode  = false;
+    bool   hasInMode   = false;
+    DWORD  outMode     = 0;
+    DWORD  inMode      = 0;
+    HANDLE boundOut    = INVALID_HANDLE_VALUE;
+    HANDLE boundIn     = INVALID_HANDLE_VALUE;
+    HANDLE previousOut = INVALID_HANDLE_VALUE;
+    HANDLE previousIn  = INVALID_HANDLE_VALUE;
+    bool   restored    = false;
+
+    void restoreNow() {
+        if (restored) {
+            return;
+        }
+        restored = true;
+        if (hasOutMode) {
+            ::SetConsoleMode(hOut, outMode);
+        }
+        if (hasInMode) {
+            ::SetConsoleMode(hIn, inMode);
+        }
+        if (outCp != 0) {
+            ::SetConsoleOutputCP(outCp);
+        }
+        if (inCp != 0) {
+            ::SetConsoleCP(inCp);
+        }
+        unbindStdHandle(STD_OUTPUT_HANDLE, boundOut, previousOut);
+        unbindStdHandle(STD_INPUT_HANDLE, boundIn, previousIn);
+    }
+
+    ~ConsoleTestRestore() {
+        restoreNow();
+    }
+};
 #endif
 } // namespace
 
@@ -99,6 +142,9 @@ using agentxx::client::consoleRealignSequence;
 using agentxx::client::ConsoleStateGuard;
 
 TestResult testConsoleState() {
+    g_console_state_passed = 0;
+    g_console_state_failed = 0;
+
 #if XX_IS_WIN_D
     // 没有控制台时自检无事可做 (GetConsoleOutputCP 失败返回 0)
     const UINT initialOutCp = ::GetConsoleOutputCP();
@@ -107,20 +153,18 @@ TestResult testConsoleState() {
         return TestResult{g_console_state_passed, g_console_state_failed};
     }
 
-    // 先存下真实终端状态: 测试结束必须原样还原 (用户在同一个终端里跑测试)
-    const UINT savedOutCp = initialOutCp;
-    const UINT savedInCp  = ::GetConsoleCP();
+    // 临时改动 (代码页 / 控制台模式 / std 句柄) 交给作用域守卫在退出时原样还原:
+    // 中途抛异常或提前返回也不会把终端留在被改过的状态
+    ConsoleTestRestore restore;
+    restore.outCp = initialOutCp;
+    restore.inCp  = ::GetConsoleCP();
     // std 句柄被重定向时先指向本控制台, 否则模式相关用例测不到 (见 bindStdHandleToConsole)
-    HANDLE       previousOut = INVALID_HANDLE_VALUE;
-    HANDLE       previousIn  = INVALID_HANDLE_VALUE;
-    const HANDLE boundOut    = bindStdHandleToConsole(STD_OUTPUT_HANDLE, true, previousOut);
-    const HANDLE boundIn     = bindStdHandleToConsole(STD_INPUT_HANDLE, false, previousIn);
-    const HANDLE hOut        = ::GetStdHandle(STD_OUTPUT_HANDLE);
-    const HANDLE hIn         = ::GetStdHandle(STD_INPUT_HANDLE);
-    DWORD        savedOutMode = 0;
-    DWORD        savedInMode  = 0;
-    const bool   hasOutMode   = consoleModeOf(hOut, savedOutMode);
-    const bool   hasInMode    = consoleModeOf(hIn, savedInMode);
+    restore.boundOut = bindStdHandleToConsole(STD_OUTPUT_HANDLE, true, restore.previousOut);
+    restore.boundIn  = bindStdHandleToConsole(STD_INPUT_HANDLE, false, restore.previousIn);
+    restore.hOut     = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    restore.hIn      = ::GetStdHandle(STD_INPUT_HANDLE);
+    restore.hasOutMode = consoleModeOf(restore.hOut, restore.outMode);
+    restore.hasInMode  = consoleModeOf(restore.hIn, restore.inMode);
 
     // 1) 代码页被外部改掉: 自检应改回 UTF-8, 并报告改动前的取值
     ::SetConsoleOutputCP(936);
@@ -142,10 +186,10 @@ TestResult testConsoleState() {
     }
 
     // 3) 输出模式缺 VT 处理位: 补回
-    if (hasOutMode) {
+    if (restore.hasOutMode) {
         ::SetConsoleMode(
-            hOut,
-            savedOutMode & ~static_cast<DWORD>(ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+            restore.hOut,
+            restore.outMode & ~static_cast<DWORD>(ENABLE_VIRTUAL_TERMINAL_PROCESSING)
         );
         ConsoleStateGuard guard;
         const bool        broken = !outHandleHasVt();
@@ -160,9 +204,9 @@ TestResult testConsoleState() {
     }
 
     // 4) 输入模式缺 VT 输入位/窗口事件位: 补回
-    if (hasInMode) {
+    if (restore.hasInMode) {
         constexpr DWORD vtInput = ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT;
-        ::SetConsoleMode(hIn, savedInMode & ~vtInput);
+        ::SetConsoleMode(restore.hIn, restore.inMode & ~vtInput);
         ConsoleStateGuard guard;
         const bool        broken = !inHandleHasVt();
         const auto        fix    = guard.check();
@@ -175,19 +219,19 @@ TestResult testConsoleState() {
     }
 
     // 5) 行输入/回显位的变化不算"被外部改动" (回归: 曾把它当判据, 导致每帧清屏闪烁)
-    if (hasInMode) {
+    if (restore.hasInMode) {
         // 基线取**当前**模式: 用例 4 刚把 VT 输入位补回, 若这里写回测试开始前的原始模式,
         // 等于又把那一位清掉, 自检会如实报告 "被外部改动" —— 与本用例要验证的判据无关。
         DWORD currentInMode = 0;
-        XX_TEST_EXPECT_TRUE(consoleModeOf(hIn, currentInMode));
-        ::SetConsoleMode(hIn, currentInMode | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+        XX_TEST_EXPECT_TRUE(consoleModeOf(restore.hIn, currentInMode));
+        ::SetConsoleMode(restore.hIn, currentInMode | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
         ConsoleStateGuard guard;
         const auto        fix = guard.check();
         XX_TEST_EXPECT_FALSE(fix.repaired);
         XX_TEST_EXPECT_FALSE(fix.needResync);
         // 自检也不该擅自改掉这两位 (终端自己维护的状态)
         DWORD nowMode = 0;
-        XX_TEST_EXPECT_TRUE(consoleModeOf(hIn, nowMode));
+        XX_TEST_EXPECT_TRUE(consoleModeOf(restore.hIn, nowMode));
         XX_TEST_EXPECT_TRUE((nowMode & ENABLE_LINE_INPUT) != 0);
         XX_TEST_EXPECT_TRUE((nowMode & ENABLE_ECHO_INPUT) != 0);
     }
@@ -195,18 +239,9 @@ TestResult testConsoleState() {
     // 6) 重新对齐序列: 清屏 + 光标回原点 (含复位字符属性)
     XX_TEST_EXPECT_TRUE(std::string_view{consoleRealignSequence()} == "\x1b[0m\x1b[2J\x1b[H");
 
-    // 还原真实终端状态
-    if (hasOutMode) {
-        ::SetConsoleMode(hOut, savedOutMode);
-    }
-    if (hasInMode) {
-        ::SetConsoleMode(hIn, savedInMode);
-    }
-    ::SetConsoleOutputCP(savedOutCp);
-    ::SetConsoleCP(savedInCp);
-    unbindStdHandle(STD_OUTPUT_HANDLE, boundOut, previousOut);
-    unbindStdHandle(STD_INPUT_HANDLE, boundIn, previousIn);
-    XX_TEST_EXPECT_TRUE(::GetConsoleOutputCP() == savedOutCp);
+    // 先显式还原, 再断言还原结果 (守卫析构时不会重复执行)
+    restore.restoreNow();
+    XX_TEST_EXPECT_TRUE(::GetConsoleOutputCP() == restore.outCp);
 #else
     // 非 Windows: 空实现, 恒不报告修复
     ConsoleStateGuard guard;

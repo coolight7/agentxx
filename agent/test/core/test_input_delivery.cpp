@@ -230,6 +230,20 @@ struct Fixture {
         return endpoint->endpoint()->findSessionRuntime("root", sessionId);
     }
 
+    /// 运行时未建出时的安全访问: 返回 Idle / false / 0, 由用例自己的断言记失败
+    agentxx::agent::SessionQueueState queueState() {
+        auto rt = runtime();
+        return rt ? rt->queueState() : agentxx::agent::SessionQueueState::Idle;
+    }
+    bool queuePaused() {
+        auto rt = runtime();
+        return rt && rt->isQueuePausedForTest();
+    }
+    size_t queueSize() {
+        auto rt = runtime();
+        return rt ? rt->queueSizeForTest() : 0;
+    }
+
     /// 发 cancel (取消当前轮次)
     void cancel() {
         agentxx::agent::WireCancel c;
@@ -304,9 +318,12 @@ asio::awaitable<std::shared_ptr<Fixture>> makeFixture(
     // 握手 + 关注会话 (之后服务端开始推该会话的消息)
     fx->handshake();
     // 关注会话后端点才建出该会话的运行时: 等它就绪再交给用例
-    co_await waitFor([&] {
-        return fx->runtime() != nullptr;
-    });
+    if (!co_await waitFor([&] {
+            return fx->runtime() != nullptr;
+        })) {
+        XX_TEST_FAILED++;
+        TEST_FAIL << "session runtime was not created within 8s" << std::endl;
+    }
     co_return fx;
 }
 
@@ -539,7 +556,7 @@ asio::awaitable<void> test_queue_state_machine() {
     auto fx = co_await makeFixture("state-test-session", {}, "state response");
 
     XX_TEST_EXPECT_EQ(
-        std::string{agentxx::agent::sessionQueueStateText(fx->runtime()->queueState())},
+        std::string{agentxx::agent::sessionQueueStateText(fx->queueState())},
         std::string{"idle"}
     );
 
@@ -563,10 +580,10 @@ asio::awaitable<void> test_queue_state_machine() {
 
     fx->cancel();
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Paused;
+        return fx->queueState() == agentxx::agent::SessionQueueState::Paused;
     }));
-    XX_TEST_EXPECT_TRUE(fx->runtime()->isQueuePausedForTest());
-    XX_TEST_EXPECT_TRUE(fx->runtime()->queueSizeForTest() >= 1);
+    XX_TEST_EXPECT_TRUE(fx->queuePaused());
+    XX_TEST_EXPECT_TRUE(fx->queueSize() >= 1);
     // 队列状态经 WireMessageQueueUpdate 同步给客户端 (投递后需等接收方处理)
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->lastQueueState() == "paused";
@@ -585,19 +602,16 @@ asio::awaitable<void> test_queue_state_machine() {
 
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->turnResults.load() >= turnsBefore + 2
-               && fx->runtime()->queueSizeForTest() == 0;
+               && fx->queueSize() == 0;
     }));
     // 消化完积压队列后回到 idle (失败时把实际状态与最近轮次错误一起打印, 便于定位)
     const auto stateText
-        = std::string{agentxx::agent::sessionQueueStateText(fx->runtime()->queueState())};
+        = std::string{agentxx::agent::sessionQueueStateText(fx->queueState())};
     if (stateText != "idle") {
-        XX_TEST_EXPECT_EQ(
-            stateText + " | last_turn_error=" + fx->recorder->lastTurnError(),
-            std::string{"idle"}
-        );
-    } else {
-        XX_TEST_EXPECT_TRUE(true);
+        TEST_FAIL << "queue can't return to idle: " << stateText
+                  << " | last_turn_error=" << fx->recorder->lastTurnError() << std::endl;
     }
+    XX_TEST_EXPECT_EQ(stateText, std::string{"idle"});
 }
 
 // ---------------------------------------------------------------------------
@@ -958,9 +972,9 @@ asio::awaitable<void> test_durable_inbox_recovery() {
         // 新端点从收件箱恢复: 置暂停不自动执行
         XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
             return fx->runtime() != nullptr
-                   && fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Paused;
+                   && fx->queueState() == agentxx::agent::SessionQueueState::Paused;
         }));
-        XX_TEST_EXPECT_TRUE(fx->runtime()->queueSizeForTest() >= 1);
+        XX_TEST_EXPECT_TRUE(fx->queueSize() >= 1);
         // 队列推送是异步到达的: 等客户端收到带 recovered 标记的那一条 queue_update
         XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
             return fx->recorder->lastQueueRecovered();
@@ -1031,9 +1045,9 @@ asio::awaitable<void> test_inbox_dropped_item_not_restored() {
     {
         auto fx = co_await makeFixture(sessionId, root, "drop response");
         co_await spin(std::chrono::milliseconds{300});
-        XX_TEST_EXPECT_EQ(fx->runtime()->queueSizeForTest(), size_t{0});
+        XX_TEST_EXPECT_EQ(fx->queueSize(), size_t{0});
         XX_TEST_EXPECT_TRUE(
-            fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Idle
+            fx->queueState() == agentxx::agent::SessionQueueState::Idle
         );
     }
 
@@ -1351,6 +1365,9 @@ asio::awaitable<void> test_oversized_injected_input_offload() {
 } // namespace
 
 asio::awaitable<TestResult> run_input_delivery_tests() {
+    g_id_passed = 0;
+    g_id_failed = 0;
+
     EndpointIoScope endpointIoScope;
     co_await test_input_ack_statuses();
     co_await test_queue_state_machine();

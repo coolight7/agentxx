@@ -83,6 +83,9 @@ void test_events_structs_defaultconstruct() {
 }
 
 TestResult test_events() {
+    g_ev_passed = 0;
+    g_ev_failed = 0;
+
     test_events_topics();
     test_events_structs_defaultconstruct();
     return TestResult{g_ev_passed, g_ev_failed};

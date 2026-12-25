@@ -17,7 +17,6 @@
 #include <fstream>
 #include <memory>
 #include <string>
-#include <thread>
 
 namespace {
 // 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
@@ -285,19 +284,30 @@ void test_alt_enter_newline_mid_text() {
 }
 
 void test_paste_timeout_recovery() {
+    // 假时钟: 粘贴超时靠推进它验证, 不睡真实时间
+    auto fakeNow = std::chrono::steady_clock::time_point{} + std::chrono::hours{1};
+
     InputFixture f;
     auto         comp = f.makeComponent();
+    comp->setClockForTest([&fakeNow] {
+        return fakeNow;
+    });
 
-    // 粘贴开始后结束标记丢失: 超过超时 (2s) 后自动退出粘贴模式,
-    // 后续输入不再被吞入缓冲区
+    // 粘贴开始后结束标记丢失: 超时前仍属于粘贴, 事件内容只进缓冲区
     comp->OnEvent(ftxui::Event::Special("\x1B[200~"));
     InputFixture::type(*comp, "ab");
+    fakeNow += std::chrono::milliseconds{100};
+    InputFixture::type(*comp, "cd");
+    XX_TEST_EXPECT_EQ(comp->inputText(), std::string(""));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
-
+    // 超过超时后再来事件: 自动退出粘贴模式, 未完成的粘贴缓冲区丢弃,
+    // 当前事件按普通输入插入
+    fakeNow += std::chrono::minutes{1};
     comp->OnEvent(ftxui::Event::Character('x'));
-    // 未完成的粘贴缓冲区被丢弃, 仅 'x' 被正常插入
     XX_TEST_EXPECT_EQ(comp->inputText(), std::string("x"));
+
+    // 恢复正常时钟 (假时刻变量在本函数结束后销毁, 不能让它悬在组件里)
+    comp->setClockForTest(nullptr);
 }
 
 void test_clear_resets_paste_state() {

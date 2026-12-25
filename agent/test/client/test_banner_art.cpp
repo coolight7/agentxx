@@ -345,7 +345,7 @@ void testPlayer() {
         XX_TEST_EXPECT_EQ(secondRows, trimmedLines(bannerArtFrames()[1]));
 
         // 推进到末帧: 停在机器人图案, 不再播放 (继续推进也不再变化)
-        advance(comp, 64);
+        advance(comp, static_cast<int>(bannerArtFrames().size()));
         XX_TEST_EXPECT_FALSE(comp.animating());
         XX_TEST_EXPECT_EQ(comp.frameIndex(), bannerArtFrames().size() - 1);
         XX_TEST_EXPECT_EQ(artRowsOf(comp), trimmedLines(bannerArtFinalFrame()));
@@ -414,7 +414,8 @@ void testEmptyListBanner() {
 } // namespace
 
 TestResult testBannerArt() {
-    XX_TEST_EXPECT_TRUE(true);
+    g_banner_art_passed = 0;
+    g_banner_art_failed = 0;
 
     testFrameSequence();
 

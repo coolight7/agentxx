@@ -27,7 +27,6 @@
 #include <filesystem>
 #include <fmt/format.h>
 #include <fstream>
-#include <iostream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -899,7 +898,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
-    std::cout << "Beast Server URL: " << baseUrl << std::endl;
+    TEST_INFO << "Beast Server URL: " << baseUrl << std::endl;
 
     // -----------------------------------------------------------------------
     // 测试
@@ -1794,7 +1793,7 @@ asio::awaitable<void> test_http_client_sse_per_read_timeout() {
 asio::awaitable<void> test_http_client_dns_timeout() {
 #if XX_IS_LINUX_D
     if (geteuid() != 0) {
-        std::cout << "[dns_timeout] skip: need root to swap /etc/resolv.conf" << std::endl;
+        TEST_SKIP << "[dns_timeout] need root to swap /etc/resolv.conf" << std::endl;
         co_return;
     }
     namespace fs = std::filesystem;
@@ -1805,7 +1804,7 @@ asio::awaitable<void> test_http_client_dns_timeout() {
     auto backup = fs::temp_directory_path(ec) / "agentxx_resolv_backup.conf";
     fs::copy_file("/etc/resolv.conf", backup, fs::copy_options::overwrite_existing, ec);
     if (ec) {
-        std::cout << "[dns_timeout] skip: cannot backup resolv.conf: " << ec.message() << std::endl;
+        TEST_SKIP << "[dns_timeout] cannot backup resolv.conf: " << ec.message() << std::endl;
         co_return;
     }
 
@@ -1821,7 +1820,7 @@ asio::awaitable<void> test_http_client_dns_timeout() {
                 ec2
             );
             if (ec2) {
-                std::cerr << "[dns_timeout] FAILED to restore /etc/resolv.conf: " << ec2.message()
+                TEST_WARN << "[dns_timeout] FAILED to restore /etc/resolv.conf: " << ec2.message()
                           << std::endl;
             }
         }
@@ -1871,7 +1870,7 @@ asio::awaitable<void> test_http_client_dns_timeout() {
                 // 仅当耗时明显超过 glibc 黑洞解析超时 (~6s, A+AAAA 两次查询) 且错误
                 // 仍不符时才判失败 (真 bug: HttpClient 的 DNS 超时路径未生效)
                 if (elapsed < 7000 || msg.find("DNS resolve timeout") == std::string::npos) {
-                    std::cout << "[dns_timeout] skip: blackhole DNS not effective (" << elapsed
+                    TEST_SKIP << "[dns_timeout] blackhole DNS not effective (" << elapsed
                               << " ms, err: " << msg << ")" << std::endl;
                     co_return;
                 }
@@ -2768,6 +2767,9 @@ asio::awaitable<void> test_http_client_cancel() {
 }
 
 asio::awaitable<TestResult> run_http_client_tests() {
+    g_http_passed = 0;
+    g_http_failed = 0;
+
     test_http_client_unit();
     test_http_server_unit();
     co_await test_http_client();

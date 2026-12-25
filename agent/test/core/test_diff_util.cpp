@@ -207,6 +207,9 @@ namespace agentxx {
 namespace test {
 
 TestResult testDiffUtil() {
+    g_diff_passed = 0;
+    g_diff_failed = 0;
+
     test_computeLineDiff_identical();
     test_computeLineDiff_modify();
     test_computeLineDiff_insert();

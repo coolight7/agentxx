@@ -16,6 +16,7 @@
 #include "utilxx_base/log.h"
 #include <chrono>
 #include <thread>
+#include <vector>
 
 namespace {
 // 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
@@ -221,12 +222,59 @@ static void test_client_extract_helpers() {
 
 static uint16_t startServerThread(A2aServer& server, std::thread& th) {
     th = std::thread([&server]() {
-        server.start();
+        try {
+            server.start();
+        } catch (const std::exception& e) {
+            TEST_FAIL << "a2a server thread threw: " << e.what() << std::endl;
+            ++g_a2a_failed;
+        } catch (...) {
+            TEST_FAIL << "a2a server thread threw unknown exception" << std::endl;
+            ++g_a2a_failed;
+        }
     });
-    while (server.port() == 0 && !server.isStopped()) {
+    // 等待端口就绪最多 10 秒; 超时记失败, 不再无限等待
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (server.port() == 0 && !server.isStopped()
+           && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    if (server.port() == 0 && !server.isStopped()) {
+        ++g_a2a_failed;
+        TEST_FAIL << "a2a server did not start within 10s" << std::endl;
+    }
     return server.port();
+}
+
+/// 等任务进入终态 (不再处于 WORKING / SUBMITTED); 超时记一条失败并返回 false
+///
+/// 原先前用固定 200ms 假定执行线程已收尾, 机器忙时任务还在跑就会被后续断言误判
+static asio::awaitable<bool> waitTaskTerminal(
+    A2aClient&       client,
+    std::string_view taskId,
+    int64_t          timeoutMs = 5000
+) {
+    using agentxx::protocol::isTerminalState;
+    using agentxx::protocol::taskStateFromString;
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
+    std::string lastState;
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto result = co_await client.getTask(taskId);
+        if (result.has_value()) {
+            lastState = A2aClient::extractTaskState(result.value());
+            if (isTerminalState(taskStateFromString(lastState))) {
+                co_return true;
+            }
+        }
+        co_await asio::steady_timer(
+            co_await asio::this_coro::executor,
+            std::chrono::milliseconds(20)
+        )
+            .async_wait(asio::use_awaitable);
+    }
+    TEST_FAIL << "a2a task " << taskId << " stayed in " << lastState << " for " << timeoutMs
+              << "ms" << std::endl;
+    ++g_a2a_failed;
+    co_return false;
 }
 
 static asio::awaitable<void> test_a2a_server_integration() {
@@ -514,9 +562,10 @@ static asio::awaitable<void> test_a2a_send_message_creates_task() {
         XX_TEST_EXPECT_TRUE(state == "TASK_STATE_WORKING" || state == "TASK_STATE_SUBMITTED");
     }
 
-    // 等一会儿让执行线程收尾 (没有 BaseAgent 所以会失败)
-    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
-        .async_wait(asio::use_awaitable);
+    // 等执行线程收尾 (没有 BaseAgent 所以会失败); 靠轮询状态而不是固定等待
+    if (!taskId.empty()) {
+        XX_TEST_EXPECT_TRUE(co_await waitTaskTerminal(client, taskId));
+    }
 
     // GetTask 应能查到该任务
     if (!taskId.empty()) {
@@ -575,8 +624,9 @@ static asio::awaitable<void> test_a2a_cancel_terminal_task() {
     }
 
     // 等执行结束 (没有 BaseAgent 所以会失败, 任务进入终态)
-    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
-        .async_wait(asio::use_awaitable);
+    if (!taskId.empty()) {
+        XX_TEST_EXPECT_TRUE(co_await waitTaskTerminal(client, taskId));
+    }
 
     // 终态下取消应失败
     if (!taskId.empty()) {
@@ -613,10 +663,15 @@ static asio::awaitable<void> test_a2a_list_tasks_filters() {
     // 创建带指定上下文的多个任务
     auto sendResult = co_await client.sendMessage("task in context", "", "ctx-filter-test");
     XX_TEST_EXPECT_TRUE(sendResult.has_value());
+    std::string taskId;
+    if (sendResult.has_value()) {
+        taskId = A2aClient::extractTaskId(sendResult.value());
+    }
 
-    // 等执行结束
-    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
-        .async_wait(asio::use_awaitable);
+    // 等执行结束 (按状态轮询, 不假定固定耗时)
+    if (!taskId.empty()) {
+        XX_TEST_EXPECT_TRUE(co_await waitTaskTerminal(client, taskId));
+    }
 
     // 按 contextId 过滤
     {
@@ -668,12 +723,20 @@ static asio::awaitable<void> test_a2a_list_tasks_pagination() {
     clientCfg.baseUrl = baseUrl;
     A2aClient client(std::move(clientCfg));
 
+    std::vector<std::string> taskIds;
     for (int i = 0; i < 3; ++i) {
         auto sendResult = co_await client.sendMessage("page task");
         XX_TEST_EXPECT_TRUE(sendResult.has_value());
+        if (sendResult.has_value()) {
+            taskIds.push_back(A2aClient::extractTaskId(sendResult.value()));
+        }
     }
-    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
-        .async_wait(asio::use_awaitable);
+    // 等三个任务都进终态 (按状态轮询, 不假定固定耗时)
+    for (const auto& taskId : taskIds) {
+        if (!taskId.empty()) {
+            XX_TEST_EXPECT_TRUE(co_await waitTaskTerminal(client, taskId));
+        }
+    }
 
     std::string token;
     {
@@ -766,8 +829,9 @@ static asio::awaitable<void> test_a2a_send_to_terminal_task() {
         taskId = A2aClient::extractTaskId(sendResult.value());
     }
 
-    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
-        .async_wait(asio::use_awaitable);
+    if (!taskId.empty()) {
+        XX_TEST_EXPECT_TRUE(co_await waitTaskTerminal(client, taskId));
+    }
 
     // 再往同一个任务发一条消息 (任务已是终态, 应失败)
     if (!taskId.empty()) {
@@ -808,8 +872,9 @@ static asio::awaitable<void> test_a2a_get_task_history() {
         taskId = A2aClient::extractTaskId(sendResult.value());
     }
 
-    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
-        .async_wait(asio::use_awaitable);
+    if (!taskId.empty()) {
+        XX_TEST_EXPECT_TRUE(co_await waitTaskTerminal(client, taskId));
+    }
 
     if (!taskId.empty()) {
         // 带历史记录查一次
@@ -1031,6 +1096,9 @@ static asio::awaitable<void> test_a2a_task_run_and_cancel() {
 // ---------------------------------------------------------------------------
 
 asio::awaitable<TestResult> run_a2a_tests() {
+    g_a2a_passed = 0;
+    g_a2a_failed = 0;
+
     TEST_INFO << "=== A2A Protocol Tests ===" << std::endl;
 
     // 单元测试 (同步)

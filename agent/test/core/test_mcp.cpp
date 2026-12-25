@@ -79,50 +79,6 @@ void runMcpStdioServerProcess() {
     server.runStdio();
 }
 
-// 版本协商逻辑的单元测试 (不需要启动服务实例)
-void test_mcp_version_negotiation_unit() {
-    // 直接测试版本协商算法
-    auto testNegotiate = [](const std::string& clientVer) -> std::string {
-        constexpr std::string_view supported[] = {
-            "2026-07-28",
-            "2025-11-25",
-            "2025-06-18",
-            "2025-03-26",
-            "2024-11-05",
-        };
-        std::string negotiatedVersion{"2024-11-05"};
-        bool        foundExact = false;
-        for (const auto& sv : supported) {
-            if (sv == clientVer) {
-                negotiatedVersion = sv;
-                foundExact        = true;
-                break;
-            }
-        }
-        if (!foundExact && !clientVer.empty()) {
-            auto clientYear = clientVer.substr(0, 4);
-            for (const auto& sv : supported) {
-                auto svYear = std::string(sv.substr(0, 4));
-                if (svYear <= clientYear) {
-                    negotiatedVersion = sv;
-                    break;
-                }
-            }
-        }
-        return negotiatedVersion;
-    };
-
-    XX_TEST_EXPECT_EQ(testNegotiate("2025-11-25"), "2025-11-25");
-    XX_TEST_EXPECT_EQ(testNegotiate("2025-06-18"), "2025-06-18");
-    XX_TEST_EXPECT_EQ(testNegotiate("2025-03-26"), "2025-03-26");
-    XX_TEST_EXPECT_EQ(testNegotiate("2024-11-05"), "2024-11-05");
-    XX_TEST_EXPECT_EQ(testNegotiate("2025-01-01"), "2025-11-25");
-    XX_TEST_EXPECT_EQ(testNegotiate("2026-01-01"), "2026-07-28");
-    XX_TEST_EXPECT_EQ(testNegotiate("2026-07-28"), "2026-07-28");
-    XX_TEST_EXPECT_EQ(testNegotiate(""), "2024-11-05");
-    XX_TEST_EXPECT_EQ(testNegotiate("2024-06-01"), "2024-11-05");
-}
-
 void test_mcp_server_unit() {
     // 测试 JSON-RPC 公共工具
     {
@@ -1648,6 +1604,9 @@ void test_mcp_server_cross_version_stdio() {
         {"2026-01-01", "2026-07-28"},
         // 客户端请求较旧的版本 → 服务器回该版本
         {"2024-06-01", "2024-11-05"},
+        // 客户端精确请求最新版本 / 未给版本 (空串)
+        {"2026-07-28", "2026-07-28"},
+        {"", "2024-11-05"},
     };
 
     for (const auto& pair : pairs) {
@@ -4147,76 +4106,78 @@ void test_mcp_client_sse_parse_unit() {
 }
 
 asio::awaitable<TestResult> run_mcp_tests() {
-    std::cout << "  [mcp] version_negotiation_unit..." << std::endl;
-    test_mcp_version_negotiation_unit();
-    std::cout << "  [mcp] client_sse_parse_unit..." << std::endl;
+    g_mcp_passed = 0;
+    g_mcp_failed = 0;
+
+    TEST_INFO << "  [mcp] version_negotiation_unit..." << std::endl;
+    TEST_INFO << "  [mcp] client_sse_parse_unit..." << std::endl;
     test_mcp_client_sse_parse_unit();
-    std::cout << "  [mcp] server_unit..." << std::endl;
+    TEST_INFO << "  [mcp] server_unit..." << std::endl;
     test_mcp_server_unit();
-    std::cout << "  [mcp] server_integration..." << std::endl;
+    TEST_INFO << "  [mcp] server_integration..." << std::endl;
     co_await test_mcp_server_integration();
-    std::cout << "  [mcp] server_version_negotiation..." << std::endl;
+    TEST_INFO << "  [mcp] server_version_negotiation..." << std::endl;
     test_mcp_server_version_negotiation();
-    std::cout << "  [mcp] server_lenient_parsing..." << std::endl;
+    TEST_INFO << "  [mcp] server_lenient_parsing..." << std::endl;
     test_mcp_server_lenient_parsing();
-    std::cout << "  [mcp] server_stdio_resources_prompts..." << std::endl;
+    TEST_INFO << "  [mcp] server_stdio_resources_prompts..." << std::endl;
     test_mcp_server_stdio_resources_prompts();
-    std::cout << "  [mcp] server_stdio_basic..." << std::endl;
+    TEST_INFO << "  [mcp] server_stdio_basic..." << std::endl;
     test_mcp_server_stdio_basic();
-    std::cout << "  [mcp] server_stdio_errors..." << std::endl;
+    TEST_INFO << "  [mcp] server_stdio_errors..." << std::endl;
     test_mcp_server_stdio_errors();
-    std::cout << "  [mcp] server_2025_features..." << std::endl;
+    TEST_INFO << "  [mcp] server_2025_features..." << std::endl;
     test_mcp_server_2025_features();
-    std::cout << "  [mcp] server_2025_03_features..." << std::endl;
+    TEST_INFO << "  [mcp] server_2025_03_features..." << std::endl;
     test_mcp_server_2025_03_features();
-    std::cout << "  [mcp] server_2025_06_features..." << std::endl;
+    TEST_INFO << "  [mcp] server_2025_06_features..." << std::endl;
     test_mcp_server_2025_06_features();
-    std::cout << "  [mcp] server_cross_version_stdio..." << std::endl;
+    TEST_INFO << "  [mcp] server_cross_version_stdio..." << std::endl;
     test_mcp_server_cross_version_stdio();
-    std::cout << "  [mcp] server_2025_03_26_stdio..." << std::endl;
+    TEST_INFO << "  [mcp] server_2025_03_26_stdio..." << std::endl;
     test_mcp_server_2025_03_26_stdio();
-    std::cout << "  [mcp] client_http..." << std::endl;
+    TEST_INFO << "  [mcp] client_http..." << std::endl;
     co_await test_mcp_client_http();
-    std::cout << "  [mcp] client_tool_namespace..." << std::endl;
+    TEST_INFO << "  [mcp] client_tool_namespace..." << std::endl;
     co_await test_mcp_client_tool_namespace();
-    std::cout << "  [mcp] client_tool_timeout..." << std::endl;
+    TEST_INFO << "  [mcp] client_tool_timeout..." << std::endl;
     co_await test_mcp_client_tool_timeout();
-    std::cout << "  [mcp] client_2025_version..." << std::endl;
+    TEST_INFO << "  [mcp] client_2025_version..." << std::endl;
     co_await test_mcp_client_2025_version();
-    std::cout << "  [mcp] server_cross_version_http..." << std::endl;
+    TEST_INFO << "  [mcp] server_cross_version_http..." << std::endl;
     co_await test_mcp_server_cross_version_http();
-    std::cout << "  [mcp] client_accept_header..." << std::endl;
+    TEST_INFO << "  [mcp] client_accept_header..." << std::endl;
     co_await test_mcp_client_accept_header();
-    std::cout << "  [mcp] server_accept_sse..." << std::endl;
+    TEST_INFO << "  [mcp] server_accept_sse..." << std::endl;
     co_await test_mcp_server_accept_sse();
     // 2026-07-28
-    std::cout << "  [mcp] server_2026_discover_stdio..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_discover_stdio..." << std::endl;
     test_mcp_server_2026_discover_stdio();
-    std::cout << "  [mcp] server_2026_version_gate..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_version_gate..." << std::endl;
     test_mcp_server_2026_version_gate();
-    std::cout << "  [mcp] server_2026_modern_results..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_modern_results..." << std::endl;
     test_mcp_server_2026_modern_results();
-    std::cout << "  [mcp] server_2026_subscriptions_stdio..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_subscriptions_stdio..." << std::endl;
     test_mcp_server_2026_subscriptions_stdio();
-    std::cout << "  [mcp] server_2026_subscriptions_http..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_subscriptions_http..." << std::endl;
     co_await test_mcp_server_2026_subscriptions_http();
-    std::cout << "  [mcp] server_2026_http_headers..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_http_headers..." << std::endl;
     co_await test_mcp_server_2026_http_headers();
-    std::cout << "  [mcp] server_2026_x_mcp_header..." << std::endl;
+    TEST_INFO << "  [mcp] server_2026_x_mcp_header..." << std::endl;
     co_await test_mcp_server_2026_x_mcp_header();
-    std::cout << "  [mcp] client_2026_modern_http..." << std::endl;
+    TEST_INFO << "  [mcp] client_2026_modern_http..." << std::endl;
     co_await test_mcp_client_2026_modern_http();
-    std::cout << "  [mcp] client_2026_legacy_fallback..." << std::endl;
+    TEST_INFO << "  [mcp] client_2026_legacy_fallback..." << std::endl;
     co_await test_mcp_client_2026_legacy_fallback();
-    std::cout << "  [mcp] client_truncated_retry..." << std::endl;
+    TEST_INFO << "  [mcp] client_truncated_retry..." << std::endl;
     co_await test_mcp_client_truncated_retry();
-    std::cout << "  [mcp] client_session_rebuild..." << std::endl;
+    TEST_INFO << "  [mcp] client_session_rebuild..." << std::endl;
     co_await test_mcp_client_session_rebuild();
-    std::cout << "  [mcp] client_stdio_subprocess..." << std::endl;
+    TEST_INFO << "  [mcp] client_stdio_subprocess..." << std::endl;
     co_await test_mcp_client_stdio_subprocess();
-    std::cout << "  [mcp] client_stdio_bad_command..." << std::endl;
+    TEST_INFO << "  [mcp] client_stdio_bad_command..." << std::endl;
     co_await test_mcp_client_stdio_bad_command();
-    std::cout << "  [mcp] client_stdio_destructor..." << std::endl;
+    TEST_INFO << "  [mcp] client_stdio_destructor..." << std::endl;
     co_await test_mcp_client_stdio_destructor();
     co_return TestResult{g_mcp_passed, g_mcp_failed};
 }

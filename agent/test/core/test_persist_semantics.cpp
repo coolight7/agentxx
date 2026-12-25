@@ -364,6 +364,9 @@ void test_session_title_sync() {
 } // namespace
 
 TestResult testPersistSemantics() {
+    g_ps_passed = 0;
+    g_ps_failed = 0;
+
     test_persist_levels();
     test_view_seq_recovery();
     test_persist_degradation_tip();

@@ -493,39 +493,42 @@ static void test_http_server_config_defaults() {
 // 主入口
 // ===========================================================================
 asio::awaitable<TestResult> run_network_timeout_tests() {
+    g_network_timeout_passed = 0;
+    g_network_timeout_failed = 0;
+
     // 单元测试 (同步)
-    std::cout << "  [net_timeout] calcTimeoutBySize..." << std::endl;
+    TEST_INFO << "  [net_timeout] calcTimeoutBySize..." << std::endl;
     test_calc_timeout_by_size();
 
-    std::cout << "  [net_timeout] RequestConfig defaults..." << std::endl;
+    TEST_INFO << "  [net_timeout] RequestConfig defaults..." << std::endl;
     test_request_config_defaults();
 
-    std::cout << "  [net_timeout] WsClientConfig defaults..." << std::endl;
+    TEST_INFO << "  [net_timeout] WsClientConfig defaults..." << std::endl;
     test_ws_client_config_defaults();
 
-    std::cout << "  [net_timeout] HttpServer::Config defaults..." << std::endl;
+    TEST_INFO << "  [net_timeout] HttpServer::Config defaults..." << std::endl;
     test_http_server_config_defaults();
 
     // 异步集成测试
-    std::cout << "  [net_timeout] HTTP read timeout..." << std::endl;
+    TEST_INFO << "  [net_timeout] HTTP read timeout..." << std::endl;
     co_await test_http_read_timeout();
 
-    std::cout << "  [net_timeout] HTTP connect timeout total deadline..." << std::endl;
+    TEST_INFO << "  [net_timeout] HTTP connect timeout total deadline..." << std::endl;
     co_await test_http_connect_timeout_total();
 
-    std::cout << "  [net_timeout] WS recv timeout keeps connection..." << std::endl;
+    TEST_INFO << "  [net_timeout] WS recv timeout keeps connection..." << std::endl;
     co_await test_ws_recv_timeout_keeps_connection();
 
-    std::cout << "  [net_timeout] WS ping uses config timeout..." << std::endl;
+    TEST_INFO << "  [net_timeout] WS ping uses config timeout..." << std::endl;
     co_await test_ws_ping_uses_config_timeout();
 
-    std::cout << "  [net_timeout] HTTP maxRequestsPerConnection..." << std::endl;
+    TEST_INFO << "  [net_timeout] HTTP maxRequestsPerConnection..." << std::endl;
     co_await test_http_max_requests_per_connection();
 
-    std::cout << "  [net_timeout] SSE writer timeout config..." << std::endl;
+    TEST_INFO << "  [net_timeout] SSE writer timeout config..." << std::endl;
     co_await test_sse_writer_timeout_config();
 
-    std::cout << "  [net_timeout] WS connect timeout..." << std::endl;
+    TEST_INFO << "  [net_timeout] WS connect timeout..." << std::endl;
     co_await test_ws_connect_timeout();
 
     co_return TestResult{g_network_timeout_passed, g_network_timeout_failed};

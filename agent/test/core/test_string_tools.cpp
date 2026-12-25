@@ -453,6 +453,9 @@ asio::awaitable<void>
 
 asio::awaitable<TestResult>
     run_string_tools_tests(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    g_st_passed = 0;
+    g_st_failed = 0;
+
     auto run = [agentContext](auto testFn) -> asio::awaitable<void> {
         try {
             co_await testFn(agentContext);

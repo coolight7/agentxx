@@ -667,6 +667,9 @@ asio::awaitable<void> test_refresh_after_compaction() {
 } // namespace
 
 TestResult testPromptSectionOrder() {
+    g_pr_passed = 0;
+    g_pr_failed = 0;
+
     test_prompt_section_order();
     return TestResult{g_pr_passed, g_pr_failed};
 }

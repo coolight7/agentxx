@@ -60,6 +60,9 @@ void removeTempRoot(const std::string& root) {
 } // namespace
 
 asio::awaitable<TestResult> test_usage_ledger() {
+    g_ul_passed = 0;
+    g_ul_failed = 0;
+
     auto sim     = startDaSimServer();
     auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
     auto root    = makeTempRoot();

@@ -265,6 +265,20 @@ extern DaSimValue<double> g_da_sim_last_cache_ratio;
 extern DaSimValue<int> g_da_sim_last_cached_tokens;
 extern DaSimValue<int> g_da_sim_last_prompt_tokens;
 
+/// 保存当前模拟器全局量, 析构时整体恢复: 用例中途失败或提前返回也不会
+/// 把全局值留给后续用例 (需在模拟器服务已停止后析构, 或仅用于单线程阶段)
+class DaSimStateGuard {
+public:
+    DaSimStateGuard();
+    ~DaSimStateGuard();
+    DaSimStateGuard(const DaSimStateGuard&)            = delete;
+    DaSimStateGuard& operator=(const DaSimStateGuard&) = delete;
+
+private:
+    struct Snapshot;
+    std::unique_ptr<Snapshot> snapshot_;
+};
+
 /// 模拟器配置选项
 struct DaSimConfig {
     bool                      enableRandomDelay = false; // 启用随机延迟模拟网络抖动

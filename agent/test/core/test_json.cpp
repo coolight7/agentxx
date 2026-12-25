@@ -525,6 +525,9 @@ void test_json_value_loose_read() {
 }
 
 TestResult testJson() {
+    g_json_passed = 0;
+    g_json_failed = 0;
+
     test_json_ctor_scalar();
     test_json_factory_initlist();
     test_json_copy_move();

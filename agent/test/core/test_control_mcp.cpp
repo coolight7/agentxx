@@ -46,6 +46,9 @@ control::CommandSpec makeSpec(
 } // namespace
 
 TestResult testControlMcp() {
+    g_cm_passed = 0;
+    g_cm_failed = 0;
+
     // ---- 工具名映射 ----
     {
         using control::McpBridge;

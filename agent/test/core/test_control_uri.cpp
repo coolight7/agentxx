@@ -60,6 +60,9 @@ std::string argOf(const deeplink::Request& request, std::string_view key) {
 } // namespace
 
 TestResult testControlUri() {
+    g_cu_passed = 0;
+    g_cu_failed = 0;
+
     // ---- 百分号解码 ----
     {
         XX_TEST_EXPECT_EQ(deeplink::percentDecode("a%20b"), (std::string{"a b"}));

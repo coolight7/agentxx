@@ -1,6 +1,7 @@
 #include "agentxx-test/core/test_agent_host.h"
 #include "agentxx-test/fixtures/llm_simulator.h"
 #include "agentxx-test/fixtures/coro_util.h"
+#include "agentxx-test/fixtures/bounded_wait.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
@@ -68,14 +69,10 @@ std::shared_ptr<agentxx::agent::AgentConfig> makeSimConfig(std::string_view base
 ///   此时 io 事件队列可能为空, io_context::run() 会提前返回;
 ///   以 5ms 定时器泵送保活, 保证在飞行协程全部完成前测试帧不被销毁
 void pumpIoUntil(std::shared_ptr<asio::io_context> io, const std::atomic<bool>& done) {
-    while (!done.load()) {
-        asio::steady_timer t(*io);
-        t.expires_after(std::chrono::milliseconds(5));
-        t.async_wait([](const utilxx_base::AsioErrorCode&) {});
-        io->run();
+    if (!agentxx::test::waitIoUntil(std::move(io), done)) {
+        TEST_FAIL << "pumpIoUntil timed out after 30s (agent_host)" << std::endl;
+        ++XX_TEST_FAILED;
     }
-    // 排空完成信号之后遗留的发布 (progress/done 事件等)
-    io->run();
 }
 
 } // namespace
@@ -888,11 +885,21 @@ asio::awaitable<void> test_host_remote_a2a() {
             serverThread = std::thread([s = a2aServer]() {
                 s->start();
             });
-            // 协作式等待端口就绪 (不阻塞 io 事件循环)
+            // 协作式等待端口就绪 (不阻塞 io 事件循环; 10 秒上限)
+            const auto a2aDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (a2aServer->port() == 0 && !a2aServer->isStopped()) {
+                if (std::chrono::steady_clock::now() >= a2aDeadline) {
+                    break;
+                }
                 asio::steady_timer t(co_await asio::this_coro::executor);
                 t.expires_after(std::chrono::milliseconds(5));
                 co_await t.async_wait(asio::use_awaitable);
+            }
+            if (a2aServer->port() == 0) {
+                TEST_FAIL << "a2a server port not ready within 10s" << std::endl;
+                ++XX_TEST_FAILED;
+                finished = true;
+                co_return;
             }
 
             agentxx::protocol::A2aClient::Config cc;
@@ -928,14 +935,19 @@ asio::awaitable<void> test_host_remote_a2a() {
     // utilxx::HttpServer 在已执行过 agent 任务的场景存在 worker 线程回收边界问题
     // (ioCtx.stop 后仍有 handler 未退出), 不影响 A2A 转发功能验证
     if (a2aServer) {
+        auto stopDone = std::make_shared<std::atomic<bool>>(false);
         asio::co_spawn(
             *io,
-            keepAliveRun([s = a2aServer]() -> asio::awaitable<void> {
+            keepAliveRun([s = a2aServer, stopDone]() -> asio::awaitable<void> {
                 co_await s->stop();
+                stopDone->store(true);
             }),
             asio::detached
         );
-        io->run();
+        if (!agentxx::test::waitIoUntil(io, *stopDone, std::chrono::seconds(10))) {
+            TEST_FAIL << "a2a server stop timed out after 10s" << std::endl;
+            ++XX_TEST_FAILED;
+        }
     }
     if (serverThread.joinable()) {
         serverThread.detach();

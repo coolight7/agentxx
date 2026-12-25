@@ -28,6 +28,9 @@
 // 20. 会话写入磁盘: session.list / session.rename (列表走线程池卸载)
 // 21. 会话库损坏时 session.list 仍要应答 (取数失败不能变成"没有响应")
 #include "agentxx-test/test_ffi_c_api.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 
 #include "agentxx/ffi_api.h"
 #include "agentxx/version.h"
@@ -58,43 +61,6 @@
 #include <vector>
 
 namespace {
-
-static std::string findPluginDir(const char* pluginName) {
-    namespace fs = std::filesystem;
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = agentxx::test::executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return std::string{"plugins/"} + pluginName;
-}
 
 // 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
 int g_ffi_passed = 0;
@@ -1900,7 +1866,7 @@ void testSessionListBrokenStore() {
         );
         XX_TEST_EXPECT_TRUE(reply.ok);
         if (!reply.ok) {
-            std::cout << "[ffi_c_api] session.list (limit=" << limit
+            TEST_FAIL << "[ffi_c_api] session.list (limit=" << limit
                       << ") failed: name=" << reply.name << " message=" << reply.message
                       << std::endl;
         }
@@ -1953,7 +1919,13 @@ void testHilInterrupt() {
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "read hostname"}}).ok);
 
     // 等待权限中断请求
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_INTERRUPT_REQ, 30000));
+    if (!client.rec.wait(AGENTXX_FFI_EVT_INTERRUPT_REQ, 30000)) {
+        auto tools = client.call("cli.exec", utilxx_base::Json{{"cmd", "tool.list"}});
+        TEST_FAIL << "no interrupt request; mock requests=" << mock.requestCount.load()
+                  << " lastRequest=" << mock.capturedBody().substr(0, 600)
+                  << " tool.list=" << tools.result.dump() << std::endl;
+    }
+    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVT_INTERRUPT_REQ));
     XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED));
 
     int64_t interruptId = -1;
@@ -2212,7 +2184,7 @@ void testSessionStoreOps() {
         auto reply = client.call("session.list", utilxx_base::Json::object(), -1, 30000);
         XX_TEST_EXPECT_TRUE(reply.ok);
         if (!reply.ok) {
-            std::cout << "[ffi_c_api] session.list failed: name=" << reply.name
+            TEST_FAIL << "[ffi_c_api] session.list failed: name=" << reply.name
                       << " message=" << reply.message << std::endl;
         }
         XX_TEST_EXPECT_TRUE(reply.result.contains("sessions"));
@@ -2793,6 +2765,9 @@ namespace agentxx {
 namespace test {
 
 agentxx::test::TestResult testFfiCApi() {
+    g_ffi_passed = 0;
+    g_ffi_failed = 0;
+
     testVersionAndMemory();
     testCreateInvalid();
     testLifecycleAndConversation();

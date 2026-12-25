@@ -275,6 +275,9 @@ void checkGeneratedKitConsistency() {
 }
 
 TestResult testUiKit() {
+    g_ui_kit_passed = 0;
+    g_ui_kit_failed = 0;
+
     // ---------------- 基础 kit 的 agentxx 覆盖 ----------------
     {
         const Item title = agentxx::ui::kit::title({

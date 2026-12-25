@@ -274,6 +274,9 @@ CREATE TABLE session_input (
 } // namespace
 
 TestResult testSessionSchema() {
+    g_ss_passed = 0;
+    g_ss_failed = 0;
+
     auto root = makeTempRoot();
 
     // -----------------------------------------------------------------------

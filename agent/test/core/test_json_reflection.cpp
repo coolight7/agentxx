@@ -94,6 +94,9 @@ namespace agentxx {
 namespace test {
 
 TestResult testJsonReflection() {
+    g_jr_passed = 0;
+    g_jr_failed = 0;
+
     test_jr_macro_is_fallback();
     test_jr_adl_roundtrip();
     test_jr_missing_key_default();

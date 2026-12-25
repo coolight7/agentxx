@@ -458,6 +458,9 @@ void test_regex_unicode_mixed() {
 }
 
 TestResult testRegex() {
+    g_regex_passed = 0;
+    g_regex_failed = 0;
+
     test_regex_create();
     test_regex_match_basic();
     test_regex_match_multi();

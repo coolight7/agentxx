@@ -5,8 +5,8 @@
 // 已闭合 (稳定) 的顶层块, 每帧仅重建末尾仍增长的块, 总成本 O(n)。
 //
 // 覆盖点:
-// - [增量==一次性解析] 逐字节 feed 过程中任意时刻的渲染结果, 必须与对同一前缀做
-//   一次性完整解析的结果完全一致 (块间空行分隔与整篇解析一致)
+// - [增量==一次性解析] 逐字节 feed 过程中按前缀采样点 (开头/中间/末尾) 的渲染结果,
+//   必须与对同一前缀做一次性完整解析的结果完全一致 (块间空行分隔与整篇解析一致)
 // - [稳定块缓存] stableBlockCount 随文档增长单调不减, 且闭合块被识别为稳定
 // - [reset] 重置后从零开始, 渲染结果与全新解析一致
 // - [边界前缀] setext 标题/表格/代码块/列表等块类型在增量下与完整解析一致
@@ -124,15 +124,9 @@ void expectIncrementalEqualsFull(std::string_view text, int width, std::string c
 
     if (toScreen(full, width, 80) != toScreen(incEl, width, 80)) {
         XX_TEST_EXPECT_TRUE(false);
-        fprintf(stderr, "[tui_stream] mismatch (tag=%s)\n", tag.c_str());
-        fprintf(
-            stderr,
-            "  expected:\n%s\n  actual:\n%s\n",
-            toScreen(full, width, 80).c_str(),
-            toScreen(incEl, width, 80).c_str()
-        );
-    } else {
-        XX_TEST_EXPECT_TRUE(true);
+        TEST_FAIL << "[tui_stream] mismatch (tag=" << tag << ")\n  expected:\n"
+                  << toScreen(full, width, 80) << "\n  actual:\n" << toScreen(incEl, width, 80)
+                  << std::endl;
     }
 }
 
@@ -167,15 +161,14 @@ void expectIncrementalPrefixesEqualFull(std::string_view text, int width) {
 
         if (toScreen(fullEl, width, 80) != toScreen(incEl, width, 80)) {
             XX_TEST_EXPECT_TRUE(false);
-            fprintf(stderr, "[tui_stream] prefix mismatch at %zu/%zu\n", len, text.size());
+            TEST_FAIL << "[tui_stream] prefix mismatch at " << len << "/" << text.size()
+                      << std::endl;
             return;
         }
     }
-    XX_TEST_EXPECT_TRUE(true);
 }
 
 void testTuiStreamMarkdown() {
-    XX_TEST_EXPECT_TRUE(true);
 
     const int W = 80;
 
@@ -256,7 +249,7 @@ void testTuiStreamMarkdown() {
         // 文档有 3 个顶层块 (one / two-three / four): 渲染时最后一个块为增长中块
         std::vector<std::unique_ptr<markdown::DomBuilder>> keep;
         auto el = incrementalRenderAll(inc, Color::White, markdown::theme_default(), W, keep);
-        XX_TEST_EXPECT_TRUE(true);
+        XX_TEST_EXPECT_TRUE(el != nullptr);
     }
 
     // ---- reset 后与全新解析一致 ----
@@ -288,9 +281,8 @@ void testTuiStreamMarkdown() {
             auto fullEl = fullRender(prefix, theme, W, keepFull) | color(Color::White);
             if (toScreen(incEl, W, 80) != toScreen(fullEl, W, 80)) {
                 XX_TEST_EXPECT_TRUE(false);
-                fprintf(stderr, "[tui_stream] refdef 分步回归不一致 @ %zu bytes\n", prefix.size());
-            } else {
-                XX_TEST_EXPECT_TRUE(true);
+                TEST_FAIL << "[tui_stream] refdef 分步回归不一致 @ " << prefix.size() << " bytes"
+                          << std::endl;
             }
         };
         std::string text = "P1 text.\n\n[x]: https://example.com\n\nP2 text.\n";
@@ -320,9 +312,10 @@ void testTuiStreamMarkdown() {
         inc.append(doc);
         std::vector<std::unique_ptr<markdown::DomBuilder>> keep;
         auto el40 = incrementalRenderAll(inc, Color::White, markdown::theme_default(), 40, keep);
+        XX_TEST_EXPECT_TRUE(el40 != nullptr);
         keep.clear();
         auto el100 = incrementalRenderAll(inc, Color::White, markdown::theme_default(), 100, keep);
-        XX_TEST_EXPECT_TRUE(true);
+        XX_TEST_EXPECT_TRUE(el100 != nullptr);
     }
 }
 
@@ -1226,6 +1219,9 @@ void testTuiStreamScenario20(asio::io_context& ioCtx) {
 }
 
 TestResult testTuiStream() {
+    g_tui_stream_passed = 0;
+    g_tui_stream_failed = 0;
+
     testTuiStreamMarkdown();
     asio::io_context ioCtx;
     testTuiStreamScenario1(ioCtx);

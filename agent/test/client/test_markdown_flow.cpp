@@ -98,6 +98,9 @@ std::string selectText(const ftxui::Element& el, int w, int h, int x0, int y0, i
 } // namespace
 
 TestResult testMarkdownFlow() {
+    g_markdown_flow_passed = 0;
+    g_markdown_flow_failed = 0;
+
     // ---------------- 折行与高度 ----------------
     {
         auto flow = plainNode("aaa bbb ccc");

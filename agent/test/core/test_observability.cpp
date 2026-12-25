@@ -410,6 +410,9 @@ void testDiagnosticsPackage() {
 } // namespace
 
 TestResult testObservability() {
+    g_ob_passed = 0;
+    g_ob_failed = 0;
+
     testKeyMetrics();
     testRedactSecrets();
     testLogCapture();

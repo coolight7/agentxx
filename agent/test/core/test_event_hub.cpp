@@ -224,21 +224,26 @@ asio::awaitable<void> test_hub_record_statemachine() {
     {
         auto rec = hub.queryEvent(ev("build.done"));
         XX_TEST_EXPECT_TRUE(rec.has_value());
-        XX_TEST_EXPECT_TRUE(rec->published == 1);
-        XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_TRUE(rec->state == EventState::Open);
-        XX_TEST_EXPECT_TRUE(rec->description == "build finished");
-        XX_TEST_EXPECT_TRUE(rec->owner == "test");
+        if (rec.has_value()) {
+            XX_TEST_EXPECT_TRUE(rec->published == 1);
+            XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
+            XX_TEST_EXPECT_TRUE(rec->state == EventState::Open);
+            XX_TEST_EXPECT_TRUE(rec->description == "build finished");
+            XX_TEST_EXPECT_TRUE(rec->owner == "test");
+        }
     }
 
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("build.done"), Json(2), &err));
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("build.done"), Json(3), &err));
     {
         auto rec = hub.queryEvent(ev("build.done"));
-        // historyLimit=2: 最旧被丢, 计数可见
-        XX_TEST_EXPECT_TRUE(rec->history.size() == 2);
-        XX_TEST_EXPECT_TRUE(rec->droppedForHistory == 1);
-        XX_TEST_EXPECT_TRUE(rec->published == 3);
+        XX_TEST_EXPECT_TRUE(rec.has_value());
+        if (rec.has_value()) {
+            // historyLimit=2: 最旧被丢, 计数可见
+            XX_TEST_EXPECT_TRUE(rec->history.size() == 2);
+            XX_TEST_EXPECT_TRUE(rec->droppedForHistory == 1);
+            XX_TEST_EXPECT_TRUE(rec->published == 3);
+        }
     }
 
     XX_TEST_EXPECT_TRUE(hub.endEvent(
@@ -250,8 +255,11 @@ asio::awaitable<void> test_hub_record_statemachine() {
     ));
     {
         auto rec = hub.queryEvent(ev("build.done"));
-        XX_TEST_EXPECT_TRUE(rec->state == EventState::Ended);
-        XX_TEST_EXPECT_TRUE(rec->endedAtMs > 0);
+        XX_TEST_EXPECT_TRUE(rec.has_value());
+        if (rec.has_value()) {
+            XX_TEST_EXPECT_TRUE(rec->state == EventState::Ended);
+            XX_TEST_EXPECT_TRUE(rec->endedAtMs > 0);
+        }
     }
     // 幂等: 第二次 end 是 no-op
     XX_TEST_EXPECT_TRUE(hub.endEvent(ev("build.done"), Json{}, &err));
@@ -261,7 +269,8 @@ asio::awaitable<void> test_hub_record_statemachine() {
 
     // end 之后再来的值把记录重新打开 (流式事件允许续上)
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("build.done"), Json(4), &err));
-    XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("build.done"))->state == EventState::Open);
+    auto reopened = hub.queryEvent(ev("build.done"));
+    XX_TEST_EXPECT_TRUE(reopened.has_value() && reopened->state == EventState::Open);
 
     XX_TEST_EXPECT_TRUE(hub.removeEvent(ev("build.done")));
     XX_TEST_EXPECT_FALSE(hub.queryEvent(ev("build.done")).has_value());
@@ -287,8 +296,11 @@ asio::awaitable<void> test_hub_single_event() {
     ));
     {
         auto rec = hub.queryEvent(ev("job.result"));
-        XX_TEST_EXPECT_TRUE(rec->state == EventState::Ended);
-        XX_TEST_EXPECT_TRUE(rec->published == 1);
+        XX_TEST_EXPECT_TRUE(rec.has_value());
+        if (rec.has_value()) {
+            XX_TEST_EXPECT_TRUE(rec->state == EventState::Ended);
+            XX_TEST_EXPECT_TRUE(rec->published == 1);
+        }
     }
     XX_TEST_EXPECT_TRUE(hub.publishValue(
         ev("job.result"),
@@ -299,9 +311,12 @@ asio::awaitable<void> test_hub_single_event() {
     ));
     {
         auto rec = hub.queryEvent(ev("job.result"));
-        XX_TEST_EXPECT_TRUE(rec->overwritten == 1);
-        XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_TRUE(rec->history.back().value["n"].get<int>() == 2);
+        XX_TEST_EXPECT_TRUE(rec.has_value());
+        if (rec.has_value()) {
+            XX_TEST_EXPECT_TRUE(rec->overwritten == 1);
+            XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
+            XX_TEST_EXPECT_TRUE(rec->history.back().value["n"].get<int>() == 2);
+        }
     }
 
     // 同名不同 kind: 拒绝, 且不影响已有记录
@@ -349,6 +364,9 @@ asio::awaitable<void> test_hub_replay() {
     spec.mode          = "first";
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
+    if (!wait.has_value()) {
+        co_return;
+    }
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Satisfied);
     XX_TEST_EXPECT_TRUE(wait->deliveries == 1);
     {
@@ -370,7 +388,9 @@ asio::awaitable<void> test_hub_replay() {
     noReplay.replay        = false;
     auto wait2             = fx->watch(noReplay);
     XX_TEST_EXPECT_TRUE(wait2.has_value());
-    XX_TEST_EXPECT_TRUE(wait2->state == WaitState::Armed);
+    if (wait2.has_value()) {
+        XX_TEST_EXPECT_TRUE(wait2->state == WaitState::Armed);
+    }
     co_return;
 }
 
@@ -514,6 +534,9 @@ asio::awaitable<void> test_hub_mode_each() {
     spec.mode          = "each";
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
+    if (!wait.has_value()) {
+        co_return;
+    }
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
 
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("chat.stream"), Json("a"), &err));
@@ -526,14 +549,20 @@ asio::awaitable<void> test_hub_mode_each() {
     }
     {
         auto stored = hub.queryWait(wait->waitId);
-        XX_TEST_EXPECT_TRUE(stored->state == WaitState::Armed);
-        XX_TEST_EXPECT_TRUE(stored->deliveries == 2);
+        XX_TEST_EXPECT_TRUE(stored.has_value());
+        if (stored.has_value()) {
+            XX_TEST_EXPECT_TRUE(stored->state == WaitState::Armed);
+            XX_TEST_EXPECT_TRUE(stored->deliveries == 2);
+        }
     }
     XX_TEST_EXPECT_TRUE(hub.endEvent(ev("chat.stream"), Json{}, &err));
     {
         auto stored = hub.queryWait(wait->waitId);
-        XX_TEST_EXPECT_TRUE(stored->state == WaitState::Satisfied);
-        XX_TEST_EXPECT_TRUE(stored->closeReason == "event-ended");
+        XX_TEST_EXPECT_TRUE(stored.has_value());
+        if (stored.has_value()) {
+            XX_TEST_EXPECT_TRUE(stored->state == WaitState::Satisfied);
+            XX_TEST_EXPECT_TRUE(stored->closeReason == "event-ended");
+        }
     }
     co_return;
 }
@@ -550,7 +579,10 @@ asio::awaitable<void> test_hub_mode_all() {
     spec.mode          = "all";
     spec.maxItems      = 4;
     auto wait          = fx->watch(spec);
-    XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
+    XX_TEST_EXPECT_TRUE(wait.has_value() && wait->state == WaitState::Armed);
+    if (!wait.has_value()) {
+        co_return;
+    }
 
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("batch.done"), Json(1), &err));
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("batch.done"), Json(2), &err));
@@ -571,7 +603,10 @@ asio::awaitable<void> test_hub_mode_all() {
     capped.event         = ev("batch.capped");
     capped.maxItems      = 2;
     auto wait2           = fx->watch(capped);
-    XX_TEST_EXPECT_TRUE(wait2->state == WaitState::Armed);
+    XX_TEST_EXPECT_TRUE(wait2.has_value() && wait2->state == WaitState::Armed);
+    if (!wait2.has_value()) {
+        co_return;
+    }
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("batch.capped"), Json(1), &err));
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("batch.capped"), Json(2), &err));
     {
@@ -579,7 +614,8 @@ asio::awaitable<void> test_hub_mode_all() {
         XX_TEST_EXPECT_TRUE(inputs.size() == 1);
         XX_TEST_EXPECT_TRUE(contains(inputs.front(), "status: values"));
     }
-    XX_TEST_EXPECT_TRUE(hub.queryWait(wait2->waitId)->state == WaitState::Armed);
+    auto cappedStored = hub.queryWait(wait2->waitId);
+    XX_TEST_EXPECT_TRUE(cappedStored.has_value() && cappedStored->state == WaitState::Armed);
     co_return;
 }
 
@@ -598,8 +634,10 @@ asio::awaitable<void> test_hub_watch_ended_event() {
     spec.mode          = "first";
     spec.replay        = false;
     auto wait          = fx->watch(spec);
-    XX_TEST_EXPECT_TRUE(wait->state == WaitState::Satisfied);
-    XX_TEST_EXPECT_TRUE(wait->closeReason == "event-ended");
+    XX_TEST_EXPECT_TRUE(wait.has_value() && wait->state == WaitState::Satisfied);
+    if (wait.has_value()) {
+        XX_TEST_EXPECT_TRUE(wait->closeReason == "event-ended");
+    }
     {
         auto inputs = takeEventInputs(fx->session);
         XX_TEST_EXPECT_TRUE(inputs.size() == 1);
@@ -616,7 +654,7 @@ asio::awaitable<void> test_hub_watch_ended_event() {
     allSpec.mode          = "all";
     allSpec.replay        = false;
     auto waitAll          = fx->watch(allSpec);
-    XX_TEST_EXPECT_TRUE(waitAll->state == WaitState::Satisfied);
+    XX_TEST_EXPECT_TRUE(waitAll.has_value() && waitAll->state == WaitState::Satisfied);
     {
         auto inputs = takeEventInputs(fx->session);
         XX_TEST_EXPECT_TRUE(inputs.size() == 1);
@@ -670,19 +708,22 @@ asio::awaitable<void> test_hub_cancel_and_close() {
     XX_TEST_EXPECT_TRUE(w1.has_value() && w2.has_value());
 
     XX_TEST_EXPECT_TRUE(hub.cancelWait(w1->waitId));
-    XX_TEST_EXPECT_TRUE(hub.queryWait(w1->waitId)->state == WaitState::Canceled);
+    auto w1Stored = hub.queryWait(w1->waitId);
+    XX_TEST_EXPECT_TRUE(w1Stored.has_value() && w1Stored->state == WaitState::Canceled);
     // 已终态再取消: false
     XX_TEST_EXPECT_FALSE(hub.cancelWait(w1->waitId));
     XX_TEST_EXPECT_TRUE(
         hub.cancelWaitsOfGroup(agentxx::events::sessionGroupKey(fx->sessionId), "test") == 1
     );
-    XX_TEST_EXPECT_TRUE(hub.queryWait(w2->waitId)->state == WaitState::Canceled);
+    auto w2Stored = hub.queryWait(w2->waitId);
+    XX_TEST_EXPECT_TRUE(w2Stored.has_value() && w2Stored->state == WaitState::Canceled);
 
     auto w3 = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(w3.has_value());
     hub.closeAll("test-close");
     XX_TEST_EXPECT_TRUE(hub.closed());
-    XX_TEST_EXPECT_TRUE(hub.queryWait(w3->waitId)->state == WaitState::Canceled);
+    auto w3Stored = hub.queryWait(w3->waitId);
+    XX_TEST_EXPECT_TRUE(w3Stored.has_value() && w3Stored->state == WaitState::Canceled);
     // 关闭后一切发布都被拒
     XX_TEST_EXPECT_FALSE(hub.publishValue(ev("cancel.me"), Json(1), &err));
     XX_TEST_EXPECT_TRUE(contains(err, "closed"));
@@ -912,9 +953,8 @@ asio::awaitable<void> test_hub_no_time_expiry() {
     XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("keep.b")}, &err));
     // a 已经结束, b 还在开
     XX_TEST_EXPECT_TRUE(hub.endEvent(ev("keep.a"), Json::object(), &err));
-    co_await sleepMs(30);
-    hub.sweepExpired();
-    // 时间过去不会删记录 (ttl / linger 已移除)
+    // 时间过去不会删记录 (ttl / linger 已移除): 一次回收不处理任何条目, 记录还在
+    XX_TEST_EXPECT_EQ(hub.sweepExpired(), size_t{0});
     XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("keep.a")).has_value());
     XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("keep.b")).has_value());
 
@@ -944,7 +984,10 @@ asio::awaitable<void> test_hub_queries() {
     waitSpec.mode          = "all";
     waitSpec.replay        = false;
     auto wait              = fx->watch(waitSpec);
-    XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
+    XX_TEST_EXPECT_TRUE(wait.has_value() && wait->state == WaitState::Armed);
+    if (!wait.has_value()) {
+        co_return;
+    }
     // 等待规格未给 groupKey 时由目标自动填: 主程序约定 `session:<sessionId>`
     XX_TEST_EXPECT_EQ(
         wait->spec.groupKey,
@@ -1321,10 +1364,12 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
     XX_TEST_EXPECT_TRUE(c1.has_value() && c2.has_value());
     XX_TEST_EXPECT_EQ(hub.cancelWaitsOfGroup("plugin:demo:root-a", "test"), size_t{1});
     if (c1.has_value()) {
-        XX_TEST_EXPECT_TRUE(hub.queryWait(c1->waitId)->state == WaitState::Canceled);
+        auto q1 = hub.queryWait(c1->waitId);
+        XX_TEST_EXPECT_TRUE(q1.has_value() && q1->state == WaitState::Canceled);
     }
     if (c2.has_value()) {
-        XX_TEST_EXPECT_TRUE(hub.queryWait(c2->waitId)->state == WaitState::Armed);
+        auto q2 = hub.queryWait(c2->waitId);
+        XX_TEST_EXPECT_TRUE(q2.has_value() && q2->state == WaitState::Armed);
     }
     XX_TEST_EXPECT_EQ(hub.cancelWaitsOfGroup("plugin:demo:root-b", "test"), size_t{1});
 
@@ -1341,11 +1386,13 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
         agentxx::events::makeSessionEventTarget(fx->ctx, fx->sessionId)
     );
     XX_TEST_EXPECT_TRUE(timed.has_value());
-    co_await sleepMs(20);
-    hub.sweepExpired();
+    // 显式传入推进后的时间, 不靠真实时钟睡过 1ms 超时
+    const size_t timedHandled = hub.sweepExpired(EventHub::nowSteadyMs() + 1000);
+    XX_TEST_EXPECT_TRUE(timedHandled >= 1);
     XX_TEST_EXPECT_EQ(fx->ctx->metrics->eventWaitTimeouts(), uint64_t{1});
     if (timed.has_value()) {
-        XX_TEST_EXPECT_TRUE(hub.queryWait(timed->waitId)->state == WaitState::TimedOut);
+        auto timedStored = hub.queryWait(timed->waitId);
+        XX_TEST_EXPECT_TRUE(timedStored.has_value() && timedStored->state == WaitState::TimedOut);
     }
     co_return;
 }
