@@ -1,6 +1,7 @@
 #include "agentxx-test/core/test_async_work.h"
 #include "agentxx-test/fixtures/llm_simulator.h"
 #include "agentxx-test/fixtures/coro_util.h"
+#include "agentxx-test/fixtures/bounded_wait.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/async_work.h"
@@ -51,13 +52,10 @@ using Json = utilxx_base::Json;
 namespace {
 
 void pumpIoUntil(const std::shared_ptr<asio::io_context>& io, const std::atomic<bool>& done) {
-    while (!done.load()) {
-        asio::steady_timer t(*io);
-        t.expires_after(std::chrono::milliseconds(5));
-        t.async_wait([](const utilxx_base::AsioErrorCode&) {});
-        io->run();
+    if (!agentxx::test::waitIoUntil(io, done)) {
+        TEST_FAIL << "pumpIoUntil timed out after 30s (async_work)" << std::endl;
+        ++XX_TEST_FAILED;
     }
-    io->run();
 }
 
 template<typename Fn>
@@ -1207,6 +1205,8 @@ asio::awaitable<void> test_queue_quota_shared() {
 }
 
 asio::awaitable<TestResult> run_async_work_tests() {
+    g_aw_passed = 0;
+    g_aw_failed = 0;
     TestResult result;
 
     co_await test_quota_and_fifo();
