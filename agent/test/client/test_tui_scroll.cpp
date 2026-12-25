@@ -1095,7 +1095,7 @@ void testEventOffloadPreview() {
             TUIMessage::Role::Event,
             "[Event] big.done\n[Info]\nmode: first\nwait: w-1\nstatus: value\n[Content]\n"
                "[Store: Use the `agentxx_share_store` tool to fetch the content by "
-               "ID 3. Total 200 lines, show [1, 66], hide [67, 200].]\n"
+               "ID 3. Total 200 lines, show 66 lines [0, 65], hide 134 lines [66, 199].]\n"
                "{\"asyncId\":\"async-7\"}\ncontent:\nPREVIEWLINE7Q",
             1000
         ));

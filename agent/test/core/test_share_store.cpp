@@ -466,12 +466,14 @@ asio::awaitable<TestResult> run_share_store_tests() {
                 r.text,
                 fmt::format(
                     "[Store: Use the `agentxx_share_store` tool to fetch the content by "
-                    "ID `{}`. Total {} lines, show [1, {}], hide [{}, {}].]\n{}\n...",
+                    "ID `{}`. Total {} lines, show {} lines [0, {}], hide {} lines [{}, {}].]\n{}\n...",
                     "call:1",
                     20,
                     3,
-                    4,
-                    20,
+                    2,
+                    17,
+                    3,
+                    19,
                     "ab\nab\nab"
                 )
             );
@@ -508,6 +510,54 @@ asio::awaitable<TestResult> run_share_store_tests() {
                 = ctx->store->get("offload-single", agentxx::store::StoreNamespace::Call, r.ref.id);
             XX_TEST_EXPECT_TRUE(stored.has_value());
             XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longText);
+        }
+
+        // 片段里没有换行 (阈值很小): 走按字符截断, 不能生成空的行号区间
+        {
+            const std::string text = "ab\ncd\n";
+            auto              r    = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                "offload-tiny-limit",
+                agentxx::store::StoreNamespace::Call,
+                text,
+                2
+            );
+            XX_TEST_EXPECT_TRUE(r.offloaded);
+            XX_TEST_EXPECT_EQ(
+                r.text,
+                fmt::format(
+                    "[Store: Use the `agentxx_share_store` tool to fetch the full "
+                    "content by ID {}. Total {} lines.]\n{}...",
+                    "call:1",
+                    2,
+                    "ab"
+                )
+            );
+        }
+
+        // 全部行都在片段里 (没有隐藏行): 只报显示的行数
+        {
+            const std::string text = "ab\nab\nab\nab\n";
+            auto              r    = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                "offload-all-shown",
+                agentxx::store::StoreNamespace::Call,
+                text,
+                12
+            );
+            XX_TEST_EXPECT_TRUE(r.offloaded);
+            XX_TEST_EXPECT_EQ(
+                r.text,
+                fmt::format(
+                    "[Store: Use the `agentxx_share_store` tool to fetch the content by "
+                    "ID `{}`. Total {} lines, show {} lines [0, {}], hide 0 lines.]\n{}\n...",
+                    "call:1",
+                    4,
+                    4,
+                    3,
+                    "ab\nab\nab\nab"
+                )
+            );
         }
     }
 

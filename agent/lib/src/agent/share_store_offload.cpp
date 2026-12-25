@@ -49,20 +49,40 @@ ShareStoreOffload offloadShareStoreIfOversized(
         out.offloaded = true;
 
         const auto totalLineCount = utilxx_base::countLines(text);
-        if (lastLineIndex >= targetIndex / 3) {
-            // 按行截断后仍剩得下内容: 给出隐藏行号区间, 便于模型按行分页取回
-            out.text = fmt::format(
-                R"_({}Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines, show [1, {}], hide [{}, {}].]
+        if (lastLineIndex > 0 && lastLineIndex >= targetIndex / 3) {
+            // 按行截断后仍剩得下内容: 给出隐藏行号区间 (行号从 0 开始, 到总行数减 1),
+            // 便于模型按行分页取回; lineCount 是显示出来的行数, 隐藏行数是其余的行
+            const auto shownLineCount  = lineCount;
+            const auto hiddenLineCount = totalLineCount - shownLineCount;
+            if (hiddenLineCount > 0) {
+                out.text = fmt::format(
+                    R"_({}Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines, show {} lines [0, {}], hide {} lines [{}, {}].]
 {}
 ...)_",
-                kOffloadHintPrefix,
-                out.ref.text(),
-                totalLineCount,
-                lineCount,
-                lineCount + 1,
-                totalLineCount,
-                text.substr(0, lastLineIndex)
-            );
+                    kOffloadHintPrefix,
+                    out.ref.text(),
+                    totalLineCount,
+                    shownLineCount,
+                    shownLineCount - 1,
+                    hiddenLineCount,
+                    shownLineCount,
+                    totalLineCount - 1,
+                    text.substr(0, lastLineIndex)
+                );
+            } else {
+                // 片段里已经包含全部行: 没有隐藏行, 只报显示的行数
+                out.text = fmt::format(
+                    R"_({}Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines, show {} lines [0, {}], hide 0 lines.]
+{}
+...)_",
+                    kOffloadHintPrefix,
+                    out.ref.text(),
+                    totalLineCount,
+                    shownLineCount,
+                    shownLineCount - 1,
+                    text.substr(0, lastLineIndex)
+                );
+            }
         } else {
             // 内容集中在少数行 (例如只有一行但特别长): 按行截断几乎不剩内容,
             // 按字符截断并让模型用地址取全文
