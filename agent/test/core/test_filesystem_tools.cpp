@@ -4746,34 +4746,69 @@ asio::awaitable<void>
     co_return;
 }
 
-/// edit 读整文件前的体量预检: 与 read 同一上限 (超过 256 KiB 直接报错)
+/// edit 的整文件体量上限: 超过 256 KiB 但不超过 10 MiB 的文件可以编辑,
+/// 超过 10 MiB 时报错
 asio::awaitable<void>
-    test_edit_rejects_oversized_file(std::weak_ptr<agentxx::agent::AgentContext>) {
-    const auto filePath = testDir + "/edit_too_large.txt";
+    test_edit_size_limit(std::weak_ptr<agentxx::agent::AgentContext>) {
+    const auto bigPath  = testDir + "/edit_under_limit.txt";
+    const auto hugePath = testDir + "/edit_over_limit.txt";
     {
-        std::ofstream f(filePath, std::ios::binary | std::ios::trunc);
+        std::ofstream f(bigPath, std::ios::binary | std::ios::trunc);
         f << std::string(300 * 1024, 'a');
     }
-    auto res = agentxx_fs_plugin::fileEditExecute(
+    auto bigRes = agentxx_fs_plugin::fileEditExecute(
         utilxx_base::Json{
-            {"path",    filePath},
+            {"path",    bigPath},
             {"old_str", "a"     },
             {"new_str", "b"     },
         },
         testDir
     );
-    const bool ok = res.status == agentxx::util::ToolStatus::Failed
+    const auto bigContent = readAllBytes(bigPath);
+    const bool bigOk      = bigRes.status == agentxx::util::ToolStatus::Ok
+                       && bigRes.text.find("success") != std::string::npos
+                       && bigContent.size() == 300 * 1024 && bigContent.front() == 'b';
+    if (bigOk) {
+        g_fs_passed++;
+        TEST_PASS << "edit accepts a file over the read size limit" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "edit under-limit file failed, result: " << bigRes.text.substr(0, 160)
+                  << std::endl;
+    }
+
+    // 10 MiB + 1 字节: 用 resize 造出超限文件, 不必真的写 10 MiB 内容
+    {
+        std::ofstream f(hugePath, std::ios::binary | std::ios::trunc);
+        f.put('a');
+    }
+    std::error_code resizeEc;
+    std::filesystem::resize_file(
+        utilxx_base::utf8ToPath(hugePath),
+        10 * 1024 * 1024 + 1,
+        resizeEc
+    );
+    auto res = agentxx_fs_plugin::fileEditExecute(
+        utilxx_base::Json{
+            {"path",    hugePath},
+            {"old_str", "a"     },
+            {"new_str", "b"     },
+        },
+        testDir
+    );
+    const bool ok = !resizeEc && res.status == agentxx::util::ToolStatus::Failed
                     && res.text.find("too large to edit") != std::string::npos;
     if (ok) {
         g_fs_passed++;
-        TEST_PASS << "edit rejects a file over the read size limit" << std::endl;
+        TEST_PASS << "edit rejects a file over the 10 MiB limit" << std::endl;
     } else {
         g_fs_failed++;
         TEST_FAIL << "edit oversized file handling failed, result: " << res.text.substr(0, 160)
                   << std::endl;
     }
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::path{filePath}, ec);
+    std::filesystem::remove(std::filesystem::path{bigPath}, ec);
+    std::filesystem::remove(std::filesystem::path{hugePath}, ec);
     co_return;
 }
 
@@ -5312,7 +5347,7 @@ asio::awaitable<TestResult>
     co_await run(test_read_partial_long_line_rejected);
     co_await run(test_deadline_timeout_arg_parse);
     co_await run(test_glob_grep_canceled_status);
-    co_await run(test_edit_rejects_oversized_file);
+    co_await run(test_edit_size_limit);
 #if !XX_IS_WIN_D
     co_await run(test_edit_preserves_file_permissions);
 #endif

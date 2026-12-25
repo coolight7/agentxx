@@ -1017,6 +1017,11 @@ inline void rejectLegacyLineArgs(const utilxx_base::Json& arguments) {
 constexpr size_t kReadMaxLines = 2000;
 constexpr size_t kReadMaxBytes = 256 * 1024;
 
+/// edit 读取整文件的体量上限 (字节数)
+/// - edit 要把整个文件读进内存替换后再整体写回, 结果不进入对话上下文,
+///   所以不跟 read 共用 256 KiB 的输出上限, 单独给 10 MiB
+constexpr size_t kEditMaxBytes = 10 * 1024 * 1024;
+
 /// read 结果超限时报错 (给可行做法; `lines` 未知传 0)
 [[noreturn]] inline void throwReadTooLarge(size_t bytes, size_t lines = 0) {
     const auto sizeText = lines > 0 ? fmt::format("{} line(s) / {} bytes", lines, bytes)
@@ -1060,18 +1065,18 @@ inline void checkWholeFileSizeBeforeRead(const std::filesystem::path& fsPath) {
     throwReadTooLarge(static_cast<size_t>(size));
 }
 
-/// edit 读取整文件前的体量预检: 与 read 共用同一上限
+/// edit 读取整文件前的体量预检: 使用 edit 自己的上限 [kEditMaxBytes]
 /// - edit 需要整份读-改-写, 超过上限时引导改用命令行工具分块修改
 inline void checkWholeFileSizeBeforeEdit(const std::filesystem::path& fsPath) {
     std::error_code ec;
     const auto      size = std::filesystem::file_size(fsPath, ec);
-    if (ec || size <= static_cast<uintmax_t>(kReadMaxBytes)) {
+    if (ec || size <= static_cast<uintmax_t>(kEditMaxBytes)) {
         return;
     }
     throw std::runtime_error{fmt::format(
         "File is too large to edit in one call: {} bytes (limit {} bytes). Use `agentxx_execute_command` (e.g. `sed` / PowerShell) or a script to modify it.",
         size,
-        kReadMaxBytes
+        kEditMaxBytes
     )};
 }
 
