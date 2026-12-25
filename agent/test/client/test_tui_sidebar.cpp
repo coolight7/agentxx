@@ -21,6 +21,7 @@
 #include "ftxui/screen/screen.hpp"
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace {
 // 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
@@ -47,9 +48,9 @@ struct SidebarFixture {
 
     TUICtx ctx;
 
-    /// 与真实 agent_tui 一致的 tab id
-    static constexpr const char* kInfoTabId = "info";
-    static constexpr const char* kLogTabId  = "logs";
+    /// 与真实 agent_tui 一致的 tab id (直接用侧边栏的常量)
+    static constexpr std::string_view kInfoTabId = kSidebarInfoTabId;
+    static constexpr std::string_view kLogTabId  = kSidebarLogsTabId;
 
     int width  = 100;
     int height = 24;
@@ -67,11 +68,11 @@ struct SidebarFixture {
         ctx.remoteUrl = "";
         comp          = std::make_shared<SidebarComponent>(ctx);
         comp->setPinnedTabs({
-            {kInfoTabId,
+            {std::string{kInfoTabId},
              "Info", [this] {
                  ensureInfo();
              }},
-            {kLogTabId,
+            {std::string{kLogTabId},
              "Logs", [this] {
                  ensureLogs();
              }},
@@ -248,6 +249,10 @@ TestResult testTuiSidebar() {
 
     auto savedLang = TUISettings::instance().language();
     TUISettings::instance().setLanguage(TuiLanguage::ZhCn);
+
+    // 内置侧边栏 tab id 统一使用 agentxx. 前缀 (与插件面板 id 区分开)
+    XX_TEST_EXPECT_TRUE(kSidebarInfoTabId.starts_with("agentxx."));
+    XX_TEST_EXPECT_TRUE(kSidebarLogsTabId.starts_with("agentxx."));
 
     // ---- 场景 0 (诊断): 裸 Scrollable 渲染基线 ----
     {
