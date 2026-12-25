@@ -417,6 +417,8 @@ private:
 
     /// 返回 false = 至少一个接收方未受理 (发送队列满或已关闭)
     bool publish(WireMessage msg);
+    /// 会话标题与最近推送值不同时推 session_title (空标题不推)
+    void publishTitleIfChanged();
     void sendContextStats();
     void sendMessageQueueUpdate();
     void publishModelInfo();
@@ -468,7 +470,7 @@ private:
     std::string                  sessionId_;
     Config                       config_;
 
-    /// 最近一次推给客户端的会话标题 (自动标题变化时据此只推一次; 改名也会更新)
+    /// 最近一次推给客户端的会话标题 (自动标题变化时据此只推一次; 改名与关注应答也会更新)
     std::string lastPublishedTitle_;
 
     /// 交给 BaseAgent 的 io 口 (第一次用到时创建)

@@ -51,6 +51,8 @@ struct Recorder {
     std::vector<agentxx::agent::WireHelloAck>      acks;
     std::vector<agentxx::agent::WireSessionTitle>  titles;
     std::atomic<int>                               turnResults{0};
+    /// 第一条轮次结果到达时是否已经收到过标题 (自动标题应在轮次结束前推到)
+    bool titleBeforeFirstTurnResult = false;
 
     void handle(agentxx::agent::WireMessage msg) {
         std::visit(
@@ -66,6 +68,10 @@ struct Recorder {
                     std::lock_guard<std::mutex> lock(mu);
                     titles.push_back(m);
                 } else if constexpr (std::is_same_v<T, agentxx::agent::WireTurnResult>) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (turnResults.load() == 0 && !titles.empty()) {
+                        titleBeforeFirstTurnResult = true;
+                    }
                     turnResults.fetch_add(1);
                 }
             },
@@ -94,6 +100,11 @@ struct Recorder {
         return index < titles.size()
                    ? std::optional<agentxx::agent::WireSessionTitle>{titles[index]}
                    : std::nullopt;
+    }
+
+    bool hadTitleBeforeFirstTurnResult() {
+        std::lock_guard<std::mutex> lock(mu);
+        return titleBeforeFirstTurnResult;
     }
 };
 
@@ -413,7 +424,7 @@ asio::awaitable<void> test_auto_title_push() {
     const auto root = makeTempRoot();
     auto       fx   = co_await makeFixture("sync-auto-title", root);
 
-    // 首轮对话: 首条用户消息写入时生成自动标题, 轮次结束时随统计一起推
+    // 首轮对话: 首条用户消息写入时生成自动标题并立即推给客户端
     co_await runOneTurn(fx, "自动标题第一行\n第二行");
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->titleCount() >= 1;
@@ -453,6 +464,59 @@ asio::awaitable<void> test_auto_title_push() {
     removeTempRoot(root);
 }
 
+// ---------------------------------------------------------------------------
+// 5. 自动标题在轮次结束前推送: 首条用户消息写入时就推 session_title,
+//    收到轮次结果时标题已经到达; 轮末统计推送不再重复推
+// ---------------------------------------------------------------------------
+
+asio::awaitable<void> test_auto_title_before_turn_end() {
+    const auto root = makeTempRoot();
+    auto       fx   = co_await makeFixture("sync-title-early", root);
+
+    co_await runOneTurn(fx, "首条输入就推标题");
+    XX_TEST_EXPECT_TRUE(fx->recorder->hadTitleBeforeFirstTurnResult());
+    XX_TEST_EXPECT_EQ(fx->recorder->titleCount(), size_t{1});
+    if (auto title = fx->recorder->title(0)) {
+        XX_TEST_EXPECT_EQ(title->sessionId, std::string{"sync-title-early"});
+        XX_TEST_EXPECT_EQ(title->title, std::string{"首条输入就推标题"});
+    }
+
+    // 轮次结束后的统计推送不会再推一遍同一标题
+    co_await waitFor([] {
+        return false;
+    }, 400);
+    XX_TEST_EXPECT_EQ(fx->recorder->titleCount(), size_t{1});
+
+    removeTempRoot(root);
+}
+
+// ---------------------------------------------------------------------------
+// 6. 从会话库恢复的标题: 关注应答已带给客户端, 后续增量不再重复推同一标题
+// ---------------------------------------------------------------------------
+
+asio::awaitable<void> test_restored_title_not_repushed() {
+    const auto        root = makeTempRoot();
+    const std::string sid  = "sync-title-restored";
+    {
+        auto fx = co_await makeFixture(sid, root);
+        co_await runOneTurn(fx, "重启前的标题");
+    }
+    {
+        auto fx = co_await makeFixture(sid, root);
+        // 会话从库里异步加载: 等加载完成后再跑一轮
+        XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+            return fx->lastViewSeq() > 0;
+        }));
+        XX_TEST_EXPECT_EQ(fx->recorder->titleCount(), size_t{0});
+        co_await runOneTurn(fx, "重启后的一轮");
+        co_await waitFor([] {
+            return false;
+        }, 400);
+        XX_TEST_EXPECT_EQ(fx->recorder->titleCount(), size_t{0});
+    }
+    removeTempRoot(root);
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_session_sync_tests() {
@@ -464,6 +528,8 @@ asio::awaitable<TestResult> run_session_sync_tests() {
     co_await test_incremental_requires_store();
     co_await test_incremental_after_restart();
     co_await test_auto_title_push();
+    co_await test_auto_title_before_turn_end();
+    co_await test_restored_title_not_repushed();
     co_return TestResult{g_sy_passed, g_sy_failed};
 }
 

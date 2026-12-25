@@ -1014,7 +1014,7 @@ void test_info_sidebar_context_section() {
 
 /// Info 侧边栏顶部会话标题段:
 /// - 服务端尚未推送标题时显示"未命名" (不留空白首行)
-/// - WireContextStats.sessionTitle 下发后显示标题, 且排在 Context / Append 段之上
+/// - session_title 推送后显示标题, 且排在 Context / Append 段之上
 /// - 后续推送不带标题 (流式中的 tps 推送、老服务端) 时不清空已显示的标题
 void test_info_sidebar_session_title() {
     const auto savedLang = TUISettings::instance().language();

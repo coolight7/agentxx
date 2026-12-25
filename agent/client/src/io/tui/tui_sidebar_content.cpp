@@ -132,8 +132,8 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
     // 注入, 见 agent/plugins/agentxx_planning), TUI 不再硬编码渲染
 
     // 当前会话标题 (信息侧边栏第一段): 标题来自会话库 meta.title
-    // (首条用户消息预览或用户改名), 由服务端随 WireContextStats.sessionTitle 下发
-    // (见 TUIClientAgentIO::onContextStats); 尚未取得标题时显式提示"未命名",
+    // (首条用户消息预览或用户改名), 由服务端经关注应答与 session_title 推送下发
+    // (见 TUIClientAgentIO::onSessionTitle); 尚未取得标题时显式提示"未命名",
     // 避免空白首行看起来像渲染缺失
     {
         Elements sessionEls;

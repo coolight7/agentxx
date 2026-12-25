@@ -224,6 +224,9 @@ bool SessionRuntime::publish(WireMessage msg) {
 }
 
 bool SessionRuntime::publishFromSession(WireMessage msg) {
+    // 自动标题 (首条用户消息的预览标题) 在消息写入磁盘时同步到会话统计:
+    // 这里在每条产出前检查, 使标题随首条插入消息一起推出, 不必等轮次结束
+    publishTitleIfChanged();
     // 新产出的 delta 写入重放缓冲, 供关注者按 seq 增量重放。
     // 以 seq 单调性区分两类 delta: 新 delta (seq 严格大于缓冲尾) 入缓冲,
     // 重放路径重新发布的旧 seq 不重复入缓冲
@@ -291,13 +294,8 @@ void SessionRuntime::sendContextStats() {
     if (!stats.has_value()) {
         return;
     }
-    // 自动标题 (首条输入后的预览标题) 没有对应的请求: 在这里发现变化就推给
-    // 关注该会话的连接 (改名经 publishTitle 已经同步更新 lastPublishedTitle_)
-    auto sess = session();
-    if (sess && sess->contextStats && !sess->contextStats->title.empty()
-        && sess->contextStats->title != lastPublishedTitle_) {
-        publishTitle(sess->contextStats->title);
-    }
+    // contextStatsSnapshot 可能刚从会话库把标题补进统计: 这里有变化就推给关注者
+    publishTitleIfChanged();
     publish(WireMessage{std::move(*stats)});
 }
 
@@ -358,6 +356,11 @@ void SessionRuntime::sendFocusState(
     };
 
     cancelGraceTimer();
+
+    // 关注应答已把当前标题带给这条连接: 记下已推值, 后续增量不再重复推同一标题
+    if (auto title = currentTitle(); !title.empty()) {
+        lastPublishedTitle_ = std::move(title);
+    }
 
     // 界面语言: 配置显式指定时不被客户端界面语言覆盖
     if (!focus.language.empty()) {
@@ -530,6 +533,18 @@ std::string SessionRuntime::currentTitle() {
         }
     }
     return {};
+}
+
+void SessionRuntime::publishTitleIfChanged() {
+    auto sess = session();
+    if (!sess || !sess->contextStats) {
+        return;
+    }
+    // 先复制一份: publishTitle 会把标题写回 contextStats->title
+    const std::string title = sess->contextStats->title;
+    if (!title.empty() && title != lastPublishedTitle_) {
+        publishTitle(title);
+    }
 }
 
 void SessionRuntime::publishTitle(const std::string& title) {
