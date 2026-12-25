@@ -8,6 +8,7 @@
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"
+#include "agentxx/tools/subagent.h"
 #include "agentxx/util/name_match.h"
 #include "agentxx/util/tool_result.h"
 #include "fmt/format.h"
@@ -532,14 +533,13 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
         if (spec.name.empty()) {
             spec.name = subagent;
         }
-        spec.systemPrompt = toolArgs.value("system_prompt", std::string{});
-        if (toolArgs.contains("tools")) {
-            spec.tools = toolArgs["tools"];
-        }
-        if (toolArgs.contains("enable_summarization")
-            && toolArgs["enable_summarization"].is_boolean()) {
-            spec.enableSummarization = toolArgs["enable_summarization"].get<bool>();
-        }
+        // 系统提示词 / 工具 / 上下文压缩三项不由模型给出 (与直接调用
+        // `agentxx_subagent` 一致): 调用会话的系统提示词 (原样保留)、
+        // 继承调用会话的工具、开启上下文压缩
+        spec.systemPrompt              = agentxx::tools::callerSystemPrompt(state.ctx, sessionId);
+        spec.tools                     = Json::array({"*"});
+        spec.enableSummarization       = true;
+        spec.keepProvidedSystemMessage = !spec.systemPrompt.empty();
         // 环境继承: 后台跑的也是"同一个主会话的子代理", 插件/工具/MCP/Skill/Memory
         // 与直接调用 `agentxx_subagent` 一致 (tools=[] 时执行层仍会跳过插件挂载)
         spec.inherit = agentxx::agent::SubagentInherit::full();

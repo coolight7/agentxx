@@ -126,15 +126,12 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             // 顶层属性齐备
             const auto& props = params["properties"];
             for (const char* key :
-                 {"tasks",
-                  "subagent",
-                  "system_prompt",
-                  "message",
-                  "messages",
-                  "session_id",
-                  "tools",
-                  "enable_summarization"}) {
+                 {"tasks", "subagent", "message", "messages", "session_id"}) {
                 XX_TEST_EXPECT_TRUE(props.contains(key));
+            }
+            // 系统提示词 / 工具 / 上下文压缩三项不由模型选: 工具定义里没有这三个参数
+            for (const char* removed : {"system_prompt", "tools", "enable_summarization"}) {
+                XX_TEST_EXPECT_FALSE(props.contains(removed));
             }
             // enum 为空数组 (无注册项)
             XX_TEST_EXPECT_TRUE(props["subagent"]["enum"].is_array());
@@ -181,6 +178,11 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 }
             }
             XX_TEST_EXPECT_TRUE(tHasSubagent && tHasMessage);
+            // 任务项 schema 同样没有那三个参数
+            const auto& taskProps = taskItems["properties"];
+            for (const char* removed : {"system_prompt", "tools", "enable_summarization"}) {
+                XX_TEST_EXPECT_FALSE(taskProps.contains(removed));
+            }
         }
 
         // SubAgentTaskBase 元数据登记
@@ -353,7 +355,10 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         auto env = std::make_shared<SubagentToolEnv>();
         env->registerTask("worker", "W");
 
-        // --- A. 批量任务: 中断参数完整映射所有字段 ---
+        // 模型侧固定值: 调用会话的 system 提示词 + 继承调用会话的工具 + 开着压缩
+        const auto callerPrompt = env->ctx->buildSystemPromptStable(env->sessionId);
+
+        // --- A. 批量任务: 三项固定, message/sessionId/result_id 照旧转发 ---
         {
             env->resetInterruptState();
             utilxx_base::Json args{
@@ -361,6 +366,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                  utilxx_base::Json::array(
                      {utilxx_base::Json{
                           {"subagent", "worker"},
+                          // 模型传了也忽略: 工具定义里已经没有这三个参数
                           {"system_prompt", "sp-1"},
                           {"message", "task one"},
                           {"sessionId", "ctx-thread-1"},
@@ -392,24 +398,28 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             const auto& tasks = arg.arg["tasks"];
             XX_TEST_EXPECT_TRUE(tasks.is_array());
             XX_TEST_EXPECT_EQ(tasks.size(), size_t{2});
-            // 任务 1: 全字段原样转发
+            // 任务 1: 系统提示词 / 工具 / 压缩三项按固定值写入, 不看模型传的参数
             XX_TEST_EXPECT_EQ(tasks[0].value("subagent", std::string{}), std::string{"worker"});
-            XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), std::string{"sp-1"});
+            XX_TEST_EXPECT_TRUE(!callerPrompt.empty());
+            XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
             XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"task one"});
             XX_TEST_EXPECT_EQ(
                 tasks[0].value("sessionId", std::string{}),
                 std::string{"ctx-thread-1"}
             );
             XX_TEST_EXPECT_TRUE(tasks[0]["tools"].is_array());
-            XX_TEST_EXPECT_EQ(
-                tasks[0]["tools"][0].get<std::string>(),
-                std::string{"agentxx_share_store"}
-            );
+            XX_TEST_EXPECT_EQ(tasks[0]["tools"].size(), size_t{1});
+            XX_TEST_EXPECT_EQ(tasks[0]["tools"][0].get<std::string>(), std::string{"*"});
             XX_TEST_EXPECT_TRUE(tasks[0]["enable_summarization"].is_boolean());
-            XX_TEST_EXPECT_FALSE(tasks[0]["enable_summarization"].get<bool>());
+            XX_TEST_EXPECT_TRUE(tasks[0]["enable_summarization"].get<bool>());
+            // 给了系统提示词 → 子代理原样保留 (按调用会话的提示词跑)
+            XX_TEST_EXPECT_TRUE(tasks[0].value("keep_provided_system", false));
             XX_TEST_EXPECT_EQ(tasks[0].value("result_id", std::string{}), std::string{"rid-1"});
-            // 任务 2: 仅必填字段 (可选字段不写入)
+            // 任务 2: 只给必填字段, 固定值一样写入; 可选字段不写入
             XX_TEST_EXPECT_EQ(tasks[1].value("message", std::string{}), std::string{"task two"});
+            XX_TEST_EXPECT_EQ(tasks[1].value("system_prompt", std::string{}), callerPrompt);
+            XX_TEST_EXPECT_EQ(tasks[1]["tools"][0].get<std::string>(), std::string{"*"});
+            XX_TEST_EXPECT_TRUE(tasks[1]["enable_summarization"].get<bool>());
             XX_TEST_EXPECT_FALSE(tasks[1].contains("sessionId"));
             XX_TEST_EXPECT_FALSE(tasks[1].contains("result_id"));
         }
@@ -438,12 +448,14 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             const auto& tasks = stored[0].arg["tasks"];
             XX_TEST_EXPECT_EQ(tasks.size(), size_t{1});
             XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"solo task"});
+            // 模型传的 system_prompt 被忽略, 用调用会话的系统提示词
+            XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
         }
 
-        // --- C. 前缀复用开关 (压缩等内部调用方) 必须原样进中断参数 ---
-        // 这三个开关只有经中断参数传到 AgentHost 才生效; 早期只解析了
-        // sessionId/tools/enable_summarization, 压缩请求的工具段因此与父会话
-        // 分支 (上游前缀缓存不命中), 此处锁定传递过程
+        // --- C. 三个内部开关 (keep_provided_system / inherit_request_tools /
+        //        disable_tool_execution) 模型侧不认 ---
+        // 它们只给代码调用方 (上下文压缩等) 用; 模型传了也按固定策略取值:
+        // 系统提示词保留、不继承父会话的请求工具定义、正常执行工具
         {
             env->resetInterruptState();
             utilxx_base::Json args{
@@ -478,16 +490,13 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_EQ(stored.size(), size_t{1});
             const auto& tasks = stored[0].arg["tasks"];
             XX_TEST_EXPECT_EQ(tasks.size(), size_t{2});
-            // 任务 1: 三个开关全部为 true
-            XX_TEST_EXPECT_TRUE(tasks[0].value("keep_provided_system", false));
-            XX_TEST_EXPECT_TRUE(tasks[0].value("inherit_request_tools", false));
-            XX_TEST_EXPECT_TRUE(tasks[0].value("disable_tool_execution", false));
-            // 任务 2: 未指定 → 不写入 (读取端按 false 处理, 旧行为)
-            XX_TEST_EXPECT_FALSE(tasks[1].contains("keep_provided_system"));
-            XX_TEST_EXPECT_FALSE(tasks[1].contains("inherit_request_tools"));
-            XX_TEST_EXPECT_FALSE(tasks[1].contains("disable_tool_execution"));
-
-            // 读取端 (AgentRunner 派发前) 解析出同样的开关
+            // 两个任务都只有固定的那一项 (保留系统提示词), 另两个开关不写
+            for (size_t i = 0; i < tasks.size(); ++i) {
+                XX_TEST_EXPECT_TRUE(tasks[i].value("keep_provided_system", false));
+                XX_TEST_EXPECT_FALSE(tasks[i].contains("inherit_request_tools"));
+                XX_TEST_EXPECT_FALSE(tasks[i].contains("disable_tool_execution"));
+            }
+            // 读取端 (AgentRunner 派发前) 解析出的开关与中断参数一致
             agentxx::middleware::InterruptHandleArg handleArg;
             handleArg.name = "subagent";
             handleArg.arg  = stored[0].arg;
@@ -499,11 +508,65 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             );
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{2});
             XX_TEST_EXPECT_TRUE(batch.tasks[0].keepProvidedSystemMessage);
+            XX_TEST_EXPECT_FALSE(batch.tasks[0].inheritRequestTools);
+            XX_TEST_EXPECT_FALSE(batch.tasks[0].toolExecutionDisabled);
+        }
+
+        // --- D. 代码调用入口 (executeInternalAsync): 三项与三个开关都按参数取值 ---
+        // 上下文压缩经总线服务 service.subagent.execute 走这条路: tools=[] /
+        // 压缩关 / 保留 system / 继承请求工具定义 / 不执行工具
+        {
+            env->resetInterruptState();
+            utilxx_base::Json args{
+                {"subagent",               "worker"                      },
+                {"message",                "compress"                    },
+                {"sessionId",              env->sessionId                },
+                {"system_prompt",          "code-sp"                     },
+                {"tools",                  utilxx_base::Json::array()    },
+                {"enable_summarization",   false                         },
+                {"keep_provided_system",   true                          },
+                {"inherit_request_tools",  true                          },
+                {"disable_tool_execution", true                          },
+            };
+            bool threwInterrupt = false;
+            try {
+                (void)co_await env->tool->executeInternalAsync(args);
+            } catch (const neograph::graph::NodeInterrupt&) {
+                threwInterrupt = true;
+            }
+            XX_TEST_EXPECT_TRUE(threwInterrupt);
+
+            const auto& stored = env->interruptArgs();
+            XX_TEST_EXPECT_EQ(stored.size(), size_t{1});
+            const auto& tasks = stored[0].arg["tasks"];
+            XX_TEST_EXPECT_EQ(tasks.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), std::string{"code-sp"});
+            XX_TEST_EXPECT_TRUE(tasks[0]["tools"].is_array());
+            XX_TEST_EXPECT_EQ(tasks[0]["tools"].size(), size_t{0});
+            XX_TEST_EXPECT_TRUE(tasks[0]["enable_summarization"].is_boolean());
+            XX_TEST_EXPECT_FALSE(tasks[0]["enable_summarization"].get<bool>());
+            XX_TEST_EXPECT_TRUE(tasks[0].value("keep_provided_system", false));
+            XX_TEST_EXPECT_TRUE(tasks[0].value("inherit_request_tools", false));
+            XX_TEST_EXPECT_TRUE(tasks[0].value("disable_tool_execution", false));
+
+            agentxx::middleware::InterruptHandleArg handleArg;
+            handleArg.name = "subagent";
+            handleArg.arg  = stored[0].arg;
+            auto batch     = agentxx::tools::parseSubagentBatchFromInterrupt(
+                handleArg,
+                "parent-agent",
+                env->sessionId,
+                nullptr
+            );
+            XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].systemPrompt, std::string{"code-sp"});
+            XX_TEST_EXPECT_TRUE(batch.tasks[0].tools.has_value());
+            XX_TEST_EXPECT_EQ(batch.tasks[0].tools->size(), size_t{0});
+            XX_TEST_EXPECT_TRUE(batch.tasks[0].enableSummarization.has_value());
+            XX_TEST_EXPECT_FALSE(batch.tasks[0].enableSummarization.value_or(true));
+            XX_TEST_EXPECT_TRUE(batch.tasks[0].keepProvidedSystemMessage);
             XX_TEST_EXPECT_TRUE(batch.tasks[0].inheritRequestTools);
             XX_TEST_EXPECT_TRUE(batch.tasks[0].toolExecutionDisabled);
-            XX_TEST_EXPECT_FALSE(batch.tasks[1].keepProvidedSystemMessage);
-            XX_TEST_EXPECT_FALSE(batch.tasks[1].inheritRequestTools);
-            XX_TEST_EXPECT_FALSE(batch.tasks[1].toolExecutionDisabled);
         }
     }
 

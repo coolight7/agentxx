@@ -316,28 +316,17 @@ The sub-agent cannot see the parent conversation history; its final text output 
 - This call waits for the sub-agent to finish: the parent turn pauses until the text result comes back.
 - To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_subagent"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done` (use `agentxx_async_query` / `agentxx_async_await` / `agentxx_async_manager` to inspect, wait for, or drop it).
 - Provide a clear, self-contained task description in `message`; the sub-agent has no access to the parent's conversation context.
-- By default the sub-agent loads the same plugins, MCP servers, skills and memory files as this agent, so its tool set is the same as yours.
-- `subagent` must be one of the registered sub-agent names (see the enum values in the parameter description).
-- `system_prompt` is optional; when `subagent` is not set, it is used as the sub-agent's system prompt.)_",
+- The sub-agent always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
+- `subagent` must be one of the registered sub-agent names (see the enum values in the parameter description).)_",
               .args =
                   {
                       {"subagent",
                        "Target sub-agent name. Choose from the registered sub-agent list (see enum values)."},
-                      {"system_prompt",
-                       "Optional. Custom system prompt for the sub-agent when `subagent` is not set."},
                       {"message", "Task content as a user message for the sub-agent."},
                       {"messages",
                        R"_(Optional. Structured message list (array of {role, content, tool_calls, ...}) passed through verbatim as the sub-agent's initial context (may include a system message). Takes precedence over `message`. Use this for same-context delegation (e.g. context compression) that must preserve the exact message prefix.)_"},
                       {"session_id",
                        R"_(Optional. Session id the sub-agent should run on. Empty (default): the sub-agent runs on its own isolated subagent thread. Non-empty (same-context mode): the sub-agent runs on the given thread with the parent session's current model, so the shared context prefix + thread id + model let the provider reuse its KV/prefix cache.)_"},
-                      {"tools",
-                       R"_(Optional. Tool policy for the sub-agent, as an array of tool names:
-- `[]` (empty array): no tools at all (pure text answer; no plugins are mounted either).
-- `["*"]`: only the tools this agent has (same as the default).
-- `["name1", "name2", ...]`: only these tools.
-Absent (default): the sub-agent runs with the same tool set as this agent — it loads the same plugins, MCP servers, skills and memory files, so plugin tools (files, commands, web, ...) are available to it too.)_"},
-                      {"enable_summarization",
-                       R"_(Optional boolean. Whether the sub-agent runs with context summarization enabled. Default: inherit config (enabled). Pass `false` when delegating same-context work (e.g. context compression) so the sub-agent never re-compresses the passed-in context prefix (would break KV/prefix cache reuse).)_"},
                   },
           },
       },

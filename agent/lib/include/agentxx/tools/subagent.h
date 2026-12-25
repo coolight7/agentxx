@@ -54,8 +54,18 @@ public:
 
     neograph::ChatTool get_definition() const override;
 
+    /// 模型调用入口 (工具参数)
+    /// - 系统提示词 / 工具范围 / 上下文压缩三项不由模型给出: 固定为调用会话的系统提示词、
+    ///   继承调用会话的工具、开启上下文压缩 (参数里带了也忽略)
     asio::awaitable<agentxx::util::ToolResult> execute_async(const utilxx_base::Json& arguments
     ) override;
+
+    /// 代码调用入口 (总线服务 service.subagent.execute, 上下文压缩等内部路径)
+    /// - 与 execute_async 的区别: system_prompt / tools / enable_summarization 仍按参数取值
+    /// - 虚函数: 测试可以换成伪造的子代理管理器 (只替这条路径)
+    virtual asio::awaitable<agentxx::util::ToolResult> executeInternalAsync(
+        const utilxx_base::Json& arguments
+    );
 
     ~SubAgentManagerTool() override;
 
@@ -67,9 +77,29 @@ public:
 
 private:
 
+    /// execute_async / executeInternalAsync 的共同实现
+    /// - modelCall = true: 模型调用, 系统提示词 / 工具 / 上下文压缩三项按固定值填充
+    /// - modelCall = false: 代码调用, 三项按参数取值
+    asio::awaitable<agentxx::util::ToolResult> executeImpl(
+        const utilxx_base::Json& arguments,
+        bool                     modelCall
+    );
+
     std::weak_ptr<agentxx::events::EventBus> registeredBus_;
     size_t                                   executeServerId_ = 0;
 };
+
+/// 调用会话当前的 system 提示词
+/// - 取会话首条 system 消息; 会话里还没有 (没跑过模型调用) 时按 agent 配置重建一份
+/// - 模型派发子代理时用它作子代理的系统提示词
+///
+/// - `args`:
+///     - [ctx]       agent 上下文 (为空时返回空串)
+///     - [sessionId] 调用会话 id
+std::string callerSystemPrompt(
+    const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
+    std::string_view                                     sessionId
+);
 
 /// 子代理委派共享逻辑 (中断处理循环写入侧 与 SubAgentManagerTool 读取侧共用)
 /// - 消除 BaseAgent / AgentHost / SubAgentManagerTool 三处重复的 key 规则

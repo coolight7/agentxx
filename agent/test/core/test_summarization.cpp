@@ -61,6 +61,7 @@ namespace {
 // ---------------------------------------------------------------------------
 // 测试辅助: 伪造 subagent 管理器 (返回预设摘要, 不经过真实 LLM/中断)
 // - 记录每次调用收到的参数 (用于断言同上下文压缩的请求构造)
+// - 压缩走总线服务 service.subagent.execute, 对应的入口是 executeInternalAsync
 // ---------------------------------------------------------------------------
 
 class FakeSubAgentManagerTool : public agentxx::tools::SubAgentManagerTool {
@@ -72,7 +73,7 @@ public:
     std::vector<utilxx_base::Json> receivedArguments;
     /// 是否返回错误 (true 时返回 error json, 模拟 subagent 执行失败)
     bool failWithError = false;
-    /// 是否抛出异常 (true 时 execute_async 抛 std::runtime_error,
+    /// 是否抛出异常 (true 时 executeInternalAsync 抛 std::runtime_error,
     /// 模拟 subagent 执行流程异常, 经 catchErrorAsync 捕获降级)
     bool throwException = false;
 
@@ -82,7 +83,7 @@ public:
     ) :
         SubAgentManagerTool(in_nodeName, std::move(in_agentContext)) {}
 
-    asio::awaitable<agentxx::util::ToolResult> execute_async(const utilxx_base::Json& arguments
+    asio::awaitable<agentxx::util::ToolResult> executeInternalAsync(const utilxx_base::Json& arguments
     ) override {
         receivedArguments.emplace_back(arguments);
         if (throwException) {

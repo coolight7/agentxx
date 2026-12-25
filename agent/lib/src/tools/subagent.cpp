@@ -52,6 +52,26 @@ agentxx::agent::SubagentInherit parseInheritArg(const utilxx_base::Json& arg) {
 
 } // namespace
 
+std::string callerSystemPrompt(
+    const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
+    std::string_view                                     sessionId
+) {
+    if (!ctx) {
+        return {};
+    }
+    if (ctx->sessions) {
+        auto session = ctx->sessions->get(sessionId);
+        if (session) {
+            const auto& messages = session->messages();
+            if (!messages.empty() && messages.front().role == "system") {
+                return messages.front().content;
+            }
+        }
+    }
+    // 会话里还没有 system 消息 (本会话还没跑过模型调用): 按 agent 配置重建一份
+    return ctx->buildSystemPromptStable(sessionId);
+}
+
 events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
     const middleware::InterruptHandleArg&         interruptArg,
     std::string_view                              agentName,
@@ -193,13 +213,6 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
                     },
                 },
                 {
-                    "system_prompt",
-                    {
-                        {"type", "string"},
-                        {"description", prompt.getArg("system_prompt")},
-                    },
-                },
-                {
                     "message",
                     {
                         {"type", "string"},
@@ -221,21 +234,6 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
                     {
                         {"type", "string"},
                         {"description", prompt.getArg("session_id")},
-                    },
-                },
-                {
-                    "tools",
-                    {
-                        {"type", "array"},
-                        {"items", {{"type", "string"}}},
-                        {"description", prompt.getArg("tools")},
-                    },
-                },
-                {
-                    "enable_summarization",
-                    {
-                        {"type", "boolean"},
-                        {"description", prompt.getArg("enable_summarization")},
                     },
                 },
                 {
@@ -265,8 +263,7 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
                         {
                             "description",
                             "Optional batch of subagent tasks, each an object of "
-                            "{subagent, system_prompt, message, messages, session_id, "
-                            "tools, enable_summarization, result_id}. "
+                            "{subagent, message, messages, session_id, result_id}. "
                             "When provided "
                             "(non-empty), the top-level single-task fields are ignored "
                             "and all tasks run in parallel.",
@@ -294,13 +291,6 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
                     },
                 },
                 {
-                    "system_prompt",
-                    {
-                        {"type", "string"},
-                        {"description", prompt.getArg("system_prompt")},
-                    },
-                },
-                {
                     "message",
                     {
                         {"type", "string"},
@@ -323,21 +313,6 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
                         {"description", prompt.getArg("session_id")},
                     },
                 },
-                {
-                    "tools",
-                    {
-                        {"type", "array"},
-                        {"items", {{"type", "string"}}},
-                        {"description", prompt.getArg("tools")},
-                    },
-                },
-                {
-                    "enable_summarization",
-                    {
-                        {"type", "boolean"},
-                        {"description", prompt.getArg("enable_summarization")},
-                    },
-                },
             }, },
         {
          "required", utilxx_base::Json::array({"subagent", "message"}),
@@ -349,10 +324,20 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
 asio::awaitable<agentxx::util::ToolResult>
     SubAgentManagerTool::execute_async(const utilxx_base::Json& arguments
 ) {
+    co_return co_await executeImpl(arguments, true);
+}
+
+asio::awaitable<agentxx::util::ToolResult>
+    SubAgentManagerTool::executeInternalAsync(const utilxx_base::Json& arguments
+) {
+    co_return co_await executeImpl(arguments, false);
+}
+
+asio::awaitable<agentxx::util::ToolResult>
+    SubAgentManagerTool::executeImpl(const utilxx_base::Json& arguments, bool modelCall) {
     // 统一批量委派 (单发与批量合并):
     // - `tasks` 数组非空: 批量模式 (每项一个子代理任务, 并行运行)
-    // - 无 `tasks`: 单任务模式 (顶层 subagent/message 字段; summarization
-    //   等直接调用路径兼容), 包装为 1 个 task
+    // - 无 `tasks`: 单任务模式 (顶层 subagent/message 字段), 包装为 1 个 task
     // 执行经 NodeInterrupt 暂停父 agent, 由 AgentHost 派生独立 agent 并发运行,
     // 结果按 (tool_call_id + "_") + (result_id | 任务序号) 注入 interruptResult,
     // 此处按相同规则提取并聚合返回
@@ -444,6 +429,26 @@ asio::awaitable<agentxx::util::ToolResult>
     // [toolcall.cpp](/agent/lib/src/nodes/toolcall.cpp))
     auto sessionId = arguments.value("sessionId", std::string{});
     auto resultId  = arguments.value("tool_call_id", std::string{});
+
+    if (modelCall) {
+        // 模型看到的工具定义里没有 system_prompt / tools / enable_summarization 三个参数,
+        // 这里按固定值填:
+        // - 系统提示词 = 调用会话当前的系统提示词, 并要求子代理原样保留
+        //   (不按子代理自己的配置重建)
+        // - 工具 = 继承调用会话的工具 ("*" 在派生时解成调用方 agent 的工具名白名单)
+        // - 上下文压缩 = 开
+        // 三个内部开关 (keep_provided_system / inherit_request_tools /
+        // disable_tool_execution) 同样不认模型传的值, 按上面的固定策略取值
+        const auto callerPrompt = callerSystemPrompt(agentCtxPtr, sessionId);
+        for (auto& task : tasks) {
+            task.systemPrompt              = callerPrompt;
+            task.tools                     = utilxx_base::Json::array({"*"});
+            task.enableSummarization       = true;
+            task.keepProvidedSystemMessage = !callerPrompt.empty();
+            task.inheritRequestTools       = false;
+            task.toolExecutionDisabled     = false;
+        }
+    }
 
     // 子代理始终同步返回结果: 要后台跑由 `agentxx_async_run`
     // （`tool="agentxx_subagent"` + 同样的参数）提交, 不再随 `async_work.enable` 改变形态
@@ -576,7 +581,7 @@ void SubAgentManagerTool::registerOnBus(const std::shared_ptr<agentxx::events::E
                       co_return co_await agentxx::util::catchErrorAsync<
                           events::RespSubagentExecute>(
                           [&]() -> asio::awaitable<events::RespSubagentExecute> {
-                              auto res = co_await this->execute_async(req.arguments);
+                              auto res = co_await this->executeInternalAsync(req.arguments);
                               if (res.status != agentxx::util::ToolStatus::Ok) {
                                   // 非 Ok 终态对调用方是"这次子代理没成": 走错误分支
                                   co_return events::RespSubagentExecute{
