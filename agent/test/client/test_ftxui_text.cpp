@@ -116,14 +116,18 @@ std::optional<size_t> heapInUseBytes() {
 #elif defined(__GLIBC__) && defined(__GLIBC_PREREQ)
 #if __GLIBC_PREREQ(2, 33)
     struct mallinfo2 mi = ::mallinfo2();
-    return static_cast<size_t>(mi.uordblks);
+    const auto      total = static_cast<size_t>(mi.uordblks);
 #else
     struct mallinfo mi = ::mallinfo();
-    return static_cast<size_t>(mi.uordblks);
+    const auto      total = static_cast<size_t>(mi.uordblks);
 #endif
+    // 链接了 ASan 运行库 (但本编译单元未开 -fsanitize=address) 时 malloc 被 ASan 接管,
+    // mallinfo2 读不到它的分配 (uordblks 恒为 0) —— 当作"无统计"
+    return total == 0 ? std::nullopt : std::optional<size_t>{total};
 #elif XX_IS_ANDROID_D
     struct mallinfo mi = ::mallinfo();
-    return static_cast<size_t>(mi.uordblks);
+    const auto      total = static_cast<size_t>(mi.uordblks);
+    return total == 0 ? std::nullopt : std::optional<size_t>{total};
 #else
     return std::nullopt; // musl 等无 mallinfo
 #endif
