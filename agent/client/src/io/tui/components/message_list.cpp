@@ -27,6 +27,15 @@
 #include <filesystem>
 #include <fstream>
 
+#if XX_IS_WIN_D
+// ShellExecuteW 在 shellapi.h: string_util.h 已按 WIN32_LEAN_AND_MEAN 引入 windows.h,
+// 该头不会被 windows.h 自动包含, 必须显式包含
+#include <shellapi.h>
+#if XX_IS_MSVC_D || XX_IS_MINGW_D
+#pragma comment(lib, "shell32.lib")
+#endif
+#endif
+
 namespace agentxx::client {
 
 using namespace ftxui;
@@ -2615,12 +2624,33 @@ void revealPathInFileManager(const TUICtx& ctx, std::string path) {
     auto launch = [p = std::move(path)] {
         // 命令参数中的路径加双引号包裹, 防空格/特殊字符截断
         // (路径本身含双引号属极端情况, 此处不做转义处理)
-        // 路径字符串为 UTF-8: Windows 下必须改用宽字符命令 (_wsystem) —— 窄字符
-        // 命令按本地代码页解释, 中文/非 ASCII 路径会定位失败
+        // 路径字符串为 UTF-8: 下面的宽字符 API 调用负责转成 UTF-16
 #if XX_IS_WIN_D
-        auto         wpath = utilxx_base::utf8ToPath(p).wstring();
-        std::wstring cmd   = L"explorer /select,\"" + wpath + L"\"";
-        (void)_wsystem(cmd.c_str());
+        auto wpath = utilxx_base::utf8ToPath(p);
+        // Explorer 的 /select, 只认反斜杠的原生路径; 附件路径保存的是通用形式
+        // (正斜杠), 直接传过去会定位失败并打开默认目录
+        wpath.make_preferred();
+        std::error_code ec;
+        if (!std::filesystem::exists(wpath, ec) || ec) {
+            // 目标不存在时不要启动 Explorer, 否则也会打开默认目录
+            XX_LOGW("[tui] attachment path does not exist: {}", p);
+            return;
+        }
+        // 直接用 ShellExecuteW 启动 explorer.exe (不经 cmd 解析): 路径中的
+        // 空格、&、括号等字符不会被当成命令分隔符; 启动后立即返回
+        const std::wstring params = L"/select,\"" + wpath.wstring() + L"\"";
+        const auto         ret    = reinterpret_cast<intptr_t>(ShellExecuteW(
+            nullptr,
+            L"open",
+            L"explorer.exe",
+            params.c_str(),
+            nullptr,
+            SW_SHOWNORMAL
+        ));
+        // ShellExecuteW 返回值 <= 32 表示启动失败 (见 Win32 文档)
+        if (ret <= 32) {
+            XX_LOGW("[tui] failed to open file manager for attachment path: {}", p);
+        }
 #elif XX_IS_MACOS_D
         std::string cmd = "open -R \"" + p + "\" >/dev/null 2>&1 &";
         (void)std::system(cmd.c_str());
