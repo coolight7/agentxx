@@ -63,7 +63,8 @@ private:
     void buildItems();
     /// 条目激活动作: 记录目标会话并请求关闭 (实际切换在关闭执行后由 closeFinished 完成)
     void requestActivate(std::string sessionId);
-    /// 关闭后的切换动作 (空目标 = 新建会话; 见 [requestActivate])
+    /// 关闭后的切换动作: 只有激活过条目 (requestActivate) 才执行,
+    /// Esc 等直接关闭只关弹窗 (空目标 = "新会话" 入口; 见 [requestActivate])
     void closeFinished() override;
 
     /// 进入改名编辑态 (取当前选中会话; 选中 "新会话" 入口时不进入)
@@ -81,7 +82,9 @@ private:
     std::string renameSessionId_;
     std::string renameText_;
 
-    /// 关闭后要切换到的会话 id (空 = "新会话" 入口; 见 [requestActivate])
+    /// 是否激活过条目 (requestActivate 置位): 未激活时关闭弹窗不新建也不切换会话
+    bool activateRequested_ = false;
+    /// 关闭后要切换到的会话 id (仅 activateRequested_ 为 true 时有意义; 空 = "新会话" 入口)
     std::string pendingSessionId_;
 
     std::function<void(std::string)>              onSelect_;

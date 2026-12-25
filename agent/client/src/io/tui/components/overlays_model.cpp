@@ -1074,11 +1074,17 @@ bool SessionSelectorOverlay::OnEvent(Event event) {
 void SessionSelectorOverlay::requestActivate(std::string sessionId) {
     // 只记下目标并请求关闭: 真正的关闭与切换由事件循环在本次事件处理返回后执行
     // (flushClose -> closeFinished), 不在条目表的事件回调里移除模态
+    activateRequested_ = true;
+    pendingSessionId_  = std::move(sessionId);
     requestClose();
-    pendingSessionId_ = std::move(sessionId);
 }
 
 void SessionSelectorOverlay::closeFinished() {
+    if (!activateRequested_) {
+        // Esc 等直接关闭: 没有激活条目, 只关弹窗, 不新建也不切换会话
+        return;
+    }
+    activateRequested_ = false;
     std::string target = std::move(pendingSessionId_);
     pendingSessionId_.clear();
     if (target.empty()) {

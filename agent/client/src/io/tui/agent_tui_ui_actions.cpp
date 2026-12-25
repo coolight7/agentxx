@@ -588,6 +588,26 @@ void TUIClientAgentIO::flushClosedModal() {
     }
 }
 
+void TUIClientAgentIO::requestFirstSessionListPage() {
+    // 请求服务端持久化会话列表首页 (应答按 reqId 配对写回 sharedState);
+    // 重置分页状态使弹窗先显示 loading; keyset 游标 beforeMs=0 表示从最新开始,
+    // 仅取 kSessionListPageSize 条, 浏览到末尾时经 ctx.requestMoreSessions 续取
+    sharedState_.mutate([](TUIRenderState& st) {
+        st.sessionList.clear();
+        st.sessionListLoaded      = false;
+        st.sessionListHasMore     = false;
+        st.sessionListLoadingMore = false;
+        st.sessionListTotalCount  = 0;
+    });
+    // 应答必须与请求登记配对: 未登记的 reqId 在 onReply 里被当成别处的应答丢弃,
+    // 会话列表会一直停在 loading
+    const uint64_t reqId = requestSessionListPage(0, "", kSessionListPageSize);
+    notePendingReply(
+        reqId,
+        PendingReply{PendingReplyKind::SessionList, currentSessionId()}
+    );
+}
+
 void TUIClientAgentIO::openSessionSelector() {
     if (!modal_ || modal_->hasModal()) {
         return;
@@ -609,17 +629,7 @@ void TUIClientAgentIO::openSessionSelector() {
         postRedraw();
         return;
     }
-    // 请求服务端持久化会话列表首页 (WireSessionList 异步写回 sharedState);
-    // 重置分页状态使弹窗先显示 loading; keyset 游标 beforeMs=0 表示从最新开始,
-    // 仅取 kSessionListPageSize 条, 浏览到末尾时经 ctx.requestMoreSessions 续取
-    sharedState_.mutate([](TUIRenderState& st) {
-        st.sessionList.clear();
-        st.sessionListLoaded      = false;
-        st.sessionListHasMore     = false;
-        st.sessionListLoadingMore = false;
-        st.sessionListTotalCount  = 0;
-    });
-    requestSessionListPage(0, "", kSessionListPageSize);
+    requestFirstSessionListPage();
 
     auto overlay = std::make_shared<SessionSelectorOverlay>(ctx_);
     overlay->onClose([this] {

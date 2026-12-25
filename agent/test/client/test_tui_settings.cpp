@@ -2487,6 +2487,50 @@ void test_model_config_form_row_band() {
     }
 }
 
+/// 回归: 会话选择弹窗首屏请求要登记待应答, 应答才能写回列表 (否则一直 loading)
+void test_tui_session_list_first_page_pending_reply() {
+    asio::io_context ioc;
+    auto             ex  = ioc.get_executor();
+    auto             tui = std::make_shared<TestableTuiClientIO>(ex, "session-1", TUITheme::darkTheme());
+    auto             transport = std::make_shared<MockTestTransport>();
+    tui->setTransport(transport);
+
+    // 1. 首屏请求发出, 未应答前列表处于 loading
+    tui->requestFirstSessionListPageForTest();
+    uint64_t reqId = 0;
+    for (const auto& msg : transport->sentMessages) {
+        if (auto* req = std::get_if<agentxx::agent::WireListSessions>(&msg)) {
+            reqId = req->reqId;
+            XX_TEST_EXPECT_EQ(req->limit, uint32_t{50});
+        }
+    }
+    XX_TEST_EXPECT_TRUE(reqId != 0);
+    XX_TEST_EXPECT_FALSE(tui->sharedState().readSnapshot()->sessionListLoaded);
+
+    // 2. 应答按登记的 reqId 命中, 列表与已加载标志写回
+    agentxx::agent::WireDataSessionList data;
+    agentxx::agent::SessionInfo        info;
+    info.sessionId    = "s1";
+    info.title        = "会话一";
+    info.lastActiveMs = 1700000000000LL;
+    data.sessions.push_back(std::move(info));
+    data.totalCount = 1;
+    tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
+        .reqId = reqId,
+        .ok    = true,
+        .data  = agentxx::agent::io::replyDataSessionListToJson(data),
+    }});
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_TRUE(snap->sessionListLoaded);
+        XX_TEST_EXPECT_EQ(snap->sessionList.size(), size_t{1});
+        if (!snap->sessionList.empty()) {
+            XX_TEST_EXPECT_EQ(snap->sessionList[0].sessionId, std::string{"s1"});
+        }
+        XX_TEST_EXPECT_TRUE(snap->sessionListError.empty());
+    }
+}
+
 /// 请求应答表: 超时与断线都按失败处理并清掉表项
 void test_tui_pending_request_timeout_and_disconnect() {
     asio::io_context ioc;
@@ -2771,6 +2815,7 @@ TestResult testTuiSettings() {
     test_model_config_form_row_band();
     test_tui_add_model_result_switches_model();
     test_tui_pending_request_timeout_and_disconnect();
+    test_tui_session_list_first_page_pending_reply();
     test_tui_focus_reply_matched_by_reqid();
     test_tui_plugin_data_up_message_fields();
     test_tui_sync_keeps_session_independent_state();

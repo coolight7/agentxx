@@ -1268,6 +1268,43 @@ TestResult testTuiSurface() {
         XX_TEST_EXPECT_FALSE(closed);
     }
 
+    // ---- 会话选择: Esc 关闭只关弹窗, 不新建也不切换会话 ----
+    {
+        SurfaceFixture fx;
+        fx.sharedState.mutate([](TUIRenderState& st) {
+            st.sessionListLoaded = true;
+            st.sessionList       = {
+                {"s1", "会话一", 1700000000000},
+            };
+        });
+        auto comp = std::make_shared<SessionSelectorOverlay>(fx.ctx);
+        (void)fx.probe(comp);
+        int selectCalls = 0;
+        int newCalls    = 0;
+        comp->onSelect([&](std::string) {
+            ++selectCalls;
+        });
+        comp->onNewSession([&] {
+            ++newCalls;
+        });
+        XX_TEST_EXPECT_EQ(comp->selectedIndex(), 1); // 当前会话 s1 自动选中
+
+        // Esc 关闭: 没有激活条目, 不触发选择也不触发新建会话
+        comp->OnEvent(ftxui::Event::Escape);
+        XX_TEST_EXPECT_TRUE(comp->closeRequested());
+        comp->flushClose();
+        XX_TEST_EXPECT_EQ(selectCalls, 0);
+        XX_TEST_EXPECT_EQ(newCalls, 0);
+
+        // 选中顶部 "新会话" 入口并确认: 关闭后触发新建会话回调
+        comp->OnEvent(ftxui::Event::ArrowUp);
+        XX_TEST_EXPECT_EQ(comp->selectedIndex(), 0);
+        comp->OnEvent(ftxui::Event::Return);
+        comp->flushClose();
+        XX_TEST_EXPECT_EQ(selectCalls, 0);
+        XX_TEST_EXPECT_EQ(newCalls, 1);
+    }
+
     // ---- 会话选择: 确认条目后先关闭弹窗, 再回调切换到的会话 ----
     {
         SurfaceFixture fx;

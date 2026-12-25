@@ -423,6 +423,10 @@ public:
     std::string_view toastText() const {
         return toastText_;
     }
+    /// 测试辅助: 重置分页状态并发会话列表首屏请求 (不打开弹窗)
+    void requestFirstSessionListPageForTest() {
+        requestFirstSessionListPage();
+    }
 #endif
 
     /// 刷新组件共享上下文的帧快照 (UI 线程; 帧循环每帧调用一次)
@@ -818,6 +822,8 @@ private:
     /// - 仅当前会话非运行状态时可打开 (否则提示先停止当前会话)
     /// - 请求服务端会话列表并展示; 确认后经 WireSwitchSession 切换
     void openSessionSelector();
+    /// 重置分页状态并请求会话列表首页 (打开会话选择弹窗时调用)
+    void requestFirstSessionListPage();
 
     /// 打开多模态文件选择弹窗 (FilePickerOverlay)
     /// - 按当前活动模型的多模态能力过滤可选文件类型
