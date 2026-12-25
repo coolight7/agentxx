@@ -9,6 +9,9 @@
 /// 5. 重新挂载 A: 计数从 1 开始 (状态随挂载重建), 挂载序号变大;
 /// 6. 旧引用的 `seq` 不再匹配 → 主程序拒绝 (`mountOf` 返回空)。
 #include "agentxx-test/plugin/test_plugin_multi_mount.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
@@ -25,7 +28,6 @@
 
 #include <chrono>
 #include <filesystem>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,43 +46,6 @@ namespace test {
 namespace fs = std::filesystem;
 
 namespace {
-
-/// 定位插件库目录 (与其他插件测试同一策略: exe 同目录优先, cwd 回退)
-std::string findPluginDir(std::string_view pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return {};
-}
 
 /// 建一个 agent 上下文 (共用同一份插件主程序)
 ///
@@ -303,7 +268,7 @@ asio::awaitable<TestResult> run_plugin_multi_mount_tests() {
     host.reset();
     threads.stop();
 
-    std::cout << "[INFO] multi mount done: passed=" << g_pmm_passed << " failed=" << g_pmm_failed
+    TEST_INFO << "multi mount done: passed=" << g_pmm_passed << " failed=" << g_pmm_failed
               << std::endl;
     co_return TestResult{g_pmm_passed, g_pmm_failed};
 }

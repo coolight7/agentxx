@@ -18,6 +18,9 @@
 /// 4. 加载失败建议: 空路径 / 路径不存在 / 无清单 / 清单非法 / entry 库缺失 /
 ///    库缺入口符号 / 内置名不存在
 #include "agentxx-test/plugin/test_plugin_cleanup.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
@@ -62,43 +65,6 @@ namespace test {
 namespace fs = std::filesystem;
 
 namespace {
-
-/// 定位插件库目录 (与 test_plugins.cpp 同一策略: exe 同目录优先, cwd 回退)
-std::string findPluginDir(const char* pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return std::string{"plugins/"} + pluginName;
-}
 
 std::string makeTempDir(std::string_view tag) {
     auto dir = fs::temp_directory_path()

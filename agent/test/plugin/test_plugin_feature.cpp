@@ -13,6 +13,9 @@
 /// 5. 没有实现行 / 点未声明: `emitPoint` 按"没人实现 = 没意见"返回空;
 ///    核心实现不进能力调用链 (只由点自己调用)。
 #include "agentxx-test/plugin/test_plugin_feature.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
@@ -49,43 +52,6 @@ namespace test {
 namespace fs = std::filesystem;
 
 namespace {
-
-/// 定位插件库目录 (与 test_plugins.cpp / test_plugin_cleanup.cpp 同一策略)
-std::string findPluginDir(const char* pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return std::string{"plugins/"} + pluginName;
-}
 
 /// 最小主程序夹具: AgentContext + 中间件上下文 + 总线 + 工具注册表 + 功能埋点注册表
 ///

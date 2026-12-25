@@ -805,6 +805,8 @@ void test_operation_registry_bounded() {
 
 asio::awaitable<TestResult> run_plugin_executor_tests() {
     TestResult result;
+    g_pe_passed = 0;
+    g_pe_failed = 0;
 
     test_operation_registry_bounded();
     co_await test_dispatch_thread_and_order();

@@ -23,7 +23,6 @@
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <filesystem>
-#include <iostream>
 #include <memory>
 #include <string>
 
@@ -477,7 +476,7 @@ asio::awaitable<TestResult> run_plugin_multi_instance_tests() {
     ctxB.reset();
     g_threads.clear();
 
-    std::cout << "[INFO] multi-instance done: passed=" << g_mi_passed << " failed=" << g_mi_failed
+    TEST_INFO << "multi-instance done: passed=" << g_mi_passed << " failed=" << g_mi_failed
               << std::endl;
     co_return TestResult{g_mi_passed, g_mi_failed};
 }

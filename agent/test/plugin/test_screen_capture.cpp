@@ -7,7 +7,6 @@
 #include <asio/use_awaitable.hpp>
 #include <chrono>
 #include <filesystem>
-#include <iostream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -187,7 +186,7 @@ asio::awaitable<agentxx::test::TestResult>
             screenCount = j["count"].get<int>();
             XX_TEST_EXPECT_TRUE(screenCount > 0);
         } else {
-            std::cerr << "[screen_capture] get_screen_count failed: " << r.text << std::endl;
+            TEST_FAIL << "[screen_capture] get_screen_count failed: " << r.text << std::endl;
         }
     }
 

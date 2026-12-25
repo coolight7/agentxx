@@ -14,7 +14,6 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -385,12 +384,8 @@ asio::awaitable<TestResult>
                 })).text;
             }
             if (!hasAllFixtures(out)) {
-                fprintf(
-                    stderr,
-                    "[codegraph] search 'add' timeout after %dms, last out: %.400s\n",
-                    waitedMs,
-                    out.c_str()
-                );
+                TEST_FAIL << "[codegraph] search 'add' timeout after " << waitedMs
+                          << "ms, last out: " << out.substr(0, 400) << std::endl;
             }
             XX_TEST_EXPECT_TRUE(out.find("add") != std::string::npos);
             XX_TEST_EXPECT_TRUE(hasAllFixtures(out));
@@ -425,12 +420,8 @@ asio::awaitable<TestResult>
                 })).text;
             }
             if (!hasSwiftFixture(swiftOut)) {
-                fprintf(
-                    stderr,
-                    "[codegraph] search 'flockWidget' timeout after %dms, last out: %.400s\n",
-                    waitedSwiftMs,
-                    swiftOut.c_str()
-                );
+                TEST_FAIL << "[codegraph] search 'flockWidget' timeout after " << waitedSwiftMs
+                          << "ms, last out: " << swiftOut.substr(0, 400) << std::endl;
             }
             XX_TEST_EXPECT_TRUE(hasSwiftFixture(swiftOut));
             // 空 query → 参数检查失败: 插件侧抛 std::invalid_argument, SDK 边界把它

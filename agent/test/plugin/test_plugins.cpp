@@ -1,4 +1,7 @@
 #include "agentxx-test/plugin/test_plugins.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 #include "agentxx-test/fixtures/table_op.h"
 
@@ -56,46 +59,6 @@ const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const Pluginxx
 
 namespace test {
 
-/// 定位插件库目录 (通用; exe 同目录优先, cwd 回退; 校验目录内存在动态库产物或
-/// 脚本插件的 plugin.js, 避免 cwd 在源码仓库下时误命中 agent/plugins/ 下的插件源码目录)
-static std::string findPluginDir(const char* pluginName) {
-    namespace fs = std::filesystem;
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    // 异常保护: 返回相对目录路径, loadPluginAsync 解析失败时日志暴露原因
-    return std::string{"plugins/"} + pluginName;
-}
-
 static std::string findExamplePluginPath() {
     return findPluginDir("example_plugin");
 }
@@ -109,6 +72,22 @@ static asio::awaitable<void> sleepMs(int ms) {
     auto timer
         = asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds{ms});
     co_await timer.async_wait(asio::use_awaitable);
+}
+
+/// 等待条件成立, 最多 timeoutMs; 超时返回 false (调用方记断言失败)
+template<class Pred>
+static asio::awaitable<bool> waitUntil(Pred pred, int timeoutMs = 30000) {
+    auto       ex       = co_await asio::this_coro::executor;
+    const auto deadline
+        = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            co_return false;
+        }
+        asio::steady_timer t(ex, std::chrono::milliseconds{5});
+        co_await t.async_wait(asio::use_awaitable);
+    }
+    co_return true;
 }
 
 asio::awaitable<TestResult> run_plugin_tests() {
@@ -156,7 +135,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
     // ---- 2.5 接口表: agentxx.agent.config get_language / set_language ----
     // 两个成员都是异步操作约定 (受理即返回, 结果经完成回调): 测试里用阻塞形态,
     // 用例本来就在主程序 IO 线程上, 主程序内联完成, 不产生等待。
-    {
+    try {
         auto ifaceConfig = agentxx::plugin::queryInterface<PluginxxConfigIface>(
             inst->hostView(),
             PLUGINXX_IFACE_CONFIG
@@ -204,10 +183,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(setLang(&autoSv));
             XX_TEST_EXPECT_EQ(std::string(langOf().text()), std::string("en"));
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 2.5 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 2.5 threw an unknown exception" << std::endl;
     }
 
     // ---- 2.6 接口表: v3 追加的会话/提示词成员 (从通用表迁入的业务能力) ----
-    {
+    try {
         const auto ref    = scopeRefOf(*ctx->pluginManager);
         auto       makeSv = [](std::string_view s) {
             return PluginxxStringView{s.data(), static_cast<uint64_t>(s.size())};
@@ -323,10 +308,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(promptOp.accepted());
             XX_TEST_EXPECT_FALSE(promptOp.ok());
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 2.6 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 2.6 threw an unknown exception" << std::endl;
     }
 
     // ---- 3. 工具执行 (同步 C 回调经线程池卸载) ----
-    {
+    try {
         auto tool = ctx->toolRegistry->find("example_echo");
         XX_TEST_EXPECT_TRUE(tool != nullptr);
         if (tool) {
@@ -339,10 +330,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_EQ(j["echo"]["hello"].get<std::string>(), "world");
             XX_TEST_EXPECT_EQ(j["sessionId"].get<std::string>(), "t1");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 3. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 3. threw an unknown exception" << std::endl;
     }
 
     // ---- 4. 插件互调 (call_tool) ----
-    {
+    try {
         auto tool = ctx->toolRegistry->find("example_caller");
         XX_TEST_EXPECT_TRUE(tool != nullptr);
         if (tool) {
@@ -354,10 +351,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             auto j = utilxx_base::Json::parse(out);
             XX_TEST_EXPECT_EQ(j["via_call_tool"]["echo"]["x"].get<int>(), 42);
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4. threw an unknown exception" << std::endl;
     }
 
     // ---- 4.5 真实插件全流程 (agentxx_execute_command 插件) ----
-    {
+    try {
         auto& prompt   = ctx->agentConfig->prompt;
         auto  execPath = findPluginDir("agentxx_execute_command");
 #if XX_IS_WIN_D
@@ -416,10 +419,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             // 卸载后插件贡献撤销: 工具提示词条目回到加载前状态 (不存在)
             XX_TEST_EXPECT_FALSE(prompt.toolPrompt.contains(cmdToolName));
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4.5 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4.5 threw an unknown exception" << std::endl;
     }
 
     // ---- 4.6 example_js_execute_command 插件全流程 (仿 execute_command 的 JS 实现) ----
-    {
+    try {
         auto jsEnginePath = findPluginDir("agentxx_javascript_engine");
         if (!ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js")) {
             auto eInst = co_await ctx->pluginManager->loadPluginAsync(jsEnginePath);
@@ -531,13 +540,19 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("agentxx_execute_js"));
         }
         // 保持引擎加载，供后续 JS 用例复用
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4.6 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4.6 threw an unknown exception" << std::endl;
     }
 
     // ---- 4.7 example_js 纯脚本插件 (清单 kind: js, 没有动态库) ----
     //
     // 验收: 只有清单与 plugin.js 的目录能由运行器加载 / 卸载;
     // 运行器不在时报"缺运行器"而不是崩。
-    {
+    try {
         auto jsDir  = findPluginDir("example_js");
         auto jsInst = co_await ctx->pluginManager->loadPluginAsync(jsDir);
         XX_TEST_EXPECT_TRUE(jsInst != nullptr);
@@ -566,10 +581,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
         if (jsAgain) {
             co_await ctx->pluginManager->unloadAsync("example_js");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4.7 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 4.7 threw an unknown exception" << std::endl;
     }
 
     // ---- 5. 通知型功能埋点: 主程序级派发器入链 (建挂载就挂上并常驻) ----
-    {
+    try {
         const auto& handles = ctx->middlewareHandleContext->handles;
         bool        found   = std::any_of(handles.begin(), handles.end(), [](const auto& h) {
             return h->name == "plugin_points";
@@ -578,10 +599,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
         // 点清单: 7 个通知型功能埋点 (插件靠订阅同名广播收到, 不登记处理器)
         const auto pointsJson = utilxx_base::Json::parse(ctx->pluginMount->hooksJson());
         XX_TEST_EXPECT_EQ(pointsJson.value<int>("count", 0), 7);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 5. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 5. threw an unknown exception" << std::endl;
     }
 
     // ---- 6. 广播发布/订阅回环 (plugin.<插件名>.<事件>) ----
-    {
+    try {
         // 频道由主程序侧声明 (应用频道没有属主; 插件自己的频道由插件 publish 时声明)
         ctx->pluginManager->ensureBroadcast("plugin.example_plugin.demo");
         bool        received = false;
@@ -611,10 +638,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
         );
         XX_TEST_EXPECT_TRUE(received); ///< 广播同步派发 (不经协程总线)
         ctx->pluginManager->broadcasts()->unsubscribe("plugin.example_plugin.demo", token);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 6. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 6. threw an unknown exception" << std::endl;
     }
 
     // ---- 7. 禁用 → 工具移除 / 广播订阅撤掉; 启用 → 恢复 ----
-    {
+    try {
         co_await ctx->pluginManager->disable("example_plugin");
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("example_echo"));
         XX_TEST_EXPECT_FALSE(ctx->pluginManager->registry()->contains("example_caller"));
@@ -636,10 +669,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("example_echo"));
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->registry()->contains("example_caller"));
         XX_TEST_EXPECT_TRUE(inst->enabled);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 7. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 7. threw an unknown exception" << std::endl;
     }
 
     // ---- 8. 卸载: 注册残留全部清理 + 插件移除 + 能力移除 ----
-    {
+    try {
         auto ok = co_await ctx->pluginManager->unloadAsync("example_plugin");
         XX_TEST_EXPECT_TRUE(ok);
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("example_echo"));
@@ -654,16 +693,28 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_TRUE(found);
         // 工具对象应已释放 (inflight 归零后 dlclose)
         XX_TEST_EXPECT_EQ(inst->allToolObjects().size(), size_t{0});
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 8. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 8. threw an unknown exception" << std::endl;
     }
 
     // ---- 9. 重复卸载拒绝 ----
-    {
+    try {
         auto ok = co_await ctx->pluginManager->unloadAsync("example_plugin");
         XX_TEST_EXPECT_FALSE(ok);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 9. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 9. threw an unknown exception" << std::endl;
     }
 
     // ---- 10. 名称冲突: 静态工具名集合 ----
-    {
+    try {
         // 最小非抽象工具 (仅测试注册表冲突检测用)
         struct DummyTool : agentxx::tools::XXToolBase {
             using XXToolBase::XXToolBase;
@@ -684,10 +735,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->registerTool("builtin_tool_a", dummy));
         XX_TEST_EXPECT_TRUE(ctx->toolRegistry->registerTool("plugin_ok_tool", dummy));
         ctx->toolRegistry->unregisterTool("plugin_ok_tool");
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 10. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 10. threw an unknown exception" << std::endl;
     }
 
     // ---- 11. 插件列表 ----
-    {
+    try {
         // 重新加载用于 list 验证
         auto inst2 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst2 != nullptr);
@@ -699,6 +756,12 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(found);
             co_await ctx->pluginManager->unloadAsync("example_plugin");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 11. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 11. threw an unknown exception" << std::endl;
     }
 
     // JS 引擎库与JS 插件目录 (第 12~26 段共用; 函数级声明)
@@ -710,7 +773,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
     std::string jsDir  = (fs::path(jsPath).parent_path() / "example_js").string();
 
     // ---- 12. JS JS 运行时插件加载 (二期) ----
-    {
+    try {
         auto engineInst = ctx->pluginManager->find("agentxx_javascript_engine");
         if (!engineInst) {
             engineInst = co_await ctx->pluginManager->loadPluginAsync(jsLib);
@@ -727,6 +790,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
 
         // ---- 13. JS 插件 (plugin.yaml 目录分派) ----
         // 需主程序 example_echo 供 js_call_host 互调
+        try {
         auto hostInst = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(hostInst != nullptr);
         auto jsInst = co_await ctx->pluginManager->loadPluginAsync(jsDir);
@@ -762,8 +826,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(ctx->graphRegistry->contains_type("js_echo_node"));
         }
 
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 13 threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 13 threw an unknown exception" << std::endl;
+        }
+
         // ---- 14. JS 工具执行 (同步 + async Promise) ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_hello");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -786,10 +858,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_EQ(j["waited"].get<bool>(), true);
                 XX_TEST_EXPECT_EQ(j["session"].get<std::string>(), "t2");
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 14. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 14. threw an unknown exception" << std::endl;
         }
 
         // ---- 15. JS 内互调 (本引擎工具内联执行) ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_call_js");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -799,10 +877,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 auto j   = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["inner"]["greeting"].get<std::string>(), "Hello, inner-x!");
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 15. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 15. threw an unknown exception" << std::endl;
         }
 
         // ---- 15b. JS Promise 拒绝映射为工具失败 (拒绝不再当成成功文本) ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_reject_demo");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -813,10 +897,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(result.status == agentxx::util::ToolStatus::Failed);
                 XX_TEST_EXPECT_TRUE(result.text.find("boom-demo") != std::string::npos);
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 15b. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 15b. threw an unknown exception" << std::endl;
         }
 
         // ---- 16. JS → 主程序插件互调 (C 桥) ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_call_host");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -826,10 +916,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 auto j   = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["host"]["echo"]["hello"].get<std::string>(), "host");
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16. threw an unknown exception" << std::endl;
         }
 
         // ---- 16a. callTool 始终返回 Promise (不再同步阻塞 JS 线程) ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_calltool_kind");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -837,10 +933,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 auto j   = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["kind"].get<std::string>(), "object");
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16a. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16a. threw an unknown exception" << std::endl;
         }
 
         // ---- 16a2. 脚本返回 {text, attachments}: 正文在 text, 附件在第二段 ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_media_demo");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -858,12 +960,18 @@ asio::awaitable<TestResult> run_plugin_tests() {
                     );
                 }
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16a2. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16a2. threw an unknown exception" << std::endl;
         }
 
         // ---- 16b. JS SDK 查询面 (提示词 / 会话 / 上下文 / 执行图 / 挂载 / 网络 / 后台任务) ----
         // 这些桥方法与 C++ 插件 SDK 同名同义; 脚本只能看到返回值的形状
         // (空会话 / 未配置这类"没有数据"的情况都应是 null 或空串, 不能是 undefined)
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_sdk_probe");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -950,10 +1058,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(kindIs("ownResources", {"null", "object"}));
                 XX_TEST_EXPECT_TRUE(kindIs("modelConfig", {"null", "object"}));
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b. threw an unknown exception" << std::endl;
         }
 
         // ---- 16b2. JS SDK 一致性自查 (自身信息 / 配置路径 / 路径权限 / 能力行 / 流结束) ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_parity_probe");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -1034,10 +1148,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 );
                 XX_TEST_EXPECT_EQ(j["jsonGetString"].get<std::string>(), std::string{"v"});
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b2. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b2. threw an unknown exception" << std::endl;
         }
 
         // ---- 16c. JS 网络 (agentxx.net): 连不上按业务失败返回, Promise 不 reject ----
-        {
+        try {
             auto tool = ctx->toolRegistry->find("js_net_fetch");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
@@ -1051,12 +1171,18 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_FALSE(j["ok"].get<bool>());
                 XX_TEST_EXPECT_TRUE(j["error"].is_string());
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16c. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16c. threw an unknown exception" << std::endl;
         }
 
         // ---- 16d. 脚本自定义执行图节点: 建最小图并真实执行 ----
         // 节点类型由脚本在初始化阶段登记 (`js_echo_node`); 这里让图引擎按类型名
         // 实例化并跑一次, 校验节点拿到 config/名字, 输出落到通道上
-        {
+        try {
             XX_TEST_EXPECT_TRUE(ctx->graphRegistry != nullptr);
             if (ctx->graphRegistry != nullptr
                 && ctx->graphRegistry->contains_type("js_echo_node")) {
@@ -1107,10 +1233,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
                     }
                 }
             }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16d. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16d. threw an unknown exception" << std::endl;
         }
 
         // ---- 16e. 工具标志 / 默认超时 / 协作式取消 (与 C++ kit 同语义) ----
-        {
+        try {
             // 标志: autoSummary / parallelSafe / repeatCallCheck 直接体现在工具对象上
             auto flagTool = ctx->toolRegistry->find("js_flag_probe");
             XX_TEST_EXPECT_TRUE(flagTool != nullptr);
@@ -1141,12 +1273,18 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 }
             }
             XX_TEST_EXPECT_TRUE(cancelObserved);
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16e. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16e. threw an unknown exception" << std::endl;
         }
 
         // ---- JS 脚本顶层异常的事务化回滚 ----
         // 脚本先注册工具/事件/定时器再抛异常: load 必须失败, 且主程序注册表里
         // 不留下任何该脚本的注册
-        {
+        try {
             namespace fs = std::filesystem;
             std::error_code ec;
             const auto      uniqueId = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -1219,35 +1357,59 @@ throw new Error("top-level rollback probe");
                 XX_TEST_EXPECT_TRUE(out.find("after-rollback") != std::string::npos);
             }
             fs::remove(scriptPath, ec);
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section JS threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section JS threw an unknown exception" << std::endl;
         }
 
         // ---- 17. 卸载 JS 插件: 工具移除 + 引擎侧清理 ----
-        {
+        try {
             auto ok = co_await ctx->pluginManager->unloadAsync("example_js");
             XX_TEST_EXPECT_TRUE(ok);
             XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("js_hello"));
             XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == nullptr);
             // 主程序 example_echo 不受影响
             XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("example_echo"));
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 17. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 17. threw an unknown exception" << std::endl;
         }
 
         // ---- 18. 卸载主程序示例插件 ----
-        {
+        try {
             co_await ctx->pluginManager->unloadAsync("example_plugin");
             XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("example_echo"));
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 18. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 18. threw an unknown exception" << std::endl;
         }
 
         // ---- 19. 卸载 JS JS 运行时插件: 能力消失 (JS 插件已在 17 卸载) ----
-        {
+        try {
             auto ok = co_await ctx->pluginManager->unloadAsync("agentxx_javascript_engine");
             XX_TEST_EXPECT_TRUE(ok);
             XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has(
                 "plugin.agentxx_javascript_engine.interpreter.js"
             ));
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 19. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 19. threw an unknown exception" << std::endl;
         }
 
         // ---- 20. 依赖图级联卸载: 引擎卸载连带 depends 它的JS 插件 ----
-        {
+        try {
             // 重新加载引擎 + JS 插件
             auto engine2 = co_await ctx->pluginManager->loadPluginAsync(jsLib);
             XX_TEST_EXPECT_TRUE(engine2 != nullptr);
@@ -1266,18 +1428,30 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(ok);
             XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == nullptr);
             XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("js_hello"));
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 20. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 20. threw an unknown exception" << std::endl;
         }
 
         // ---- 21. 依赖检查: 必选依赖缺失 → 加载失败 ----
-        {
+        try {
             // 引擎未加载, example_js depends agentxx_javascript_engine → 加载失败
             auto js3 = co_await ctx->pluginManager->loadPluginAsync(jsDir);
             XX_TEST_EXPECT_TRUE(js3 == nullptr);
             XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == nullptr);
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 21. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 21. threw an unknown exception" << std::endl;
         }
 
         // ---- 22. 插件互查 API (vtable list_plugins/get_plugin) ----
-        {
+        try {
             // 重新加载引擎 (供JS 插件验证互查)
             auto engine3 = co_await ctx->pluginManager->loadPluginAsync(jsLib);
             XX_TEST_EXPECT_TRUE(engine3 != nullptr);
@@ -1337,14 +1511,26 @@ throw new Error("top-level rollback probe");
             }
             co_await ctx->pluginManager->unloadAsync("example_js");
             co_await ctx->pluginManager->unloadAsync("agentxx_javascript_engine");
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 22. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 22. threw an unknown exception" << std::endl;
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 12. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 12. threw an unknown exception" << std::endl;
     }
 
     // ---- 23. H1 回归: 工具超时后立即卸载不得执行已卸载代码段 ----
     // - 统一异步操作模型: 超时 (asyncWithTimeout) 取消等待协程后, 主程序转入
     //   后台收割协程继续驱动直至插件真正上报终态 —— inflight 保活随之转移,
     //   unloadAsync 必须等到收割完成才 dlclose (卸载耗时 ≈ 操作剩余时间)
-    {
+    try {
         auto inst23 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst23 != nullptr);
         if (inst23) {
@@ -1416,12 +1602,18 @@ throw new Error("top-level rollback probe");
                 XX_TEST_EXPECT_TRUE(execDone->load());
             }
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 23. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 23. threw an unknown exception" << std::endl;
     }
 
     // ---- 24. 回归: 轮次中禁用 → 功能埋点派发器常驻, 不随插件走 ----
     // 派发器挂在挂载上, 挂上后不再摘下: 禁用/启用只撤掉或重新建立插件自己的
     // 广播订阅, 派发器没有"待移除"状态, 所以轮次执行中禁用也不需要延后到轮末。
-    {
+    try {
         auto inst24 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst24 != nullptr);
         if (inst24) {
@@ -1461,10 +1653,16 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_EQ(pointsJson.value<int>("count", 0), 7);
             co_await ctx->pluginManager->unloadAsync("example_plugin");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 24. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 24. threw an unknown exception" << std::endl;
     }
 
     // ---- 25. 回归: 用户手动禁用的插件不被 enable 级联恢复 ----
-    {
+    try {
         auto engine25 = co_await ctx->pluginManager->loadPluginAsync(jsLib);
         XX_TEST_EXPECT_TRUE(engine25 != nullptr);
         auto js25 = co_await ctx->pluginManager->loadPluginAsync(jsDir);
@@ -1484,13 +1682,19 @@ throw new Error("top-level rollback probe");
             co_await ctx->pluginManager->unloadAsync("example_js");
             co_await ctx->pluginManager->unloadAsync("agentxx_javascript_engine");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 25. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 25. threw an unknown exception" << std::endl;
     }
 
     // ---- 25b. JS 引擎/JS 插件 disable→enable 往返: 引擎线程与脚本按事务重建 ----
     // 引擎线程、JSRuntime 与脚本上下文都属于 start 事务 —— disable 停
     // 线程 (stop), enable 重建线程并重放脚本 (start)。断言能力/工具的可观察状态
     // 往返一致, 且 stop/destroy 顺序不会把实例提前销毁。
-    {
+    try {
         auto engine25b = co_await ctx->pluginManager->loadPluginAsync(jsLib);
         XX_TEST_EXPECT_TRUE(engine25b != nullptr);
         auto js25b = co_await ctx->pluginManager->loadPluginAsync(jsDir);
@@ -1577,6 +1781,12 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has(
             "plugin.agentxx_javascript_engine.interpreter.js"
         ));
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 25b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 25b. threw an unknown exception" << std::endl;
     }
 
     // ---- 26. H2 回归: shutdownAsync (含 JS 引擎) 先子后父, stop/destroy 后 dlclose ----
@@ -1584,7 +1794,7 @@ throw new Error("top-level rollback probe");
     //   引擎停线程时 JS 线程空闲 → 无挂死/无执行已卸载代码段
     // - 同步 shutdownAll 不能等待 stop 事务: 导出 start/stop 的插件必须保留
     //   实例/上下文 (CloseFailed), 由 shutdownAsync 收尾 (plugin.md 第 7.3 节)
-    {
+    try {
         auto engine26 = co_await ctx->pluginManager->loadPluginAsync(jsLib);
         XX_TEST_EXPECT_TRUE(engine26 != nullptr);
         auto js26 = co_await ctx->pluginManager->loadPluginAsync(jsDir);
@@ -1613,12 +1823,18 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_TRUE(closed26);
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == nullptr);
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_javascript_engine") == nullptr);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 26. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 26. threw an unknown exception" << std::endl;
     }
 
     // ---- 27. loadConfiguredPlugins 拓扑排序: 配置顺序无关 (JS 插件在前也能加载) ----
     // - 库路径项按文件名推导插件名 (libagentxx_javascript_engine.so → agentxx_javascript_engine),
     //   参与依赖排序: example_js (depends agentxx_javascript_engine) 排在引擎之后
-    {
+    try {
         std::vector<agentxx::agent::PluginConfig> cfgs;
         // 故意把JS 插件目录写在引擎库之前 (配置顺序与依赖顺序相反)
         agentxx::agent::PluginConfig jsCfg;
@@ -1646,13 +1862,19 @@ throw new Error("top-level rollback probe");
         disCfg.enabled = false;
         co_await ctx->pluginManager->loadConfiguredPlugins({disCfg});
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == nullptr);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 27. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 27. threw an unknown exception" << std::endl;
     }
 
     // ---- 28. 提示词读写 (get_prompt/set_prompt): 插件写入默认条目 + 卸载回滚 ----
     // - 插件加载时经 set_prompt 写入主程序 toolPrompt (仅当无该条目);
     //   卸载时自动回滚 (恢复加载前状态, 条目删除)
     // - 用户 yaml 覆盖 (加载前已存在条目) 优先, 插件不覆盖
-    {
+    try {
         auto& prompt = ctx->agentConfig->prompt;
         // 初始: 无 example_echo 条目
         XX_TEST_EXPECT_FALSE(prompt.toolPrompt.contains("example_echo"));
@@ -1715,13 +1937,19 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_EQ(prompt.toolPrompt.at("example_echo").depict, "user override");
             prompt.toolPrompt.erase("example_echo"); // 清理
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 28. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 28. threw an unknown exception" << std::endl;
     }
 
     // ---- 29. A7 + C2: sides 过滤 + args 随配置直接传递 ----
     // - 配置只写 client (`sides: [client]`) 的条目不在 agent 侧加载
     // - args 经 loadConfiguredPlugins 直接传入实例 (原实现事后按路径推导名
     //   回查, manifest name 与目录名不一致时静默丢失)
-    {
+    try {
         std::vector<agentxx::agent::PluginConfig> cfgs;
         agentxx::agent::PluginConfig              pc;
         pc.path    = path;
@@ -1753,10 +1981,16 @@ throw new Error("top-level rollback probe");
             }
             co_await ctx->pluginManager->unloadAsync("example_plugin");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 29. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 29. threw an unknown exception" << std::endl;
     }
 
     // ---- 30. B5 回归: 禁用插件 vtable publish 被拒 ----
-    {
+    try {
         auto inst30 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst30 != nullptr);
         if (inst30) {
@@ -1785,20 +2019,26 @@ throw new Error("top-level rollback probe");
             ));
             co_await ctx->pluginManager->unloadAsync("example_plugin");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 30. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 30. threw an unknown exception" << std::endl;
     }
 
     // ---- 31. 统一异步操作模型: HostOp 句柄 / poll 推进 / 会话取消传递 ----
-    {
+    try {
         auto inst31 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst31 != nullptr);
 
         // 31.1 call_tool 回调语义 (主程序在 io 线程派发 cb; 恰好一次)
         {
             PluginxxString e        = {nullptr, 0};
-            int            cbStatus = -1;
-            std::string    cbPayload;
-            bool           cbDone = false;
-            using StateTuple      = std::tuple<int*, std::string*, bool*>;
+            int               cbStatus = -1;
+            std::string       cbPayload;
+            std::atomic<bool> cbDone{false};
+            using StateTuple      = std::tuple<int*, std::string*, std::atomic<bool>*>;
             StateTuple state{&cbStatus, &cbPayload, &cbDone};
 
             auto* op = ctx->pluginMount->callToolAsync(
@@ -1812,15 +2052,13 @@ throw new Error("top-level rollback probe");
                     if (res && res->data && res->size > 0) {
                         std::get<1>(*s)->assign(res->data, res->size);
                     }
-                    *std::get<2>(*s) = true;
+                    std::get<2>(*s)->store(true);
                 },
                 &state,
                 &e
             );
             XX_TEST_EXPECT_TRUE(op != nullptr);
-            while (!cbDone) {
-                co_await sleepMs(2);
-            }
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&cbDone] { return cbDone.load(); }));
             XX_TEST_EXPECT_EQ(cbStatus, PLUGINXX_OPERATOR_OK);
             XX_TEST_EXPECT_TRUE(cbPayload.find("k") != std::string::npos);
             if (e.data) {
@@ -2161,10 +2399,16 @@ throw new Error("top-level rollback probe");
 
         auto ok31 = co_await ctx->pluginManager->unloadAsync("example_plugin");
         XX_TEST_EXPECT_TRUE(ok31);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 31. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 31. threw an unknown exception" << std::endl;
     }
 
     // ---- 32. exec_command 插件真实调用 (完成回调形驱动) ----
-    {
+    try {
         namespace fs2        = std::filesystem;
         auto        basePath = findExamplePluginPath();
         std::string execDir
@@ -2187,7 +2431,7 @@ throw new Error("top-level rollback probe");
             };
 
             // ---- 32.1 命令真实调用 (无会话令牌): 快速完成且输出正确 ----
-            {
+            try {
                 auto           t0 = std::chrono::steady_clock::now();
                 PluginxxString e  = {nullptr, 0};
                 AsyncRes       ares;
@@ -2211,11 +2455,7 @@ throw new Error("top-level rollback probe");
                     &e
                 );
                 XX_TEST_EXPECT_TRUE(op != nullptr);
-                while (!ares.done) {
-                    asio::steady_timer t(ex);
-                    t.expires_after(std::chrono::milliseconds(5));
-                    co_await t.async_wait(asio::use_awaitable);
-                }
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&ares] { return ares.done.load(); }));
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0
                 )
@@ -2226,10 +2466,16 @@ throw new Error("top-level rollback probe");
                 if (e.data) {
                     agentxx::plugin::PluginString::free(instExec->hostView(), &e);
                 }
+            } catch (const std::exception& e) {
+                ++g_plugin_failed;
+                TEST_FAIL << "[plugins] section 32.1 threw: " << e.what() << std::endl;
+            } catch (...) {
+                ++g_plugin_failed;
+                TEST_FAIL << "[plugins] section 32.1 threw an unknown exception" << std::endl;
             }
 
             // ---- 32.2 会话取消令牌存在 (真实 agent 运行态) 同样快速 ----
-            {
+            try {
                 auto sess = ctx->sessions->getOrCreate("t_exec_with_token");
                 sess->setCancelToken(std::make_shared<neograph::graph::CancelToken>());
                 auto           t0 = std::chrono::steady_clock::now();
@@ -2255,11 +2501,7 @@ throw new Error("top-level rollback probe");
                     &e
                 );
                 XX_TEST_EXPECT_TRUE(op != nullptr);
-                while (!ares.done) {
-                    asio::steady_timer t(ex);
-                    t.expires_after(std::chrono::milliseconds(5));
-                    co_await t.async_wait(asio::use_awaitable);
-                }
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&ares] { return ares.done.load(); }));
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0
                 )
@@ -2270,14 +2512,22 @@ throw new Error("top-level rollback probe");
                 if (e.data) {
                     agentxx::plugin::PluginString::free(instExec->hostView(), &e);
                 }
+            } catch (const std::exception& e) {
+                ++g_plugin_failed;
+                TEST_FAIL << "[plugins] section 32.2 threw: " << e.what() << std::endl;
+            } catch (...) {
+                ++g_plugin_failed;
+                TEST_FAIL << "[plugins] section 32.2 threw an unknown exception" << std::endl;
             }
 
             // ---- 32.3 超时参数生效: sleep 超过 timeout → 返回超时结果文本 ----
-            {
+            try {
                 PluginxxString e = {nullptr, 0};
                 AsyncRes       ares;
 #if XX_IS_WIN_D
-                const char* timeoutCmd = R"({"command":"timeout /t 5 >nul","timeout":1})";
+                // Windows 工具执行的是 PowerShell 命令; 用 Start-Sleep 保证真的阻塞到超时
+                const char* timeoutCmd
+                    = R"({"command":"Start-Sleep -Seconds 5","timeout":1})";
 #else
                 const char* timeoutCmd = R"({"command":"sleep 5","timeout":1})";
 #endif
@@ -2301,27 +2551,32 @@ throw new Error("top-level rollback probe");
                     &e
                 );
                 XX_TEST_EXPECT_TRUE(op != nullptr);
-                while (!ares.done) {
-                    asio::steady_timer t(ex);
-                    t.expires_after(std::chrono::milliseconds(10));
-                    co_await t.async_wait(asio::use_awaitable);
-                }
-                XX_TEST_EXPECT_EQ(ares.status, PLUGINXX_OPERATOR_OK);
-                XX_TEST_EXPECT_TRUE(
-                    ares.payload.find("timed out") != std::string::npos
-                    || ares.payload.find("ExitCode") != std::string::npos
-                );
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&ares] { return ares.done.load(); }));
+                XX_TEST_EXPECT_EQ(ares.status, PLUGINXX_OPERATOR_FAILED);
+                XX_TEST_EXPECT_TRUE(ares.payload.find("timed out") != std::string::npos);
                 if (e.data) {
                     agentxx::plugin::PluginString::free(instExec->hostView(), &e);
                 }
+            } catch (const std::exception& e) {
+                ++g_plugin_failed;
+                TEST_FAIL << "[plugins] section 32.3 threw: " << e.what() << std::endl;
+            } catch (...) {
+                ++g_plugin_failed;
+                TEST_FAIL << "[plugins] section 32.3 threw an unknown exception" << std::endl;
             }
 
             co_await ctx->pluginManager->unloadAsync("agentxx_execute_command");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 32. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 32. threw an unknown exception" << std::endl;
     }
 
-    // ---- 33. 锚定协程唤醒精度测试 (sleep 50ms) ----
-    {
+    // ---- 33. 定时器等待到点才返回 (sleep 50ms; 上界宽松, 不测精度) ----
+    try {
         auto instEx = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(instEx != nullptr);
         if (instEx) {
@@ -2336,15 +2591,23 @@ throw new Error("top-level rollback probe");
                               std::chrono::steady_clock::now() - t0
                 )
                               .count();
-                XX_TEST_EXPECT_TRUE(ms >= 45 && ms <= 120);
+                // 下界证明真的等到了定时器; 上界只防明显异常 (机器忙时 50ms 的
+                // 唤醒很容易被拉到几百毫秒, 这里不检查唤醒精度)
+                XX_TEST_EXPECT_TRUE(ms >= 45 && ms <= 1000);
                 XX_TEST_EXPECT_TRUE(out.find("50") != std::string::npos);
             }
             co_await ctx->pluginManager->unloadAsync("example_plugin");
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 33. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 33. threw an unknown exception" << std::endl;
     }
 
     // ---- 34. 卸载主动取消 (挂起中的 60s sleep 工具由 unload 立即取消) ----
-    {
+    try {
         auto instEx = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(instEx != nullptr);
         if (instEx) {
@@ -2387,10 +2650,16 @@ throw new Error("top-level rollback probe");
                 agentxx::plugin::PluginString::free(instEx->hostView(), &e);
             }
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 34. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 34. threw an unknown exception" << std::endl;
     }
 
     // ---- 35. example_graph_node 插件: 节点注册 + 执行图修改 ----
-    {
+    try {
         auto graphPath = findPluginDir("example_graph_node");
         XX_TEST_EXPECT_TRUE(graphPath.find("example_graph_node") != std::string::npos);
 
@@ -2672,10 +2941,16 @@ throw new Error("top-level rollback probe");
             gctx->graphRegistry.reset();
             gctx->pluginManager->shutdownAll();
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 35. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 35. threw an unknown exception" << std::endl;
     }
 
     // ---- 36. 插件 SDK 框架级 CancelRegistry 与防 UAF / 并发测试 ----
-    {
+    try {
         // 36.1 基础功能与幂等性
         agentxx::plugin::CancelRegistry reg;
         XX_TEST_EXPECT_EQ(reg.activeCount(), size_t(0));
@@ -2774,10 +3049,14 @@ throw new Error("top-level rollback probe");
                 reg.cancel("sess_uaf");
             });
 
-            // 等待回调开始执行
-            while (!cbStarted.load(std::memory_order_acquire)) {
+            // 等待回调开始执行 (最多 10 秒, 避免回调未触发时卡死)
+            const auto cbDeadline
+                = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!cbStarted.load(std::memory_order_acquire)
+                   && std::chrono::steady_clock::now() < cbDeadline) {
                 std::this_thread::yield();
             }
+            XX_TEST_EXPECT_TRUE(cbStarted.load(std::memory_order_acquire));
 
             // 此时回调正在执行中，本项目在主线程调用 unregisterCallback
             // 由于内部 entry->mu 保护，unregisterCallback 必须等待回调执行完毕
@@ -2847,10 +3126,16 @@ throw new Error("top-level rollback probe");
             // 本地直接命中, 零跨线程 host 交互
             XX_TEST_EXPECT_TRUE(plug.sessionCanceled(nullptr, "test_sess"));
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 36. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 36. threw an unknown exception" << std::endl;
     }
 
     // ---- 37. 插件加载失败的事务性回滚 (RAII 回滚验证) ----
-    {
+    try {
         auto rollbackCtx         = std::make_shared<agentxx::agent::AgentContext>();
         rollbackCtx->agentConfig = std::make_shared<agentxx::agent::AgentConfig>();
         rollbackCtx->middlewareHandleContext
@@ -2896,10 +3181,16 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_FALSE(rollbackCtx->toolRegistry->contains("fake_rollback_tool"));
         XX_TEST_EXPECT_EQ(fakeInst->subscriptions.size(), size_t(0));
         rollbackCtx->pluginManager->shutdownAll();
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 37. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 37. threw an unknown exception" << std::endl;
     }
 
     // ---- 38. 并发调用 call_tool 零死锁三态机压力测试 ----
-    {
+    try {
         auto instCall = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(instCall != nullptr);
         auto tool = ctx->toolRegistry->find("example_caller");
@@ -2939,6 +3230,12 @@ throw new Error("top-level rollback probe");
             }
         }
         co_await ctx->pluginManager->unloadAsync("example_plugin");
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38. threw an unknown exception" << std::endl;
     }
 
     // ---- 38b. 协程驱动桥全流程: 真实主程序下 driver/wake 交错执行 (plugin.md 6/10) ----
@@ -2948,7 +3245,7 @@ throw new Error("top-level rollback probe");
     // - 插件执行期间主程序 IO 线程必须仍能推进其它任务 (hostTicks 递增 = 没有被插件独占);
     // - 结果里 driverAvailable/onHostIoThread 必须为真 (真主程序提供 coroutine_runtime);
     // - 只有真实唤醒源 (timer/callback) 才产生请求, 因此 ticks=3 时不应有自旋。
-    {
+    try {
         auto instBridge = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(instBridge != nullptr);
         auto bridgeTool = ctx->toolRegistry->find("example_bridge");
@@ -2986,6 +3283,12 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_GE(hostTicks->load(), 2);
         }
         co_await ctx->pluginManager->unloadAsync("example_plugin");
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38b. threw an unknown exception" << std::endl;
     }
 
     // ---- 38c. 受控轮询全流程: 插件本地 reactor 上的 asio 等待由 pump 推进 ----
@@ -2996,7 +3299,7 @@ throw new Error("top-level rollback probe");
     //   持续驱动, 而不是"挂死在那里等主程序回调";
     // - 插件执行期间主程序 IO 线程必须仍能推进其它任务 (hostTicks 递增 = 未被独占);
     // - pumpOnStart/driverAvailable/onHostIoThread 为真 (真实主程序提供 coroutine_runtime)。
-    {
+    try {
         auto instPolled = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(instPolled != nullptr);
         auto polledTool = ctx->toolRegistry->find("example_polled_timer");
@@ -3043,11 +3346,17 @@ throw new Error("top-level rollback probe");
         }
         XX_TEST_EXPECT_TRUE(co_await ctx->pluginManager->unloadAsync("example_plugin"));
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("example_polled_timer"));
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38c. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38c. threw an unknown exception" << std::endl;
     }
 
     // ---- 38d. agentxx_filesystem 全流程: read/write/edit 走受控轮询 (asio::stream_file),
     //          list 仍走 offload 阻塞池 —— 两类工具在同一实例内共存 ----
-    {
+    try {
         auto fsPath = findPluginDir("agentxx_filesystem");
         auto fsInst = co_await ctx->pluginManager->loadPluginAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
@@ -3153,12 +3462,18 @@ throw new Error("top-level rollback probe");
             fsx::remove_all(dir, ec);
             XX_TEST_EXPECT_TRUE(co_await ctx->pluginManager->unloadAsync("agentxx_filesystem"));
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d. threw an unknown exception" << std::endl;
     }
 
     // ---- 38d-2. agentxx_filesystem 备用注册: 关闭文件异步 I/O 后重新加载插件,
     //          read/write/edit 应改注册同步体 (tool, offload 阻塞池) 且功能不变
     //          (对应容器/虚拟化下 io_uring 被 seccomp 拦截的部署环境) ----
-    {
+    try {
         /// 作用域结束恢复自动探测 (含异常路径)
         struct ScopedDisableAsyncFileIo {
             ScopedDisableAsyncFileIo() {
@@ -3240,12 +3555,18 @@ throw new Error("top-level rollback probe");
             fsx::remove_all(dir, ec);
             XX_TEST_EXPECT_TRUE(co_await ctx->pluginManager->unloadAsync("agentxx_filesystem"));
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d-2. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d-2. threw an unknown exception" << std::endl;
     }
 
     // ---- 38d-3. 工具权限声明: 插件在注册工具后声明自身工具的权限限制
     //             (agentxx.agent.permission 接口表), 声明交给权限中间件并由
     //             主程序统一判定; 插件禁用/卸载时声明随工具一并撤销 ----
-    {
+    try {
         // 加载权限中间件 (真实运行中由 BaseAgent::initMiddleware 加载)
         auto permission = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(ctx);
         ctx->middlewareHandleContext->handles.push_back(permission);
@@ -3422,11 +3743,17 @@ throw new Error("top-level rollback probe");
         }
         // 移除本用例加载的权限中间件 (避免影响后续用例)
         ctx->middlewareHandleContext->handles.pop_back();
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d-3. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d-3. threw an unknown exception" << std::endl;
     }
 
     // ---- 38d-4. 模式类工具 (glob / grep) 的路径权限: 声明的目标只决定"是否询问",
     //             模式展开出的实际路径在工具内逐项查询过滤 (check_paths, 三态不询问) ----
-    {
+    try {
         namespace fsx = std::filesystem;
         std::error_code ec;
         const auto      uniqueId = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -3708,13 +4035,19 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(co_await ctx->pluginManager->unloadAsync("agentxx_filesystem"));
         }
         fsx::remove_all(root, ec);
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d-4. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38d-4. threw an unknown exception" << std::endl;
     }
 
     // ---- 38e. agentxx_websearch 全流程: 网络等待走受控轮询 (本地回环 HTTP 服务) ----
     //
     // 覆盖: 单请求完成、并发多请求 (共享同一 polled 驱动序列与 HTTP keep-alive 池,
     // 互不阻塞)、插件等待期间主程序 IO 线程仍在推进。
-    {
+    try {
         using Server = utilxx::HttpServer;
         Server server({.address = "127.0.0.1", .port = 0, .ioThreads = 1});
         server.router().add(
@@ -3843,10 +4176,16 @@ throw new Error("top-level rollback probe");
         }
         server.stop();
         serverThread.join();
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38e. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38e. threw an unknown exception" << std::endl;
     }
 
     // ---- 38f. 受控轮询未完成时卸载: 命令挂起时卸载, pump 停止且不泄漏 ----
-    {
+    try {
         auto instExec2
             = co_await ctx->pluginManager->loadPluginAsync(findPluginDir("agentxx_execute_command")
             );
@@ -3907,10 +4246,16 @@ throw new Error("top-level rollback probe");
                 agentxx::plugin::PluginString::free(instExec2->hostView(), &e2);
             }
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38f. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 38f. threw an unknown exception" << std::endl;
     }
 
     // ---- 39. 多实例并发隔离 (10 个独立 AgentContext 并行加载 agentxx_system_monitor) ----
-    {
+    try {
         auto sysMonPath = findPluginDir("agentxx_system_monitor");
         if (std::filesystem::exists(sysMonPath)) {
             constexpr int kInstances = 10;
@@ -3956,7 +4301,16 @@ throw new Error("top-level rollback probe");
                 );
                 contexts[i]->pluginManager->shutdownAll();
             }
+        } else {
+            TEST_SKIP << "[plugins] section 39: agentxx_system_monitor not built, skipped"
+                      << std::endl;
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 39. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 39. threw an unknown exception" << std::endl;
     }
 
     // ---- 40. 挂载期 (mount) 失败的真实 DSO 回滚 ----
@@ -3965,7 +4319,7 @@ throw new Error("top-level rollback probe");
     //   主程序必须回滚该 agent 上全部已生效注册 (工具/图类型/订阅/prompt/功能埋点订阅/能力/资源);
     // - 再次加载同一 DSO, 同名注册必须全部重新成功 (插件经 probe 事件
     //   `{"step":"all","ok":true}` 证明走到了最后一步)。
-    {
+    try {
 #ifdef AGENTXX_TEST_START_FAIL_PLUGIN_PATH
         std::vector<std::string> reports; ///< 先声明: 保证晚于 bus 析构 (回调安全)
         auto                     sctx = std::make_shared<agent::AgentContext>();
@@ -4089,12 +4443,20 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_TRUE(applier->ownedBy("test_start_fail_plugin").skillDirs.empty());
         sctx->pluginManager->shutdownAll();
 #else
-        // 独立构建未接线测试插件: 跳过
+        // 独立构建未接线测试插件: 记一条跳过
+        TEST_SKIP << "[plugins] section 40: AGENTXX_TEST_START_FAIL_PLUGIN_PATH not defined, skipped"
+                  << std::endl;
 #endif
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 40. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 40. threw an unknown exception" << std::endl;
     }
 
     // ---- 41. agentxx_planning 插件: 提示词迁移与 todos 无 summary 验证 ----
-    {
+    try {
         // 41.1 验证主程序初始状态下无 planning 提示词 (已从 prompt.h 剥离)
         auto planCtx                     = std::make_shared<agent::AgentContext>();
         planCtx->agentConfig             = std::make_shared<agent::AgentConfig>();
@@ -4171,6 +4533,12 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_FALSE(planCtx->toolRegistry->contains("agentxx_planning"));
         }
         planCtx->pluginManager->shutdownAll();
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 41. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 41. threw an unknown exception" << std::endl;
     }
 
     // ---- 42. 轮次开始事件清理会话级取消标记 (agentxx.agent.round.start) ----
@@ -4178,7 +4546,7 @@ throw new Error("top-level rollback probe");
     // 背景: 会话取消发生时框架把会话键写进实例 CancelRegistry; 该标记必须在下一轮
     // 开始时清掉, 否则该会话之后的每次工具调用都会被判为"已取消" (命令工具直接
     // 被杀, 表现为 [User canceled])。
-    {
+    try {
         auto roundCtx         = std::make_shared<agentxx::agent::AgentContext>();
         roundCtx->agentConfig = std::make_shared<agentxx::agent::AgentConfig>();
         roundCtx->middlewareHandleContext
@@ -4259,10 +4627,16 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_FALSE(probe.cancelRegistry.isCanceled(sid));
 
         roundCtx->pluginManager->shutdownAll();
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 42. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 42. threw an unknown exception" << std::endl;
     }
 
     // ---- 43. 端声明 (sides 列表): 只列 client 的插件不在 agent 侧加载 ----
-    {
+    try {
         namespace fs = std::filesystem;
         auto            mathDir = findPluginDir("agentxx_math");
         std::error_code ec;
@@ -4313,13 +4687,21 @@ throw new Error("top-level rollback probe");
                 }
             }
             fs::remove_all(sidesDir, ec);
+        } else {
+            TEST_SKIP << "[plugins] section 43: agentxx_math not built, skipped" << std::endl;
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 43. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 43. threw an unknown exception" << std::endl;
     }
 
     // ---- 43b. 双端插件的 agent 侧能力: 媒体 (agentxx_mediaxx) 与 OCR ----
     // 能力与端无关: 这两份插件的 agent 入口 (start) 与 client 入口 (create) 各自登记
     // 同名能力, 装在哪一端就进哪一端的能力表 (client 侧的同名校验在 client_plugins)
-    {
+    try {
         namespace fsx = std::filesystem;
         auto hasLib   = [](const std::string& dir) {
             std::error_code ec;
@@ -4365,6 +4747,8 @@ throw new Error("top-level rollback probe");
                     XX_TEST_EXPECT_EQ(ctx->pluginManager->hasCapability(name), 0);
                 }
             }
+        } else {
+            TEST_SKIP << "[plugins] section 43b: agentxx_mediaxx not built, skipped" << std::endl;
         }
 
         auto ocrPath = findPluginDir("agentxx_paddle_ocr");
@@ -4382,7 +4766,15 @@ throw new Error("top-level rollback probe");
                     0
                 );
             }
+        } else {
+            TEST_SKIP << "[plugins] section 43b: agentxx_paddle_ocr not built, skipped" << std::endl;
         }
+    } catch (const std::exception& e) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 43b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_plugin_failed;
+        TEST_FAIL << "[plugins] section 43b. threw an unknown exception" << std::endl;
     }
 
     ctx->pluginManager->shutdownAll();

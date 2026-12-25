@@ -10,6 +10,9 @@
 /// 9 无引用的注册被拒 / 10 重复挂载幂等 / 11 工具名冲突 / 12 第三个 agent /
 /// 13 版本门槛 / 14 引用校验 (空 / 未知 id / 过期序号) / 15 19 张表与挂载表查询
 #include "agentxx-test/plugin/test_plugin_host_mount.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 #include "agentxx-test/fixtures/table_op.h"
 
@@ -37,7 +40,6 @@
 
 #include <chrono>
 #include <filesystem>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -57,43 +59,6 @@ namespace test {
 namespace fs = std::filesystem;
 
 namespace {
-
-/// 定位插件库目录 (与其他插件测试同一策略: exe 同目录优先, cwd 回退)
-std::string findPluginDir(std::string_view pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return {};
-}
 
 /// 测试用管理器: 把受保护的 `hostVtable` 拿出来, 直接经插件侧接口表验证拒绝路径
 struct TestHost : public plugin::PluginManager {
@@ -464,6 +429,10 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             XX_TEST_EXPECT_TRUE(host->find("test_start_fail_plugin") == nullptr);
         }
     }
+#else
+    TEST_SKIP << "[plugin_host_mount] mount failure rollback: AGENTXX_TEST_START_FAIL_PLUGIN_PATH "
+                 "not defined, skipped"
+              << std::endl;
 #endif
 
     // ================= 9 / 14. 引用校验: 空 / 未知 id / 过期序号 =================
@@ -659,7 +628,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
     host.reset();
     threads.stop();
 
-    std::cout << "[INFO] host mount done: passed=" << g_phm_passed << " failed=" << g_phm_failed
+    TEST_INFO << "host mount done: passed=" << g_phm_passed << " failed=" << g_phm_failed
               << std::endl;
     co_return TestResult{g_phm_passed, g_phm_failed};
 }

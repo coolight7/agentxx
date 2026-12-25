@@ -20,16 +20,22 @@
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/tool_registry.h"
+#include "asio/ip/tcp.hpp"
+#include "asio/post.hpp"
 #include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/this_coro.hpp"
 #include "asio/use_awaitable.hpp"
+#include "asio/executor_work_guard.hpp"
 #include "utilxx/net_hub.h"
 #include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -87,6 +93,76 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000) 
     }
     co_return cond();
 }
+
+/// 只接受连接、不回响应的本地 TCP 服务: 让 http.fetch 确实停在等响应阶段。
+/// 连接保持到对象析构 (测试里在发起请求后调 netShutdownPlugin, 请求必须先处于进行中状态)
+class HangingHttpServer {
+public:
+    HangingHttpServer() {
+        using asio::ip::tcp;
+        tcp::endpoint ep(asio::ip::make_address("127.0.0.1"), 0);
+        acceptor_.open(ep.protocol());
+        acceptor_.set_option(tcp::acceptor::reuse_address(true));
+        acceptor_.bind(ep);
+        acceptor_.listen();
+        port_ = acceptor_.local_endpoint().port();
+        startAccept();
+        thread_ = std::thread([this] { io_.run(); });
+    }
+
+    ~HangingHttpServer() {
+        asio::post(io_, [this] {
+            utilxx_base::AsioErrorCode ec;
+            acceptor_.close(ec);
+            for (auto& s : sockets_) {
+                s->close(ec);
+            }
+            work_.reset();
+        });
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    int port() const {
+        return port_;
+    }
+
+    int accepted() const {
+        return accepted_.load();
+    }
+
+private:
+    void startAccept() {
+        acceptor_.async_accept([this](const utilxx_base::AsioErrorCode& ec, asio::ip::tcp::socket sock) {
+            if (ec) {
+                return;
+            }
+            accepted_.fetch_add(1);
+            auto conn = std::make_shared<asio::ip::tcp::socket>(std::move(sock));
+            sockets_.push_back(conn);
+            // 读一次请求头后什么也不回: 请求一直挂在等响应阶段
+            auto buf = std::make_shared<std::array<char, 4096>>();
+            conn->async_read_some(
+                asio::buffer(*buf),
+                [conn, buf](const std::error_code&, size_t) {
+                    // 连接保持打开, 不写响应
+                }
+            );
+            startAccept();
+        });
+    }
+
+    asio::io_context io_;
+    asio::executor_work_guard<asio::io_context::executor_type> work_{
+        asio::make_work_guard(io_)
+    };
+    asio::ip::tcp::acceptor                              acceptor_{io_};
+    std::thread                                          thread_;
+    std::vector<std::shared_ptr<asio::ip::tcp::socket>> sockets_;
+    std::atomic<int>                                    accepted_{0};
+    int                                                 port_ = 0;
+};
 
 /// 一次异步请求的完成结果
 struct FetchState {
@@ -266,7 +342,9 @@ asio::awaitable<void> test_shutdown_cancels_pending() {
     auto f = co_await makeFixture();
     const std::string owner{"probe_owner"};
 
-    // 一个连不上的地址 + 长超时, 保证请求还在飞
+    // 本地悬停服务: 接受连接后不回响应, 请求必然处于进行中状态
+    HangingHttpServer hanging;
+
     FetchState state;
     int64_t    requestId = 0;
     std::string accepted;
@@ -274,7 +352,10 @@ asio::awaitable<void> test_shutdown_cancels_pending() {
         f.mgr->netCallAsync(
             owner,
             "http.fetch",
-            R"({"url":"http://127.0.0.1:9/nothing","timeoutMs":15000})",
+            fmt::format(
+                R"({{"url":"http://127.0.0.1:{}/hang","timeoutMs":15000}})",
+                hanging.port()
+            ),
             &onFetchDone,
             &state,
             &accepted,
@@ -283,20 +364,14 @@ asio::awaitable<void> test_shutdown_cancels_pending() {
         int32_t{utilxx::net::Ok}
     );
     XX_TEST_EXPECT_TRUE(requestId > 0);
-    // 让它先跑起来
-    for (int i = 0; i < 20 && state.done; ++i) {
-        asio::steady_timer timer(co_await asio::this_coro::executor);
-        timer.expires_after(std::chrono::milliseconds{10});
-        utilxx_base::AsioErrorCode ec;
-        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
-    }
+    // 等请求真的到了本地服务 (已建立连接), 此时还没有完成通知
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&]() { return hanging.accepted() > 0; }));
+    XX_TEST_EXPECT_FALSE(state.done);
+
     f.mgr->netShutdownPlugin(owner);
     XX_TEST_EXPECT_TRUE(co_await waitFor([&]() { return state.done; }));
-    // 未完成请求按取消结算 (端口 9 也可能立刻连接失败 → Failed, 两者都算"没留悬挂")
-    XX_TEST_EXPECT_TRUE(
-        state.status == PLUGINXX_OPERATOR_CANCELED || state.status == PLUGINXX_OPERATOR_OK
-        || state.status == PLUGINXX_OPERATOR_FAILED
-    );
+    // 属主卸载时未完成的请求按取消结算
+    XX_TEST_EXPECT_EQ(state.status, int32_t{PLUGINXX_OPERATOR_CANCELED});
     // 取消已完成/不存在的请求: 参数层面就是"找不到"
     std::string cancelOut;
     XX_TEST_EXPECT_EQ(

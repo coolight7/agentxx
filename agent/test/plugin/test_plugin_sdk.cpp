@@ -776,6 +776,11 @@ void runAsyncTableOpCase(TestResult& result) {
 
 TestResult testPluginSdk() {
     TestResult         result;
+    // 入口把伪主程序的记录清零: 重复运行本模块不继承上一次的全局状态
+    g_captured        = CapturedRegistration{};
+    g_pendingDriver   = nullptr;
+    g_clientUiCapture = ClientUiCapture{};
+    g_fakeTimers.clear();
     const PluginxxHost host{&g_fakeVtable, nullptr};
     // asio 形态入口的实例化检查 (只取地址, 不执行)
     (void)&compileCheckAsyncTableHelpers;

@@ -554,6 +554,9 @@ void registerAwaitableTool(
 TestResult testPluginBridge() {
     TestResult         result;
     Harness            harness;
+    // 入口复位伪主程序记录, 重复运行不继承上一次的状态
+    g_capturedTool     = CapturedTool{};
+    g_schedulerForTest = &g_fakeScheduler;
     const PluginxxHost host{&g_fakeVtable, &harness};
 
     /// 11. 受控轮询 (`tool` 的 asio 协程体): 插件本地 reactor 上的等待由 pump 推进。

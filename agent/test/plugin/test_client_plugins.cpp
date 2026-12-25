@@ -1311,7 +1311,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
     // ---- 2. UI 注册表 ----
     // 三处展示位置都是"声明项 + 内容": 界面只读内容快照 (一条绘制路径)
-    {
+    try {
         auto reg = mgr->uiRegistrySnapshot();
         XX_TEST_EXPECT_TRUE(reg != nullptr);
         if (reg) {
@@ -1361,12 +1361,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_EQ(info->title, "Example Info");
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 2. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 2. threw an unknown exception" << std::endl;
     }
     XX_TEST_EXPECT_TRUE(mgr->hasCommand("example"));
     XX_TEST_EXPECT_TRUE(mgr->hasCommand("example_toast"));
 
     // ---- 2.4 接口表: `<应用名>.net` (客户端也提供网络能力) ----
-    {
+    try {
         auto ifaceNet = agentxx::plugin::queryInterface<PluginxxNetIface>(
             inst->hostView(),
             PLUGINXX_IFACE_NET
@@ -1470,10 +1476,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 2.4 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 2.4 threw an unknown exception" << std::endl;
     }
 
     // ---- 2.5 接口表: agentxx.client.self get_language / set_language ----
-    {
+    try {
         auto ifaceSelf = agentxx::plugin::queryInterface<AgentxxClientSelfIface>(
             inst->hostView(),
             AGENTXX_IFACE_CLIENT_SELF
@@ -1513,6 +1525,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_EQ(lang.payload, std::string("en"));
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 2.5 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 2.5 threw an unknown exception" << std::endl;
     }
     XX_TEST_EXPECT_FALSE(mgr->hasCommand("no_such_command"));
 
@@ -1612,7 +1630,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     mgr->invokeCommand("no_such_command", "{}");
 
     // ---- 5. 跨端数据 (agentxx.client.wire 接口表 send_plugin_data 路径) ----
-    {
+    try {
         // 通用能力表在 client 侧同样可查 (双端插件的 client 入口也能注册能力)
         XX_TEST_EXPECT_TRUE(
             agentxx::plugin::ClientIfaces::query(inst->hostView()).capabilities != nullptr
@@ -1649,6 +1667,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         // - 形状合法但主题不在自己那一族: 受理后按失败交回 (主程序记警告)
         const auto rejected = sendData("rebuild", "{}");
         XX_TEST_EXPECT_FALSE(rejected.ok());
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 5. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 5. threw an unknown exception" << std::endl;
     }
     XX_TEST_EXPECT_TRUE(adapter->dataUpCount() >= 2);
     XX_TEST_EXPECT_EQ(adapter->lastDataTopic(), "agentxx.client.plugin.example_plugin.rebuild");
@@ -1755,7 +1779,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // - 跨进程频道 (`plugin.<插件名>.*` / `agentxx.client.plugin.<插件名>.*`)
     //   本进程常常还没人声明, 订阅入口先补一条声明;
     // - 卸载时框架按归属撤销订阅 (句柄由实例保活, 裸指针不悬垂)。
-    {
+    try {
         auto registry = mgr->broadcasts();
         XX_TEST_EXPECT_TRUE(registry != nullptr);
         if (registry != nullptr) {
@@ -1868,13 +1892,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgr->onConnStateChanged("connected", "100%");
         co_await sleepMs(50); ///< 实例已卸载: 没有可派的回调, 只给误派留时间
         XX_TEST_EXPECT_EQ(hits.load(), beforeUnload);
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 广播频道 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 广播频道 threw an unknown exception" << std::endl;
     }
 
     // ---- 9. loadConfiguredClientPlugins: sides 过滤 + args 传递 (client 侧对称) ----
     // - 配置只写 agent (`sides: [agent]`) 的条目在 client 侧跳过
     // - 未声明 (两边都允许): 加载 + args 随配置直接传入实例 (get_plugin_args 可读)
     // - 未声明的纯 agent 插件没有 client 入口时静默跳过 (允许缺失, 不报错)
-    {
+    try {
         std::vector<agentxx::agent::PluginConfig> cfgs;
         agentxx::agent::PluginConfig              pc;
         pc.path    = path;
@@ -1943,6 +1973,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         if (instCfg3) {
             co_await mgr->unloadAsync("example_plugin");
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 9. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 9. threw an unknown exception" << std::endl;
     }
 
     // ---- 10. 主程序约定事件 (server_plugins) + 对端缺失时的诊断信息 ----
@@ -1952,7 +1988,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // - 无订阅者提示只看插件族主题 (每插件名一次): 主程序约定事件
     //   (`agentxx.agent.host.*`) 不属于任何插件, 不得报警 (TUI 启动时
     //   client_attached 每次都会到, 报警是误报)
-    {
+    try {
         // 捕获日志后断言: 约定事件无警告, 插件族主题恰好一次
         agentxx::util::enableLogCapture(256);
         agentxx::util::clearCapturedLogs();
@@ -2010,12 +2046,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_EQ(orphanWarn, size_t{1});
         agentxx::util::clearCapturedLogs();
         agentxx::util::disableLogCapture();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 10. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 10. threw an unknown exception" << std::endl;
     }
 
     // ---- 11. 接口协商: 主程序支持集 / require 限制 / 发现通道 ----
     // - 限制双道生效: dlopen 前跳过 (loadConfiguredClientPlugins) 与
     //   dlopen 后直连路径 (loadNativeAsync); 此处覆盖后者 + 发现通道
-    {
+    try {
         namespace fs = std::filesystem;
 
         // 11.1 clientStateJson 暴露主程序接口清单 (Mock 适配器: ui 表整体 /
@@ -2263,10 +2305,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 fs::remove_all(mathSidesDir, ec);
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 11. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 11. threw an unknown exception" << std::endl;
     }
 
     // ---- 12. agentxx_codegraph client 插件: 索引状态与进度 Info 栏渲染 ----
-    {
+    try {
         auto cgPath = findPluginPath("agentxx_codegraph");
         auto cgInst = co_await mgr->loadNativeAsync(cgPath);
         XX_TEST_EXPECT_TRUE(cgInst != nullptr);
@@ -2336,6 +2384,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_codegraph");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_codegraph") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 12. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 12. threw an unknown exception" << std::endl;
     }
 
     // ---- 13. agentxx_system_monitor client 插件: CPU/内存/GPU 资源监控渲染 ----
@@ -2448,7 +2502,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // ---- 13b. agentxx_chatbot client 插件: 侧边栏「机器人」栏 ----
     //  面板数据只来自 agent 侧发布的快照 (topic agentxx_chatbot.panel 经
     //  WirePluginData 下发), 所以这里直接投一条快照事件断言渲染结果。
-    {
+    try {
         auto cbPath = findPluginPath("agentxx_chatbot");
         if (!cbPath.empty()) {
             auto cbInst = co_await mgr->loadNativeAsync(cbPath);
@@ -2559,11 +2613,17 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 13b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 13b. threw an unknown exception" << std::endl;
     }
 
     // ---- 13c. agentxx_ggml client 插件: 侧边栏「本地推理」栏 ----
     //  ggml 插件默认不参与构建, 没编出来时跳过 (不能把"没编"当成加载失败)。
-    {
+    try {
         const auto ggmlPath = findPluginPath("agentxx_ggml");
         if (pluginDirReady(ggmlPath)) {
             auto ggmlInst = co_await mgr->loadNativeAsync(ggmlPath);
@@ -2675,6 +2735,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 13c. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 13c. threw an unknown exception" << std::endl;
     }
 
     // ---- 13d. 双端插件在 client 侧登记的能力: agentxx_mediaxx / agentxx_paddle_ocr ----
@@ -2682,7 +2748,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // 名字登记一份实现行 (短名由主程序补 `plugin.<插件 id>.`), 卸载时随之撕走。
     //   - 媒体: 8 条 (ffmpeg / ffprobe 路径与进程内调用 + 三项分析 + 取消)
     //   - OCR: `ocr`
-    {
+    try {
         auto mxPath = findPluginPath("agentxx_mediaxx");
         if (pluginDirReady(mxPath)) {
             auto mxInst = co_await mgr->loadNativeAsync(mxPath);
@@ -2736,10 +2802,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_EQ(mgr->hasCapability("plugin.agentxx_paddle_ocr.ocr"), 0);
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 13d. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 13d. threw an unknown exception" << std::endl;
     }
 
     // ---- 14. agentxx_planning client 插件: 工具消息装饰与侧边栏概览 ----
-    {
+    try {
         auto plPath = findPluginPath("agentxx_planning");
         auto plInst = co_await mgr->loadNativeAsync(plPath);
         XX_TEST_EXPECT_TRUE(plInst != nullptr);
@@ -2989,10 +3061,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_planning");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_planning") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 14. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 14. threw an unknown exception" << std::endl;
     }
 
     // ---- 15. agentxx_filesystem client 插件: 工具特化渲染 (template + func + diff) ----
-    {
+    try {
         auto fsPath = findPluginPath("agentxx_filesystem");
         auto fsInst = co_await mgr->loadNativeAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
@@ -3189,13 +3267,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_filesystem");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_filesystem") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 15. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 15. threw an unknown exception" << std::endl;
     }
 
     // ---- 15b. agentxx_filesystem client 插件: glob/grep 渲染 (数組参数) ----
     // 真实会话中 LLM 常把 file_patterns/text_patterns/regex_patterns 下发为单个字符串;
     // agent 在写展示历史前已按工具 schema 包成数组 (util::autoFixToolArgsTypes,
     // 见 event_bridge 的 tool_args_normalize 用例), 所以渲染器拿到的总是数组。
-    {
+    try {
         auto fsPath = findPluginPath("agentxx_filesystem");
         auto fsInst = co_await mgr->loadNativeAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
@@ -3286,10 +3370,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_filesystem");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_filesystem") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 15b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 15b. threw an unknown exception" << std::endl;
     }
 
     // ---- 16. agentxx_websearch client 插件: 工具特化渲染 (折叠内容) ----
-    {
+    try {
         auto wsPath = findPluginPath("agentxx_websearch");
         auto wsInst = co_await mgr->loadNativeAsync(wsPath);
         XX_TEST_EXPECT_TRUE(wsInst != nullptr);
@@ -3314,10 +3404,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_websearch");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_websearch") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 16. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 16. threw an unknown exception" << std::endl;
     }
 
     // ---- 17. agentxx_execute_command client 插件: 工具特化渲染 (折叠内容) ----
-    {
+    try {
         auto cmdPath = findPluginPath("agentxx_execute_command");
         auto cmdInst = co_await mgr->loadNativeAsync(cmdPath);
         XX_TEST_EXPECT_TRUE(cmdInst != nullptr);
@@ -3342,10 +3438,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_execute_command");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_execute_command") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 17. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 17. threw an unknown exception" << std::endl;
     }
 
     // ---- 18. 通用交互: bind/unbind 覆盖语义 + 精确优先 vs fallback ----
-    {
+    try {
         std::atomic<int> hitsExact{0};
         std::atomic<int> hitsFallback{0};
         std::string      gotOwner, gotAction, gotArgs;
@@ -3488,10 +3590,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_FALSE(any);
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 18. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 18. threw an unknown exception" << std::endl;
     }
 
     // ---- 19. 通用 overlay: open/close 参数校验 + 适配器信号 ----
-    {
+    try {
         auto exPath = findExamplePluginPath();
         auto exInst = co_await mgr->loadNativeAsync(exPath);
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
@@ -3608,10 +3716,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("example_plugin");
             XX_TEST_EXPECT_TRUE(mgr->find("example_plugin") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 19. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 19. threw an unknown exception" << std::endl;
     }
 
     // ---- 20. planning 全流程: dispatch(open_graph) → open_overlay(MERMAID) ----
-    {
+    try {
         auto plPath = findPluginPath("agentxx_planning");
         auto plInst = co_await mgr->loadNativeAsync(plPath);
         XX_TEST_EXPECT_TRUE(plInst != nullptr);
@@ -3633,10 +3747,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_planning");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_planning") == nullptr);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 20. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 20. threw an unknown exception" << std::endl;
     }
 
     // ---- 21. kit::ActionController 单测 (header-only, 无主程序) ----
-    {
+    try {
         agentxx::plugin::kit::ActionController ctl;
         XX_TEST_EXPECT_TRUE(ctl.empty());
         int hitsA = 0, hitsB = 0;
@@ -3694,10 +3814,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         agentxx::plugin::kit::ActionController::dispatch(&ctxC, nullptr);
         XX_TEST_EXPECT_EQ(hitsA, 1);
         XX_TEST_EXPECT_EQ(hitsB, 1);
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 21. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 21. threw an unknown exception" << std::endl;
     }
 
     // ---- 22. 按钮绑定判定与渲染 helper (headless, 无 FTXUI 布局) ----
-    {
+    try {
         using namespace agentxx::client;
         agentxx::plugin::ClientUiRegistry reg;
         // 无绑定 → 不可点
@@ -3738,10 +3864,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             auto el3 = renderPluginDiff("p", "a\n", "b\n", theme, 120);
             XX_TEST_EXPECT_TRUE(static_cast<bool>(el3));
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 22. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 22. threw an unknown exception" << std::endl;
     }
 
     // ---- 21b. 工具语义渲染缓存: UI 线程不调用插件 renderer, 旧快照安全回退 ----
-    {
+    try {
         auto fsPath = findPluginPath("agentxx_filesystem");
         auto fsInst = co_await mgr->loadNativeAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
@@ -4091,10 +4223,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             // 旧快照里的注册项还在, 但租约已失效 → 结果为默认渲染 (无自定义内容)
             XX_TEST_EXPECT_FALSE(afterUnload.isDecor);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 21b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 21b. threw an unknown exception" << std::endl;
     }
 
     // ---- 21c. 动作代次: 重新加载同名插件后旧点击不转交新实例 ----
-    {
+    try {
         std::atomic<int> hits{0};
         auto             probeFn = +[](const AgentxxUiActionContext*, void* ud) {
             ++(*static_cast<std::atomic<int>*>(ud));
@@ -4150,10 +4288,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 21c. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 21c. threw an unknown exception" << std::endl;
     }
 
     // ---- 22. 同步关闭不得绕过 stop: 实例、上下文与 DSO 保留 + CloseFailed ----
-    {
+    try {
         asio::io_context syncIo;
         auto             syncMgr
             = std::make_shared<agentxx::plugin::ClientPluginManager>(syncIo.get_executor());
@@ -4203,10 +4347,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         // stop 未完成的实例仍然保留, 不能因其它实例关闭成功而被清理。
         XX_TEST_EXPECT_TRUE(syncMgr->find("fake_pending_stop") != nullptr);
         XX_TEST_EXPECT_TRUE(syncMgr->hasPendingClose());
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 22. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 22. threw an unknown exception" << std::endl;
     }
 
     // ---- 23. client 侧禁用/启用事务: 导出 start/stop 的插件收到 stop/start ----
-    {
+    try {
         auto createFake = [](const std::shared_ptr<agentxx::plugin::ClientPluginManager>& m,
                              asio::io_context&                                            io,
                              std::string                                                  name,
@@ -4322,10 +4472,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(closed);
         XX_TEST_EXPECT_EQ(probe.stops, 2);
         XX_TEST_EXPECT_TRUE(mgr2->find("fake_lifecycle") == nullptr);
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 23. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 23. threw an unknown exception" << std::endl;
     }
 
     // ---- 24. client 侧依赖级联: 三级/菱形禁用-恢复 + 用户禁用不被级联恢复 ----
-    {
+    try {
         auto createFake = [](const std::shared_ptr<agentxx::plugin::ClientPluginManager>& m,
                              asio::io_context&                                            io,
                              std::string                                                  name,
@@ -4412,12 +4568,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         });
         XX_TEST_EXPECT_TRUE(top->enabled);
         XX_TEST_EXPECT_FALSE(top->userDisabled);
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 24. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 24. threw an unknown exception" << std::endl;
     }
 
     // ---- 25. 客户端旧 host 指针在卸载后安全失败 (client 侧) ----
     // 插件保存的 host 指针跨卸载继续调用时必须安全失败: 控制块地址稳定,
     // 实例失效后各入口返回失败值, 且同名重载后旧指针不会转交新实例。
-    {
+    try {
         auto mgr2     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapter2 = std::make_shared<MockPluginUiAdapter>();
         mgr2->setUiAdapter(adapter2);
@@ -4462,6 +4624,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 25. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 25. threw an unknown exception" << std::endl;
     }
 
     // ---- 26. 客户端加载期 start 失败的真实 DSO 回滚 (UI 项) ----
@@ -4470,7 +4638,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // 然后主动失败: 主程序必须回滚全部 UI 注册与订阅。
     // 随后置 `AGENTXX_TEST_CLIENT_START_OK` 再次加载同一 DSO 必须完整成功
     // (证明 id/命令/订阅无残留冲突), 卸载后再次清空。
-    {
+    try {
 #ifdef AGENTXX_TEST_CLIENT_START_FAIL_PLUGIN_PATH
         auto mgr2     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapter2 = std::make_shared<MockPluginUiAdapter>();
@@ -4568,14 +4736,23 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
 #else
-        // 独立构建未接线测试插件: 跳过
+        // 独立构建未接线测试插件: 记一条跳过
+        TEST_SKIP << "[client_plugins] section 26: AGENTXX_TEST_CLIENT_START_FAIL_PLUGIN_PATH not "
+                     "defined, skipped"
+                  << std::endl;
 #endif
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 26. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 26. threw an unknown exception" << std::endl;
     }
 
     // ---- 27. 工具语义渲染缓存容量上限 ----
     // 长会话按 tool_call_id 持续写入不再无限增长: 超限淘汰最旧条目并回收
     // 其版本记录; 插件失效时的版本号仍单调变化 (旧快照重建信号)。
-    {
+    try {
         agentxx::plugin::ClientToolRenderCache cache(3);
         auto makeEntry = [](const std::string& key, const std::string& plugin) {
             agentxx::plugin::ClientToolRenderEntry entry;
@@ -4615,10 +4792,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(cache.lookup("k7", 1) != nullptr);
         XX_TEST_EXPECT_EQ(cache.rev("k2"), uint64_t{0});
         XX_TEST_EXPECT_EQ(cache.rev("k3"), uint64_t{0});
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 27. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 27. threw an unknown exception" << std::endl;
     }
 
     // ---- 27b. 结果版本: 同键写入递增, 失效后晚到的结果丢掉 ----
-    {
+    try {
         agentxx::plugin::ClientToolRenderCache cache(4);
         auto makeEntry = [](const std::string& key) {
             agentxx::plugin::ClientToolRenderEntry entry;
@@ -4660,6 +4843,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         }
         XX_TEST_EXPECT_TRUE(cache.lookupLatest("k") == nullptr);
         XX_TEST_EXPECT_EQ(cache.rev("k"), uint64_t{4});
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 27b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 27b. threw an unknown exception" << std::endl;
     }
 
     // ---- 28. 主程序内置工具特化渲染: agentxx_share_store / agentxx_subagent ----
@@ -4667,7 +4856,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // (registerBuiltinToolRows → ClientPluginManager::registerBuiltinToolContent):
     // 登记成 `agentxx.client.tool` 上的声明项 + 内容, 渲染走与插件内容相同的路径
     // (client io 线程同步算 + 语义缓存), 展开体保持主程序通用展示 (不提供 blocks)。
-    {
+    try {
         auto mgr2     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapter2 = std::make_shared<MockPluginUiAdapter>();
         mgr2->setUiAdapter(adapter2);
@@ -5053,6 +5242,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 size_t{7}
             );
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 28. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 28. threw an unknown exception" << std::endl;
     }
 
     // ---- 29. 接口协商: TUI 主程序声明 ui 表整体 + 内置插件 client 侧声明全被满足 ----
@@ -5061,7 +5256,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // agentxx.client.msg_decor 声明。两者必须互相对应 —— 否则 TUI 启动会误报
     // "optional interface `...` not supported by host, related features disabled"
     // (或 require 该接口的插件被跳过加载)。
-    {
+    try {
         namespace fs = std::filesystem;
         namespace pi = agentxx::plugin::plugin_interfaces;
 
@@ -5160,9 +5355,15 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
             XX_TEST_EXPECT_TRUE(checkedPlugins > 0);
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 29. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 29. threw an unknown exception" << std::endl;
     }
     // ---- 30. 定时器表 (agentxx.client.timer): 注册/触发/门控/取消/生命周期 ----
-    {
+    try {
         auto mgrT = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         mgrT->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instT = co_await mgrT->loadNativeAsync(findExamplePluginPath());
@@ -5206,15 +5407,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
 
             // 30.2 一次性定时器: 触发恰好一次 (间隔低于下限时按 50ms 处理)
+            // - 等触发与等"不再触发"都改成有界条件等待, 不靠固定 sleep 掐点
             {
                 counter.ticks = 0;
                 auto  spec    = makeSpec(10, 0, false);
                 auto* oneShot = timerSet(instT->hostView(), ifaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(oneShot != nullptr);
-                co_await sleepMs(200);
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return counter.ticks >= 1;
+                }, 5000));
                 XX_TEST_EXPECT_EQ(counter.ticks, 1);
-                co_await sleepMs(120);
-                XX_TEST_EXPECT_EQ(counter.ticks, 1);                  // 不再触发
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return counter.ticks != 1;
+                }, 150));                                             // 不再触发
                 timerCancel(instT->hostView(), ifaceTimer, oneShot); // 已结束: 幂等
             }
 
@@ -5224,10 +5429,13 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 auto  spec     = makeSpec(50, 3, false);
                 auto* periodic = timerSet(instT->hostView(), ifaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(periodic != nullptr);
-                co_await sleepMs(400);
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return counter.ticks >= 3;
+                }, 5000));
                 XX_TEST_EXPECT_EQ(counter.ticks, 3);
-                co_await sleepMs(150);
-                XX_TEST_EXPECT_EQ(counter.ticks, 3);
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return counter.ticks != 3;
+                }, 200)); // 到上限后不再触发
             }
 
             // 30.4 区域可见性门控 (is_visible + pause_when_hidden)
@@ -5237,15 +5445,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 auto  spec    = makeSpec(50, 0, true); // 不可见 → 跳过回调 (计时继续)
                 auto* hidden  = timerSet(instT->hostView(), ifaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(hidden != nullptr);
-                co_await sleepMs(160);
-                XX_TEST_EXPECT_EQ(counter.ticks, 0);
+                // 不可见期间等满一个窗口, 计数仍为 0
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return counter.ticks != 0;
+                }, 160));
 
                 mgrT->reportRegionVisible("example_plugin.panel", true);
                 XX_TEST_EXPECT_EQ(timerIsVisible(instT->hostView(), ifaceTimer, "example_plugin.panel"), 1);
                 XX_TEST_EXPECT_TRUE(mgrT->isRegionVisible("example_plugin.panel"));
                 // 可见性变化不影响已在计时的一次性定时器: 它会在下一次到期时回调
                 counter.ticks = 0;
-                co_await sleepMs(200);
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return counter.ticks >= 1;
+                }, 5000));
                 XX_TEST_EXPECT_EQ(counter.ticks, 1);
                 // 再次上报相同值: 不做任何事 (值变化才更新)
                 mgrT->reportRegionVisible("example_plugin.panel", true);
@@ -5257,8 +5469,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(cancelMe != nullptr);
                 timerCancel(instT->hostView(), ifaceTimer, cancelMe);
                 timerCancel(instT->hostView(), ifaceTimer, cancelMe); // 重复取消幂等
-                co_await sleepMs(200);
-                XX_TEST_EXPECT_EQ(counter.ticks, 0);
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return counter.ticks != 0;
+                }, 200)); // 取消后不再回调
             }
 
             // 30.5 动画等级门控: Disabled 时拒绝注册 (插件据返回值降级)
@@ -5300,14 +5513,21 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(co_await mgrT->unloadAsync("example_plugin"));
                 XX_TEST_EXPECT_EQ(instT->timers.size(), size_t{0});
                 const int afterUnload = counter.ticks;
-                co_await sleepMs(200);
-                XX_TEST_EXPECT_EQ(counter.ticks, afterUnload); // 不再有回调
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return counter.ticks != afterUnload;
+                }, 200)); // 不再有回调
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 30. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 30. threw an unknown exception" << std::endl;
     }
 
     // ---- 31. 快捷键表 (agentxx.client.keybind): 注册/冲突/派发/注销/生命周期 ----
-    {
+    try {
         auto mgrK = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         mgrK->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instK = co_await mgrK->loadNativeAsync(findExamplePluginPath());
@@ -5395,19 +5615,23 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
                 keyCounter.hits = 0;
                 mgrK->postKeybindInvocation("ctrl+alt+k");
-                co_await sleepMs(50);
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return keyCounter.hits >= 1;
+                }, 5000));
                 XX_TEST_EXPECT_EQ(keyCounter.hits, 1);
                 // 未注册的键位不会派发
                 mgrK->postKeybindInvocation("ctrl+alt+j");
-                co_await sleepMs(50);
-                XX_TEST_EXPECT_EQ(keyCounter.hits, 1);
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return keyCounter.hits != 1;
+                }, 150));
 
                 keybindUnregister(instK->hostView(), ifaceKey, bind);
                 XX_TEST_EXPECT_FALSE(mgrK->hasKeybind("ctrl+alt+k"));
                 XX_TEST_EXPECT_EQ(mgrK->keybinds().size(), size_t{0});
                 mgrK->postKeybindInvocation("ctrl+alt+k");
-                co_await sleepMs(50);
-                XX_TEST_EXPECT_EQ(keyCounter.hits, 1);                 // 已注销: 不再回调
+                XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
+                    return keyCounter.hits != 1;
+                }, 150));                                              // 已注销: 不再回调
                 keybindUnregister(instK->hostView(), ifaceKey, bind);  // 重复注销幂等
             }
 
@@ -5437,10 +5661,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_EQ(keyCounter.hits, 0);
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 31. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 31. threw an unknown exception" << std::endl;
     }
 
     // ---- 31.5 快捷键冲突记录 (注册受阻于已占用键位: 记录 + 生命周期清理) ----
-    {
+    try {
         /// 暴露 createInstance / detachDomainRegistrations 的测试管理器
         /// (伪实例只需要实例名与"禁用/卸载"生命周期入口)
         struct ConflictTestManager : agentxx::plugin::ClientPluginManager {
@@ -5518,10 +5748,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrC->detachDomainRegistrations(owner.get()); // 只移除请求方
         XX_TEST_EXPECT_TRUE(mgrC->uiRegistrySnapshot()->keybindConflicts.empty());
         XX_TEST_EXPECT_EQ(mgrC->uiRegistrySnapshot()->keybinds.size(), size_t{1}); // 占用方键位仍在
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 31.5 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 31.5 threw an unknown exception" << std::endl;
     }
 
     // ---- 32. UI 描述体积上限 (1 MiB: 入口拒绝 + 注册表不变) ----
-    {
+    try {
         auto mgrCap = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         mgrCap->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instCap = co_await mgrCap->loadNativeAsync(findExamplePluginPath());
@@ -5577,6 +5813,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         }
         // 收尾: 卸载实例 (管理器析构时不留待关闭的实例)
         XX_TEST_EXPECT_TRUE(co_await mgrCap->unloadAsync("example_plugin"));
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 32. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 32. threw an unknown exception" << std::endl;
     }
 
     // ---- 33. 定时器同周期合并: 回调未返回时到期的那几次不排队追补 ----
@@ -5585,7 +5827,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // 周期的整数倍, 让阻塞结束落在两个到期点之间), 若借用测试共享的 io 上下文会推迟
     // 其它模块尚未处理的事件 (影响与本用例无关的时序); 用额外线程则需要处理停机,
     // 这里直接在主线程 run_for 驱动。
-    {
+    try {
         using clk = std::chrono::steady_clock;
 
         /// 回调观测: 触发次数 / 是否已经阻塞过 / "两个回调几乎同时开始"的次数
@@ -5688,6 +5930,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         work.reset();
         ioT.run(); // 释放剩余事件 (无待处理事件时立即返回)
         mgrC.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 33. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 33. threw an unknown exception" << std::endl;
     }
 
         // ---- 34. JS 脚本作为 client 插件: 工具行特化渲染由脚本提供 ----
@@ -5695,7 +5943,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // 加载顺序 = 依赖顺序: 先 JS 引擎 (client 入口), 再 example_js (它的 client
     // 入口把 plugin.js 交给引擎执行)。脚本用 `agentxx.side` 判定跑在 client 侧,
     // 注册 `js_hello` 的渲染器; 内容由脚本回调给出 (io 线程 → JS 线程同步桥)。
-    {
+    try {
         auto mgrJs    = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterJs = std::make_shared<MockPluginUiAdapter>();
         mgrJs->setUiAdapter(adapterJs);
@@ -6073,6 +6321,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(co_await mgrJs->unloadAsync("agentxx_javascript_engine"));
         }
         mgrJs.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 34. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 34. threw an unknown exception" << std::endl;
     }
 
     // ---- 34b. 形态注册表: 第二个运行器接管预置 `js` ----
@@ -6080,7 +6334,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // `js` 是主程序预置的形态位置 (不带实现): 引擎插件以 `overrideBuiltin` 登记同名形态后
     // 才算有运行器; 撤销后回到“位置”本身。动态库形态 (`native`) 不允许插件接管。
     // 未登记的形态按动态库处理 (框架不知道它是怎么编的)。
-    {
+    try {
         auto mgrKind = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto& kinds  = mgrKind->kindRegistry();
 
@@ -6160,13 +6414,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(!kinds.requiresPluginAbi("js"));
 
         mgrKind.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 34b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 34b. threw an unknown exception" << std::endl;
     }
 
     // ---- 35. 声明式界面: 声明项 + 内容 (生成 / 推送 / 重新生成 / 停用撤销) ----
     //
     // 校验的是主程序这一层: 注册表 (快照) / 生成结果与版本号 / 失败保留上一份 /
     // 生成慢时注册与快照不等待 / 停用后整批撤销。
-    {
+    try {
         auto mgrUi     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterUi = std::make_shared<MockPluginUiAdapter>();
         mgrUi->setUiAdapter(adapterUi);
@@ -6814,13 +7074,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
         }
         mgrUi.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35. threw an unknown exception" << std::endl;
     }
 
     // ---- 35b. 面板位置按挂载生成: 没挂上不请求, 挂上后请求一次, 撤下后不再请求 ----
     //
     // 面板是侧边栏里按 tab 打开的内容: 没打开时不请插件生成（省掉生成与求值）；
     // 同一位置可以有多个挂载点（引用计数），最后一个撤下才取消激活。
-    {
+    try {
         auto mgrMount     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterMount = std::make_shared<MockPluginUiAdapter>();
         mgrMount->setUiAdapter(adapterMount);
@@ -6905,12 +7171,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
         mgrMount.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35b. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35b. threw an unknown exception" << std::endl;
     }
 
     // ---- 35c. 按插槽的内容通道: 激活快照 / 增量推送 / 作用域 / 选中 / 路由 / 候选 ----
     //
     // 跨进程界面 (FFI) 的用法: 激活给整份条目, 之后只收变了的条目; 没激活的插槽不推。
-    {
+    try {
         auto mgrStream     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterStream = std::make_shared<MockPluginUiAdapter>();
         mgrStream->setUiAdapter(adapterStream);
@@ -7146,6 +7418,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
         mgrStream.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35c. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35c. threw an unknown exception" << std::endl;
     }
 
     // ---- 35d. 作用域进文档 + 每次激活自己的版本号 ----
@@ -7154,7 +7432,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     //   (`scope:agentxx.slot.args` 与自定义 `scope:agentxx.<名字>`): 与生成上下文一致;
     // - `slotVersion` 按句柄各自计数: 一次激活的快照是 1, 之后这个句柄每收一条增量 +1;
     //   重新激活是新句柄, 自己的版本从 1 重新起。
-    {
+    try {
         auto mgrScope     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterScope = std::make_shared<MockPluginUiAdapter>();
         mgrScope->setUiAdapter(adapterScope);
@@ -7285,6 +7563,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
         mgrScope.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35d. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35d. threw an unknown exception" << std::endl;
     }
 
     // ---- 35e. 同一插槽的两个挂载点各用自己句柄的作用域 ----
@@ -7292,7 +7576,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     // 同一插槽激活两次、args 不同: 两次的条目文档各按自己的句柄求值（互不覆盖）;
     // 增量按句柄推（载荷带 `handle`）、`slotVersion` 也是每个句柄自己的;
     // 改一个句柄的作用域只推它的增量，另一个句柄的文档不变。
-    {
+    try {
         auto mgrTwo     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterTwo = std::make_shared<MockPluginUiAdapter>();
         mgrTwo->setUiAdapter(adapterTwo);
@@ -7501,10 +7785,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
         mgrTwo.reset();
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35e. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 35e. threw an unknown exception" << std::endl;
     }
 
     // ---- 36. 工具行内容: 注册一份内容 = 该工具名的行渲染 (按调用各生成一份) ----
-    {
+    try {
         // 前面的用例已经把 example_plugin 卸载了, 这里重新加载一份来做注册
         auto toolInst = co_await mgr->loadNativeAsync(path);
         XX_TEST_EXPECT_TRUE(toolInst != nullptr);
@@ -7664,10 +7954,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(
             co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
         );
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 36. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 36. threw an unknown exception" << std::endl;
     }
 
     // ---- 22. overlay 绑定: 打开时求值、广播命中就地更新 ----
-    {
+    try {
         auto exInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
@@ -7783,10 +8079,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 mgr->notifyOverlayDismissed("example_plugin");
             }
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 22. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 22. threw an unknown exception" << std::endl;
     }
 
     // ---- 37. 工具装饰: 绑定广播后就地重算（不重开、结果不变不通知） ----
-    {
+    try {
         auto decorInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(decorInst != nullptr);
         if (decorInst) {
@@ -7941,10 +8243,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(
             co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
         );
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 37. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 37. threw an unknown exception" << std::endl;
     }
 
     // ---- 38. 工具行: 结果带绑定 → 广播命中后失效并重新生成 ----
-    {
+    try {
         auto rowInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(rowInst != nullptr);
         if (rowInst) {
@@ -8114,10 +8422,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(
             co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
         );
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 38. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 38. threw an unknown exception" << std::endl;
     }
 
     // ---- 39. 示例插件: 命令打开绑定弹窗 / 写绑定装饰 (kit 写法) ----
-    {
+    try {
         auto cmdInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(cmdInst != nullptr);
         if (cmdInst) {
@@ -8197,10 +8511,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(
             co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
         );
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 39. threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 39. threw an unknown exception" << std::endl;
     }
 
     // ---- 会话 id 是值广播: 文档绑它, 切会话后就地重算 ----
-    {
+    try {
         auto sessInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(sessInst != nullptr);
         if (sessInst) {
@@ -8237,10 +8557,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
             );
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 会话 threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 会话 threw an unknown exception" << std::endl;
     }
 
     // ---- 模型名与主题是值广播: 主程序一推, 绑定它的内容就重算 ----
-    {
+    try {
         auto themeInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(themeInst != nullptr);
         if (themeInst) {
@@ -8287,6 +8613,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
             );
         }
+    } catch (const std::exception& e) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 模型名与主题是值广播: threw: " << e.what() << std::endl;
+    } catch (...) {
+        ++g_client_plugin_failed;
+        TEST_FAIL << "[client_plugins] section 模型名与主题是值广播: threw an unknown exception" << std::endl;
     }
 
     co_return TestResult{g_client_plugin_passed, g_client_plugin_failed};

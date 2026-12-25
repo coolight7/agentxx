@@ -13,6 +13,9 @@
 /// 5. 开发者模式: 派发次数与上次耗时被记录
 /// 6. 多挂载: 清单按挂载分开 (`hooksJson` 变成数组, 每个挂载一份)
 #include "agentxx-test/plugin/test_plugin_dispatch.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/config_static.h"
@@ -62,43 +65,6 @@ namespace test {
 namespace fs = std::filesystem;
 
 namespace {
-
-/// 定位插件库目录 (与其他插件测试同一策略: exe 同目录优先, cwd 回退)
-std::string findPluginDir(const char* pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return std::string{"plugins/"} + pluginName;
-}
 
 /// 最小主程序夹具: AgentContext + 中间件上下文 + 总线 + 工具注册表 + 功能埋点注册表
 /// + 插件管理器 + 一份挂载
@@ -400,11 +366,9 @@ asio::awaitable<void> test_dispatch_without_subscriber() {
     for (const auto& row : kPointRows) {
         co_await f.ctx->pluginMount->dispatchHook(row.point, in);
     }
-    XX_TEST_EXPECT_TRUE(true);
 
     // 空 agentId 的派发 (只发通知面) 也不崩
     f.mgr->publishPoint(agentxx::plugin::points::TurnStart, "{}");
-    XX_TEST_EXPECT_TRUE(true);
     co_await teardown(f);
 }
 
@@ -647,6 +611,8 @@ asio::awaitable<void> test_manifest_per_mount() {
 // ===========================================================================
 
 asio::awaitable<TestResult> run_plugin_dispatch_tests() {
+    g_pd_passed = 0;
+    g_pd_failed = 0;
     TEST_INFO << "[plugin_dispatch] 通知型功能埋点派发 (agentxx.agent.notify.*)" << std::endl;
     try {
         co_await test_point_manifest();

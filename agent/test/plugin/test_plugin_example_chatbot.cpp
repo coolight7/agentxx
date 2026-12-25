@@ -15,6 +15,9 @@
 /// 7. 被动回复过期 → 自动改发 @ 的主动消息, 工具返回里带警告;
 /// 8. 卸载插件 → 通道关闭、根回收、工具撤销。
 #include "agentxx-test/plugin/test_plugin_example_chatbot.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx-test/fixtures/llm_simulator.h"
@@ -70,43 +73,6 @@ using utilxx_base::Json;
 
 /// 插件实例名 (= 它挂的根的 owner; 也是 `plugin.list[]` 里的名字)
 constexpr const char* kOwner = "agentxx_chatbot";
-
-/// 定位插件库目录 (与其他插件测试同一策略: exe 同目录优先, cwd 回退)
-std::string findPluginDir(std::string_view pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return {};
-}
 
 /// 等待条件成立 (在容器 io 线程上轮转等待)
 asio::awaitable<bool> waitUntil(
@@ -2157,7 +2123,7 @@ asio::awaitable<TestResult> run_plugin_example_chatbot_tests() {
     if (ioThread.joinable()) {
         ioThread.join();
     }
-    std::cout << "[INFO] example_chatbot done: passed=" << g_cb_passed
+    TEST_INFO << "example_chatbot done: passed=" << g_cb_passed
               << " failed=" << g_cb_failed << std::endl;
     co_return TestResult{g_cb_passed, g_cb_failed};
 }

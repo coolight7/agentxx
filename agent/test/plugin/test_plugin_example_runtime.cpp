@@ -14,6 +14,9 @@
 /// 5. `ping` 连发三条 → COALESCE 触发器合并成**一轮** (只发起一次模型请求);
 /// 6. 卸载插件 → 通道关闭、根被回收、运行时清单清零。
 #include "agentxx-test/plugin/test_plugin_example_runtime.h"
+#include "agentxx-test/fixtures/plugin_fixture.h"
+
+using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx-test/fixtures/llm_simulator.h"
@@ -63,43 +66,6 @@ namespace fs = std::filesystem;
 namespace {
 
 using namespace std::chrono_literals;
-
-/// 定位插件库目录 (与其他插件测试同一策略: exe 同目录优先, cwd 回退)
-std::string findPluginDir(std::string_view pluginName) {
-    std::error_code       ec;
-    std::vector<fs::path> candidates;
-    if (auto exeDir = executableDir()) {
-        candidates.push_back(*exeDir / "plugins" / pluginName);
-    }
-    candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
-    auto hasLibFile = [](const fs::path& dir) {
-        std::error_code                     ec2;
-        std::filesystem::directory_iterator it(dir, ec2);
-        std::filesystem::directory_iterator end;
-        bool                                hasScript = false;
-        for (; it != end; it.increment(ec2)) {
-            auto ext = it->path().extension().string();
-            if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
-                return true;
-            }
-            if (it->path().filename() == "plugin.js") {
-                hasScript = true;
-            }
-        }
-        // 纯脚本插件 (如 example_js) 没有动态库: 清单 + plugin.js 也算插件目录;
-        // 只有 plugin.yaml 的 C++ 插件源码目录不算, 否则 cwd 在仓库根时会误命中
-        if (hasScript && std::filesystem::exists(dir / "plugin.yaml", ec2)) {
-            return true;
-        }
-        return false;
-    };
-    for (const auto& c : candidates) {
-        if (fs::is_directory(c, ec) && hasLibFile(c)) {
-            return c.string();
-        }
-    }
-    return {};
-}
 
 /// 等待条件成立 (在容器 io 线程上轮转等待)
 asio::awaitable<bool> waitUntil(
@@ -479,7 +445,7 @@ asio::awaitable<TestResult> run_plugin_example_runtime_tests() {
         ioThread.join();
     }
 
-    std::cout << "[INFO] example_runtime done: passed=" << g_per_passed
+    TEST_INFO << "example_runtime done: passed=" << g_per_passed
               << " failed=" << g_per_failed << std::endl;
     co_return TestResult{g_per_passed, g_per_failed};
 }
