@@ -96,19 +96,45 @@ Write-Output "[gate] build dir : $BuildDir"
 
 # ---------------- 1. 构建 ----------------
 if ($Build) {
-    $buildParallel = Get-AgentxxBuildParallel
-    Write-Output "[gate] building agentxx_test (top-level target + install) ..."
-    & cmake --build $BuildDir --config Debug --target agentxx_test_repo --parallel $buildParallel
-    if ($LASTEXITCODE -ne 0) {
-        Record-Result "build" "fail" "cmake --build agentxx_test_repo"
-        Write-GateSummary
-        exit 1
+    # 顶层 agentxx_test_repo 目标会通过 ExternalProject 把 ~40 个依赖工程重新配置并
+    # 安装一遍 (无改动也要 30 多分钟)。默认构建目录已经配置过时, 改走
+    # windows_debug_build.bat --quick all: 直接构建嵌套的 lib / client / test 工程,
+    # 只编译改动部分并安装到 exec 目录 (与顶层构建产出相同)。
+    $debugBat = Join-Path $scriptDir "windows_debug_build.bat"
+    $defaultBuildDir
+        = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "agent/build/windows-debug"))
+    if ([System.IO.Path]::IsPathRooted($BuildDir)) {
+        $resolvedBuildDir = [System.IO.Path]::GetFullPath($BuildDir)
+    } else {
+        $resolvedBuildDir
+            = [System.IO.Path]::GetFullPath((Join-Path $repoRoot $BuildDir))
     }
-    & cmake --install $BuildDir --config Debug
-    if ($LASTEXITCODE -ne 0) {
-        Record-Result "build" "fail" "cmake --install"
-        Write-GateSummary
-        exit 1
+    $nestedLibCache
+        = Join-Path $resolvedBuildDir "agentxx_lib_repo-prefix/src/agentxx_lib_repo-build/CMakeCache.txt"
+    $quickBuild = ($resolvedBuildDir -ieq $defaultBuildDir) -and (Test-Path -LiteralPath $nestedLibCache)
+    if ($quickBuild) {
+        Write-Output "[gate] building via windows_debug_build.bat --quick all ..."
+        & cmd.exe /c "`"$debugBat`" --quick all"
+        if ($LASTEXITCODE -ne 0) {
+            Record-Result "build" "fail" "windows_debug_build.bat --quick all"
+            Write-GateSummary
+            exit 1
+        }
+    } else {
+        Write-Output "[gate] nested projects not configured; building top-level target + install ..."
+        $buildParallel = Get-AgentxxBuildParallel
+        & cmake --build $BuildDir --config Debug --target agentxx_test_repo --parallel $buildParallel
+        if ($LASTEXITCODE -ne 0) {
+            Record-Result "build" "fail" "cmake --build agentxx_test_repo"
+            Write-GateSummary
+            exit 1
+        }
+        & cmake --install $BuildDir --config Debug
+        if ($LASTEXITCODE -ne 0) {
+            Record-Result "build" "fail" "cmake --install"
+            Write-GateSummary
+            exit 1
+        }
     }
     Write-Output "[gate] building plugin targets ..."
     & pwsh -NoProfile -File (Join-Path $scriptDir "build_plugins.ps1") -BuildDir $BuildDir -Config Debug
