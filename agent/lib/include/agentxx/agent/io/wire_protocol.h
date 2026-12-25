@@ -177,8 +177,6 @@ inline std::string_view deltaTypeToString(WireDelta::Type t) noexcept {
             return "node_start";
         case T::NodeEnd:
             return "node_end";
-        case T::MessageUITip:
-            return "message_tip";
         case T::GenStatus:
             return "gen_status";
     }
@@ -242,9 +240,6 @@ inline std::optional<WireDelta::Type> deltaTypeFromString(std::string_view s) no
     if (s == "node_end") {
         return T::NodeEnd;
     }
-    if (s == "message_tip") {
-        return T::MessageUITip;
-    }
     if (s == "gen_status") {
         return T::GenStatus;
     }
@@ -302,20 +297,6 @@ inline utilxx_base::Json deltaToJson(const WireDelta& d) {
     if (d.message) {
         j["message"] = d.message->toJson();
     }
-    // MessageUITip: 提示级别
-    if (d.type == WireDelta::Type::MessageUITip) {
-        switch (d.tipType) {
-            case WireDelta::TipType::Warning:
-                j["tipType"] = "warning";
-                break;
-            case WireDelta::TipType::Error:
-                j["tipType"] = "error";
-                break;
-            default:
-                j["tipType"] = "info";
-                break;
-        }
-    }
     return j;
 }
 
@@ -347,16 +328,6 @@ inline std::optional<WireDelta> deltaFromJson(const utilxx_base::Json& j) {
     }
     if (j.contains("message") && j["message"].is_object()) {
         d.message = std::make_shared<ViewMessage>(ViewMessage::fromJson(j["message"]));
-    }
-    if (d.type == WireDelta::Type::MessageUITip) {
-        const auto tip = j.value("tipType", std::string{"info"});
-        if (tip == "warning") {
-            d.tipType = WireDelta::TipType::Warning;
-        } else if (tip == "error") {
-            d.tipType = WireDelta::TipType::Error;
-        } else {
-            d.tipType = WireDelta::TipType::Info;
-        }
     }
     if (d.type == WireDelta::Type::GenStatus) {
         d.genPhase = genPhaseFromString(j.value("genPhase", std::string{"done"}));

@@ -425,7 +425,7 @@ std::vector<WireSample> wireSamples() {
         m.argJson   = R"({"tool_name":"x"})";
         out.push_back({"interrupt_request", WireMessage{std::move(m)}});
     }
-    // 28) 中断应答 (请求)
+    // 28) 中断应答 (请求; canceled=true 表示用户取消整份表单)
     {
         WireInterruptResponse m;
         m.agentId   = "root";
@@ -434,7 +434,8 @@ std::vector<WireSample> wireSamples() {
         m.result    = utilxx_base::Json{
             {"allow", "true"}
         };
-        m.reqId = 16;
+        m.reqId    = 16;
+        m.canceled = true;
         out.push_back({"interrupt_response", WireMessage{std::move(m)}});
     }
     // 29) 中断过期 (推送)
@@ -691,8 +692,9 @@ std::string buildSchemaDoc(const std::vector<WireSample>& samples) {
     out += "- 每个 `type` 对应 `WireMessage` 变体的一个成员; 服务端按 `type` 分派, 未知\n";
     out += "  `type` 返回 `nullopt` (连接不断开)。\n";
     out += "- `delta` 里与具体 `type` 相关的字段: `streamRole` 只在 `stream_begin` 上出现\n";
-    out += "  (段角色: assistant/think), `tipType` 只在 `message_tip` 上出现 (info/warning/\n";
-    out += "  error), `genPhase` 只在 `gen_status` 上出现 (waiting/tool_call/done)。\n";
+    out += "  (段角色: assistant/think), `genPhase` 只在 `gen_status` 上出现 (waiting/\n";
+    out += "  tool_call/done)。提示与中断表单也是 `insert_message` / `update_message`\n";
+    out += "  的整条展示消息 (角色 tip / interrupt), 没有单独的提示增量。\n";
     out += "- `message` 是整条展示消息 (`insert_message` / `update_message`): 消息边界、正文、\n";
     out += "  工具参数与结果、成败、耗时、默认折叠都在这一条里; 文本增量 (`text_token` /\n";
     out += "  `thinking_token`) 只带追加的文本。\n";

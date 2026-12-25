@@ -651,6 +651,7 @@ static void testHistoryPrependAnchoring() {
             normalizeScreenForCompare(after, ScrollFixture::kWidth)
         );
     }
+
 }
 
 // ---------------------------------------------------------------------------

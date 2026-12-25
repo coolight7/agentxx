@@ -248,8 +248,10 @@ asio::awaitable<void> test_eventbridge_error() {
     co_return;
 }
 
-/// 验证 MessageUITip: CHANNEL_WRITE "message_tip" -> WireDelta::MessageUITip (warning/error/info)
+/// 验证 message_tip 通道: 服务端写入一条 Role::Tip 展示行, 再以 insert_message
+/// 下发 (tipType 映射提示级别; 行默认折叠)
 asio::awaitable<void> test_eventbridge_message_tip() {
+    using VM = agentxx::agent::ViewMessage;
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     auto session      = std::make_shared<agentxx::agent::Session>();
     auto io           = std::make_shared<TestEbIO>();
@@ -272,12 +274,27 @@ asio::awaitable<void> test_eventbridge_message_tip() {
     });
     XX_TEST_EXPECT_EQ(io->deltas.size(), size_t{1});
     if (!io->deltas.empty()) {
-        XX_TEST_EXPECT_TRUE(io->deltas[0].type == agentxx::agent::WireDelta::Type::MessageUITip);
-        XX_TEST_EXPECT_TRUE(io->deltas[0].tipType == agentxx::agent::WireDelta::TipType::Warning);
-        XX_TEST_EXPECT_EQ(
-            io->deltas[0].text,
-            std::string{"LLM API 请求失败，6 秒后自动重试 (2/5)"}
-        );
+        const auto& d = io->deltas[0];
+        XX_TEST_EXPECT_TRUE(d.type == agentxx::agent::WireDelta::Type::InsertMessage);
+        XX_TEST_EXPECT_TRUE(d.message != nullptr);
+        if (d.message) {
+            XX_TEST_EXPECT_TRUE(d.message->role == VM::Role::Tip);
+            XX_TEST_EXPECT_TRUE(!d.message->id.empty());
+            XX_TEST_EXPECT_TRUE(d.message->collapsed);
+            XX_TEST_EXPECT_EQ(
+                d.message->text,
+                std::string{"LLM API 请求失败，6 秒后自动重试 (2/5)"}
+            );
+            XX_TEST_EXPECT_TRUE(d.message->tip.has_value());
+            if (d.message->tip) {
+                XX_TEST_EXPECT_TRUE(d.message->tip->tipLevel == VM::TipLevel::Warning);
+            }
+        }
+    }
+    // 提示行进了会话展示历史 (重连/重放看到同一行)
+    XX_TEST_EXPECT_EQ(session->viewWindow().size(), size_t{1});
+    if (!session->viewWindow().empty()) {
+        XX_TEST_EXPECT_TRUE(session->viewWindow()[0].role == VM::Role::Tip);
     }
 
     // error 级别
@@ -295,9 +312,14 @@ asio::awaitable<void> test_eventbridge_message_tip() {
     });
     XX_TEST_EXPECT_EQ(io->deltas.size(), size_t{2});
     if (io->deltas.size() >= 2) {
-        XX_TEST_EXPECT_TRUE(io->deltas[1].tipType == agentxx::agent::WireDelta::TipType::Error);
-        XX_TEST_EXPECT_EQ(io->deltas[1].text, std::string{"boom"});
+        const auto& d = io->deltas[1];
+        XX_TEST_EXPECT_TRUE(d.type == agentxx::agent::WireDelta::Type::InsertMessage);
+        if (d.message && d.message->tip) {
+            XX_TEST_EXPECT_TRUE(d.message->tip->tipLevel == VM::TipLevel::Error);
+        }
+        XX_TEST_EXPECT_EQ(d.message ? d.message->text : std::string{}, std::string{"boom"});
     }
+    XX_TEST_EXPECT_EQ(session->viewWindow().size(), size_t{2});
 
     // 默认 info 级别
     bridgeCb(neograph::graph::GraphEvent{
@@ -310,8 +332,13 @@ asio::awaitable<void> test_eventbridge_message_tip() {
     });
     XX_TEST_EXPECT_EQ(io->deltas.size(), size_t{3});
     if (io->deltas.size() >= 3) {
-        XX_TEST_EXPECT_TRUE(io->deltas[2].tipType == agentxx::agent::WireDelta::TipType::Info);
+        const auto& d = io->deltas[2];
+        XX_TEST_EXPECT_TRUE(d.type == agentxx::agent::WireDelta::Type::InsertMessage);
+        if (d.message && d.message->tip) {
+            XX_TEST_EXPECT_TRUE(d.message->tip->tipLevel == VM::TipLevel::Info);
+        }
     }
+    XX_TEST_EXPECT_EQ(session->viewWindow().size(), size_t{3});
 
     co_return;
 }
@@ -1494,9 +1521,11 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
         Flow  f;
         f = makeFlow();
         startInterrupted(f, "part-1", "part-2");
-        // 中断时定稿的半截输出 + 重试输出都在同一行 (插入过一次, 之后按 id 追加)
-        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{1});
+        // 中断时定稿的半截输出 + 重试输出都在同一行 (插入过一次, 之后按 id 追加);
+        // 重试提示是服务端写入的一条 Tip 行, 排在它后面
+        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{2});
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"part-1part-2"});
+        XX_TEST_EXPECT_TRUE(f.session->viewWindow()[1].role == VM::Role::Tip);
 
         // 定稿对账: content 只有最后一次尝试的文本 -> 行文本必须保持追加结果
         auto cb = f.bridge->makeCallback();
@@ -1514,7 +1543,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
                  })},
             }
         });
-        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{1});
+        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{2});
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"part-1part-2"});
         XX_TEST_EXPECT_EQ(overwrittenTexts(f).size(), size_t{0});
     }
@@ -1524,6 +1553,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
         Flow  f;
         f = makeFlow();
         startInterrupted(f, "abc", "def");
+        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{2});
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"abcdef"});
 
         auto cb = f.bridge->makeCallback();
@@ -1546,7 +1576,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
             }
         });
         // 两条定稿消息都只含片段, 都不能把整行换掉
-        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{1});
+        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{2});
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"abcdef"});
         XX_TEST_EXPECT_EQ(overwrittenTexts(f).size(), size_t{0});
     }
@@ -1586,10 +1616,13 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
             makeChunk(neograph::ChatStreamChunk::TYPE_CONTENT, "body")
         });
         cb(neograph::graph::GraphEvent{ET::NODE_END, "llm", neograph::json::object()});
-        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{2});
+        // 思考行定稿 -> 重试提示 Tip 行 -> 正文行
+        XX_TEST_EXPECT_EQ(f.session->viewWindow().size(), size_t{3});
         XX_TEST_EXPECT_TRUE(f.session->viewWindow()[0].role == VM::Role::Think);
+        XX_TEST_EXPECT_TRUE(f.session->viewWindow()[1].role == VM::Role::Tip);
+        XX_TEST_EXPECT_TRUE(f.session->viewWindow()[2].role == VM::Role::Assistant);
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"t-1t-2"});
-        XX_TEST_EXPECT_EQ(rowText(f, 1), std::string{"body"});
+        XX_TEST_EXPECT_EQ(rowText(f, 2), std::string{"body"});
 
         cb(neograph::graph::GraphEvent{
             ET::CHANNEL_WRITE,
@@ -1609,7 +1642,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
         // 思考行: 定稿只有最后一次尝试 -> 保持追加结果
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"t-1t-2"});
         // 正文行: 定稿文本完整包含流式累积 -> 换成定稿文本 (只剩新增部分)
-        XX_TEST_EXPECT_EQ(rowText(f, 1), std::string{"body-extended"});
+        XX_TEST_EXPECT_EQ(rowText(f, 2), std::string{"body-extended"});
         const auto texts = overwrittenTexts(f);
         XX_TEST_EXPECT_EQ(texts.size(), size_t{1});
         if (texts.size() == 1) {

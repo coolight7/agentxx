@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,8 +54,12 @@ namespace client {
 /// | 已处理 + 展开 | `-` | 头行 + 结果文本 + 描述内容块 (跳过控件/提交行) | 是 (点头行收起) |
 ///
 /// 未处理的消息**不可能被折叠**: 渲染与命中都不读 `collapsed`, 用户的注意力
-/// 不会被"折叠成一个 + 的待办"挡住; 处理完成的那一刻自动折叠成一行摘要
-/// (见 [confirm] / [cancel] 与 client 侧的过期通知处理)。
+/// 不会被"折叠成一个 + 的待办"挡住; 处理完成后服务端以 update_message 下发
+/// 新状态 (状态字段与 `collapsed = true`), 行变成一行摘要。
+///
+/// 处理状态 (interruptStatus / interruptResult / collapsed) 由服务端写入,
+/// 本类只按这些字段渲染: [confirm] / [cancel] 把表单值或取消经结果通道回传
+/// client 线程, 不改消息内容; 新状态等服务端的更新到达。
 ///
 /// 折叠/展开的命中只在**头行/摘要行** (整行判定), 不并进消息列表的
 /// `handleCollapsibleClick` —— 否则展开态的控件点击会被折叠判定抢走。
@@ -121,7 +126,10 @@ public:
     /// 注册中断请求的结果回传通道 (client 线程经 enqueueUiAction 调用)
     void attachChannel(int64_t wireId, std::shared_ptr<InterruptResultChannel> ch);
 
-    /// 释放中断请求的通道映射与该请求全部 UI 状态 (中断流程结束时调用)
+    /// 释放中断请求的通道映射 (中断流程结束时调用)
+    ///
+    /// 该请求的行仍处于等待态时保留表单状态与提交标记 (服务端更新到达前
+    /// 用户已输入的内容不被重置); 行已不在等待态时一并清掉表单状态
     void releaseChannel(int64_t wireId);
 
     /// 清空全部 UI 状态与通道映射 (消息整体替换/重连时调用)
@@ -371,10 +379,10 @@ private:
     bool sendSubmit(int64_t wireId, const InterruptFormSubmit& submit);
 
     /// 提交整份表单: 校验全部控件 (失败写各自 tip 不提交); 成功经通道回传
-    /// `{"values": {控件 id: 值}}`
+    /// `{"values": {控件 id: 值}}`, 行状态等收到服务端更新后变化
     void confirm(size_t msgIndex);
 
-    /// 取消整个中断请求 (通道回传整体取消)
+    /// 取消整个中断请求 (通道回传整体取消); 行状态等收到服务端更新后变化
     void cancel(size_t msgIndex);
 
     TUICtx& ctx_;
@@ -394,6 +402,10 @@ private:
 
     /// 中断请求 → 表单状态 (key = 中断请求 id, 一份表单一条状态)
     std::map<int64_t, FormState> states_;
+
+    /// 已提交/已取消的请求 id (等服务端 update_message 确认; 期间忽略重复
+    /// 点击, 同一份表单只回传一次结果)
+    std::set<int64_t> submitted_;
 
     /// 中断请求 → 描述解析缓存 (key = 中断请求 id; UI 线程独占;
     /// 布局函数为 const, 故此处 mutable)

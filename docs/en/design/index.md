@@ -60,7 +60,7 @@ Agentxx is an AI Agent framework implemented in C++23, compiled with C++26/C17 s
 ### Core Conversational Capabilities
 
 - **Multi-Turn Conversations**: Comprehensive multi-turn conversation management, maintaining dual message sets: `viewMessages` (append-only complete historical log) and `llmMessages` (compressible LLM context).
-- **Streaming Output**: LLM responses are streamed as incremental Delta events (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end plus the UI-state ops turn_start / turn_end / node_start / node_end / message_tip / gen_status), with each Delta bearing a monotonically increasing `seq` for replay and synchronization. **The agent is the only writer of the view history**: message boundaries, text grouping, durations, default collapsed state and ids are all decided on the agent side; a client only keeps a copy (append text by id / upsert a whole row / drop the streaming item) and has no grouping or write-back heuristics left (see "Delta" below).
+- **Streaming Output**: LLM responses are streamed as incremental Delta events (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end plus the UI-state ops turn_start / turn_end / node_start / node_end / gen_status), with each Delta bearing a monotonically increasing `seq` for replay and synchronization. **The agent is the only writer of the view history**: message boundaries, text grouping, durations, default collapsed state and ids are all decided on the agent side; a client only keeps a copy (append text by id / upsert a whole row / drop the streaming item) and has no grouping or write-back heuristics left; tip rows and interrupt form rows are also written by the server and sent as insert_message / update_message, the client never builds local rows (see "Delta" below).
 - **Multi-Model Support**: Dynamic per-session (`sessionId`) model switching at runtime, supporting OpenAI Chat Completions, Anthropic Messages, and OpenAI Responses (Codex) provider protocols.
 - **Context Compaction**: `SummarizationMiddleware` automatically compresses historical messages when context approaches the model token limit, supporting tool call deduplication and truncation. The compaction result is written back to the session `llmMessages` immediately (and persisted during the next throttled flush), so a killed process does not lose it and does not re-compact in a loop after restart; compaction is mutually exclusive per session (manual vs. in-turn); the "Summarizing…" tip message is reused by its pending id, so an interrupt/resume does not append duplicates; once compaction ends the tip text is the result line (`Summarized LLM Context old->new/max · duration`) followed by a blank-line separated `[Result]` section holding the summary text written back to the context (only when an LLM compaction actually ran; the hard-truncate fallback appends nothing); the blank lines make `[Result]` its own line when the TUI renders the expanded tip as markdown (adjacent single newlines are merged into a space). Failure and cooldown handling: consecutive LLM failures are counted per turn (`graphDataKey_summarizationFailCount`) and fall back to a **hard truncation** (dropping the oldest messages by token budget) after 2 failures or at >= 95% token usage; "less than 2 new messages since the last compaction" is treated as a cooldown (`graphDataKey_summarizationLastMsgCount`) that skips redundant LLM compaction (avoiding a useless compaction subagent every turn); a manual compaction waits at most 2 minutes (so a stuck subagent cannot occupy the io thread forever — the timeout falls back to hard truncation); a single queued input (user message), as well as a next-step/inject injected input, reaching `userInputSummaryLimitLength` (default 8K characters, 0=disabled) is offloaded to share_store — the LLM context/request keeps only the leading excerpt plus a fetch hint (**the hint carries a handle such as `input:3`**; the model pages the rest back with `agentxx_share_store`), while display history and the turn echo keep the full original text; the judgement and hint format are shared with tool output compaction (`agentxx::util::offloadShareStoreIfOversized`).
 - **Chain-of-Thought (CoT) Display**: Streams and renders LLM reasoning/thinking content in real time.
@@ -1145,7 +1145,9 @@ AgentIOBase (Client Endpoints: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedC
     ├── onDelta/onSync/onTurnResult/onContextStats (protected) ← Receives peer events → Render
     ├── getInput()         → Reads input from stdin / FTXUI
     ├── handleInterrupt()  → Renders the interrupt form inline in the message list and awaits
-    │                        submit/cancel (TUI: Role::Interrupt message + InterruptView; CLI: item-by-item Q&A)
+    │                        submit/cancel (TUI: the form row is written by the server, the client
+    │                        only attaches the result channel and renders it with InterruptView;
+    │                        CLI: item-by-item Q&A)
     └── onPeerMessage()    → Overridden: additionally handles interrupt_request / log / model_list /
                               model_info / permission_state / session_title / async_works /
                               reply / hello_ack, etc.
@@ -1215,7 +1217,8 @@ NeoGraph GraphEngine (run_stream_async)
                 │     ├── LLM_TOKEN     → publishModelToken (bus event, zero-cost if no subscribers)
                 │     │                   + emitDelta(TextToken/ThinkToken, with intra-node timing)
                 │     ├── CHANNEL_WRITE → handleChannelWrite:
-                │     │                   - "message_tip" channel → Delta::MessageTip
+                │     │                   - "message_tip" channel → the server writes a Role::Tip
+                │     │                       row + insert_message (skipped when headless)
                 │     │                   - "messages" channel:
                 │     │                     assistant → reconcileSegment: create a row
                 │     │                       when the step has no segment yet, replace
@@ -1440,7 +1443,9 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │                                    │
   │ (Optional) Interrupt Expiration    │
   │←── interrupt_expired {agentId, sessionId, id} ─│ On timeout, grace expiry (when the switch is on),
-  │                                    │ or session cancel, the client marks the prompt as expired
+  │                                    │ or session cancel, the client closes the form channel and
+  │                                    │ stops waiting; the row state comes from the server's
+  │                                    │ update_message (Expired + collapsed)
   │                                    │ and ends the waiting state
 ```
 
@@ -2053,14 +2058,14 @@ EventBus (Event Bus)
   - Tool: `ToolData` (`toolName`, `toolCallId`, `toolResult`, `diff`, `toolFinished`).
   - Think: `ThinkData` (`reasoningTokens`, `isEncrypted`).
   - Tip: `TipData` (`tipLevel`: `Info`/`Warning`/`Error`)—system notifications and turn statistics are atomically inserted via `InsertMessage`.
-  - Interrupt: `InterruptData` (`interruptId`, `ui` = declarative form descriptor, status `Waiting`/`Confirmed`/`Cancelled`/`Expired`, `interruptResult` = submitted values display text).
+  - Interrupt: `InterruptData` (`interruptId`, `ui` = declarative form descriptor, status `Waiting`/`Confirmed`/`Canceled`/`Expired` written by the server, `interruptResult` = server-generated result display text).
 - Serialization: `toJson`/`fromJson` shared between Wire Sync and chained hashing.
 
 ### Delta (Streaming Incremental Event, Unified seq)
-- Type: six message-level ops (`stream_begin` / `text_token` / `thinking_token` / `insert_message` / `update_message` / `stream_end`) and six UI-state ops (`turn_start` / `turn_end` / `node_start` / `node_end` / `message_tip` / `gen_status`).
-- Fields: `seq` (monotonically increasing per session, shared by `EventBridge` and `SessionRuntime` via `Session::nextDeltaSeq`), `msgId` (every message-level op is addressed by id), `text` (appended stream text / tip body), `message` (full `ViewMessage` for insert/update), `streamRole` + `think` (for `stream_begin`), `nodeName`/`startTimeMs`/`durationMs`, `tps` (turn-level average rate for `turn_end`), `tipType` (for `message_tip`), `genPhase` + `toolName` (for `gen_status`).
+- Type: six message-level ops (`stream_begin` / `text_token` / `thinking_token` / `insert_message` / `update_message` / `stream_end`) and five UI-state ops (`turn_start` / `turn_end` / `node_start` / `node_end` / `gen_status`).
+- Fields: `seq` (monotonically increasing per session, shared by `EventBridge` and `SessionRuntime` via `Session::nextDeltaSeq`), `msgId` (every message-level op is addressed by id), `text` (appended stream text), `message` (full `ViewMessage` for insert/update), `streamRole` + `think` (for `stream_begin`), `nodeName`/`startTimeMs`/`durationMs`, `tps` (turn-level average rate for `turn_end`), `genPhase` + `toolName` (for `gen_status`).
 - **A tool call is an ordinary history row**: there is no tool_start/tool_end op — the call inserts a `role=tool` row whose text is the argument JSON, and the result arrives as a whole-row `update_message` (`toolResult` / `toolFinished` / `status` / `durationMs` on the row). Success is expressed only by the row's `status` (`ok`/`failed`/`interrupted`/`canceled`, decided by the execution layer); clients never parse the result text.
-- `message_tip`: transient tip rendered in UI only. **Local rows** (interrupt forms, transient tips) that a client creates itself always use the `local_` id prefix, so agent ops never hit them.
+- **Tips and interrupt forms are ordinary view rows too**: the server writes a `role=tip` / `role=interrupt` row and sends it by id (ask = `insert_message`, confirm/cancel/expire = `update_message`); there is no separate tip delta and the client no longer creates local rows (every row in the copy comes from the server).
 - `gen_status`: placeholder for the generation phase (Waiting / ToolCall / Done), UI only.
 
 ### View History (viewMessages) and the Client Copy

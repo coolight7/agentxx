@@ -265,6 +265,14 @@ struct InterruptUi {
 /// - 非对象 values 统一为空对象 (取消/未提交时为空对象)
 utilxx_base::Json makeInterruptResult(const utilxx_base::Json& values);
 
+/// 中断处理结果展示文本 (服务端写入中断行的 `interruptResult` 字段)
+///
+/// 按描述里 `control` 块的顺序拼接 "标签: 值, ...": 标签取 `label`, 为空时用
+/// 控件 id; 结果里没有的控件不参与。只用于界面展示, 不参与业务取值。
+/// - `result`: 客户端应答的结果对象 (`{"values": {...}}`) 或纯 values 对象
+/// - 返回空串: 结果不是对象 / 没有可展示的控件值 (如无控件表单)
+std::string interruptResultText(const InterruptUi& ui, const utilxx_base::Json& result);
+
 /// 结果值容错读取 (结果对象或其内层 `values` 对象均可传入)
 ///
 /// - 对象含 `values` 对象时自动逐层展开 (兼容整体结果对象与纯 values 对象两种形式)

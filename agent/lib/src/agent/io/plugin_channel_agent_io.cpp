@@ -168,6 +168,23 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
                 }
                 break;
             }
+            if (msg.role == R::Tip && msg.tip) {
+                // 提示行 (服务端写入展示历史的 Role::Tip): 派生成 TIP 事件
+                utilxx_base::Json payload = utilxx_base::Json::object();
+                switch (msg.tip->tipLevel) {
+                    case ViewMessage::TipLevel::Warning:
+                        payload["level"] = "warning";
+                        break;
+                    case ViewMessage::TipLevel::Error:
+                        payload["level"] = "error";
+                        break;
+                    default:
+                        payload["level"] = "info";
+                        break;
+                }
+                emit(AGENTXX_PLUGIN_CHANNEL_EVT_TIP, 0, msg.text, &payload);
+                break;
+            }
             // 其它角色 (assistant/think 的定稿行): 正文已经以 token 发出, 不重复派生
             break;
         }
@@ -198,22 +215,6 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
             payload["phase"]          = std::string{io::genPhaseToString(delta.genPhase)};
             payload["toolName"]       = delta.toolName;
             emit(AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS, 0, {}, &payload);
-            break;
-        }
-        case T::MessageUITip: {
-            utilxx_base::Json payload = utilxx_base::Json::object();
-            switch (delta.tipType) {
-                case WireDelta::TipType::Warning:
-                    payload["level"] = "warning";
-                    break;
-                case WireDelta::TipType::Error:
-                    payload["level"] = "error";
-                    break;
-                default:
-                    payload["level"] = "info";
-                    break;
-            }
-            emit(AGENTXX_PLUGIN_CHANNEL_EVT_TIP, 0, delta.text, &payload);
             break;
         }
         case T::TurnStart:

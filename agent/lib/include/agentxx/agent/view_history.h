@@ -235,6 +235,8 @@ private:
     void enqueueViewPersist(PendingViewOp op);
 
     /// 回放并清空待写入磁盘队列 (更新节流时间戳)
+    /// - 写库回调里可能追加新行 (如持久化降级提示写一条 Tip 行) 并再次请求刷出,
+    ///   用 flushing_ / flushAgain_ 把重入的请求放到本轮结束后再刷
     void flushPendingViewOps();
 
     /// 持久化回调 (与会话共用同一份 SessionStoreHooks; 本类只用其中四个)
@@ -255,6 +257,11 @@ private:
     std::vector<ViewMessage> viewWindow_;
 
     std::vector<PendingViewOp> pendingViewOps_;
+
+    /// 正在回放待写入磁盘队列 (写库回调内再次调用 flushPendingViewOps 时只置 flushAgain_)
+    bool flushing_ = false;
+    /// 回放期间又收到刷出请求 (本轮流完后继续)
+    bool flushAgain_ = false;
 
     /// 标记: 有淘汰待做 (待写入磁盘队列非空时不能删内存, 否则队列里的下标失效)
     bool viewEvictPending_ = false;

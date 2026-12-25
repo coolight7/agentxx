@@ -2795,7 +2795,7 @@ plugin:
 | | `close_channel(id)` | 关通道 (最后一条事件固定 `CLOSED`) |
 | 输入 | `send_input(id, input_json)` | 输入 JSON 与 FFI 同构 (`text`/`attachments`/`model`/`delivery`) |
 | | `cancel(id)` / `select_model(id, model)` | 取消当前轮次 / 换模型 |
-| | `respond_interrupt(id, interrupt_id, values_json)` | 应答 HIL 询问 (`{"values":{...}}`) |
+| | `respond_interrupt(id, interrupt_id, values_json)` | 应答 HIL 询问 (`{"values":{...}}`); 中断展示行由服务端写入并在应答后以 update_message 更新状态与结果文本 |
 | 查询 | `get_channel_state(id)` | 通道状态 JSON (不含消息正文) |
 | | `get_context_messages(id)` | 通道会话的 LLM 上下文 (JSON 数组文本) |
 | | `list_runtime()` | `{roots:[{rootId,name,state,configSummary,channels}], triggers, timers}` |
@@ -2916,7 +2916,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `QUEUE_STATE` | — | `state` / `items[{id,text,createdAtMs}]` |
 | `INTERRUPT` | — | `id` / `node` / `value` / `argJson` (带 `interrupt_id`) |
 | `INTERRUPT_EXPIRED` | — | `id` |
-| `TIP` | 提示文本 | `level` (info/warning/error) |
+| `TIP` | 提示文本 | `level` (info/warning/error); 由展示行 (`Role::Tip`) 的插入/更新派生 |
 | `ERROR` | 错误文本 | `code` / `message` |
 | `CLOSED` | — | `reason` (closed / root_unmounted / plugin_stopped / 错误原因) |
 

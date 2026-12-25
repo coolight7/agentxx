@@ -39,6 +39,7 @@
 - 待输入队列异常
 - 压缩提示词中的 目标 分段明确用户目标意图，强化自行实施任务
 - 增加 bun 探测
+- 调整edit tool 长度限制放宽到 10mb 大小
 
 - AGENTXX_FFI_EVT_* 重构为 AGENTXX_FFI_EVENT_*
 - 并发 subagent 异常
@@ -75,8 +76,3 @@ is already open by agent
 'agent_59' opening the same store
 root (one on-disk session store
 can only be written by one agent)
-
-- tui 滑动到顶部触发加载历史报错：
-[W] [tui] drop non-contiguous
-history page (start=23495,
-count=100, window start=23658)

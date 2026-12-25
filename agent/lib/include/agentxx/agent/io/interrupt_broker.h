@@ -40,6 +40,16 @@ public:
         std::shared_ptr<AgentIOTransportBase> sender;
     };
 
+    /// 一次中断询问的结束方式 (结算展示历史里的中断行用)
+    enum class Outcome : uint8_t {
+        /// 用户提交了表单 (result 为提交值)
+        Confirmed,
+        /// 用户取消了整份表单
+        Canceled,
+        /// 等待结束但用户未应答: 超时 / 本轮取消 / 运行时停止
+        Expired,
+    };
+
     /// 外部运行环境 (由 SessionRuntime 提供; 回调在 io 线程上调用)
     struct Port {
         asio::any_io_executor ex;
@@ -53,6 +63,12 @@ public:
         std::function<bool()> hasAliveUiClient;
         /// 本轮取消令牌 (为空表示没有可等待的令牌)
         std::function<std::shared_ptr<neograph::graph::CancelToken>()> cancelToken;
+        /// 中断询问已建立: 由会话运行时写入展示历史 (先于 publish 询问请求)
+        std::function<void(int64_t id, std::string_view argJson)> onAsked;
+        /// 中断询问已结束: 由会话运行时更新展示历史里的中断行
+        /// - `result`: 结束时拿到的结果 (Confirmed 时用于生成结果展示文本)
+        std::function<void(int64_t id, Outcome outcome, const utilxx_base::Json& result)>
+            onSettled;
     };
 
     explicit InterruptBroker(Port port);
@@ -66,9 +82,10 @@ public:
     // -------------------------------------------------------------------
 
     /// 发起一次中断询问并等待结果
+    /// - 询问建立后先经 Port::onAsked 写入展示历史 (中断表单行), 再发询问请求
     /// - 没有界面连接且未设超时时照样挂起 (等客户端重新接入或运行时停止), 记一条警告
-    /// - 本轮取消返回 `{"__Canceled__": true}`
-    /// - 超时或异常结束返回空数组, 并通知有连接的客户端该询问已过期
+    /// - 本轮取消返回 `{"__Canceled__": true}`, 该行按过期结算
+    /// - 超时或异常结束返回空数组, 该行按过期结算, 并通知有连接的客户端该询问已过期
     asio::awaitable<utilxx_base::Json> ask(
         std::string_view interruptNode,
         std::string_view interruptValue,
@@ -76,8 +93,9 @@ public:
     );
 
     /// 客户端回了 interrupt_response: 结束该询问并通知其它关注者
+    /// - `canceled` = 用户取消了整份表单 (否则按提交结算)
     /// - `return` false = 没有这个 id (已回答或不存在)
-    bool resolve(int64_t id, utilxx_base::Json result);
+    bool resolve(int64_t id, utilxx_base::Json result, bool canceled = false);
 
     /// 结束全部未解决的询问 (运行时停止 / 宽限期满): 等的一方拿到空数组
     void failAllPending();
@@ -117,6 +135,8 @@ private:
 
     /// 通知关注者某条中断询问已结束
     void publishExpired(int64_t id);
+    /// 把结算结果交给会话运行时更新展示历史里的中断行
+    void settle(int64_t id, Outcome outcome, const utilxx_base::Json& result);
 
     Port                                port_;
     std::map<int64_t, PendingInterrupt> pending_;

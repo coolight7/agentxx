@@ -616,13 +616,27 @@ protected:
 private:
 
     // -----------------------------------------------------------------------
+    // 中断表单等待 (client 线程)
+    // -----------------------------------------------------------------------
+
+    /// 一次中断表单的等待结果
+    struct InterruptFormOutcome {
+        /// 是否有可用结果: false = 通道被关闭 (过期/退出), 不回应用答
+        bool              answered = false;
+        /// 用户取消整份表单 (否则为提交)
+        bool              canceled = false;
+        utilxx_base::Json values   = utilxx_base::Json::object();
+    };
+
+    /// 等一次中断表单的提交或取消 (client 线程)
+    /// - 中断展示行由服务端写入并下发 (一条询问一条 Role::Interrupt 行), 本端
+    ///   只把后端结果通道挂到 UI 线程的表单上
+    /// - 通道被关闭 (服务端过期通知 / 退出) 时结束, `answered` 为 false
+    asio::awaitable<InterruptFormOutcome> awaitInterruptForm(int64_t wireId);
+
+    // -----------------------------------------------------------------------
     // 协议处理辅助 (client 线程, 须持有 sharedState_.mutex())
     // -----------------------------------------------------------------------
-    /// 追加一条客户端自造的行 (中断表单 / 瞬态提示 / 中断输入回显)
-    /// - 行 id 必须带 `local_` 前缀 (不会与 agent 分配的消息 id 冲突)
-    /// - 超出本地条数上限时投递一次清理检查
-    void pushLocalRowLocked(TUIRenderState& st, TUIMessage row);
-
     void cancelCurrentRunLocked(TUIRenderState& st);
     void sendUserInputLocked(
         TUIRenderState&                              st,
@@ -665,21 +679,29 @@ private:
             historyPageTimer_->cancel();
             historyPageTimer_.reset();
         }
+        // 旧会话的消息列表已不在: 那边被推迟的清理检查作废
+        localTrimDeferred_.store(false, std::memory_order_release);
     }
 
     // ---- 本地消息条数上限 (保留窗口见 model/message_window.h) ----
 
     /// 投递一次"本地消息上限清理检查" (client 线程; 已有未执行的检查时忽略):
     /// 判定与执行必须在 UI 线程完成 —— 只有消息列表组件知道视口当前显示到哪一条
-    /// - 触发点: 展示消息入列 (agent 下发的历史行/本地行/瞬态提示) 与增量补拉后
-    ///   条数超过上限时
+    /// - 触发点: 展示消息入列 (服务端下发的历史行) 与增量补拉后条数超过上限时
     void scheduleLocalTrimCheck();
     /// 本地消息上限清理检查 (UI 线程, 帧首动作队列中执行, 渲染之前):
     /// 清理保留窗口 (max(末尾 kLocalMessageLimit 条, 视口及其上方的几条)) 之前的
     /// 头部消息, 同步收缩滚动列表的并行数组与渲染缓存, 并让历史窗口可重新分页拉回
+    /// - 历史分页请求进行中时推迟 (置 localTrimDeferred_), 见 [retryDeferredLocalTrimCheck]
     void applyLocalTrimCheck();
+    /// 分页请求结束时补做请求进行中被推迟的清理检查 (页被丢弃 / 空页 / 失败 / 超时)
+    /// - 页已应用 (头部前插) 时不补做: 前插按约定不触发清理, 刚拉回的一页留在
+    ///   视口上方供上滚查看
+    void retryDeferredLocalTrimCheck();
     /// 是否有待执行的清理检查 (UI 线程动作里复位; 一帧内多次 push 只投递一次)
     std::atomic<bool> localTrimCheckQueued_{false};
+    /// 清理检查因历史分页请求进行中被推迟 (请求结束后补做)
+    std::atomic<bool> localTrimDeferred_{false};
 
     // ---- 会话列表分页 (会话选择弹窗数据源, keyset 游标按最近活动降序) ----
 
@@ -884,6 +906,7 @@ private:
     std::shared_ptr<ftxui::ScreenInteractive> screen_;
     std::thread                               uiThread_;
     std::atomic<bool>                         running_{false};
+    /// 有中断表单在等待用户操作 (输入栏显示 ! 指示, 期间不允许压缩/切会话)
     std::atomic<bool>                         awaitingInterruptInput_{false};
     /// 启动信息 (MCP/Skill/Memory/插件清单) 是否已请求过 (只请求一次)
     std::atomic<bool>                         componentsRequested_{false};
@@ -991,10 +1014,10 @@ private:
 
     // ---- 中断请求 (client 线程独占) ----
     /// 当前进行中中断的 wire id (onPeerMessage 收到 WireInterruptRequest 时设置,
-    /// 与 handleInterrupt 同线程顺序执行, 无需同步)
+    /// 与等待表单的协程同线程顺序执行, 无需同步)
     int64_t interruptWireId_ = 0;
-    /// 进行中中断的结果回传通道: wireId → 通道 (中断输入消息共享引用)。
-    /// handleInterrupt 插入/移除; WireInterruptExpired / stop() 关闭通道以终止等待
+    /// 进行中中断的结果回传通道: wireId → 通道 (一条询问一份表单)。
+    /// awaitInterruptForm 插入/移除; WireInterruptExpired / stop() 关闭通道以终止等待
     std::map<int64_t, std::shared_ptr<InterruptResultChannel>> activeInterrupts_;
 
     // ---- 连接失败重试 (跨线程原子标志) ----

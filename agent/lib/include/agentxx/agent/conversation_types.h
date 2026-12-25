@@ -50,13 +50,13 @@ struct ViewMessage {
         /// - 正文通常很长, 默认折叠展示 (见 [makeText])
         Event
     };
-    /// 提示消息级别 (System 提示消息使用, 与 agentxx::agent::WireDelta::TipType 对应)
+    /// 提示消息级别 (Role::Tip 使用)
     enum class TipLevel : uint8_t {
         Info,
         Warning,
         Error
     };
-    /// 中断表单状态 (Role::Interrupt 消息使用)
+    /// 中断表单状态 (Role::Interrupt 消息使用; 状态由服务端写入, 客户端只按下发值渲染)
     enum class InterruptStatus : uint8_t {
         /// 等待用户操作 (可交互)
         Waiting,
@@ -64,7 +64,7 @@ struct ViewMessage {
         Confirmed,
         /// 已取消 (用户主动取消整个中断请求)
         Canceled,
-        /// 已过期 (server 通知中断超时/会话取消, 不再可交互)
+        /// 已过期 (服务端结束等待: 超时/会话取消/进程重启后遗留, 不再可交互)
         Expired
     };
 
@@ -123,7 +123,7 @@ struct ViewMessage {
 
     // ---- 成员: 按对齐/尺寸从大到小排列, 减少结构体内填充字节 ----
     // ---- 通用字段 (所有 role) ----
-    /// 历史消息 id (appendViewMessage 分配); 客户端本地消息 (如 TUI 中断消息) 可为空
+    /// 历史消息 id (服务端 appendViewMessage 分配, 全端一致)
     std::string id;
     /// 正文: User/Assistant/Think/System 消息文本; Tool 消息为工具参数
     /// (arguments JSON 字符串, 与渲染侧现有约定一致)
@@ -179,7 +179,7 @@ struct ViewMessage {
         return eventNameOfInputSource(source).empty() ? Role::User : Role::Event;
     }
 
-    /// 该消息是否有可展示的内容 (写入/加载/客户端插入时用它过滤"看不见"的消息)
+    /// 该消息是否有可展示的内容 (写入/加载时用它过滤"看不见"的消息)
     ///
     /// 判据 (只含空白/零宽占位符的正文视为无内容):
     /// - 带附件的消息恒为有内容 (附件卡片本身可见)
@@ -256,13 +256,6 @@ struct AppendComponentNotification {
 };
 
 struct WireDelta {
-    /// 提示消息级别 (MessageUITip 使用)
-    enum class TipType : uint8_t {
-        Info,    ///< 普通提示
-        Warning, ///< 警告
-        Error,   ///< 错误
-    };
-
     /// 生成阶段 (GenStatus 使用): 模型节点执行期间 UI 占位提示的位置
     ///
     /// 占位提示只用于填补"节点已开始执行但尚无任何可见输出"的空档:
@@ -278,11 +271,12 @@ struct WireDelta {
         Done,
     };
 
-    /// 会话增量操作 (展示历史单写者: agent 生成, 客户端只按 id 应用)
+    /// 会话增量操作 (展示历史单写者: 服务端生成, 客户端只按 id 应用)
     ///
-    /// 一条展示消息怎么成型只有一处实现 (agent 端 EventBridge): 消息边界、正文
-    /// 归组、耗时、可见性、折叠默认值与 id 全部由它决定, 客户端只做三种动作 ——
-    /// 按 id 追加文本 (token)、整条 upsert (insert/update)、丢弃流式项 (stream_end)。
+    /// 一条展示消息怎么成型只有一处实现 (服务端): 消息边界、正文归组、耗时、
+    /// 可见性、折叠默认值、提示与中断表单都由服务端构造并分配 id, 客户端只做三种
+    /// 动作 —— 按 id 追加文本 (token)、整条 upsert (insert/update)、丢弃流式项
+    /// (stream_end)。
     ///
     /// 常规一轮的 op 顺序:
     /// ```text
@@ -309,8 +303,6 @@ struct WireDelta {
         TurnEnd,
         NodeStart,
         NodeEnd,
-        /// 通用瞬态提示消息 (info/warning/error, 仅 UI 展示, 不入会话历史)
-        MessageUITip,
         /// 模型生成阶段 (占位提示; 仅 UI 展示, 不入会话历史)
         /// - 由 agent 在模型节点开始执行 (GenPhase::Waiting) 与开始接收工具调用
         ///   参数 (GenPhase::ToolCall) 时下发, 生成结束下发 GenPhase::Done
@@ -325,11 +317,11 @@ struct WireDelta {
     std::string agentId;
     std::string sessionId;
 
-    /// token 文本 (TextToken/ThinkToken)、提示文本 (MessageUITip)
+    /// token 文本 (TextToken/ThinkToken 追加的正文)
     std::string text;
 
     /// 所有消息级操作 (token/insert/update/stream_begin/stream_end) 的寻址键,
-    /// 非空且由 agent 分配 (客户端自造的行用 `local_` 前缀, 永不被命中)
+    /// 非空且由服务端分配
     std::string msgId;
 
     /// GenStatus 专用: ToolCall 阶段已解析出的工具名 (其余操作为空)
@@ -357,9 +349,6 @@ struct WireDelta {
     std::optional<ViewMessage::ThinkData> think = std::nullopt;
 
     Type type = Type::TextToken;
-
-    // MessageUITip: 通用提示消息 (文本复用 text 字段)
-    TipType tipType = TipType::Info; ///< 提示级别 (Info/Warning/Error)
 
     // GenStatus: 模型生成阶段 (占位提示)
     GenPhase genPhase = GenPhase::Done;

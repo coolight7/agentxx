@@ -310,7 +310,8 @@ public:
     std::vector<WireInterruptRequest> pendingInterrupts() const;
 
     /// 提交中断应答; 没有这条询问时返回 false
-    bool respondInterrupt(int64_t id, utilxx_base::Json values);
+    /// - `canceled` = 用户取消了整份表单 (展示历史里的中断行记为已取消)
+    bool respondInterrupt(int64_t id, utilxx_base::Json values, bool canceled = false);
 
     /// 切换会话模型; 成功时 `data` 为 `{model}` (见 `WireDataModel`)
     ServiceResult selectModel(std::string_view model);
@@ -386,6 +387,13 @@ private:
     /// 等一轮轮次结束的等待信号 (true = 有新结果, false = 超时)
     using TurnWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
 
+    /// 进行中的中断询问在展示历史里的行 (msgId + 描述 ui 快照)
+    /// - 行由 onInterruptAsked 写入展示历史, onInterruptSettled 按 msgId 更新
+    struct InterruptRowRef {
+        std::string       msgId;
+        utilxx_base::Json ui;
+    };
+
     // ----- 直接调用的应答 -----
 
     /// 一个本地等待项 (控制面直接调用时等结果用)
@@ -436,6 +444,17 @@ private:
 
     void onCancel(std::string_view reason = "unspecified");
 
+    // ----- 中断展示行 (由服务端构造与更新, 客户端只按下发值渲染) -----
+
+    /// 中断询问建立: 追加一条 Role::Interrupt (Waiting) 行并下发插入增量
+    void onInterruptAsked(int64_t id, std::string_view argJson);
+    /// 中断询问结束: 更新对应行的状态/结果文案/折叠并发下发覆盖增量
+    void onInterruptSettled(
+        int64_t                  id,
+        InterruptBroker::Outcome outcome,
+        const utilxx_base::Json& result
+    );
+
     // ----- 持久化输入记录 -----
 
     void persistInputStatus(
@@ -484,6 +503,8 @@ private:
     SessionInbox inbox_;
     /// 中断询问与压缩应答
     InterruptBroker interruptBroker_;
+    /// 进行中的中断询问 → 展示历史里的行 (结算后移除)
+    std::map<int64_t, InterruptRowRef> interruptRows_;
     /// 断线宽限定时器
     GraceTimer graceTimer_;
     /// 输入记录持久化 (session_input 表)

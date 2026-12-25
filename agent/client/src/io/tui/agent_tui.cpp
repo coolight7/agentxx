@@ -301,31 +301,16 @@ void TUIClientAgentIO::buildUiComponents() {
         }
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
-        if (awaitingInterruptInput_.load(std::memory_order_acquire)) {
-            // 先吸附底部再追加 (本回调已在 UI 线程): 追加触发的本地条数
-            // 清理检查据此判定"用户正跟随最新内容"
-            messageList_->setStickToBottom(true);
-            auto localUser = TUIMessage::makeText(TUIMessage::Role::User, text);
-            localUser.id   = nextLocalRowId(st, "input");
-            // 长输入同 agent 下发的用户行一样先折叠展示 (本地行不经过
-            // foldLongUserMessages, 在这里按同一规则定初始状态)
-            localUser.collapsed = shouldCollapseUserMessage(text);
-            pushLocalRowLocked(st, std::move(localUser));
-            inputChannel_->async_send(
-                utilxx_base::AsioErrorCode{},
-                std::move(text),
-                [](utilxx_base::AsioErrorCode) {}
-            );
-            return true;
-        } else if (st.connState != ConnState::Connected) {
+        if (st.connState != ConnState::Connected) {
             // server-io 未初始化完成前不允许发送消息, 且不清空输入框
             showToast(std::string(tr("toast.notReady")));
             postRedraw();
             return false;
-        } else {
-            sendUserInputLocked(st, std::move(text), std::move(attachments));
-            return true;
         }
+        // 中断等待期间也走普通输入路径: 中断表单在消息列表内嵌的控件里填,
+        // 用户消息由服务端写入展示历史后回推 (客户端不自己造消息行)
+        sendUserInputLocked(st, std::move(text), std::move(attachments));
+        return true;
     };
     inputCfg.isAwaitingInterrupt = [this] {
         return awaitingInterruptInput_.load(std::memory_order_acquire);

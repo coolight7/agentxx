@@ -544,10 +544,13 @@ struct WireInterruptResponse {
     int64_t           id = 0;
     utilxx_base::Json result;
     uint64_t          reqId = 0;
+    /// 用户取消整份表单 (而非提交): 服务端据此把中断行记为已取消
+    bool canceled = false;
 };
 
-/// 服务端通知中断已过期 (超时/会话取消)
-/// - id 对应 WireInterruptRequest.id; 客户端应将对应未操作的中断消息标记为过期
+/// 服务端通知中断已过期 (超时/会话取消/被其它端处理)
+/// - id 对应 WireInterruptRequest.id; 客户端收到后关闭该请求的表单通道
+/// - 展示行的状态由服务端 update_message 下发, 不由本消息修改
 struct WireInterruptExpired {
     std::string agentId;
     std::string sessionId;

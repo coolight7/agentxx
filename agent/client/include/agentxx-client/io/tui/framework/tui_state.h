@@ -275,8 +275,6 @@ struct TUIRenderState : TUISyncKeptState {
     /// 放在共享状态而非 UI 组件内: 定稿行应用发生在 client 线程, 需要读到用户
     /// 在 UI 线程点击的结果 (双方经 sharedState 的 mutex + COW 访问)。
     int streamThinkOverride = -1;
-    /// 本地瞬态提示行的 id 序号 (`local_tip_<n>`): 提示不进历史, 每次一条新行
-    uint64_t localRowSeq = 0;
     /// 消息队列镜像 (队列快照/状态/投递应答记账见 [MessageQueueMirror])
     MessageQueueMirror queue;
 

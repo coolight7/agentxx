@@ -60,7 +60,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
   - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session3`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
-- **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / message_tip / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑 (见下文 "展示历史 (viewMessages) 与客户端副本")
+- **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑; 提示行与中断表单行也由服务端写入并以 insert_message / update_message 下发, 客户端不造本地行 (见下文 "展示历史 (viewMessages) 与客户端副本")
 - **多模型支持**: 运行时按会话 (sessionId) 动态切换模型，支持 OpenAI Chat Completions、Anthropic Messages、OpenAI Responses (Codex) 三种 Provider 协议
 - **弱网下的请求稳定性**: LLM 请求走 `utilxx::HttpClient` 的 keep-alive 连接池; `connect_timeout` (yaml `model.list[].connect_timeout`, 默认 30 秒) 是 DNS + TCP + TLS 的**总预算**, 必须覆盖系统自己的 SYN 超时 (Windows 为 21 秒), 否则丢一个 SYN 就会被提前取消、解析出的其余地址一次也试不到; 建连失败的错误文本带 `stage=connect|tls` / `host` / 耗时 (不再只有一句本地化的 `已中止 I/O 操作`)。SSE 在应用层结束 (`[DONE]` / `message_stop` / `response.completed`) 后, HTTP 层在**后台**继续读到 chunked 终止块 (`RequestConfig::sseFinishGrace`, 默认 1 秒) 再把连接还回池, 请求本身立即返回; 收尾的两条硬规则: ① 读超时的计时器回调在**操作结束之后不再关连接** (否则会关掉已经还回池、甚至已被下一条请求借走的连接, 下一条请求立刻以 `bad_descriptor` 失败); ② 收尾没干净读完 (超时 / 读到一半出错) 的连接一律不还池。`bad_descriptor` 与 eof / connection reset 同属"连接已在本地失效、请求未发出", 复用它的请求会换新连接自动重试一次。池的空闲窗口 60 秒 (小于常见网关 keep-alive 的空闲超时)。域名解析结果进程内缓存 60 秒, 解析失败或超时时回退到上一次成功的地址。`--dump-diagnostics` 的 `## http pool` 段给出每个端点 active/idle/created/reused 与 DNS 缓存命中统计, 用来确认连接是否真的在复用。
 - **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流写入磁盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果写回时清除; 结果写回时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断兜底不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (提示里给的是句柄, 如 `input:3`, 模型用 `agentxx_share_store` 按句柄取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
@@ -435,7 +435,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         - 其他中断 (权限询问等 HIL): 经会话总线 service.interrupt 请求,
           超时取 IO 端点 interruptTimeout 配置 (子代理不共享父会话 IO 端点,
           由派发方把父 IO 的超时值经 hooks.hilTimeout 传入); 根 agent 同时插入
-          中断头 MessageTip
+          一条中断头提示行 (Role::Tip)
   → AgentHost::spawnBatch → spawnOneTask:
       → 每个任务派生"独立 agent" (独立 AgentContext / engine / SessionStore /
         中间件栈), 与主 agent 完全平等 (AgentNode); 配置由
@@ -466,7 +466,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         父会话从父 agent (parentAgentCtx) 的 SessionStore 查找, 嵌套时
         是上一级子代理而非根
       → 子代理由同一 AgentRunner 驱动中断循环 (无 checkpoint 持久化 /
-        无 MessageTip; 中断未完成时才报错)
+        不插入中断头提示行; 中断未完成时才报错)
       → 取消令牌传递: 父取消级联中止子代理 (engine run 取消)
       → 进度经 hostBus agent.progress 发布, 结束经 agent.done 通知
       → 运行结束 (成功/错误/取消) 主程序立即回收 AgentNode: 会话与中间件状态
@@ -603,8 +603,10 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   (kLocalMessageViewportMargin)); 末尾追加消息或增量补拉后按这个窗口清理头部消息
   (数据 + 渲染缓存 + 命中区下标, 经 LazyScrollable::notifyTrimmedHead 平移, 视口零跳变),
   不再要求滚动位置在底部 —— 用户上滚查看历史时也清理视口之前的更旧消息。
-  清理同时把历史窗口起点右移 (HistoryWindow::noteTrimmedHead) —— 上滚到窗口顶部时
-  仍按页拉回。历史分页前插与整体同步不触发清理; 只限条数不按字节
+  清理同时把历史窗口起点右移 (HistoryWindow::noteTrimmedHead), 右移量就是被删条数
+  (客户端副本里的行全部来自服务端, 提示与中断表单行也在服务端展示历史里) ——
+  上滚到窗口顶部时仍按页拉回。历史分页前插与整体同步不触发清理; 分页请求进行中
+  推迟清理, 请求结束后 (页未应用 / 失败 / 超时) 补做; 只限条数不按字节
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
   `EndpointConfig::stopWhenAllClientsDisconnected`（由 `AgentServer::Config` /
   `LocalHostRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`; 控制面不建连接,
@@ -740,6 +742,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
       数值/按钮与列表=候选项原始值/文本=字符串); 空对象 = 未应答/取消。权限询问的
       "记住此选择" 即勾选控件 (id `remember`), **规则注册在 agent 侧完成**
       (权限处理器按 `values.remember` 经总线注册路径规则), 客户端不参与权限语义
+    - **展示行由服务端写入**: 询问时服务端在会话展示历史里插入一条 `Waiting` 的
+      `Role::Interrupt` 行 (insert_message, 先于 `interrupt_request` 下发); 提交/
+      取消/过期时服务端用 update_message 覆盖同一条行 (状态、`interruptResult` 结果
+      文案、`collapsed` 由服务端给出)。客户端不构造或改写这行, 只把表单值或取消
+      经结果通道回传 (`WireInterruptResponse`, 取消带 `canceled` 标志)
     - 描述**必填**: 走客户端 HIL 的中断必须携带描述 (生产者用预设模板/构建器构造);
       经总线由主程序处理、不进入客户端渲染路径的中断 (如 subagent 委派) 可为空。
       描述缺失/非法按约定错误处理 (诊断行且不可交互); 未知块类型忽略/降级
@@ -1754,7 +1761,8 @@ AgentIOBase (客户端端点: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedCl
     ├── onDelta/onSync/onTurnResult/onContextStats (protected) ← 收对端事件 → 渲染
     ├── getInput()         → 从 stdin/FTXUI 读输入
     ├── handleInterrupt()  → 在消息列表内联渲染中断表单并等待提交/取消
-    │                        (TUI: Role::Interrupt 消息 + InterruptView; CLI: 逐项问答)
+    │                        (TUI: 表单行由服务端写入, 本端只挂结果通道并用
+    │                        InterruptView 渲染/交互; CLI: 逐项问答)
     └── onPeerMessage()    → 覆写: 额外处理 interrupt_request / log / model_list /
                               model_info / permission_state / session_title / async_works /
                               reply / hello_ack 等
@@ -1830,7 +1838,8 @@ neograph GraphEngine (run_stream_async)
                 │     │                     输出文本, 不计入正文/思考/tps
                 │     ├── CHANNEL_WRITE → handleChannelWrite:
                 │     │                   - 开头先把未定稿的流式段写成行
-                │     │                   - "message_tip" 通道 → Delta::MessageTip
+                │     │                   - "message_tip" 通道 → 服务端写一条 Role::Tip
+                │     │                       展示行 + insert_message (headless 跳过)
                 │     │                   - "messages" 通道:
                 │     │                     assistant → reconcileSegment: 本步骤
                 │     │                       没有段就新建行; 单段就对齐定稿
@@ -2191,7 +2200,8 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │                                    │
   │ (可选) 中断过期通知
   │←── interrupt_expired {agentId, sessionId, id} ─│ 中断超时/断线宽限期满(开关打开时)/会话取消时,
-  │                                    │ 客户端将对应中断消息标记为过期并结束等待
+  │                                    │ 客户端关闭该表单通道并结束等待; 行状态由服务端
+  │                                    │ update_message (Expired + 折叠) 下发
 ```
 
 ### 内存占用与分配器调整
@@ -2549,7 +2559,7 @@ agent/
 │       │       ├── agent_tui_ui_actions.cpp # 界面状态与动作分发 (弹窗/菜单/侧边栏 tab/语言/toast/重绘)
 │       │       ├── tui_plugin_ui_adapter.cpp # 插件界面适配 TuiPluginUiAdapter (内容渲染缓存, 表单状态与提交, 面板与可见性)
 │       │       ├── agent_tui_update.cpp  # 更新检查的界面部分 (结果展示与弹窗)
-│       │       ├── agent_tui_internal.h  # 上面几个文件共用的小工具 (本地行 id / 消息折叠 / 动画常量)
+│       │       ├── agent_tui_internal.h  # 上面几个文件共用的小工具 (消息折叠 / 动画常量)
 │       │       ├── markdown_block.cpp, plugin_ui_items.cpp
 │       │       ├── tui_theme.cpp, tui_settings.cpp, tui_i18n.cpp
 │       │       ├── scrollable.cpp
@@ -2876,23 +2886,24 @@ EventBus (事件总线)
   - Tool: ToolData {toolName, toolCallId, toolResult, diff (edit diff 预留), toolFinished}
   - Think: ThinkData {reasoningTokens, isEncrypted}
   - Tip: TipData {tipLevel: Info/Warning/Error} — 系统提示与 Turn 统计经 InsertMessage 原子插入
-  - Interrupt: InterruptData {interruptId, ui (声明式表单描述), interruptStatus (Waiting/Confirmed/Cancelled/Expired), interruptResult (提交值展示文本)}
+  - Interrupt: InterruptData {interruptId, ui (声明式表单描述), interruptStatus (Waiting/Confirmed/Canceled/Expired, 服务端写入), interruptResult (服务端按描述生成的结果展示文本)}
 - 序列化: toJson/fromJson 供 Wire Sync 与写入数据库共用; 对应 role 下保证子结构非空
 
 ### Delta (流式增量事件, 统一 seq)
 - Type: 消息级 6 个 stream_begin / text_token / thinking_token / insert_message / update_message / stream_end;
-  界面状态类 6 个 turn_start / turn_end / node_start / node_end / message_tip / gen_status
+  界面状态类 5 个 turn_start / turn_end / node_start / node_end / gen_status
 - 字段: seq (会话级单调递增, EventBridge 与 SessionRuntime 共用 `Session::nextDeltaSeq` 分配),
-  msgId (消息级 op 一律按 id 寻址), text (流式段追加的文本 / 提示正文), message (insert/update 时
+  msgId (消息级 op 一律按 id 寻址), text (流式段追加的文本), message (insert/update 时
   携带完整 ViewMessage), streamRole + think (stream_begin 时: 段角色与思考元数据),
   nodeName/startTimeMs/durationMs (节点与轮次计时), tps (turn_end 轮级平均速度),
-  tipType (message_tip 时), genPhase + toolName (gen_status 时)
+  genPhase + toolName (gen_status 时)
 - **工具行就是普通历史行**: 协议里没有 tool_start / tool_end —— 工具调用一开始就 insert_message
   一条 role=tool 的行 (正文是参数 JSON), 结果到达时 update_message 整条覆盖 (toolResult / toolFinished /
   status / durationMs 都在行上)。成败只由行里的 `status` 表示 (取值 `ok`/`failed`/`interrupted`/`canceled`,
   由执行层给出), 客户端不解析结果文本 (文本里出现 `[Error: ...]` 不代表失败)
-- message_tip: 瞬态提示, 仅 UI 展示不入 viewMessages; **本地行**: 客户端自造的行 (中断表单、瞬态提示)
-  id 统一 `local_` 前缀, agent 的消息级 op 永远不会命中它们
+- **提示与中断表单也是普通展示行**: 服务端写一条 role=tip / role=interrupt 的行再按 id 下发
+  (询问=insert_message, 提交/取消/过期=update_message); 没有单独的提示增量, 客户端也不再
+  自造本地行 (副本里的行全部来自服务端)
 - gen_status: 模型生成阶段占位提示 (Waiting 等待响应 / ToolCall 正在调用工具, toolName 为已解析出的
   工具名 / Done 清除), 仅 UI 展示不入历史。agent 侧在模型节点发出请求后发 Waiting, Provider 收到首个
   tool_call 分片时先定稿当前段再发 ToolCall, 节点结束/出错发 Done

@@ -7,7 +7,6 @@
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/framework/ui_hit.h"
 #include "agentxx-client/io/tui/markdown_block.h"
-#include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <utility>
@@ -35,13 +34,30 @@ void InterruptView::attachChannel(int64_t wireId, std::shared_ptr<InterruptResul
 
 void InterruptView::releaseChannel(int64_t wireId) {
     channels_.erase(wireId);
-    states_.erase(wireId);
+    // 行还在等待时保留表单状态与提交标记: 服务端更新到达之前, 用户已输入的
+    // 内容不重置, 重复点击也不会再回传一次结果
+    bool stillWaiting = false;
+    auto snap         = ctx_.state->readSnapshot();
+    if (snap) {
+        for (const auto& m : snap->messages()) {
+            if (m->role == TUIMessage::Role::Interrupt && m->interrupt
+                && m->interrupt->interruptId == wireId && isWaiting(*m)) {
+                stillWaiting = true;
+                break;
+            }
+        }
+    }
+    if (!stillWaiting) {
+        states_.erase(wireId);
+        submitted_.erase(wireId);
+    }
 }
 
 void InterruptView::clear() {
     states_.clear();
     descriptors_.clear();
     channels_.clear();
+    submitted_.clear();
     hits_.clear();
     activeMsg_ = static_cast<size_t>(-1);
 }
@@ -204,7 +220,6 @@ void InterruptView::confirm(size_t msgIndex) {
     bool                confirmed  = false;
     bool                needRedraw = false;
     int64_t             wireId     = 0;
-    std::string         display;
 
     ctx_.state->mutate([&](TUIRenderState& st) {
         if (msgIndex >= st.messages().size()) {
@@ -215,15 +230,17 @@ void InterruptView::confirm(size_t msgIndex) {
             return;
         }
         requestIdOf(src, wireId);
-        // 没有回传通道 (请求已结束/未挂通道): 不能把界面标成已确认却发不出去,
-        // 保持等待态, 下次再试
+        // 已提交过的请求: 等服务端更新, 不再重复回传
+        if (submitted_.contains(wireId)) {
+            return;
+        }
+        // 没有回传通道 (请求已结束/未挂通道): 发不出去, 保持原样, 下次再试
         if (!channels_.contains(wireId)) {
             return;
         }
         const auto& desc  = descriptorOf(src);
-        const auto& ui    = desc.ui;
         const auto& items = desc.plain;
-        auto*       state = mutateUiState(src); // 校验提示/提交结果影响渲染 → 递增版本
+        auto*       state = mutateUiState(src); // 校验提示影响渲染 → 递增版本
         if (state == nullptr) {
             return;
         }
@@ -239,41 +256,17 @@ void InterruptView::confirm(size_t msgIndex) {
                                           ? formState["values"]
                                           : utilxx_base::Json::object();
 
-        // 提交结果展示文本 (状态行): 各控件结果值拼接 (标签: 值)
-        for (const auto& block : ui.blocks) {
-            if (block.kind != "control") {
-                continue;
-            }
-            const auto id = controlIdOf(block);
-            if (!values.contains(id)) {
-                continue; // 未知控件形态不参与结果 (诊断行已提示)
-            }
-            auto label = resolveLabel(block.labelKey, block.label);
-            if (label.empty()) {
-                label = id;
-            }
-            if (!display.empty()) {
-                display += ", ";
-            }
-            display += fmt::format("{}: {}", label, valueText(values[id]));
-        }
-
-        requestIdOf(src, wireId);
-        submit.values                 = std::move(values);
-        submit.Canceled               = false;
-        confirmed                     = true;
-        auto& mm                      = ctx_.state->mutableMessage(st, msgIndex);
-        mm.interrupt->interruptStatus = TUIMessage::InterruptStatus::Confirmed;
-        mm.interrupt->interruptResult = display;
-        // 处理完成即自动折叠成一行摘要 (之后用户可自行展开/收起)
-        mm.collapsed = true;
+        submit.values   = std::move(values);
+        submit.Canceled = false;
+        confirmed       = true;
     });
 
     if (confirmed) {
-        // 状态已固定, 表单编辑数据不再需要 (与 cancel 一样在这里回收)
-        states_.erase(wireId);
+        submitted_.insert(wireId);
         if (!sendSubmit(wireId, submit)) {
             XX_LOGW("[tui] interrupt confirmed but submit not delivered: id={}", wireId);
+            submitted_.erase(wireId);
+            return;
         }
         ctx_.postRedraw();
     } else if (needRedraw) {
@@ -294,29 +287,24 @@ void InterruptView::cancel(size_t msgIndex) {
             return;
         }
         wireId = src.interrupt->interruptId;
-        valid  = true;
-        // 标记同请求全部未操作消息为 Canceled (一条请求一份表单; 防御性遍历)
-        for (size_t i = 0; i < st.messages().size(); ++i) {
-            const auto& m = *st.messages()[i];
-            if (m.role == TUIMessage::Role::Interrupt && m.interrupt
-                && m.interrupt->interruptId == wireId
-                && m.interrupt->interruptStatus == TUIMessage::InterruptStatus::Waiting) {
-                auto& mm                      = ctx_.state->mutableMessage(st, i);
-                mm.interrupt->interruptStatus = TUIMessage::InterruptStatus::Canceled;
-                // 取消即自动折叠成一行摘要 (与提交同一个形态规则)
-                mm.collapsed = true;
-            }
+        // 已提交/已取消过或通道已断开: 等服务端更新, 不再重复回传
+        if (submitted_.contains(wireId) || !channels_.contains(wireId)) {
+            return;
         }
+        valid = true;
     });
     if (!valid) {
         return;
     }
-    // 清理该请求的表单状态 (消息已固定状态, 编辑残留不再需要)
-    states_.erase(wireId);
+    submitted_.insert(wireId);
     InterruptFormSubmit submit;
     submit.Canceled = true;
     submit.values    = utilxx_base::Json::object();
-    sendSubmit(wireId, submit);
+    if (!sendSubmit(wireId, submit)) {
+        XX_LOGW("[tui] interrupt canceled but submit not delivered: id={}", wireId);
+        submitted_.erase(wireId);
+        return;
+    }
     activeMsg_ = static_cast<size_t>(-1);
     ctx_.postRedraw();
 }

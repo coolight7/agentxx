@@ -284,7 +284,7 @@ emitHostToolResult`), 不会出现两边行为不一致。
 | `permission.get_state` | – | 本地 | – | `{fullAuth, available}`; 取端点里缓存的 `permission_state` 推送 |
 | `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` 是**生效后**的状态; 权限中间件缺失 → `error.name:"no_permission_middleware"` |
 | `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; 跨设备附件选择用 |
-| `interrupt.respond` | `interruptId` / `values` (对象) | `reply` | 10s | 中断不存在/已应答/已过期 → 同步失败 `code=-6`; 服务端也说没有 → `error.name:"interrupt_not_found"` |
+| `interrupt.respond` | `interruptId` / `values` (对象) / `canceled?` (布尔, true = 取消整份表单) | `reply` | 10s | 中断不存在/已应答/已过期 → 同步失败 `code=-6`; 服务端也说没有 → `error.name:"interrupt_not_found"`; 中断展示行由服务端写入与更新 |
 | `hosttool.register` | `tools[]` (同 `tool_register` 的条目) | `reply` | 10s | result `{registered[], failed[{name,error}]}` |
 | `hosttool.unregister` | `names[]` (或单个 `name`) | `reply` | 10s | result `{removed[]}` |
 | `hosttool.respond` | `callId` / `ok` / `result` 或 `error` | `reply` (本地发 `WireReply`) | 10s | callId 未知 → `error.name:"call_not_found"` |
@@ -491,7 +491,8 @@ ui = { "version": 1,
 
 伪代码 (任意语言): 遍历 `blocks`, 内容块直接渲染, `control` 块按 `control` 字段渲染
 控件并维护 `id → 值` map; 点击 `submit` 的确认 (或 `commitOnPick` 按钮) 时把 map 拼成
-`{"interruptId":N,"values":{...}}` 交给 `agentxx_ffi_call`; 取消时传 `{"values":{}}`。
+`{"interruptId":N,"values":{...}}` 交给 `agentxx_ffi_call`; 取消时传
+`{"interruptId":N,"canceled":true}` (不带 `values`)。
 
 > 参考实现: 控制台嵌入方程序见 `agent/example/ffi/dart/` (按 `control` 块逐项问答的最小形态);
 > 完整描述驱动渲染见 TUI 的 `InterruptView` (`agent/client/.../components/interrupt_view.cpp`)。

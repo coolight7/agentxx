@@ -6,9 +6,9 @@
 /// - 流式项: `stream_begin` 定角色/思考元数据, token 按 id 追加正文/思考;
 ///   `stream_end` 丢弃; 定稿行 (同 id 的 insert) 同时把流式项收掉
 /// - 不可见的行 (只有空白/零宽占位符) 一律不进来
-/// - `reset` 整体替换 (保留副本里已有的本地行 + 灌入 `payload.streaming`)、
+/// - `reset` 整体替换 (清掉旧行 + 灌入 `payload.streaming`)、
 ///   `appendIncremental` 只追加去重、`prependRows` 前插去重、`trimHead` 丢头部
-/// - 本地行 (`local_` 前缀): 只接受本地 id, agent 的 op 永不命中它们
+/// - 副本里的行全部来自服务端 (提示/中断表单行也是服务端的 insert_message)
 /// - 行对象改写: `replaceRow` / `setRowCollapsed` 每次换新对象 (渲染缓存以指针失效)
 #include "agentxx-test/core/test_view_replica.h"
 
@@ -234,16 +234,11 @@ TestResult testViewReplica() {
         XX_TEST_EXPECT_EQ(*r.stream().text, std::string{"x"});
     }
 
-    // ---- 7. reset: 整体替换 + 保留副本里已有的本地行 + 灌入直播槽 ----
+    // ---- 7. reset: 整体替换 (旧行全清) + 灌入直播槽 ----
     {
         ViewReplica r;
         r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, textRow("m1", Role::User, "old")));
-        ViewMessage form;
-        form.id                     = "local_interrupt_7";
-        form.role                   = Role::Interrupt;
-        form.interrupt              = ViewMessage::InterruptData{};
-        form.interrupt->interruptId = 7;
-        XX_TEST_EXPECT_TRUE(r.upsertLocalRow(form));
+        r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, textRow("m9", Role::User, "gone")));
 
         WireSyncPayload p;
         p.messages      = {textRow("m1", Role::User, "new"), textRow("m2", Role::Assistant, "a2")};
@@ -252,7 +247,8 @@ TestResult testViewReplica() {
         p.streaming     = textRow("s5", Role::Assistant, "streaming half");
         r.reset(p);
 
-        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m1,m2,local_interrupt_7"});
+        // m9 只存在于旧副本: reset 后不再保留 (副本里只有服务端快照的内容)
+        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m1,m2"});
         XX_TEST_EXPECT_EQ(r.rows()[0]->text, std::string{"new"});
         XX_TEST_EXPECT_EQ(r.lastViewSeq(), uint64_t{42});
         XX_TEST_EXPECT_TRUE(r.hasStream());
@@ -265,11 +261,11 @@ TestResult testViewReplica() {
         p2.lastViewSeq = 50;
         r.reset(p2);
         XX_TEST_EXPECT_FALSE(r.hasStream());
-        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m1,local_interrupt_7"});
+        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m1"});
         XX_TEST_EXPECT_EQ(r.lastViewSeq(), uint64_t{50});
     }
 
-    // ---- 8. appendIncremental: 只追加未知 id, 不动直播槽与本地行 ----
+    // ---- 8. appendIncremental: 只追加未知 id, 不动直播槽 ----
     {
         ViewReplica r;
         r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, textRow("m1", Role::User, "a")));
@@ -335,39 +331,35 @@ TestResult testViewReplica() {
         XX_TEST_EXPECT_EQ(r.trimHead(1), size_t{0});
     }
 
-    // ---- 11. 本地行: 只接受 `local_` 前缀, 且必须有可见内容 ----
+    // ---- 11. 服务端的提示与中断表单行照常进副本 (与其他角色同一入口) ----
     {
         ViewReplica r;
         ViewMessage tip;
-        tip.id       = "local_tip_1";
-        tip.role     = Role::Tip;
-        tip.text     = "retrying";
-        tip.tip      = ViewMessage::TipData{};
-        XX_TEST_EXPECT_TRUE(r.upsertLocalRow(tip));
-        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"local_tip_1"});
-
-        // agent 的 id 不许走本地行入口 (避免与 agent 的消息级 op 撞车)
-        auto agentRow = textRow("m1", Role::User, "hi");
-        XX_TEST_EXPECT_FALSE(r.upsertLocalRow(agentRow));
-        XX_TEST_EXPECT_EQ(r.rows().size(), size_t{1});
-
-        // 同 id 再次 upsert: 整条替换 (折叠/结果回写)
-        tip.text = "retrying again";
-        XX_TEST_EXPECT_TRUE(r.upsertLocalRow(tip));
-        XX_TEST_EXPECT_EQ(r.rows().size(), size_t{1});
-        XX_TEST_EXPECT_EQ(r.rows()[0]->text, std::string{"retrying again"});
-
-        // 不可见的本地行直接忽略
-        ViewMessage emptyTip;
-        emptyTip.id   = "local_tip_2";
-        emptyTip.role = Role::Tip;
-        emptyTip.text = "   ";
-        XX_TEST_EXPECT_FALSE(r.upsertLocalRow(emptyTip));
-
-        // agent 的 insert/update 用同名 id 也打不中本地行 (id 命名空间隔离由 agent 保证,
-        // 客户端这里只确认两边的行互不覆盖)
-        r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, textRow("m1", Role::User, "hi")));
-        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"local_tip_1,m1"});
+        tip.id   = "m0";
+        tip.role = Role::Tip;
+        tip.text = "retrying";
+        tip.tip  = ViewMessage::TipData{.tipLevel = ViewMessage::TipLevel::Warning};
+        XX_TEST_EXPECT_TRUE(r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, tip)));
+        ViewMessage form;
+        form.id                     = "m1";
+        form.role                   = Role::Interrupt;
+        form.text                   = "Allow write?";
+        form.interrupt              = ViewMessage::InterruptData{};
+        form.interrupt->interruptId = 7;
+        XX_TEST_EXPECT_TRUE(r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, form)));
+        XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m0,m1"});
+        // 服务端处理完以 update_message 改写同一条中断行 (换新对象)
+        const auto before = r.rows()[1];
+        form.interrupt->interruptStatus = ViewMessage::InterruptStatus::Confirmed;
+        form.interrupt->interruptResult = "decision: true";
+        form.collapsed                  = true;
+        XX_TEST_EXPECT_TRUE(r.applyDelta(rowDelta(WireDelta::Type::UpdateMessage, form)));
+        XX_TEST_EXPECT_TRUE(r.rows()[1].get() != before.get());
+        XX_TEST_EXPECT_TRUE(r.rows()[1]->collapsed);
+        XX_TEST_EXPECT_EQ(
+            static_cast<int>(r.rows()[1]->interrupt->interruptStatus),
+            static_cast<int>(ViewMessage::InterruptStatus::Confirmed)
+        );
     }
 
     // ---- 12. 行对象改写: replaceRow / setRowCollapsed 每次换新对象 ----

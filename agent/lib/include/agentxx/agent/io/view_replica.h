@@ -11,12 +11,6 @@
 namespace agentxx {
 namespace agent {
 
-/// 客户端自造行的 id 前缀 (中断表单 `local_interrupt_<wireId>` / 瞬态提示 `local_tip_<n>`)
-///
-/// - agent 分配的 id 形如 `msg_000123`, 永远不会与本地行冲突;
-///   本地行也永远不会被 agent 的消息级操作命中 (未知 id 的 update 直接忽略)
-inline constexpr std::string_view kLocalRowIdPrefix = "local_";
-
 /// 尾部流式项: agent 端 `Session::streamingView` 的客户端副本
 ///
 /// 语义 = "正在输出、还没定稿的那一段":
@@ -46,9 +40,11 @@ struct ViewStreamTail {
 /// 展示历史的客户端副本 (所有端点共用: TUI / stdio / FFI / 插件通道)
 ///
 /// 设计 (展示历史单写者):
-/// - 消息边界、正文归组、耗时、可见性、折叠默认值与 id 全部由 agent 决定,
-///   本类只做三种动作: **按 id 追加文本**、**整条 upsert**、**丢弃流式项**;
-/// - 没有"归组/合并/写回"一类启发式 —— 那些规则只存在于 agent 端 EventBridge;
+/// - 所有行 (含提示与中断表单) 都由服务端构造并分配 id, 消息边界、正文归组、
+///   耗时、可见性、折叠默认值与状态全部由服务端决定; 本类只做三种动作:
+///   **按 id 追加文本**、**整条 upsert**、**丢弃流式项**;
+/// - 没有"归组/合并/写回"一类启发式 —— 那些规则只存在于服务端 (EventBridge /
+///   SessionRuntime);
 /// - "按 id 追加文本": 文本增量 (text_token/thinking_token) 通常落在尾部流式项上;
 ///   同一模型步骤里思考/正文交错返回时, 后一段的目标 id 是该角色已落定的那条行,
 ///   此时按 id 追加到那一行 (换新对象, 渲染缓存以指针失效);
@@ -67,7 +63,7 @@ public:
     ///   界面状态类增量 (turn/node/gen/tip) 返回 false, 由端点自己处理
     bool applyDelta(const WireDelta& delta);
 
-    /// 整体替换 (完整/尾窗同步); 保留本地行 (`local_` 前缀) 并按原顺序追加在末尾
+    /// 整体替换 (完整/尾窗同步)
     /// - `payload.streaming` 非空时一并写入尾部流式项 (中途接入/重连)
     void reset(const WireSyncPayload& payload);
 
@@ -83,9 +79,6 @@ public:
 
     /// 本地条数上限清理: 丢弃头部 count 条; 返回实际丢弃条数
     size_t trimHead(size_t count);
-
-    /// 本地行 upsert (中断表单 / 瞬态提示): id 必须以 `local_` 开头
-    bool upsertLocalRow(ViewMessage row);
 
     /// 写入同步里的直播槽 (等价于一次 stream_begin + 若干 token)
     void seedStream(const ViewMessage& streaming);

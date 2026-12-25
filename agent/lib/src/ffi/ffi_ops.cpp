@@ -526,9 +526,17 @@ int32_t opInterruptRespond(
         err = "缺少参数 'interruptId' (EVT_INTERRUPT_REQ 的 interruptId)";
         return AGENTXX_FFI_ERR_INVALID;
     }
+    bool canceled = false;
+    if (!optionalBool(args, "canceled", canceled, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
     // 应答载荷恒为对象形态 {"values": {...}} (见 middleware::makeInterruptResult);
-    // 非对象形态直接拒绝, 避免约定外的载荷被服务端当成"空应答"而误判为拒绝
-    if (!args.contains("values") || !args["values"].is_object()) {
+    // 非对象形态直接拒绝, 避免约定外的载荷被服务端当成"空应答"而误判为拒绝。
+    // 取消整份表单时 (canceled=true) 不要求提供 values
+    utilxx_base::Json values = utilxx_base::Json::object();
+    if (args.contains("values") && args["values"].is_object()) {
+        values = args["values"];
+    } else if (!canceled) {
         err = "参数 'values' 必须是对象 {\"<控件 id>\": 值}";
         return AGENTXX_FFI_ERR_INVALID;
     }
@@ -542,8 +550,9 @@ int32_t opInterruptRespond(
     msg.sessionId = ctx.sessionId;
     msg.id        = interruptId;
     msg.result    = utilxx_base::Json::object();
-    msg.result["values"] = args["values"];
+    msg.result["values"] = values;
     msg.reqId            = ctx.reqId;
+    msg.canceled         = canceled;
     ctx.send(std::move(msg));
     return 0;
 }

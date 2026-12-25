@@ -7,6 +7,7 @@
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/io/service_result.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/middlewares/interrupt_handle_arg.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/event/events.h"
 #include "agentxx/util/exception.h"
@@ -149,6 +150,13 @@ SessionRuntime::SessionRuntime(
             auto sess = session();
             return sess ? sess->getCancelToken() : nullptr;
         },
+        .onAsked = [this](int64_t id, std::string_view argJson) {
+            onInterruptAsked(id, argJson);
+        },
+        .onSettled =
+            [this](int64_t id, InterruptBroker::Outcome outcome, const utilxx_base::Json& result) {
+                onInterruptSettled(id, outcome, result);
+            },
     }),
     graceTimer_(ex_, [this]() {
         onGraceExpired();
@@ -1169,8 +1177,8 @@ void SessionRuntime::handleSelectModel(
     completeRequest(sender, reqId, selectModel(req.model));
 }
 
-bool SessionRuntime::respondInterrupt(int64_t id, utilxx_base::Json values) {
-    return interruptBroker_.resolve(id, std::move(values));
+bool SessionRuntime::respondInterrupt(int64_t id, utilxx_base::Json values, bool canceled) {
+    return interruptBroker_.resolve(id, std::move(values), canceled);
 }
 
 std::vector<WireInterruptRequest> SessionRuntime::pendingInterrupts() const {
@@ -1182,7 +1190,7 @@ void SessionRuntime::handleInterruptResponse(
     const WireInterruptResponse&                 req,
     uint64_t                                     reqId
 ) {
-    if (respondInterrupt(req.id, utilxx_base::Json{req.result})) {
+    if (respondInterrupt(req.id, utilxx_base::Json{req.result}, req.canceled)) {
         completeRequest(sender, reqId, ServiceResult::success());
         return;
     }
@@ -1541,6 +1549,96 @@ asio::awaitable<utilxx_base::Json> SessionRuntime::handleInterrupt(
     std::string_view interruptArgJson
 ) {
     co_return co_await interruptBroker_.ask(interruptNode, interruptValue, interruptArgJson);
+}
+
+void SessionRuntime::onInterruptAsked(int64_t id, std::string_view argJson) {
+    auto sess = session();
+    if (!sess) {
+        // 会话对象还没有建立 (直接调用 handleInterrupt 的无会话场景): 没有展示历史可写
+        return;
+    }
+    // 中断描述: 取参数 JSON 里的 ui 原样放进展示行 (缺失/非法时留空, 界面显示
+    // 诊断行且不可交互)
+    utilxx_base::Json uiJson;
+    agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            const auto argObj = utilxx_base::Json::parse(argJson);
+            auto       arg    = agentxx::middleware::InterruptHandleArg::fromJson(argObj);
+            if (arg.has_value() && !arg->ui.empty()) {
+                uiJson = arg->ui.toJson();
+            }
+            return true;
+        },
+        [id](std::string errmsg) -> bool {
+            XX_LOGW("[session] interrupt #{} argJson parse failed: {}", id, errmsg);
+            return true;
+        }
+    );
+    ViewMessage vm;
+    vm.role                       = ViewMessage::Role::Interrupt;
+    vm.interrupt                  = ViewMessage::InterruptData{};
+    vm.interrupt->interruptId     = id;
+    vm.interrupt->ui              = std::move(uiJson);
+    vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Waiting;
+    vm.collapsed                  = false;
+    vm.id                         = sess->appendViewMessage(vm);
+    interruptRows_[id]            = InterruptRowRef{vm.id, vm.interrupt->ui};
+    auto d                        = WireDelta{
+                               .message = std::make_shared<ViewMessage>(vm),
+                               .type    = WireDelta::Type::InsertMessage,
+    };
+    d.seq = sess->nextDeltaSeq();
+    publishFromSession(WireMessage{std::move(d)});
+    sess->flushViewMessages();
+}
+
+void SessionRuntime::onInterruptSettled(
+    int64_t                  id,
+    InterruptBroker::Outcome outcome,
+    const utilxx_base::Json& result
+) {
+    auto it = interruptRows_.find(id);
+    if (it == interruptRows_.end()) {
+        return;
+    }
+    auto ref = std::move(it->second);
+    interruptRows_.erase(it);
+    auto sess = session();
+    if (!sess) {
+        return;
+    }
+    ViewMessage vm;
+    vm.id                     = ref.msgId;
+    vm.role                   = ViewMessage::Role::Interrupt;
+    vm.interrupt              = ViewMessage::InterruptData{};
+    vm.interrupt->interruptId = id;
+    vm.interrupt->ui          = ref.ui;
+    // 处理完成后自动折叠成一行摘要 (之后用户可在界面上自行展开/收起)
+    vm.collapsed = true;
+    switch (outcome) {
+        case InterruptBroker::Outcome::Confirmed: {
+            vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Confirmed;
+            // 结果展示文本由服务端按描述生成 (客户端不拼文案)
+            const auto ui = agentxx::middleware::InterruptUi::fromJson(ref.ui);
+            vm.interrupt->interruptResult = agentxx::middleware::interruptResultText(ui, result);
+            break;
+        }
+        case InterruptBroker::Outcome::Canceled:
+            vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Canceled;
+            break;
+        case InterruptBroker::Outcome::Expired:
+        default:
+            vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Expired;
+            break;
+    }
+    sess->updateViewMessage(vm);
+    auto d = WireDelta{
+        .message = std::make_shared<ViewMessage>(vm),
+        .type    = WireDelta::Type::UpdateMessage,
+    };
+    d.seq = sess->nextDeltaSeq();
+    publishFromSession(WireMessage{std::move(d)});
+    sess->flushViewMessages();
 }
 
 void SessionRuntime::onCancel(std::string_view reason) {

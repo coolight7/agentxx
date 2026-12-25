@@ -633,6 +633,9 @@ utilxx_base::Json toJson(const WireInterruptResponse& msg) {
     if (!msg.result.is_null()) {
         j["result"] = msg.result;
     }
+    if (msg.canceled) {
+        j["canceled"] = true;
+    }
     return withReqId(std::move(j), msg);
 }
 
@@ -644,6 +647,7 @@ WireInterruptResponse interruptResponseFromJson(const utilxx_base::Json& j) {
     if (j.contains("result")) {
         resp.result = j["result"];
     }
+    resp.canceled = j.value("canceled", false);
     return resp;
 }
 

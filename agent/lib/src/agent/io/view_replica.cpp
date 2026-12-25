@@ -8,15 +8,6 @@
 namespace agentxx {
 namespace agent {
 
-namespace {
-
-/// 行是否带客户端本地 id (`local_` 前缀)
-bool isLocalRowId(std::string_view id) noexcept {
-    return id.starts_with(kLocalRowIdPrefix);
-}
-
-} // namespace
-
 void ViewReplica::rebuildIndex() const {
     index_.clear();
     index_.reserve(rows_.size());
@@ -178,41 +169,15 @@ bool ViewReplica::upsertRow(ViewMessage row) {
     return true;
 }
 
-bool ViewReplica::upsertLocalRow(ViewMessage row) {
-    if (!isLocalRowId(row.id)) {
-        XX_LOGW("[view_replica] local row id must start with `{}` (got `{}`), ignored",
-                kLocalRowIdPrefix,
-                row.id);
-        return false;
-    }
-    if (!row.hasVisibleContent()) {
-        return false;
-    }
-    return upsertRow(std::move(row));
-}
-
 void ViewReplica::reset(const WireSyncPayload& payload) {
-    // 本地行 (中断表单 / 瞬态提示) 在整体替换后继续显示: 重连不该让正在等待
-    // 用户操作的表单消失
-    std::vector<std::shared_ptr<ViewMessage>> locals;
-    for (const auto& row : rows_) {
-        if (row && isLocalRowId(row->id)) {
-            locals.push_back(row);
-        }
-    }
     rows_.clear();
     index_.clear();
-    rows_.reserve(payload.messages.size() + locals.size());
+    rows_.reserve(payload.messages.size());
     for (const auto& vm : payload.messages) {
         if (!vm.hasVisibleContent()) {
             continue;
         }
         appendRow(vm);
-    }
-    for (auto& local : locals) {
-        if (index_.count(local->id) == 0) {
-            rows_.push_back(std::move(local));
-        }
     }
     rebuildIndex();
     lastViewSeq_ = payload.lastViewSeq;

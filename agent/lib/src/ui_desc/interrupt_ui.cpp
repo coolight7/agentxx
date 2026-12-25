@@ -457,6 +457,20 @@ const Json* valueOf(const Json& values, std::string_view id) {
     return (it == obj->end()) ? nullptr : &(*it);
 }
 
+/// 值 → 展示文本 (状态行 "标签: 值" 使用)
+std::string valueTextOf(const Json& v) {
+    if (v.is_string()) {
+        return v.get<std::string>();
+    }
+    if (v.is_boolean()) {
+        return v.get<bool>() ? "true" : "false";
+    }
+    if (v.is_null()) {
+        return {};
+    }
+    return v.dump();
+}
+
 /// 字符串 → 数值 (整数/浮点)
 bool parseNumberValue(std::string_view s, double& out) {
     auto trimmed = utilxx_base::removeBetweenSpace(s);
@@ -472,6 +486,30 @@ bool parseNumberValue(std::string_view s, double& out) {
 }
 
 } // namespace
+
+std::string interruptResultText(const InterruptUi& ui, const Json& result) {
+    const auto* values = valuesObjectOf(result);
+    if (!values || !values->is_object()) {
+        return {};
+    }
+    std::string display;
+    for (const auto& block : ui.blocks) {
+        if (block.kind != "control") {
+            continue;
+        }
+        const std::string id = block.id.empty() ? std::string{"value"} : block.id;
+        auto              it = values->find(id);
+        if (it == values->end()) {
+            continue; // 结果里没有这个控件 (未提交 / 未知控件)
+        }
+        const std::string label = block.label.empty() ? id : block.label;
+        if (!display.empty()) {
+            display += ", ";
+        }
+        display += fmt::format("{}: {}", label, valueTextOf(*it));
+    }
+    return display;
+}
 
 bool interruptValueBool(const Json& values, std::string_view id, bool defaultValue) {
     const auto* v = valueOf(values, id);

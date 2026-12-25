@@ -617,6 +617,7 @@
         "sessionId": "string",
         "id": "integer",
         "result": "object{allow:string}",
+        "canceled": "boolean",
         "reqId": "integer"
       },
       "sample": {
@@ -627,6 +628,7 @@
         "result": {
           "allow": "true"
         },
+        "canceled": true,
         "reqId": 16
       }
     },

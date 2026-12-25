@@ -69,13 +69,14 @@ ViewMessage makeMsg(std::string id, std::string text) {
     return msg;
 }
 
-/// 记录收到的增量 (验证降级提示只推一条 MessageUITip)
+/// 记录收到的增量 (验证降级提示只推一条 Role::Tip 行)
 class RecordingIO : public agentxx::agent::AgentIOBase {
 public:
 
     std::vector<agentxx::agent::WireDelta> deltas;
 
-    /// 提示经 [sendToPeer] 发出 (WireDelta::MessageUITip): 直接记录, 不做传输
+    /// 提示经 [sendToPeer] 发出 (WireDelta::InsertMessage, role == Tip): 直接记录,
+    /// 不做传输
     bool sendToPeer(agentxx::agent::WireMessage msg) override {
         std::visit(
             [this](auto&& m) {
@@ -105,11 +106,12 @@ public:
         co_return utilxx_base::Json{};
     }
 
-    /// 统计 MessageUITip 条数
+    /// 统计服务端写入的提示行 (InsertMessage 且 role == Tip)
     size_t tipCount() const {
         size_t n = 0;
         for (const auto& d : deltas) {
-            if (d.type == agentxx::agent::WireDelta::Type::MessageUITip) {
+            if (d.type == agentxx::agent::WireDelta::Type::InsertMessage && d.message
+                && d.message->role == ViewMessage::Role::Tip) {
                 ++n;
             }
         }
@@ -118,8 +120,9 @@ public:
 
     std::string lastTipText() const {
         for (auto it = deltas.rbegin(); it != deltas.rend(); ++it) {
-            if (it->type == agentxx::agent::WireDelta::Type::MessageUITip) {
-                return it->text;
+            if (it->type == agentxx::agent::WireDelta::Type::InsertMessage && it->message
+                && it->message->role == ViewMessage::Role::Tip) {
+                return it->message->text;
             }
         }
         return {};

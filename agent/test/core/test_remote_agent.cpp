@@ -14,6 +14,7 @@
 #include "agentxx/agent/io/ws_io_transport.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
 #include "utilxx/http_server.h"
 #include "utilxx/ws_client.h"
 #include <asio/co_spawn.hpp>
@@ -742,16 +743,30 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
 
     fx->hello();
     fx->focus("session", /*historyTail=*/0);
+    // 中断展示行写在会话的展示历史里: 先把会话对象建出来
+    auto sess = agent->agentContext->sessions->getOrCreate("session");
+    XX_TEST_EXPECT_TRUE(sess != nullptr);
     auto rt = fx->endpoint()->findSessionRuntime("root", "session");
     XX_TEST_EXPECT_TRUE(rt != nullptr);
     if (!rt) {
         co_return;
     }
 
+    // 中断参数带 UI 描述: 服务端把描述放进中断展示行
+    agentxx::middleware::InterruptUi ui;
+    ui.blocks.push_back(agentxx::middleware::preset::textBlock("Proceed?"));
+    ui.blocks.push_back(agentxx::middleware::preset::submitBlock());
+    const std::string argJson = utilxx_base::Json{
+        {"name", "ask"},
+        {"arg", utilxx_base::Json::object()},
+        {"resultId", ""},
+        {"ui", ui.toJson()},
+    }.dump();
+
     auto start   = std::chrono::steady_clock::now();
     // handleInterrupt 等的是跑在 agent io_context 上的超时定时器: 等它时要推进它
     auto result  = co_await fx->awaitPumping<utilxx_base::Json>([&]() -> asio::awaitable<utilxx_base::Json> {
-        co_return co_await rt->handleInterrupt("node", "val", "{}");
+        co_return co_await rt->handleInterrupt("node", "val", argJson);
     });
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start
@@ -778,6 +793,225 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
     if (req && expired) {
         XX_TEST_EXPECT_EQ(expired->id, req->id);
         XX_TEST_EXPECT_EQ(expired->sessionId, std::string{"session"});
+    }
+
+    // 超时也是服务端结算中断行: 询问时 Waiting, 超时后同一行变 Expired 并折叠
+    if (sess) {
+        const auto rows = sess->viewWindow();
+        XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
+        if (!rows.empty() && rows[0].interrupt) {
+            XX_TEST_EXPECT_EQ(rows[0].interrupt->interruptId, req ? req->id : 0);
+            XX_TEST_EXPECT_FALSE(rows[0].interrupt->ui.empty());
+            XX_TEST_EXPECT_TRUE(
+                rows[0].interrupt->interruptStatus
+                == agentxx::agent::ViewMessage::InterruptStatus::Expired
+            );
+            XX_TEST_EXPECT_TRUE(rows[0].collapsed);
+        } else {
+            XX_TEST_EXPECT_TRUE(false);
+        }
+    }
+
+    fx->close();
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 6b. 中断展示行由服务端写入与结算
+//     - 询问: insert_message 一条 Waiting 行 (在询问请求之前下发), 带 UI 描述
+//     - 应答: update_message 覆盖同一行 (Confirmed + 结果文案 + 折叠)
+//     - 取消: 应答带 canceled 标志, 行记为 Canceled
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
+    auto ex    = co_await asio::this_coro::executor;
+    auto agent = makeBareAgent();
+    co_await agent->init();
+    auto fx = EndpointFixture::create(agent);
+    agentxx::agent::EndpointConfig epCfg;
+    epCfg.interruptTimeout = std::chrono::seconds{10};
+    fx->host()->setEndpointConfig(epCfg);
+
+    fx->hello();
+    fx->focus("interrupt-rows", /*historyTail=*/0);
+    // 中断展示行写在会话的展示历史里: 先把会话对象建出来
+    auto sess = agent->agentContext->sessions->getOrCreate("interrupt-rows");
+    XX_TEST_EXPECT_TRUE(sess != nullptr);
+    auto rt = fx->endpoint()->findSessionRuntime("root", "interrupt-rows");
+    XX_TEST_EXPECT_TRUE(rt != nullptr);
+    if (!sess || !rt) {
+        fx->close();
+        co_return;
+    }
+
+    agentxx::middleware::InterruptUi ui;
+    ui.blocks.push_back(agentxx::middleware::preset::textBlock("Allow write?"));
+    ui.blocks.push_back(agentxx::middleware::preset::textControl("path", "Path", {}, "/tmp/a.txt"));
+    ui.blocks.push_back(agentxx::middleware::preset::submitBlock());
+    const std::string argJson = utilxx_base::Json{
+        {"name", "ask"},
+        {"arg", utilxx_base::Json::object()},
+        {"resultId", ""},
+        {"ui", ui.toJson()},
+    }.dump();
+
+    // ---- 1. 提交 ----
+    auto done   = std::make_shared<bool>(false);
+    auto result = std::make_shared<utilxx_base::Json>();
+    asio::co_spawn(
+        ex,
+        keepAliveRun([rt, argJson, done, result]() -> asio::awaitable<void> {
+            *result = co_await rt->handleInterrupt("ask", "v", argJson);
+            *done   = true;
+            co_return;
+        }),
+        asio::detached
+    );
+
+    auto req = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
+        [](const agentxx::agent::WireInterruptRequest&) {
+            return true;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(req);
+    const int64_t reqId = req ? req->id : 0;
+    // 询问行先到: insert_message (Waiting, 带描述)
+    auto ins = co_await fx->waitFor<agentxx::agent::WireDelta>(
+        [reqId](const agentxx::agent::WireDelta& d) {
+            return d.type == agentxx::agent::WireDelta::Type::InsertMessage && d.message
+                   && d.message->role == agentxx::agent::ViewMessage::Role::Interrupt
+                   && d.message->interrupt && d.message->interrupt->interruptId == reqId;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(ins);
+    if (ins && ins->message && ins->message->interrupt) {
+        XX_TEST_EXPECT_FALSE(ins->message->id.empty());
+        XX_TEST_EXPECT_TRUE(
+            ins->message->interrupt->interruptStatus
+            == agentxx::agent::ViewMessage::InterruptStatus::Waiting
+        );
+        XX_TEST_EXPECT_FALSE(ins->message->collapsed);
+        XX_TEST_EXPECT_FALSE(ins->message->interrupt->ui.empty());
+    } else {
+        XX_TEST_EXPECT_TRUE(false);
+    }
+    {
+        const auto rows = sess->viewWindow();
+        XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
+        if (!rows.empty() && rows[0].interrupt) {
+            XX_TEST_EXPECT_EQ(rows[0].interrupt->interruptId, reqId);
+            XX_TEST_EXPECT_TRUE(
+                rows[0].interrupt->interruptStatus
+                == agentxx::agent::ViewMessage::InterruptStatus::Waiting
+            );
+        }
+    }
+
+    // 应答: {"values": {"path": "/tmp/b.txt"}}
+    agentxx::agent::WireInterruptResponse resp;
+    resp.agentId   = "root";
+    resp.sessionId = "interrupt-rows";
+    resp.id        = reqId;
+    resp.result    = agentxx::middleware::makeInterruptResult(
+        utilxx_base::Json{{"path", "/tmp/b.txt"}}
+    );
+    resp.reqId = fx->nextReqId();
+    fx->send(agentxx::agent::WireMessage{std::move(resp)});
+    co_await testSleep(ex, std::chrono::milliseconds{100});
+    XX_TEST_EXPECT_TRUE(*done);
+
+    auto upd = co_await fx->waitFor<agentxx::agent::WireDelta>(
+        [reqId](const agentxx::agent::WireDelta& d) {
+            return d.type == agentxx::agent::WireDelta::Type::UpdateMessage && d.message
+                   && d.message->role == agentxx::agent::ViewMessage::Role::Interrupt
+                   && d.message->interrupt && d.message->interrupt->interruptId == reqId;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(upd);
+    if (upd && upd->message && upd->message->interrupt) {
+        XX_TEST_EXPECT_TRUE(
+            upd->message->interrupt->interruptStatus
+            == agentxx::agent::ViewMessage::InterruptStatus::Confirmed
+        );
+        XX_TEST_EXPECT_TRUE(upd->message->collapsed);
+        XX_TEST_EXPECT_TRUE(
+            upd->message->interrupt->interruptResult.find("Path: /tmp/b.txt")
+            != std::string::npos
+        );
+    } else {
+        XX_TEST_EXPECT_TRUE(false);
+    }
+    // 同一条行按 id 原地覆盖 (会话历史里仍是 1 条)
+    {
+        const auto rows = sess->viewWindow();
+        XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
+        if (!rows.empty() && rows[0].interrupt) {
+            XX_TEST_EXPECT_TRUE(
+                rows[0].interrupt->interruptStatus
+                == agentxx::agent::ViewMessage::InterruptStatus::Confirmed
+            );
+            XX_TEST_EXPECT_TRUE(rows[0].collapsed);
+            XX_TEST_EXPECT_TRUE(
+                rows[0].interrupt->interruptResult.find("Path: /tmp/b.txt") != std::string::npos
+            );
+        }
+    }
+
+    // ---- 2. 取消: 应答带 canceled 标志, 行记为 Canceled ----
+    done   = std::make_shared<bool>(false);
+    result = std::make_shared<utilxx_base::Json>();
+    asio::co_spawn(
+        ex,
+        keepAliveRun([rt, argJson, done, result]() -> asio::awaitable<void> {
+            *result = co_await rt->handleInterrupt("ask", "v", argJson);
+            *done   = true;
+            co_return;
+        }),
+        asio::detached
+    );
+    auto req2 = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
+        [](const agentxx::agent::WireInterruptRequest&) {
+            return true;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(req2);
+    const int64_t reqId2 = req2 ? req2->id : 0;
+    XX_TEST_EXPECT_TRUE(reqId2 != reqId);
+    {
+        const auto rows = sess->viewWindow();
+        XX_TEST_EXPECT_EQ(rows.size(), size_t{2});
+        if (rows.size() == 2 && rows[1].interrupt) {
+            XX_TEST_EXPECT_TRUE(
+                rows[1].interrupt->interruptStatus
+                == agentxx::agent::ViewMessage::InterruptStatus::Waiting
+            );
+        }
+    }
+
+    agentxx::agent::WireInterruptResponse cancelResp;
+    cancelResp.agentId   = "root";
+    cancelResp.sessionId = "interrupt-rows";
+    cancelResp.id        = reqId2;
+    cancelResp.result    = utilxx_base::Json::object();
+    cancelResp.reqId     = fx->nextReqId();
+    cancelResp.canceled  = true;
+    fx->send(agentxx::agent::WireMessage{std::move(cancelResp)});
+    co_await testSleep(ex, std::chrono::milliseconds{100});
+    XX_TEST_EXPECT_TRUE(*done);
+    {
+        const auto rows = sess->viewWindow();
+        XX_TEST_EXPECT_EQ(rows.size(), size_t{2});
+        if (rows.size() == 2 && rows[1].interrupt) {
+            XX_TEST_EXPECT_TRUE(
+                rows[1].interrupt->interruptStatus
+                == agentxx::agent::ViewMessage::InterruptStatus::Canceled
+            );
+            XX_TEST_EXPECT_TRUE(rows[1].collapsed);
+        }
     }
 
     fx->close();
@@ -4092,6 +4326,7 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     TEST_INFO << "  [remote] session controller interrupt timeout..." << std::endl;
     co_await test_session_controller_interrupt_timeout();
+    co_await test_session_controller_interrupt_row_lifecycle();
 
     TEST_INFO << "  [remote] session controller grace period..." << std::endl;
     co_await test_session_controller_grace();

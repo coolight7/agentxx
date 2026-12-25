@@ -1393,8 +1393,8 @@ asio::awaitable<void> ModelCallWrapNode::baseRun(
             llmErrorKindText(errKind),
             errInfo
         );
-        // 通知 UI 层: LLM API 调用失败, 即将自动重试 (经 base_agent 转为 WireDelta::MessageUITip,
-        // 由 client 端 (TUI/stdio) 插入提示消息)
+        // 通知 UI 层: LLM API 调用失败, 即将自动重试 (服务端写入一条 Role::Tip
+        // 展示行并经 insert_message 下发, 客户端只按下发行渲染)
         if (nullptr != in.stream_cb) {
             neograph::json tipJson = neograph::json{
                 {"channel", "message_tip"},

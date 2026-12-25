@@ -373,35 +373,54 @@ void ViewHistory::enqueueViewPersist(PendingViewOp op) {
 }
 
 void ViewHistory::flushPendingViewOps() {
-    if (pendingViewOps_.empty()) {
+    if (pendingViewOps_.empty() && !flushing_) {
         return;
     }
-    const auto windowEnd = viewWindowBase_ + viewWindow_.size();
-    for (const auto& op : pendingViewOps_) {
-        // 绝对下标越界防御: restore 整体替换窗口时会先清空队列, 且淘汰只在队列
-        // 为空时发生, 正常路径不会命中; 此处先做一次判断, 避免异常路径把错误数据写库
-        if (op.absIndex < viewWindowBase_ || op.absIndex >= windowEnd) {
-            XX_LOGW(
-                "ViewHistory::flushPendingViewOps: stale view index {} (window=[{}, {}))",
-                op.absIndex,
-                viewWindowBase_,
-                windowEnd
-            );
-            continue;
-        }
-        const auto& msg = viewWindow_[static_cast<size_t>(op.absIndex - viewWindowBase_)];
-        if (op.isAppend) {
-            if (hooks_.onAppendViewMessage) {
-                hooks_.onAppendViewMessage(msg, op.counter, op.seq);
-            }
-        } else {
-            if (hooks_.onUpdateViewMessage) {
-                hooks_.onUpdateViewMessage(msg);
-            }
-        }
+    if (flushing_) {
+        // 写库回调里再次请求刷出 (例如写失败时追加了一条降级提示行): 记下来,
+        // 等本轮流完后接着刷, 避免在遍历待写入队列的过程中改动它
+        flushAgain_ = true;
+        return;
     }
-    pendingViewOps_.clear();
-    persist_.markSaved();
+    flushing_ = true;
+    // 最多连续刷若干轮: 每轮写库回调都可能因写失败追加提示行, 不能无限循环
+    for (int round = 0; round < 8; ++round) {
+        // 先整段取走待写入队列再遍历: 回调里新入队的操作留在 pendingViewOps_,
+        // 下一轮处理 (遍历中直接 push 会让迭代器失效)
+        auto ops = std::move(pendingViewOps_);
+        pendingViewOps_.clear();
+        const auto windowEnd = viewWindowBase_ + viewWindow_.size();
+        for (const auto& op : ops) {
+            // 绝对下标越界防御: restore 整体替换窗口时会先清空队列, 且淘汰只在队列
+            // 为空时发生, 正常路径不会命中; 此处先做一次判断, 避免异常路径把错误数据写库
+            if (op.absIndex < viewWindowBase_ || op.absIndex >= windowEnd) {
+                XX_LOGW(
+                    "ViewHistory::flushPendingViewOps: stale view index {} (window=[{}, {}))",
+                    op.absIndex,
+                    viewWindowBase_,
+                    windowEnd
+                );
+                continue;
+            }
+            const auto& msg = viewWindow_[static_cast<size_t>(op.absIndex - viewWindowBase_)];
+            if (op.isAppend) {
+                if (hooks_.onAppendViewMessage) {
+                    hooks_.onAppendViewMessage(msg, op.counter, op.seq);
+                }
+            } else {
+                if (hooks_.onUpdateViewMessage) {
+                    hooks_.onUpdateViewMessage(msg);
+                }
+            }
+        }
+        persist_.markSaved();
+        if (!flushAgain_ || pendingViewOps_.empty()) {
+            break;
+        }
+        flushAgain_ = false;
+    }
+    flushAgain_ = false;
+    flushing_ = false;
     // 队列表清空了: 之前因"待写入磁盘不为空"而推迟的淘汰现在可以做
     if (viewEvictPending_) {
         maybeEvictViewWindow();

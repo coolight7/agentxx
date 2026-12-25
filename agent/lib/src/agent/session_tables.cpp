@@ -10,15 +10,22 @@ namespace agent {
 
 namespace {
 
-/// 清掉从库里读回的提示消息的"运行中"标记
+/// 修正从库里读回的展示消息
 ///
-/// `running` 表示界面在该提示的折叠标记处显示加载动画 (如"正在压缩上下文")。
-/// 发起方在结束时用同一条消息 (同一 id) 的更新副本清除它; 但进程在结束前退出/
-/// 被杀死时, 库里留下的是带 `running` 的副本 —— 重启后没有任何工作在跑,
-/// 若照旧渲染, 加载动画会一直转。历史消息一律按"已结束"处理。
-void clearRunningTipFlag(ViewMessage& msg) {
+/// - 提示消息的"运行中"标记 (`running`) 清掉: 它表示界面在折叠标记处显示加载
+///   动画 (如"正在压缩上下文")。发起方在结束时用同一条消息 (同一 id) 的更新
+///   副本清除它; 但进程在结束前退出/被杀死时, 库里留下的是带 `running` 的
+///   副本 —— 重启后没有任何工作在跑, 若照旧渲染, 加载动画会一直转
+/// - 仍在等待操作的中断行改为已过期: 中断询问是进程内的活状态, 重启后没有
+///   对应的等待, 留着 Waiting 会让界面显示一个永远交不了的表单
+void normalizeLoadedViewMessage(ViewMessage& msg) {
     if (msg.tip) {
         msg.tip->running = false;
+    }
+    if (msg.interrupt
+        && msg.interrupt->interruptStatus == ViewMessage::InterruptStatus::Waiting) {
+        msg.interrupt->interruptStatus = ViewMessage::InterruptStatus::Expired;
+        msg.collapsed                  = true;
     }
 }
 
@@ -247,7 +254,7 @@ std::vector<ViewMessage>
             agentxx::util::catchError<bool>(
                 [&]() -> bool {
                     auto msg = ViewMessage::fromJson(utilxx_base::Json::parse(jsonText));
-                    clearRunningTipFlag(msg);
+                    normalizeLoadedViewMessage(msg);
                     out.push_back(std::move(msg));
                     return true;
                 },
@@ -290,7 +297,7 @@ std::vector<SequencedViewMessage> ViewMessageTable::loadAfter(
             agentxx::util::catchError<bool>(
                 [&]() -> bool {
                     row.message = ViewMessage::fromJson(utilxx_base::Json::parse(jsonText));
-                    clearRunningTipFlag(row.message); // 历史消息不保留运行中标记
+                    normalizeLoadedViewMessage(row.message);
                     // 不过滤视觉为空的行: 它同样占一个绝对下标 (见 loadSession)
                     out.push_back(std::move(row));
                     return true;
@@ -335,7 +342,7 @@ void ViewMessageTable::readWindow(
             [&]() -> bool {
                 auto j   = utilxx_base::Json::parse(jsonText);
                 auto msg = ViewMessage::fromJson(j);
-                clearRunningTipFlag(msg); // 历史消息: 提示不可能还在运行中
+                normalizeLoadedViewMessage(msg);
                 // 每一行都保留 (含视觉为空的行): 它们同样占一个绝对下标,
                 // 读取期过滤会让后续下标整体前移, 分页页长与请求就对不上
                 // 窗口首条的绝对下标取自窗口内最小的 seq (倒序时在最后、

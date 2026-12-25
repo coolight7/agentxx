@@ -342,6 +342,46 @@ struct InterruptFixture {
         return (mi < snap->messages().size()) ? *snap->messages()[mi] : TUIMessage{};
     }
 
+    /// 模拟服务端 update_message: 覆盖同 id 的行 (处理状态/结果文案/折叠)
+    void serverSettle(
+        size_t                      mi,
+        TUIMessage::InterruptStatus status,
+        const std::string&          resultText = {},
+        bool                        collapsed  = true
+    ) {
+        auto m = snapshotMsg(mi);
+        if (!m.interrupt || m.id.empty()) {
+            return;
+        }
+        m.interrupt->interruptStatus = status;
+        m.interrupt->interruptResult = resultText;
+        m.collapsed                  = collapsed;
+        agentxx::agent::WireDelta d;
+        d.type    = agentxx::agent::WireDelta::Type::UpdateMessage;
+        d.msgId   = m.id;
+        d.message = std::make_shared<TUIMessage>(std::move(m));
+        sharedState.mutate([&](TUIRenderState& st) {
+            st.replica.applyDelta(d);
+        });
+        ctx.frameState = sharedState.readSnapshot();
+    }
+
+    /// 模拟服务端确认: 用服务端的结果文案规则生成 interruptResult 后下发
+    void serverConfirm(
+        size_t                                  mi,
+        const agentxx::middleware::InterruptUi& ui,
+        const utilxx_base::Json&                values
+    ) {
+        serverSettle(
+            mi,
+            TUIMessage::InterruptStatus::Confirmed,
+            agentxx::middleware::interruptResultText(
+                ui,
+                agentxx::middleware::makeInterruptResult(values)
+            )
+        );
+    }
+
     /// 指定消息指定控件的状态副本 (测试便捷访问; 空/未知 id 返回默认值)
     agentxx::client::InterruptView::ControlState
         controlState(size_t mi, const std::string& controlId) {
@@ -367,7 +407,7 @@ struct InterruptFixture {
         int64_t                                 interruptId = 1
     ) {
         TUIMessage m;
-        m.id                         = fmt::format("local_interrupt_{}", interruptId);
+        m.id                         = fmt::format("msg_{:06}", interruptId);
         m.role                       = TUIMessage::Role::Interrupt;
         m.interrupt                  = TUIMessage::InterruptData{};
         m.interrupt->interruptId     = interruptId;
@@ -671,8 +711,24 @@ void test_buttons_commit_on_pick() {
     XX_TEST_EXPECT_TRUE(s.values.is_object());
     XX_TEST_EXPECT_EQ(s.get("allow").value_or(""), std::string("true"));
 
+    // 客户端不改行状态: 服务端 update_message 到达前仍是等待态
     auto msg = f.snapshotMsg(mi);
     XX_TEST_EXPECT_TRUE(msg.interrupt.has_value());
+    if (msg.interrupt) {
+        XX_TEST_EXPECT_EQ(
+            static_cast<int>(msg.interrupt->interruptStatus),
+            static_cast<int>(TUIMessage::InterruptStatus::Waiting)
+        );
+    }
+    // 已提交过: 再点其它候选项不再回传
+    XX_TEST_EXPECT_TRUE(f.click(mi, "allow", 1));
+    InterruptFixture::Submit again;
+    XX_TEST_EXPECT_FALSE(f.recvForm(ch, again));
+
+    // 服务端确认: update_message 写入状态与结果文案, 行自动折叠成摘要
+    f.serverConfirm(mi, makeBoolButtonsUi(), s.values);
+    msg = f.snapshotMsg(mi);
+    XX_TEST_EXPECT_TRUE(msg.collapsed);
     if (msg.interrupt) {
         XX_TEST_EXPECT_EQ(
             static_cast<int>(msg.interrupt->interruptStatus),
@@ -973,8 +1029,10 @@ void test_form_submits_all_control_values() {
     XX_TEST_EXPECT_EQ(s.get("path").value_or(""), std::string("edited"));
     XX_TEST_EXPECT_EQ(s.values["count"].get<int64_t>(), int64_t{4});
     XX_TEST_EXPECT_TRUE(s.values.value("force", false));
-    // 状态行展示各控件结果 (标签: 值)
-    XX_TEST_EXPECT_TRUE(f.render().find("已确认") != std::string::npos);
+    // 服务端确认后折叠成摘要: 状态词 + 各控件结果 (标签: 值)
+    f.serverConfirm(mi, makeMultiControlUi(), s.values);
+    XX_TEST_EXPECT_TRUE(f.snapshotMsg(mi).collapsed);
+    XX_TEST_EXPECT_TRUE(f.render(160, 40).find("已确认") != std::string::npos);
 }
 
 void test_form_without_controls_submits_empty_values() {
@@ -992,7 +1050,8 @@ void test_form_without_controls_submits_empty_values() {
     XX_TEST_EXPECT_FALSE(s.Canceled);
     XX_TEST_EXPECT_TRUE(s.values.is_object());
     XX_TEST_EXPECT_TRUE(s.values.empty());
-    // 无结果值: 状态行用无占位符文案
+    // 服务端确认: 无控件值 → 结果文案为空, 状态行用无占位符文案
+    f.serverConfirm(mi, ui, s.values);
     const std::string statusText = f.render();
     XX_TEST_EXPECT_TRUE(statusText.find("已确认") != std::string::npos);
     XX_TEST_EXPECT_TRUE(statusText.find("已确认:") == std::string::npos);
@@ -1225,9 +1284,29 @@ void test_cancel_marks_all_and_notifies() {
     auto mi2 = f.addInterrupt(ch, ui, 7);
 
     XX_TEST_EXPECT_TRUE(f.click(mi1, "submit", 1)); // 取消 (子序号 1)
+    InterruptFixture::Submit s;
+    XX_TEST_EXPECT_TRUE(f.recvForm(ch, s));
+    XX_TEST_EXPECT_TRUE(s.Canceled);
+    XX_TEST_EXPECT_TRUE(s.values.is_object() && s.values.empty());
+    // 客户端不改行状态: 服务端更新到达前两行都还是等待态
     auto m1 = f.snapshotMsg(mi1);
     auto m2 = f.snapshotMsg(mi2);
     XX_TEST_EXPECT_TRUE(m1.interrupt.has_value() && m2.interrupt.has_value());
+    if (m1.interrupt) {
+        XX_TEST_EXPECT_EQ(
+            static_cast<int>(m1.interrupt->interruptStatus),
+            static_cast<int>(TUIMessage::InterruptStatus::Waiting)
+        );
+    }
+    // 同请求已取消过: 再点另一行的取消不再回传
+    XX_TEST_EXPECT_TRUE(f.click(mi2, "submit", 1));
+    InterruptFixture::Submit again;
+    XX_TEST_EXPECT_FALSE(f.recvForm(ch, again));
+    // 服务端按请求把两行都记为已取消 (update_message 逐条下发)
+    f.serverSettle(mi1, TUIMessage::InterruptStatus::Canceled);
+    f.serverSettle(mi2, TUIMessage::InterruptStatus::Canceled);
+    m1 = f.snapshotMsg(mi1);
+    m2 = f.snapshotMsg(mi2);
     if (m1.interrupt) {
         XX_TEST_EXPECT_EQ(
             static_cast<int>(m1.interrupt->interruptStatus),
@@ -1240,10 +1319,6 @@ void test_cancel_marks_all_and_notifies() {
             static_cast<int>(TUIMessage::InterruptStatus::Canceled)
         );
     }
-    InterruptFixture::Submit s;
-    XX_TEST_EXPECT_TRUE(f.recvForm(ch, s));
-    XX_TEST_EXPECT_TRUE(s.Canceled);
-    XX_TEST_EXPECT_TRUE(s.values.is_object() && s.values.empty());
     // 状态行
     XX_TEST_EXPECT_TRUE(f.render().find("已取消") != std::string::npos);
 }
@@ -1258,22 +1333,17 @@ void test_expired_and_release_channel() {
     ui.blocks.push_back(preset::submitBlock());
     auto mi = f.addInterrupt(ch, ui, 3);
 
-    // 输入后释放通道: 表单状态清空并按描述默认值重新初始化
+    // 输入后释放通道: 行还在等待时表单状态保留 (已输入内容不重置),
+    // 等服务的 update_message 到了再回收
     XX_TEST_EXPECT_TRUE(f.click(mi, "path", 0));
     f.type("changed");
     XX_TEST_EXPECT_EQ(f.controlState(mi, "path").editText, std::string("changed"));
     f.comp->releaseInterruptChannel(3);
-    XX_TEST_EXPECT_EQ(f.controlState(mi, "path").editText, std::string("hi"));
+    XX_TEST_EXPECT_EQ(f.controlState(mi, "path").editText, std::string("changed"));
 
-    // 过期状态: 不再可交互 (client io 侧置状态时一并自动折叠, 见 agent_tui.cpp
-    // 的 WireInterruptExpired)
+    // 过期状态: 服务端 update_message 写入 Expired 与折叠值, 行不再可交互
     auto mi2 = f.addInterrupt(ch, ui, 4);
-    f.sharedState.mutate([&](TUIRenderState& st) {
-        if (mi2 < st.messages().size() && st.messages()[mi2]->interrupt) {
-            st.messages()[mi2]->interrupt->interruptStatus = TUIMessage::InterruptStatus::Expired;
-            st.messages()[mi2]->collapsed                  = true;
-        }
-    });
+    f.serverSettle(mi2, TUIMessage::InterruptStatus::Expired);
     const std::string text = f.render();
     XX_TEST_EXPECT_TRUE(text.find("已过期") != std::string::npos);
     XX_TEST_EXPECT_FALSE(f.click(mi2, "path", 0));
@@ -1346,16 +1416,18 @@ void test_state_version_bumps_on_change() {
     const uint64_t v2 = f.comp->interruptUiState(mi).version;
     XX_TEST_EXPECT_TRUE(v2 > v1);
 
-    // 确认后消息固定为已处理: 表单状态随即回收 (不再等通道释放), 读回默认值
+    // 确认后等服务端的 update_message: 行已处理, 渲染时回收表单状态, 读回默认值
     XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0));
-    const auto msg = f.snapshotMsg(mi);
+    auto msg = f.snapshotMsg(mi);
     XX_TEST_EXPECT_TRUE(msg.interrupt.has_value());
     if (msg.interrupt) {
         XX_TEST_EXPECT_EQ(
             static_cast<int>(msg.interrupt->interruptStatus),
-            static_cast<int>(TUIMessage::InterruptStatus::Confirmed)
+            static_cast<int>(TUIMessage::InterruptStatus::Waiting)
         );
     }
+    f.serverSettle(mi, TUIMessage::InterruptStatus::Confirmed, "decision: true");
+    f.render(); // 已处理行渲染时回收表单状态
     XX_TEST_EXPECT_EQ(f.comp->interruptUiState(mi).version, uint64_t{0});
 }
 
@@ -1491,6 +1563,9 @@ void test_submit_auto_collapses_to_summary() {
     XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0)); // 允许 (commitOnPick)
     InterruptFixture::Submit s;
     XX_TEST_EXPECT_TRUE(f.recvForm(ch, s));
+    // 客户端不回写行: 服务端确认的 update_message 使行折叠成摘要
+    XX_TEST_EXPECT_FALSE(f.snapshotMsg(mi).collapsed);
+    f.serverConfirm(mi, InterruptFixture::permissionUi(), s.values);
 
     const auto msg = f.snapshotMsg(mi);
     XX_TEST_EXPECT_TRUE(msg.interrupt.has_value());
@@ -1528,6 +1603,7 @@ void test_summary_expand_and_collapse() {
     XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0));
     InterruptFixture::Submit s;
     XX_TEST_EXPECT_TRUE(f.recvForm(ch, s));
+    f.serverConfirm(mi, InterruptFixture::permissionUi(), s.values);
 
     // 折叠态: 点摘要行展开
     XX_TEST_EXPECT_EQ(f.foldHitCount(mi), size_t{1});
@@ -1567,6 +1643,9 @@ void test_cancel_and_expired_auto_collapse() {
         InterruptFixture::Submit s;
         XX_TEST_EXPECT_TRUE(f.recvForm(ch, s));
         XX_TEST_EXPECT_TRUE(s.Canceled);
+        // 客户端不改行: 服务端记取消后的 update_message 才使行折叠
+        XX_TEST_EXPECT_FALSE(f.snapshotMsg(mi).collapsed);
+        f.serverSettle(mi, TUIMessage::InterruptStatus::Canceled);
         XX_TEST_EXPECT_TRUE(f.snapshotMsg(mi).collapsed);
 
         const std::string text = f.render();
@@ -1575,16 +1654,12 @@ void test_cancel_and_expired_auto_collapse() {
         XX_TEST_EXPECT_EQ(f.comp->interruptEstimate(mi, 120), size_t{1});
     }
 
-    // 过期: client io 侧置状态时一并把折叠值写 true (同一条路径, 见 agent_tui.cpp
-    // 的 WireInterruptExpired); 这里直接落定同样的两个字段校验渲染与交互
+    // 过期: 服务端 update_message 写入 Expired 与折叠值
     {
         InterruptFixture f;
         auto             ch = f.makeChannel();
         auto             mi = f.addInterrupt(ch, InterruptFixture::permissionUi());
-        f.sharedState.mutate([&](TUIRenderState& st) {
-            st.messages()[mi]->interrupt->interruptStatus = TUIMessage::InterruptStatus::Expired;
-            st.messages()[mi]->collapsed                  = true;
-        });
+        f.serverSettle(mi, TUIMessage::InterruptStatus::Expired);
         const std::string text = f.render();
         XX_TEST_EXPECT_TRUE(text.find("+ [权限] ") != std::string::npos);
         XX_TEST_EXPECT_TRUE(text.find("已过期") != std::string::npos);
@@ -1602,9 +1677,11 @@ void test_collapsed_ignores_keyboard() {
     auto             ch = f.makeChannel();
     auto             mi = f.addInterrupt(ch, InterruptFixture::permissionUi());
 
-    XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0)); // 提交 → 自动折叠
+    XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0)); // 提交 → 服务端确认后折叠
     InterruptFixture::Submit s;
     XX_TEST_EXPECT_TRUE(f.recvForm(ch, s));
+    f.serverConfirm(mi, InterruptFixture::permissionUi(), s.values);
+    XX_TEST_EXPECT_TRUE(f.snapshotMsg(mi).collapsed);
     const auto status0 = f.snapshotMsg(mi).interrupt->interruptStatus;
 
     f.comp->OnEvent(ftxui::Event::Return);

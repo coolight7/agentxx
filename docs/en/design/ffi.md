@@ -312,7 +312,7 @@ pass `sessionId` in `args`; `session.switch` is the exception).
 | `permission.get_state` | – | `local` | – | `{fullAuth, available}`; read from the `permission_state` push cached in the endpoint |
 | `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` is the **effective** state; missing permission middleware → `error.name:"no_permission_middleware"` |
 | `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; for cross-device attachment picking |
-| `interrupt.respond` | `interruptId` / `values` (object) | `reply` | 10s | Unknown/answered/expired interrupt → synchronous `code=-6`; server-side "not found" → `error.name:"interrupt_not_found"` |
+| `interrupt.respond` | `interruptId` / `values` (object) / `canceled?` (boolean, true = cancel the whole form) | `reply` | 10s | Unknown/answered/expired interrupt → synchronous `code=-6`; server-side "not found" → `error.name:"interrupt_not_found"`; the interrupt view row is written and updated by the server |
 | `hosttool.register` | `tools[]` (same entries as `tool_register`) | `reply` | 10s | result `{registered[], failed[{name,error}]}` |
 | `hosttool.unregister` | `names[]` (or a single `name`) | `reply` | 10s | result `{removed[]}` |
 | `hosttool.respond` | `callId` / `ok` / `result` or `error` | `reply` (sends `WireReply` locally) | 10s | Unknown callId → `error.name:"call_not_found"` |

@@ -177,23 +177,6 @@ void StdIOClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
                 isThinking_       = false;
             }
             break;
-        case Type::MessageUITip: {
-            std::string prefix;
-            using TipType = agentxx::agent::WireDelta::TipType;
-            switch (delta.tipType) {
-                case TipType::Warning:
-                    prefix = "[Warning] ";
-                    break;
-                case TipType::Error:
-                    prefix = "[Error] ";
-                    break;
-                default:
-                    prefix = "[Info] ";
-                    break;
-            }
-            std::cout << std::endl << prefix << delta.text << std::endl;
-            break;
-        }
         case Type::TurnStart:
             isThinking_       = false;
             streamId_.clear();

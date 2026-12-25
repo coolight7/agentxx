@@ -19,20 +19,6 @@ constexpr int kSeparatorColumns = 3;
 /// 补充说明的最少列数 (不足时分段与结果之外的地方不画)
 constexpr int kMinDetailColumns = 8;
 
-/// 值 → 展示文本 (状态行 "标签: 值" 使用)
-inline std::string valueText(const Json& v) {
-    if (v.is_string()) {
-        return v.get<std::string>();
-    }
-    if (v.is_boolean()) {
-        return v.get<bool>() ? "true" : "false";
-    }
-    if (v.is_null()) {
-        return {};
-    }
-    return v.dump();
-}
-
 /// 文本终端显示列宽 (宽字符按 2 列)
 inline int columnsOf(std::string_view s) {
     return static_cast<int>(markdown::utf8_display_width(s));

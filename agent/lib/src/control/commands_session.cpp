@@ -412,7 +412,8 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInterruptRespond(CommandCall
     if (call.args.is_object() && result != call.args.end()) {
         values = *result;
     }
-    if (!target->session->respondInterrupt(id, std::move(values))) {
+    const bool canceled = call.args.is_object() && call.args.value("canceled", false);
+    if (!target->session->respondInterrupt(id, std::move(values), canceled)) {
         co_return CommandOutcome::failure(CommandError::Internal, "提交中断应答失败");
     }
     co_return CommandOutcome::success(utilxx_base::Json::object());

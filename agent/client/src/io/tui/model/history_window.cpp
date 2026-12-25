@@ -96,7 +96,7 @@ void HistoryWindow::noteTrimmedHead(const uint64_t trimmedCount) {
     }
     // 已加载区间首条右移: 被删掉的那一段重新变成"上方的更早历史"
     windowStart_ += trimmedCount;
-    loadedCount_  = (loadedCount_ > trimmedCount) ? (loadedCount_ - trimmedCount) : 0;
+    loadedCount_ = (loadedCount_ > trimmedCount) ? (loadedCount_ - trimmedCount) : 0;
 }
 
 HistoryWindow::SeqOutcome HistoryWindow::observeTailSeq(const uint64_t seq) {

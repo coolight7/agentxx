@@ -13,10 +13,12 @@ namespace {
 
 /// 持久化写入失败时提示一次
 ///
-/// - 仅在"同一失败原因尚未提示过"时推送一条 `WireDelta::MessageUITip`
-///   (客户端插入提示消息), 避免每次写失败都刷屏
-/// - 提示走增量通道而不改写会话历史: 该函数由持久化回调内部调用, 若再往
-///   历史里追加消息会与持久化回调相互递归
+/// - 仅在"同一失败原因尚未提示过"时向展示历史追加一条 `Role::Tip` 行并下发
+///   `InsertMessage` 增量, 避免每次写失败都刷屏
+/// - 该函数由持久化回调内部调用, 追加行会再次触发持久化回调:
+///   - 先记下 `lastPersistWarning`, 同一失败原因不会再次追加
+///   - ViewHistory 的刷出过程对重入做了处理 (先把待写队列取走再遍历), 回调里
+///     新入队的行会在本轮之后接着刷
 /// - io 线程调用 (与 Session 写入同一线程)
 void reportPersistFailure(
     const std::shared_ptr<Session>&      session,
@@ -35,10 +37,16 @@ void reportPersistFailure(
     if (!session->io) {
         return;
     }
+    auto vm = ViewMessage::makeText(
+        ViewMessage::Role::Tip,
+        fmt::format("Persistence degraded: {} (changes may not be saved)", err)
+    );
+    vm.tip->tipLevel = ViewMessage::TipLevel::Warning;
+    vm.collapsed     = true;
+    vm.id            = session->appendViewMessage(vm);
     auto delta = WireDelta{
-        .text    = fmt::format("Persistence degraded: {} (changes may not be saved)", err),
-        .type    = WireDelta::Type::MessageUITip,
-        .tipType = WireDelta::TipType::Warning,
+        .message = std::make_shared<ViewMessage>(std::move(vm)),
+        .type    = WireDelta::Type::InsertMessage,
     };
     delta.seq = session->nextDeltaSeq();
     session->io->sendToPeer(std::move(delta));

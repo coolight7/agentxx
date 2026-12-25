@@ -434,20 +434,31 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
     auto value = event.data.contains("value") ? agentxx::util::fromNeographJson(event.data["value"])
                                               : utilxx_base::Json{};
 
-    // 通用提示消息: 转发为 WireDelta::MessageUITip, 由 client 端插入提示消息
+    // 通用提示消息: 由服务端写入一条 Role::Tip 展示行, 再按 id 下发
+    // (客户端不再自己造提示行, 展示历史与重连恢复保持一致)
     if (chan == "message_tip" && value.is_object()) {
-        auto       tipType = WireDelta::TipType::Info;
-        const auto tip     = value.value("tipType", std::string{"info"});
-        if (tip == "warning") {
-            tipType = WireDelta::TipType::Warning;
-        } else if (tip == "error") {
-            tipType = WireDelta::TipType::Error;
+        // headless (无对端) 不落行: 提示只用于展示, 没有接收方
+        if (!session_ || !io_) {
+            return;
         }
+        const auto text = value.value("text", std::string{});
+        if (agentxx::util::isVisuallyBlank(text)) {
+            return;
+        }
+        auto vm = ViewMessage::makeText(ViewMessage::Role::Tip, text);
+        const auto tip = value.value("tipType", std::string{"info"});
+        if (tip == "warning") {
+            vm.tip->tipLevel = ViewMessage::TipLevel::Warning;
+        } else if (tip == "error") {
+            vm.tip->tipLevel = ViewMessage::TipLevel::Error;
+        }
+        vm.collapsed = true;
+        vm.id        = session_->appendViewMessage(vm);
         emitDelta(WireDelta{
-            .text    = value.value("text", std::string{}),
-            .type    = WireDelta::Type::MessageUITip,
-            .tipType = tipType,
+            .message = std::make_shared<ViewMessage>(std::move(vm)),
+            .type    = WireDelta::Type::InsertMessage,
         });
+        session_->flushViewMessages();
         return;
     }
 

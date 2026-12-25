@@ -1144,34 +1144,54 @@ void testTuiStreamScenario18(asio::io_context& ioCtx) {
     XX_TEST_EXPECT_EQ(snap->messages()[2]->text, std::string{"半截内容继续"});
 }
 
-// 场景 19: 本地行 (中断表单/瞬态提示) 与 agent 行同居一份副本 —— 本地行 id 带
-// `local_` 前缀, agent 的消息级 op 永不命中它们; 整份同步重建副本时本地行
-// 随界面态丢弃 (新中断请求到达时重新建行)
+// 场景 19: 提示与中断表单行由服务端 insert_message / update_message 下发;
+// 整份同步整体重建副本, 快照里没有的行 (例如旧的提示行) 随之丢弃
 void testTuiStreamScenario19(asio::io_context& ioCtx) {
     TestTUIClientIO client(ioCtx);
 
-    {
-        ViewMessage form;
-        form.id        = "local_interrupt_7";
-        form.role      = ViewMessage::Role::Interrupt;
-        form.interrupt = ViewMessage::InterruptData{};
-        form.interrupt->interruptId = 7;
-        client.sharedState().mutate([&](TUIRenderState& st) {
-            st.replica.upsertLocalRow(form);
-        });
-    }
-    XX_TEST_EXPECT_EQ(client.sharedState().snapshot()->messages().size(), size_t{1});
+    ViewMessage tip;
+    tip.id   = "msg_7";
+    tip.role = ViewMessage::Role::Tip;
+    tip.text = "模型重试中";
+    tip.tip  = ViewMessage::TipData{.tipLevel = ViewMessage::TipLevel::Warning};
+    client.testOnDelta(insertRow(std::move(tip)));
 
-    // agent 行照常按 id 落在末尾, 本地行仍在
-    client.testOnDelta(insertRow(userRow("msg_1", "hi")));
+    ViewMessage form;
+    form.id                     = "msg_8";
+    form.role                   = ViewMessage::Role::Interrupt;
+    form.text                   = "Allow write?";
+    form.interrupt              = ViewMessage::InterruptData{};
+    form.interrupt->interruptId = 7;
+    client.testOnDelta(insertRow(form));
+
     {
         auto snap = client.sharedState().snapshot();
         XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{2});
-        XX_TEST_EXPECT_EQ(snap->messages()[0]->id, std::string{"local_interrupt_7"});
-        XX_TEST_EXPECT_EQ(snap->messages()[1]->role, TUIMessage::Role::User);
+        XX_TEST_EXPECT_EQ(snap->messages()[0]->id, std::string{"msg_7"});
+        XX_TEST_EXPECT_EQ(snap->messages()[1]->id, std::string{"msg_8"});
+        XX_TEST_EXPECT_TRUE(snap->messages()[1]->interrupt.has_value());
     }
 
-    // 整份同步: 副本整体重建, 本地行随界面态丢弃
+    // 服务端处理完: update_message 改写同一条中断行 (状态/结果/折叠)
+    form.interrupt->interruptStatus = ViewMessage::InterruptStatus::Confirmed;
+    form.interrupt->interruptResult = "decision: true";
+    form.collapsed                  = true;
+    client.testOnDelta(updateRow(form));
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{2});
+        XX_TEST_EXPECT_TRUE(snap->messages()[1]->collapsed);
+        XX_TEST_EXPECT_EQ(
+            static_cast<int>(snap->messages()[1]->interrupt->interruptStatus),
+            static_cast<int>(ViewMessage::InterruptStatus::Confirmed)
+        );
+        XX_TEST_EXPECT_EQ(
+            snap->messages()[1]->interrupt->interruptResult,
+            std::string{"decision: true"}
+        );
+    }
+
+    // 整份同步: 副本整体重建, 快照里没有的行 (旧的提示行) 丢弃
     WireSyncPayload p;
     p.messages      = {userRow("msg_1", "hi")};
     p.totalMessages = p.messages.size();
@@ -1184,15 +1204,14 @@ void testTuiStreamScenario19(asio::io_context& ioCtx) {
     }
 }
 
-// 场景 20: 瞬态提示 (MessageUITip) 造本地行, id 带 local_ 前缀 (不被 agent 命中)
+// 场景 20: 提示行由服务端 insert_message 下发 (Role::Tip); 未知 id 的
+// update_message 被忽略 (不会凭空造行)
 void testTuiStreamScenario20(asio::io_context& ioCtx) {
     TestTUIClientIO client(ioCtx);
 
-    WireDelta tip;
-    tip.type    = WireDelta::Type::MessageUITip;
-    tip.text    = "模型重试中";
-    tip.tipType = WireDelta::TipType::Warning;
-    client.testOnDelta(tip);
+    ViewMessage tip = streamRow("msg_5", ViewMessage::Role::Tip, "模型重试中");
+    tip.tip         = ViewMessage::TipData{.tipLevel = ViewMessage::TipLevel::Warning};
+    client.testOnDelta(insertRow(std::move(tip)));
 
     auto snap = client.sharedState().snapshot();
     XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{1});
@@ -1200,17 +1219,16 @@ void testTuiStreamScenario20(asio::io_context& ioCtx) {
         const auto& row = *snap->messages()[0];
         XX_TEST_EXPECT_TRUE(row.role == TUIMessage::Role::Tip);
         XX_TEST_EXPECT_EQ(row.text, std::string{"模型重试中"});
-        XX_TEST_EXPECT_TRUE(row.id.starts_with("local_"));
+        XX_TEST_EXPECT_EQ(row.id, std::string{"msg_5"});
         XX_TEST_EXPECT_TRUE(row.tip.has_value());
         if (row.tip) {
             XX_TEST_EXPECT_TRUE(row.tip->tipLevel == ViewMessage::TipLevel::Warning);
         }
     }
 
-    // agent 的整条覆盖永远打不中本地行 (不同命名空间)
-    auto stale   = streamRow("local_tip_1", ViewMessage::Role::Tip, "overridden");
-    stale.id     = "local_tip_99";
-    client.testOnDelta(updateRow(std::move(stale)));
+    // 未知 id 的 update_message: 忽略, 副本不变
+    auto unknown = streamRow("msg_404", ViewMessage::Role::Tip, "overridden");
+    client.testOnDelta(updateRow(std::move(unknown)));
     XX_TEST_EXPECT_EQ(client.sharedState().snapshot()->messages().size(), size_t{1});
     XX_TEST_EXPECT_EQ(
         client.sharedState().snapshot()->messages()[0]->text,

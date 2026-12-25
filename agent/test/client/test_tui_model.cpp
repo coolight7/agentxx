@@ -181,6 +181,45 @@ void testHistoryWindow() {
     XX_TEST_EXPECT_EQ(win.applyPage("sess-5", 10, 20, 50), HistoryWindow::PageOutcome::Accepted);
 }
 
+/// 1b. 历史窗口起点的清理记账: 长会话里不会越过服务端总条数
+///
+/// 客户端副本里的行全部来自服务端, 清理头部消息时窗口起点按被删条数右移,
+/// 不会越过服务端总条数; 页尾紧贴新起点仍被接受。
+void testHistoryWindowTrimAccounting() {
+    HistoryWindow win;
+    win.resetForSession("sess-long");
+    win.reset(/*windowStart=*/40, /*totalCount=*/200, /*loadedCount=*/160);
+
+    // 清理头部的 97 条消息: 窗口起点右移 97
+    win.noteTrimmedHead(97);
+    XX_TEST_EXPECT_EQ(win.windowStart(), uint64_t{137});
+    XX_TEST_EXPECT_TRUE(win.windowStart() <= win.totalCount());
+    XX_TEST_EXPECT_EQ(win.loadedCount(), uint64_t{63});
+
+    // 上滚到窗口顶部: 页尾紧贴新起点, 页被接受
+    XX_TEST_EXPECT_TRUE(win.beginOlderPageRequest());
+    XX_TEST_EXPECT_EQ(
+        win.applyPage("sess-long", 37, 100, 200),
+        HistoryWindow::PageOutcome::Accepted
+    );
+    win.notePrepended(37, 100);
+    XX_TEST_EXPECT_EQ(win.windowStart(), uint64_t{37});
+
+    // 起点清理到正好等于服务端总条数: 服务端按上界回页 (页尾 = 总条数) 仍能接上,
+    // 不再出现"窗口起点大于总条数"时每页都被丢弃的情况
+    win.reset(/*windowStart=*/190, /*totalCount=*/200, /*loadedCount=*/10);
+    win.noteTrimmedHead(10);
+    XX_TEST_EXPECT_EQ(win.windowStart(), uint64_t{200});
+    XX_TEST_EXPECT_TRUE(win.beginOlderPageRequest());
+    XX_TEST_EXPECT_EQ(
+        win.applyPage("sess-long", 100, 100, 200),
+        HistoryWindow::PageOutcome::Accepted
+    );
+    // 整页都是已有行 (前插按 id 去重后条数为 0): 起点仍前移到本页起始下标
+    win.notePrepended(100, 0);
+    XX_TEST_EXPECT_EQ(win.windowStart(), uint64_t{100});
+}
+
 /// 2. 本地消息条数上限: 清理判定 (纯函数)
 void testLocalMessageTrimPlan() {
     const size_t limit  = agentxx::client::kLocalMessageLimit;
@@ -317,6 +356,7 @@ TestResult testTuiModels() {
     g_tm_failed = 0;
 
     testHistoryWindow();
+    testHistoryWindowTrimAccounting();
     testLocalMessageTrimPlan();
     testQueueMirror();
     return TestResult{g_tm_passed, g_tm_failed};

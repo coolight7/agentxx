@@ -42,7 +42,7 @@
 | 24 | cancel | `cancel` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
 | 25 | select_model | `select_model` | `type` string, `agentId` string, `sessionId` string, `model` string, `reqId` integer |
 | 26 | interrupt_request | `interrupt_request` | `type` string, `agentId` string, `sessionId` string, `id` integer, `node` string, `value` string, `argJson` string |
-| 27 | interrupt_response | `interrupt_response` | `type` string, `agentId` string, `sessionId` string, `id` integer, `result` object{allow:string}, `reqId` integer |
+| 27 | interrupt_response | `interrupt_response` | `type` string, `agentId` string, `sessionId` string, `id` integer, `result` object{allow:string}, `canceled` boolean, `reqId` integer |
 | 28 | interrupt_expired | `interrupt_expired` | `type` string, `agentId` string, `sessionId` string, `id` integer |
 | 29 | delta | `delta` | `type` string, `agentId` string, `sessionId` string, `seq` integer, `text` string, `msgId` string, `tool_name` string, `startTimeMs` integer, `durationMs` integer, `tps` number, `nodeName` string, `think` object{reasoning_tokens:integer, is_encrypted:boolean}, `message` object{role:string, text:string, startTimeMs:integer, durationMs:integer, tool:object{tool_name:string, tool_call_id:string, tool_result:string, tool_finished:boolean}}, `kind` string |
 | 30 | sync | `sync` | `fromIndex` integer, `agentId` string, `sessionId` string, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
@@ -65,8 +65,9 @@
 - 每个 `type` 对应 `WireMessage` 变体的一个成员; 服务端按 `type` 分派, 未知
   `type` 返回 `nullopt` (连接不断开)。
 - `delta` 里与具体 `type` 相关的字段: `streamRole` 只在 `stream_begin` 上出现
-  (段角色: assistant/think), `tipType` 只在 `message_tip` 上出现 (info/warning/
-  error), `genPhase` 只在 `gen_status` 上出现 (waiting/tool_call/done)。
+  (段角色: assistant/think), `genPhase` 只在 `gen_status` 上出现 (waiting/
+  tool_call/done)。提示与中断表单也是 `insert_message` / `update_message`
+  的整条展示消息 (角色 tip / interrupt), 没有单独的提示增量。
 - `message` 是整条展示消息 (`insert_message` / `update_message`): 消息边界、正文、
   工具参数与结果、成败、耗时、默认折叠都在这一条里; 文本增量 (`text_token` /
   `thinking_token`) 只带追加的文本。

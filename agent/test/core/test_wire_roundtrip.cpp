@@ -816,6 +816,20 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(back.id, int64_t{42});
         XX_TEST_EXPECT_EQ(back.result.value("allow", std::string{}), std::string{"true"});
         XX_TEST_EXPECT_EQ(back.reqId, uint64_t{22});
+        XX_TEST_EXPECT_FALSE(back.canceled); // 缺省 false: 老对端不带该字段
+    }
+    {
+        // 用户取消整份表单: canceled 标志往返
+        WireInterruptResponse resp;
+        resp.agentId   = "root";
+        resp.sessionId = "s6";
+        resp.id        = 43;
+        resp.result    = utilxx_base::Json::object();
+        resp.reqId     = 23;
+        resp.canceled  = true;
+        auto back      = roundTrip(resp);
+        XX_TEST_EXPECT_EQ(back.id, int64_t{43});
+        XX_TEST_EXPECT_TRUE(back.canceled);
     }
     {
         auto back = roundTrip(WireInterruptExpired{.agentId = "root", .sessionId = "s6", .id = 42});

@@ -319,6 +319,12 @@ Element InterruptView::build(
     if (!msg.interrupt) {
         return text("");
     }
+    // 已处理的行: 表单状态与提交标记不再需要 (服务端 update_message 到达后回收)
+    if (!isWaiting(msg)) {
+        const int64_t id = msg.interrupt->interruptId;
+        states_.erase(id);
+        submitted_.erase(id);
+    }
 
     const auto& desc = descriptorOf(msg);
     const auto& ui   = desc.ui;
