@@ -417,6 +417,50 @@ static void test_router_multi_instance_isolation() {
     XX_TEST_EXPECT_TRUE(h2_cached != nullptr && *h2_cached == 200);
 }
 
+static void test_tool_error_text_strip() {
+    // Boost.System 错误码的源位置后缀 (文件路径/行号/函数签名) 从工具报错里去掉,
+    // 只保留方括号里的错误码
+    {
+        const auto raw = std::string{
+            "read_failed: header limit exceeded [beast.http:8 at "
+            "D:\\work\\boost/beast/http/impl/basic_parser.ipp:422:9 in function "
+            "'void __cdecl boost::beast::http::basic_parser<0>::parse_fields("
+            "const char *&,unsigned __int64,class boost::system::error_code &)']"
+        };
+        const auto text
+            = agentxx::util::toolResultTextForModel(agentxx::util::ToolResult::fail(raw));
+        XX_TEST_EXPECT_EQ(
+            text,
+            std::string{"[Error: read_failed: header limit exceeded [beast.http:8]]"}
+        );
+    }
+    // 只有文件:行号 (没有函数签名) 同样去掉; 多行错误保持 `[Error]` 首行 + 原文
+    {
+        const auto raw = std::string{"first line\nsecond line [asio.misc:2 at foo.cpp:10]"};
+        const auto text
+            = agentxx::util::toolResultTextForModel(agentxx::util::ToolResult::fail(raw));
+        XX_TEST_EXPECT_EQ(text, std::string{"[Error]\nfirst line\nsecond line [asio.misc:2]"});
+    }
+    // 普通错误里的方括号内容不改 (位置不像 文件:行号)
+    {
+        const auto raw = std::string{"path does not exist [see note at page: 12]"};
+        const auto text
+            = agentxx::util::toolResultTextForModel(agentxx::util::ToolResult::fail(raw));
+        XX_TEST_EXPECT_EQ(text, "[Error: " + raw + "]");
+        const auto raw2 = std::string{"failed [sys:1 at foo]"};
+        const auto text2
+            = agentxx::util::toolResultTextForModel(agentxx::util::ToolResult::fail(raw2));
+        XX_TEST_EXPECT_EQ(text2, "[Error: " + raw2 + "]");
+    }
+    // 成功结果原样传递: 不删正文里的任何内容
+    {
+        const auto raw = std::string{"output [beast.http:8 at foo.ipp:1 in function 'f()']"};
+        const auto text
+            = agentxx::util::toolResultTextForModel(agentxx::util::ToolResult::ok(raw));
+        XX_TEST_EXPECT_EQ(text, raw);
+    }
+}
+
 TestResult testMiscFixes() {
     g_mf_passed = 0;
     g_mf_failed = 0;
@@ -427,6 +471,7 @@ TestResult testMiscFixes() {
     test_router_more();
     test_router_prefix_fallback();
     test_router_multi_instance_isolation();
+    test_tool_error_text_strip();
 
     return TestResult{g_mf_passed, g_mf_failed};
 }

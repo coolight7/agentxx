@@ -396,17 +396,22 @@ asio::awaitable<events::RespSubagentBatchItem> runToolWork(
         case agentxx::util::ToolStatus::Ok:
             out.content = result.text;
             break;
-        case agentxx::util::ToolStatus::Canceled:
+        case agentxx::util::ToolStatus::Canceled: {
             out.hasError     = true;
             out.Canceled     = true;
-            out.errorMessage = result.text.empty() ? std::string{"async tool canceled"} : result.text;
+            // 失败类文本与前台工具结果同一处理: 去掉 Boost 错误码的源位置后缀
+            const std::string text = agentxx::util::stripBoostErrorLocationSuffix(result.text);
+            out.errorMessage       = text.empty() ? std::string{"async tool canceled"} : text;
             break;
+        }
         case agentxx::util::ToolStatus::Interrupted:
         case agentxx::util::ToolStatus::Failed:
-        default:
-            out.hasError     = true;
-            out.errorMessage = result.text.empty() ? std::string{"async tool failed"} : result.text;
+        default: {
+            out.hasError           = true;
+            const std::string text = agentxx::util::stripBoostErrorLocationSuffix(result.text);
+            out.errorMessage       = text.empty() ? std::string{"async tool failed"} : text;
             break;
+        }
     }
     co_return out;
 }
@@ -1026,7 +1031,10 @@ asio::awaitable<void>
                 .resultId     = task.resultId,
                 .hasError     = true,
                 .Canceled    = false,
-                .errorMessage = fmt::format("Async work failed: {}", std::move(errmsg)),
+                .errorMessage = fmt::format(
+                    "Async work failed: {}",
+                    agentxx::util::stripBoostErrorLocationSuffix(errmsg)
+                ),
             };
         },
         [&task](std::string& errmsg) -> std::optional<events::RespSubagentBatchItem> {
@@ -1034,7 +1042,10 @@ asio::awaitable<void>
                 .resultId     = task.resultId,
                 .hasError     = true,
                 .Canceled    = true,
-                .errorMessage = fmt::format("Async work canceled: {}", std::move(errmsg)),
+                .errorMessage = fmt::format(
+                    "Async work canceled: {}",
+                    agentxx::util::stripBoostErrorLocationSuffix(errmsg)
+                ),
             };
         },
         token

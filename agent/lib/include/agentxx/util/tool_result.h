@@ -189,12 +189,72 @@ struct ToolResult {
     }
 };
 
+/// 去掉 Boost.System 错误码文本尾部的源位置后缀
+///
+/// `boost::system::error_code::what()` (以及用错误码构造的 `system_error::what()`)
+/// 会在末尾附上源位置:
+/// `[<错误码> at <文件>:<行>[:<列>] in function '<函数签名>']`
+/// 工具报错时把文件路径与 C++ 函数签名给模型看没有用处, 还会把一行错误撑得很长,
+/// 这里只保留错误码: `[beast.http:8 at ... in function '...']` -> `[beast.http:8]`。
+/// 不符合这种形态的文本原样返回 (普通错误内容里的方括号不改)。
+///
+/// - `args`:
+///     - [text] 错误内容
+/// - `return` 去掉尾部源位置后的内容
+inline std::string stripBoostErrorLocationSuffix(std::string_view text) {
+    constexpr std::string_view kInFunction = " in function '";
+    if (text.size() < 4 || text.back() != ']') {
+        return std::string{text};
+    }
+    // 先剥掉末尾的 ']', 依次检查可选的函数签名段与 ` at <位置>` 段
+    std::string_view body = text.substr(0, text.size() - 1);
+    if (body.ends_with('\'')) {
+        const auto fnPos = body.rfind(kInFunction);
+        if (fnPos == std::string_view::npos) {
+            return std::string{text};
+        }
+        body = body.substr(0, fnPos);
+    }
+    const auto atPos = body.rfind(" at ");
+    if (atPos == std::string_view::npos) {
+        return std::string{text};
+    }
+    // ` at ` 前面应当是 `[<错误码>`: 错误码里不带空白与方括号
+    const auto openPos = body.rfind('[', atPos);
+    if (openPos == std::string_view::npos) {
+        return std::string{text};
+    }
+    const std::string_view codePart = body.substr(openPos + 1, atPos - openPos - 1);
+    if (codePart.empty() || codePart.find_first_of(" \t\r\n[]") != std::string_view::npos) {
+        return std::string{text};
+    }
+    // 位置部分形如 `<文件>:<行>` / `<文件>:<行>:<列>`, 或者是未知位置占位
+    const std::string_view locPart = body.substr(atPos + 4);
+    if (locPart.empty()) {
+        return std::string{text};
+    }
+    if (locPart != "(unknown source location)") {
+        if (locPart.find(':') == std::string_view::npos) {
+            return std::string{text};
+        }
+        const char last = locPart.back();
+        if (last < '0' || last > '9') {
+            return std::string{text};
+        }
+    }
+    // 只删 ` at <位置>`, 方括号里的错误码保留
+    std::string out{text.substr(0, atPos)};
+    out += ']';
+    return out;
+}
+
 /// 状态 -> 给模型读的文本 (全项目唯一实现)
 ///
 /// 只有 `Failed` 会改变文本, 其余状态一律原样传递:
 /// - `Ok`: 原样, 不做任何包裹
 /// - `Failed`: 单行 `[Error: <text>]`; 含换行时首行单独 `[Error]`, 其后原样接 `<text>`;
-///   `text` 为空时只有 `[Error]`
+///   `text` 为空时只有 `[Error]`; 正文里 Boost 错误码的源位置后缀先经
+///   [stripBoostErrorLocationSuffix] 去掉
 /// - `Canceled`: 文本原样; 未产出结果时补占位 `[Canceled]`
 /// - `Interrupted`: 文本原样; 未产出结果时补占位 `[Interrupt]`
 ///
@@ -206,14 +266,16 @@ struct ToolResult {
 /// - `return` 写进会话上下文的工具消息正文
 inline std::string toolResultTextForModel(const ToolResult& result) {
     switch (result.status) {
-        case ToolStatus::Failed:
+        case ToolStatus::Failed: {
             if (result.text.empty()) {
                 return "[Error]";
             }
-            if (result.text.find('\n') == std::string::npos) {
-                return "[Error: " + result.text + "]";
+            const std::string text = stripBoostErrorLocationSuffix(result.text);
+            if (text.find('\n') == std::string::npos) {
+                return "[Error: " + text + "]";
             }
-            return "[Error]\n" + result.text;
+            return "[Error]\n" + text;
+        }
         case ToolStatus::Canceled:
             return result.text.empty() ? std::string{"[Canceled]"} : result.text;
         case ToolStatus::Interrupted:
