@@ -136,9 +136,10 @@ public:
     auto operator[](std::string_view key) const
         requires requires(const T& v, std::string_view k) { v[k]; }
     {
-        using Value = std::remove_cvref_t<decltype(std::declval<const T&>()[std::string_view{}])>;
         std::lock_guard<std::recursive_mutex> lock(daSimMutex());
-        return Value{value_[key]};
+        // 直接返回子节点副本; 不用 `Value{...}` 构造: Json 有初始化列表构造,
+        // 大括号初始化会把读到的子节点当成一个元素再包一层数组
+        return value_[key];
     }
 
     /// 序列化为 JSON 文本 (锁内; 仅 `utilxx_base::Json`)
