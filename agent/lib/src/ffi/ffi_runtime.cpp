@@ -288,12 +288,14 @@ bool FfiAgentRuntime::buildConfigs(
     // 复用 CodeAgent 自带的 io_context 作为 Server-IO 线程执行器
     serverIoCtx_ = agent_->ioCtx;
     // agent 节点容器: 控制面挂在它上面 (端点也在它上面), 运行壳启动时复用它
+    // - 插件清单交给容器 (与其它运行形态相同: host 加载一次, agent 只挂载)
     {
         agent::AgentHost::Config hostCfg;
         hostCfg.ioCtx = agent_->ioCtx;
         if (agent_->agentContext) {
             hostCfg.primaryAgent = agent_->agentContext;
         }
+        hostCfg.pluginList = config->plugins;
         host_ = agent::AgentHost::create(std::move(hostCfg));
     }
     // 控制面: 只建命令表与端点 (不监听 HTTP、不广播、不注册链接), 供 `cli.exec` 使用
@@ -467,8 +469,8 @@ int FfiAgentRuntime::start(std::string& err) {
     }
 
     // 统一启动壳: 两端接起来 + init/驱动/关闭的顺序全部交给它
-    // - loadPluginsInHost=false: FFI 不让主程序代劳加载插件 (加载要 co_await 插件的
-    //   start/挂载事务, 这里交给 agent 自己在 init 里加载, 与单 agent 模式同一路径)
+    // - loadPluginsInHost=true: 容器在构造时已把插件管理器放进上下文, agent 自己的
+    //   init 不会再加载; 插件由容器按 AgentHost::pluginList 加载 (见 buildConfigs)
     // - forwardInitProgress=false: 进度已经写进本类的日志环形缓冲
     agent::LocalHostRuntime::Config rtCfg;
     rtCfg.host                 = host_;
@@ -477,7 +479,7 @@ int FfiAgentRuntime::start(std::string& err) {
     rtCfg.interruptTimeout     = interruptTimeout_;
     rtCfg.deltaBufferCap       = 0; // 嵌入方程序不重连重放: 不占缓冲内存
     rtCfg.initialSyncTailCount = initialSyncTailCount_;
-    rtCfg.loadPluginsInHost    = false;
+    rtCfg.loadPluginsInHost    = true;
     rtCfg.forwardInitProgress  = false;
     rtCfg.autoRequestComponents = true;
     {
