@@ -411,6 +411,14 @@ asio::awaitable<void> runBody(
     primaryCtx->agentConfig     = makeConfig(baseUrl, "You are a helpful assistant.");
     primaryCtx->bus             = std::make_shared<agentxx::events::EventBus>(ex);
 
+    // ---- 通道事件槽 ----
+    // 回调经插件执行线程投递, 可能晚于用例代码: 事件槽要先于 threads 声明,
+    // 这样 threads 析构 (停插件线程) 之后事件槽才销毁, 迟到的回调不会写进已释放对象
+    EventSink sinkA;
+    EventSink again;
+    EventSink victim;
+    EventSink sinkC;
+
     // ---- 管理器 (在容器 io 线程上创建: setIoExecutor 记录的线程即这一条) ----
     // 生产同款线程模型: 插件代码跑在插件执行线程上 (声明在 mgr/host 之前 → 逆序析构时最后停)
     agentxx::test::PluginThreadFixture threads;
@@ -840,8 +848,7 @@ asio::awaitable<void> runBody(
         co_return;
     }
 
-    EventSink sinkA;
-    int64_t   channelA = 0;
+    int64_t channelA = 0;
     {
         AgentxxPluginChannelSpec spec{};
         spec.struct_size = sizeof(AgentxxPluginChannelSpec);
@@ -1521,7 +1528,12 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(
             callRuntime<&AgentxxPluginRuntimeIface::close_channel>(hostView, runtime, channelA).ok
         );
-        // 关闭事件恰好一条, 且之后不再有事件
+        // 关闭事件恰好一条, 且之后不再有事件; 事件经插件执行线程投递, 等它到达再数
+        XX_TEST_EXPECT_TRUE(co_await waitUntil(
+            ex,
+            30s,
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) > 0; }
+        ));
         XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED), size_t{1});
         const auto closedPayload = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED);
         XX_TEST_EXPECT_EQ(closedPayload.value("reason", std::string{}), std::string{"closed"});
@@ -1562,7 +1574,6 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_EQ(rootJson["channels"].size(), size_t{0});
 
         // 会话占用已释放: 同 sessionId 可以重新开一个通道
-        EventSink again;
         AgentxxPluginChannelSpec chSpec{};
         chSpec.struct_size = sizeof(AgentxxPluginChannelSpec);
         chSpec.root_id     = PluginStringView::from(std::string_view{rootA});
@@ -1629,7 +1640,6 @@ asio::awaitable<void> runBody(
     // ===================== 14. 卸载根 =====================
     {
         // 先给根 A 开一个通道 (卸载时它必须跟着关)
-        EventSink victim;
         AgentxxPluginChannelSpec chSpec{};
         chSpec.struct_size = sizeof(AgentxxPluginChannelSpec);
         chSpec.root_id     = PluginStringView::from(std::string_view{rootA});
@@ -1653,7 +1663,12 @@ asio::awaitable<void> runBody(
             )
                 .ok
         );
-        XX_TEST_EXPECT_TRUE(victim.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) >= 1);
+        // 关闭事件经插件执行线程投递, 等它到达再断言
+        XX_TEST_EXPECT_TRUE(co_await waitUntil(
+            ex,
+            30s,
+            [&]() { return victim.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) >= 1; }
+        ));
         XX_TEST_EXPECT_EQ(host->rootCount(), size_t{1});
         XX_TEST_EXPECT_TRUE(host->findRoot(rootA) == nullptr);
         // 已卸掉的根: 再卸一次报不存在
@@ -1691,7 +1706,6 @@ asio::awaitable<void> runBody(
         rootC = mountReply.text;
         XX_TEST_EXPECT_FALSE(rootC.empty());
 
-        EventSink sinkC;
         AgentxxPluginChannelSpec chSpec{};
         chSpec.struct_size = sizeof(AgentxxPluginChannelSpec);
         chSpec.root_id     = PluginStringView::from(std::string_view{rootC});
