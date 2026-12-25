@@ -492,8 +492,11 @@ status: value
   插件侧同一能力走 `submit_async_work` 的追加字段 `tool_name` / `tool_args_json`
   （旧布局填不出来时按 `ERR_ARG` 拒）。
 - **`kind=agent`（子代理）**：`agentxx_async_run {tool:"agentxx_subagent", args:{...}}`
-  与直接调用 `agentxx_subagent` 的参数完全一致（`subagent` / `message` 或 `messages` /
-  `system_prompt` / `tools` / `enable_summarization`），内部转成 `kind=agent` 的提交快照。
+  与直接调用 `agentxx_subagent` 的参数完全一致（`subagent` / `message` 或 `messages`）；
+  系统提示词、工具范围与上下文压缩开关不由模型给，固定为调用会话的系统提示词、
+  继承调用会话的工具、开启压缩（与直接调用同一条规则），内部转成 `kind=agent` 的提交快照。
+  代码与插件仍可按参数给这三项（`SubagentTask` 字段、`service.subagent.execute`）；
+  插件 `submit_async_work` 的 `system_prompt` / `tools_json` 同样不受影响。
 
 自动压缩这类内部委派没有 `tool_call_id`，一律同步等结果（不受开关影响）。
 

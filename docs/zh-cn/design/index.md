@@ -477,6 +477,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (单任务返回纯文本, 多任务返回 json 数组)
 ```
 
+- `agentxx_subagent` 工具（模型侧）不接受 `system_prompt` / `tools` /
+  `enable_summarization` 三个参数: 工具自己填成调用会话当前的系统提示词（并要求子代理
+  原样保留，`keep_provided_system`）、`tools=["*"]`（继承调用会话的工具）、
+  `enable_summarization=true`; 代码调用（总线服务 `service.subagent.execute`，上下文
+  压缩走这条）仍按参数取值，见 `executeInternalAsync`
 - 子代理是独立 agent: 与根 agent 同构 (AgentNode), 消息上下文完全隔离
 - 中断处理循环唯一实现 (AgentRunner): 主 agent 与子代理共用, 差异统一为
   hooks (checkpoint 持久化 / 中断头消息 / 事件回调 / resume 前后处理);
