@@ -2,6 +2,7 @@
 
 #include "agentxx-test/core/token_replay.h"
 #include "agentxx/verify/event_module.h"
+#include "agentxx/verify/task_module.h"
 #include "agentxx/verify/tool_module.h"
 #include <charconv>
 #include <fstream>
@@ -613,6 +614,57 @@ void testEventModule() {
     XX_TEST_EXPECT_EQ(codeStr(mod.define(5, 20, 0)), codeStr(Code::Full));
 }
 
+void testTaskModule() {
+    TaskModule mod(4);
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(1)), codeStr(Code::Ok));
+    // 重复提交被拒
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(1)), codeStr(Code::Duplicate));
+    // 先入队再开始
+    expectCode(mod.start(1), Code::WrongPhase);
+    expectCode(mod.admit(1), Code::Ok);
+    expectCode(mod.admit(1), Code::WrongPhase);
+    expectCode(mod.start(1), Code::Ok);
+    // 没到终态不投递、不回收
+    expectCode(mod.deliver(1), Code::WrongPhase);
+    expectCode(mod.prune(1), Code::WrongPhase);
+    // 完成一次；之后不能改结果，也不能取消
+    expectCode(mod.finish(1, true), Code::Ok);
+    expectCode(mod.finish(1, true), Code::WrongPhase);
+    expectCode(mod.cancel(1), Code::WrongPhase);
+    // 结果只投递一次
+    expectCode(mod.deliver(1), Code::Ok);
+    expectCode(mod.deliver(1), Code::WrongPhase);
+    // 结果只能取走一次；取走之后只发事件
+    expectCode(mod.claim_result(1), Code::Ok);
+    expectCode(mod.claim_result(1), Code::WrongPhase);
+    XX_TEST_EXPECT_TRUE(mod.deliver_route(1) == TaskRoute::EventOnly);
+    // 回收只成功一次
+    expectCode(mod.prune(1), Code::Ok);
+    expectCode(mod.prune(1), Code::WrongPhase);
+
+    // 取消与完成谁先生效就作数
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(2)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_EQ(codeStr(mod.admit(2)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_EQ(codeStr(mod.start(2)), codeStr(Code::Ok));
+    expectCode(mod.cancel(2), Code::Ok);
+    expectCode(mod.finish(2, false), Code::WrongPhase);
+    expectCode(mod.cancel(2), Code::WrongPhase);
+
+    // 失败也是终态；有等待者时结果交给等待方
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(3)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_EQ(codeStr(mod.admit(3)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_EQ(codeStr(mod.start(3)), codeStr(Code::Ok));
+    expectCode(mod.finish(3, false), Code::Ok);
+    expectCode(mod.cancel(3), Code::WrongPhase);
+    XX_TEST_EXPECT_TRUE(isTerminalTaskState(TaskState::Failed));
+    XX_TEST_EXPECT_EQ(codeStr(mod.register_waiter(3)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_TRUE(mod.deliver_route(3) == TaskRoute::ToWaiter);
+
+    // 表满：不再接受新任务
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(4)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(5)), codeStr(Code::Full));
+}
+
 } // namespace
 
 TestResult testStateMachine() {
@@ -626,6 +678,7 @@ TestResult testStateMachine() {
     testStepEndMissing();
     testInvalidToken();
     testEventModule();
+    testTaskModule();
     return TestResult{g_sm_passed, g_sm_failed};
 }
 
