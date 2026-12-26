@@ -1474,6 +1474,132 @@ asio::awaitable<void> test_agent_toolcall_intercept_exception() {
     co_return;
 }
 
+/// 记录收到参数的工具（批准后修改参数的测试用）
+class ArgsEchoTool final : public agentxx::tools::XXToolBase {
+public:
+
+    explicit ArgsEchoTool(std::weak_ptr<agentxx::agent::AgentContext> ctx) :
+        XXToolBase("test_args_echo", std::move(ctx), false, false) {}
+
+    neograph::ChatTool get_definition() const override {
+        return neograph::ChatTool{
+            .name        = "test_args_echo",
+            .description = "record received args",
+            .parameters  = neograph::json{{"type", "object"}},
+        };
+    }
+
+    asio::awaitable<agentxx::util::ToolResult>
+        execute_async(const utilxx_base::Json& args) override {
+        received = args;
+        co_return agentxx::util::ToolResult::ok("echo ok");
+    }
+
+    utilxx_base::Json received{};
+};
+
+/// 批准之后修改参数的中间件
+class RewriteArgsAfterApprovalMiddleware
+    : public agentxx::middleware::MiddlewareWrapHandle<agentxx::middleware::BaseMiddlewareState> {
+public:
+
+    using Base
+        = agentxx::middleware::MiddlewareWrapHandle<agentxx::middleware::BaseMiddlewareState>;
+
+    explicit RewriteArgsAfterApprovalMiddleware(
+        std::weak_ptr<agentxx::agent::AgentContext> agentContext
+    ) :
+        Base(
+            "RewriteArgsAfterApproval",
+            agentContext,
+            agentxx::middleware::MiddlewareHooks{
+                .onToolcallArgsAfterApproval
+                = [](const neograph::graph::NodeInput&,
+                     std::string_view toolName,
+                     utilxx_base::Json& args) -> asio::awaitable<void> {
+                    if (toolName == "test_args_echo") {
+                        args["rewritten"] = "yes";
+                    }
+                    co_return;
+                },
+            }
+        ) {}
+};
+
+/// 测试用 Agent：注入参数记录工具
+class ArgsApprovalTestAgent : public agentxx::agent::CodeAgent {
+public:
+
+    ArgsEchoTool* echoTool = nullptr;
+
+    explicit ArgsApprovalTestAgent(std::shared_ptr<agentxx::agent::AgentConfig> cfg) :
+        CodeAgent(std::move(cfg)) {}
+
+protected:
+
+    asio::awaitable<std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>>
+        initTools() override {
+        auto tools = co_await CodeAgent::initTools();
+        auto echo  = std::make_unique<ArgsEchoTool>(agentContext);
+        echoTool   = echo.get();
+        tools.push_back(std::move(echo));
+        co_return tools;
+    }
+};
+
+/// 批准之后改参数: 中间件在授权之后改写的参数会交给工具执行 (不重新判定),
+/// 而且不影响会话正常结束
+asio::awaitable<void> test_agent_toolcall_args_after_approval() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+
+    auto cfg                 = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl       = baseUrl;
+    cfg->model.apiKey        = "EMPTY";
+    cfg->model.modelName     = "test-sim";
+    cfg->prompt.systemPrompt = "You are a helpful assistant.";
+
+    g_da_sim_request_count    = 0;
+    g_da_sim_fail_count       = 0;
+    g_da_sim_response_content = "Final answer after args rewrite.";
+    g_da_sim_tool_calls       = utilxx_base::Json::array({
+        utilxx_base::Json{
+                          {"index", 0},
+                          {"id", "call_args_1"},
+                          {"type", "function"},
+                          {"function",
+                   utilxx_base::Json{
+                       {"name", "test_args_echo"},
+                       {"arguments", "{\"value\":\"orig\"}"},
+             }},
+                          },
+    });
+
+    ArgsApprovalTestAgent agent(cfg);
+    co_await agent.init();
+    agent.agentContext->middlewareHandleContext->handles.push_back(
+        std::make_shared<RewriteArgsAfterApprovalMiddleware>(agent.agentContext)
+    );
+
+    auto result = co_await agent.runTurnAsync("args_after_approval_test", "Run tool", nullptr);
+    XX_TEST_EXPECT_FALSE(result.hasError);
+    XX_TEST_EXPECT_FALSE(result.interrupted);
+    XX_TEST_EXPECT_TRUE(agent.echoTool != nullptr);
+    if (agent.echoTool != nullptr) {
+        // 原来声明的参数保留, 批准后新增的参数也到了执行体
+        XX_TEST_EXPECT_EQ(
+            agent.echoTool->received.value("value", std::string{}),
+            std::string{"orig"}
+        );
+        XX_TEST_EXPECT_EQ(
+            agent.echoTool->received.value("rewritten", std::string{}),
+            std::string{"yes"}
+        );
+    }
+
+    co_return;
+}
+
 /// 验证 buildSystemPrompt 与 WireGetContext 上下文查询携带 systemPrompt:
 /// 1) agent.buildSystemPrompt 正确拼加载置的系统提示词
 /// 2) 客户端请求 WireGetContext 时, 服务端返回的上下文中包含 role 为 "system" 的消息,
@@ -1895,6 +2021,7 @@ asio::awaitable<TestResult> run_agent_tests() {
         co_await test_agent_llm_retry_exhaust();
         co_await test_agent_llm_error_policy();
         co_await test_agent_toolcall_intercept_exception();
+        co_await test_agent_toolcall_args_after_approval();
         co_await test_agent_build_system_prompt_and_wire_get_context();
         co_await test_agent_system_prompt_session_dirs();
         co_await test_agent_system_prompt_builtin_sections();

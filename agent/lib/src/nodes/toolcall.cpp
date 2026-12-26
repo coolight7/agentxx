@@ -165,6 +165,17 @@ agentxx::util::ToolResult formattedShortCircuit(agentxx::util::ToolResult result
     return result;
 }
 
+/// 参数摘要 (FNV-1a 64 位): 批准后修改的审计日志只记摘要, 不记参数正文
+uint64_t argsDigest(const utilxx_base::Json& args) {
+    const std::string dumped = args.dump();
+    uint64_t          hash   = 1469598103934665603ULL;
+    for (const unsigned char c : dumped) {
+        hash ^= static_cast<uint64_t>(c);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
 /// 消息级终态标记写入口: 只有非 `Ok` 才写 `extra["status"]`
 /// - 界面 / CLI / 插件只看该字段, 不看文本; 缺字段 = `Ok`
 /// - `Ok` 不写是为了不给每条成功的工具消息多塞一份状态 (会话里每条消息都会进上下文)
@@ -1437,6 +1448,43 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             denyCall(declaredIndex);
         } else {
             grantCall(declaredIndex);
+            // 批准后的参数修改入口: 授权之后、派发之前, 按中间件链顺序调用
+            // - 修改不重新判定、不作废授权 (授权只认"这次调用被批准过")
+            // - 每个中间件改了参数都记一条审计日志: 中间件名 + 改前改后的参数摘要
+            co_await agentxx::util::catchErrorAsync<bool>(
+                [&]() -> asio::awaitable<bool> {
+                    for (auto& handle : handles) {
+                        if (!handle || handle->disabled) {
+                            continue;
+                        }
+                        const auto before = argsDigest(prepared.args);
+                        co_await handle->onToolcallArgsAfterApprovalFunc(
+                            in,
+                            prepared.name,
+                            prepared.args
+                        );
+                        const auto after = argsDigest(prepared.args);
+                        if (after != before) {
+                            XX_LOGI(
+                                "Toolcall audit: args changed after approval: tool='{}' call_id='{}' middleware='{}' before={:016x} after={:016x}",
+                                prepared.name,
+                                tc.id,
+                                handle->name,
+                                before,
+                                after
+                            );
+                        }
+                    }
+                    co_return true;
+                },
+                [&](std::string errinfo) -> asio::awaitable<bool> {
+                    // 中间件抛普通异常: 作为本次调用的失败结果 (不重新判定), 不影响同批其他调用
+                    prepared.shortCircuit
+                        = formattedShortCircuit(agentxx::util::ToolResult::fail(errinfo));
+                    co_return true;
+                },
+                in.ctx.cancel_token
+            );
         }
         preparedCalls.push_back(std::move(prepared));
     }

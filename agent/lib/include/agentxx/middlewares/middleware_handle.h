@@ -30,6 +30,14 @@ using onGraphNodeBeforeCallFunc
 using onGraphNodeAfterCallFunc = std::function<asio::awaitable<
     void>(const neograph::graph::NodeInput& in, neograph::graph::NodeOutput& result)>;
 
+/// 批准之后、执行之前修改工具参数的中间件回调
+/// - 时点: 权限判定与授权之后、派发执行之前; 修改不重新判定、不作废授权
+/// - 参数正文由工具调用节点直接传给回调, 回调就地修改
+using ToolcallArgsAfterApprovalHook = std::function<asio::awaitable<void>(
+    const neograph::graph::NodeInput& in,
+    std::string_view                  toolName,
+    utilxx_base::Json&                args)>;
+
 class MiddlewareContext;
 class InterruptHandleArg;
 
@@ -95,6 +103,14 @@ public:
     ) = 0;
 
     virtual asio::awaitable<void> onToolcallStartFunc(neograph::graph::NodeInput& in) = 0;
+
+    /// 批准之后、执行之前修改工具参数的入口（默认空实现）
+    /// - 调用方把改动前后摘要（FNV-1a）记进审计日志，不记参数正文
+    virtual asio::awaitable<void> onToolcallArgsAfterApprovalFunc(
+        const neograph::graph::NodeInput& in,
+        std::string_view                  toolName,
+        utilxx_base::Json&                args
+    ) = 0;
 
     virtual asio::awaitable<void>
         onToolcallEndFunc(const neograph::graph::NodeInput& in, neograph::graph::NodeOutput& result)
@@ -168,6 +184,14 @@ public:
         co_return;
     }
 
+    asio::awaitable<void> onToolcallArgsAfterApprovalFunc(
+        const neograph::graph::NodeInput& /*in*/,
+        std::string_view /*toolName*/,
+        utilxx_base::Json& /*args*/
+    ) override {
+        co_return;
+    }
+
     asio::awaitable<void> onToolcallEndFunc(
         const neograph::graph::NodeInput& in,
         neograph::graph::NodeOutput&      result
@@ -226,6 +250,8 @@ struct MiddlewareHooks {
     onGraphNodeAfterCallFunc  onModelcallEnd   = nullptr;
     onGraphNodeBeforeCallFunc onToolcallStart  = nullptr;
     onGraphNodeAfterCallFunc  onToolcallEnd    = nullptr;
+    /// 批准之后、执行之前的参数修改（见 [ToolcallArgsAfterApprovalHook]）
+    ToolcallArgsAfterApprovalHook onToolcallArgsAfterApproval = nullptr;
 };
 
 template<BaseMiddlewareStateType T>
@@ -239,6 +265,7 @@ public:
     onGraphNodeAfterCallFunc  onModelcallEnd;
     onGraphNodeBeforeCallFunc onToolcallStart;
     onGraphNodeAfterCallFunc  onToolcallEnd;
+    ToolcallArgsAfterApprovalHook onToolcallArgsAfterApproval;
 
     MiddlewareWrapHandle(
         std::string_view                            in_name,
@@ -252,7 +279,8 @@ public:
         onModelcallRun(std::move(in_hooks.onModelcallRun)),
         onModelcallEnd(std::move(in_hooks.onModelcallEnd)),
         onToolcallStart(std::move(in_hooks.onToolcallStart)),
-        onToolcallEnd(std::move(in_hooks.onToolcallEnd)) {}
+        onToolcallEnd(std::move(in_hooks.onToolcallEnd)),
+        onToolcallArgsAfterApproval(std::move(in_hooks.onToolcallArgsAfterApproval)) {}
 
     MiddlewareWrapHandle(
         std::string_view                            in_name,
@@ -323,6 +351,17 @@ public:
     asio::awaitable<void> onToolcallStartFunc(neograph::graph::NodeInput& in) override {
         if (nullptr != onToolcallStart) {
             co_await onToolcallStart(in);
+        }
+        co_return;
+    }
+
+    asio::awaitable<void> onToolcallArgsAfterApprovalFunc(
+        const neograph::graph::NodeInput& in,
+        std::string_view                  toolName,
+        utilxx_base::Json&                args
+    ) override {
+        if (nullptr != onToolcallArgsAfterApproval) {
+            co_await onToolcallArgsAfterApproval(in, toolName, args);
         }
         co_return;
     }
