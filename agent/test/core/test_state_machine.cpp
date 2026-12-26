@@ -3,6 +3,7 @@
 #include "agentxx-test/core/token_replay.h"
 #include "agentxx/verify/event_module.h"
 #include "agentxx/verify/extension_module.h"
+#include "agentxx/verify/policy_module.h"
 #include "agentxx/verify/session_module.h"
 #include "agentxx/verify/subscriber_module.h"
 #include "agentxx/verify/task_module.h"
@@ -979,6 +980,83 @@ void testSessionModule() {
     expectCode(mod.end_turn(1), Code::Ok);
 }
 
+void testPolicyModule() {
+    PolicyModule mod(16);
+    // 初始只有内置模式 0（按规则表判定）
+    const auto* builtin = mod.find_mode(0);
+    XX_TEST_EXPECT_TRUE(builtin != nullptr && builtin->used
+                        && builtin->source == ModeSource::Builtin);
+    XX_TEST_EXPECT_TRUE(mod.find_mode(1) == nullptr);
+    XX_TEST_EXPECT_EQ(mod.policy_generation(), 0u);
+    XX_TEST_EXPECT_EQ(mod.mode_generation(), 0u);
+
+    // 登记模式：同编号只能登记一次；推进两个代次
+    expectCode(mod.register_mode(1, ModeSource::Plugin, true), Code::Ok);
+    expectCode(mod.register_mode(1, ModeSource::Plugin, true), Code::Duplicate);
+    XX_TEST_EXPECT_EQ(mod.policy_generation(), 1u);
+    XX_TEST_EXPECT_EQ(mod.mode_generation(), 1u);
+    expectCode(mod.unregister_mode(1), Code::Ok);
+    expectCode(mod.unregister_mode(1), Code::Unknown);
+    expectCode(mod.register_mode(1, ModeSource::Plugin, true), Code::Ok);
+    expectCode(mod.register_mode(2, ModeSource::Builtin, false), Code::Ok);
+
+    // 切换模式：没登记的模式被拒；切到登记过的模式推进策略代次
+    expectCode(mod.set_mode(9), Code::Unknown);
+    const uint64_t genBefore = mod.policy_generation();
+    expectCode(mod.set_mode(1), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.policy_generation() > genBefore);
+    XX_TEST_EXPECT_EQ(mod.current_mode(), 1u);
+    // 判定记录绑定当前策略代次
+    const uint64_t decidedAt = mod.policy_generation();
+    auto           d         = mod.decide(PolicyVerdict::Ask);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Ask);
+    expectCode(mod.check_decision(decidedAt), Code::Ok);
+    // 规则变更之后旧判定过期
+    expectCode(mod.remember_rule(), Code::Ok);
+    expectCode(mod.check_decision(decidedAt), Code::Stale);
+
+    // 完全授权：要引用一次已处理的询问，引错被拒；打开后直接允许；可以随时关
+    expectCode(mod.set_full_auth(5), Code::Stale);
+    expectCode(mod.resolve_ask(5), Code::Ok);
+    expectCode(mod.set_full_auth(4), Code::Stale);
+    XX_TEST_EXPECT_FALSE(mod.full_auth());
+    expectCode(mod.set_full_auth(5), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.full_auth());
+    d = mod.decide(PolicyVerdict::Deny);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Allow);
+    expectCode(mod.disable_full_auth(), Code::Ok);
+    XX_TEST_EXPECT_FALSE(mod.full_auth());
+    d = mod.decide(PolicyVerdict::Deny);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Deny);
+
+    // 当前模式被移除之后：判定返回过期并按拒绝处理
+    expectCode(mod.set_mode(2), Code::Ok);
+    expectCode(mod.unregister_mode(2), Code::Ok);
+    d = mod.decide(PolicyVerdict::Allow);
+    expectCode(d.code, Code::Stale);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Deny);
+    // 换到还登记着的模式之后恢复
+    expectCode(mod.set_mode(0), Code::Ok);
+    d = mod.decide(PolicyVerdict::Allow);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Allow);
+
+    // 路径判定：被拒目录 → 根外 → 解析不一致要求批准 → 放行
+    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(true, true, true) == PathVerdict::Deny);
+    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(false, false, true) == PathVerdict::Deny);
+    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(false, true, false)
+                        == PathVerdict::RequiresApproval);
+    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(false, true, true) == PathVerdict::Allow);
+
+    // 模式表满：不再接受新模式
+    PolicyModule small(2);
+    expectCode(small.register_mode(1, ModeSource::Plugin, false), Code::Ok);
+    expectCode(small.register_mode(2, ModeSource::Builtin, false), Code::Full);
+}
+
 } // namespace
 
 TestResult testStateMachine() {
@@ -996,6 +1074,7 @@ TestResult testStateMachine() {
     testSubscriberModule();
     testExtensionModule();
     testSessionModule();
+    testPolicyModule();
     return TestResult{g_sm_passed, g_sm_failed};
 }
 
