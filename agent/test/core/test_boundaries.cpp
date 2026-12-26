@@ -273,7 +273,7 @@ constexpr LibModuleRule kLibModuleRules[] = {
     {"nodes",       "agent base event middlewares protocol tools ui_desc util verify"          },
     {"protocol",    "agent tools util"                                                     },
     {"middlewares", "agent event feature nodes tools ui_desc util verify"                    },
-    {"plugin",      "agent event feature middlewares store tools util"                     },
+    {"plugin",      "agent event feature middlewares store tools util verify"              },
     {"control",     "agent base event plugin tools util"                                   },
     {"ffi",         "agent control plugin util"                                            },
     {"agent",       "base control event feature middlewares nodes plugin protocol store "

@@ -101,6 +101,10 @@ public:
     [[nodiscard]] Code stop_instance(uint64_t id) noexcept;
     /// 销毁实例：停止之后才能销毁
     [[nodiscard]] Code destroy_instance(uint64_t id) noexcept;
+    /// 丢弃已经销毁的表项，让名额可以复用
+    /// -（表自己的记录管理，不是模型状态迁移）
+    /// - 只对已经 `destroy_instance` 过的记录生效；`return` 是否释放
+    [[nodiscard]] bool forget(uint64_t id) noexcept;
 
     /// 开始一代新挂载：实例在运行、代次比上次大、上一次挂载已结束或已清理
     [[nodiscard]] Code begin_mount(uint64_t id, uint64_t gen) noexcept;

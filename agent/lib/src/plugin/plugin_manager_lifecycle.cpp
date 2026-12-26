@@ -624,6 +624,149 @@ std::shared_ptr<PluginInstance> PluginManager::createInstance(std::string name) 
     return inst;
 }
 
+// =====================================================================
+// 受检扩展模块（verify::ExtensionModule，对应 Lean 模型 M5Extension）
+// =====================================================================
+
+namespace {
+
+/// 判定码不是 Ok 时记一条警告 (只记日志, 不改变插件行为)
+void logExtensionRefusal(std::string_view what, std::string_view plugin, verify::Code code) {
+    if (code != verify::Code::Ok) {
+        XX_LOGW(
+            "Plugin `{}`: extension model refused {}: {}",
+            plugin,
+            what,
+            verify::codeName(code)
+        );
+    }
+}
+
+} // namespace
+
+uint64_t PluginManager::extensionBeginMount(std::string_view pluginName) {
+    const uint64_t recordId = nextExtensionRecord_++;
+    // 新记录先进入运行状态（load_instance），再开第一代挂载（代次 1）
+    if (const auto code = extensionModule_.load_instance(recordId); code != verify::Code::Ok) {
+        logExtensionRefusal("load_instance", pluginName, code);
+        return 0;
+    }
+    logExtensionRefusal("begin_mount", pluginName, extensionModule_.begin_mount(recordId, 1));
+    return recordId;
+}
+
+void PluginManager::extensionNoteRegistration(uint64_t recordId, std::string_view pluginName) {
+    const auto* rec = extensionModule_.find(recordId);
+    if (rec == nullptr) {
+        return;
+    }
+    if (rec->mnt != verify::MountState::Mounting) {
+        // 挂载已经冻结或开始卸载之后的登记：模型会拒；产品允许（脚本运行器在挂载回调
+        // 返回之后才登记工具），只记调试日志
+        const auto code = extensionModule_.register_item(recordId, rec->gen);
+        if (code != verify::Code::Ok) {
+            XX_LOGD(
+                "Plugin `{}`: extension model refused register_item after mount: {}",
+                pluginName,
+                verify::codeName(code)
+            );
+        }
+        return;
+    }
+    // 登记凭据就是这一代的代次
+    logExtensionRefusal(
+        "register_item",
+        pluginName,
+        extensionModule_.register_item(recordId, rec->gen)
+    );
+}
+
+void PluginManager::extensionSealMount(uint64_t recordId, std::string_view pluginName) {
+    const auto* rec = extensionModule_.find(recordId);
+    if (rec == nullptr || rec->mnt != verify::MountState::Mounting) {
+        return;
+    }
+    logExtensionRefusal("seal", pluginName, extensionModule_.seal(recordId, rec->gen));
+}
+
+void PluginManager::extensionBeginUnmount(uint64_t recordId, std::string_view pluginName) {
+    const auto* rec = extensionModule_.find(recordId);
+    if (rec == nullptr) {
+        return;
+    }
+    if (rec->mnt != verify::MountState::Mounting && rec->mnt != verify::MountState::Active) {
+        // 这一代已经吊销过（禁用路径先摘注册，插件 unmount 回调稍后再补）
+        return;
+    }
+    logExtensionRefusal(
+        "unmount_begin",
+        pluginName,
+        extensionModule_.unmount_begin(recordId, rec->gen)
+    );
+}
+
+void PluginManager::extensionCompleteUnmount(uint64_t recordId, std::string_view pluginName) {
+    const auto* rec = extensionModule_.find(recordId);
+    if (rec == nullptr || rec->mnt != verify::MountState::Unmounting) {
+        return;
+    }
+    const auto code = extensionModule_.cleanup_complete(recordId);
+    if (code == verify::Code::NotDrained) {
+        // 还有插件调用在跑（租约没归零）: 按清理超时处理, 这一代隔离到最后一个租约归还
+        logExtensionRefusal(
+            "cleanup_timeout",
+            pluginName,
+            extensionModule_.cleanup_timeout(recordId)
+        );
+        return;
+    }
+    if (code != verify::Code::Ok) {
+        logExtensionRefusal("cleanup_complete", pluginName, code);
+        return;
+    }
+    // 清理完成（Released）: 停止、销毁并回收记录名额
+    logExtensionRefusal("stop_instance", pluginName, extensionModule_.stop_instance(recordId));
+    logExtensionRefusal("destroy_instance", pluginName, extensionModule_.destroy_instance(recordId));
+    const auto* after = extensionModule_.find(recordId);
+    if (after != nullptr && after->inst == verify::InstState::Destroyed) {
+        (void)extensionModule_.forget(recordId);
+    }
+}
+
+bool PluginManager::extensionAcquireLease(uint64_t recordId, std::string_view pluginName) {
+    const auto* rec = extensionModule_.find(recordId);
+    if (rec == nullptr || rec->mnt != verify::MountState::Active) {
+        // 没挂在冻结中的挂载上（未挂载 / 已开始卸载）: 不记租约
+        return false;
+    }
+    const auto code = extensionModule_.acquire_lease(recordId, rec->gen);
+    if (code != verify::Code::Ok) {
+        logExtensionRefusal("acquire_lease", pluginName, code);
+        return false;
+    }
+    return true;
+}
+
+void PluginManager::extensionReleaseLease(uint64_t recordId, std::string_view pluginName) {
+    const auto* rec = extensionModule_.find(recordId);
+    if (rec == nullptr || rec->leases == 0) {
+        return;
+    }
+    logExtensionRefusal("release_lease", pluginName, extensionModule_.release_lease(recordId));
+    const auto* after = extensionModule_.find(recordId);
+    if (after == nullptr || after->mnt != verify::MountState::Quarantined || after->leases != 0) {
+        return;
+    }
+    // 隔离中的记录: 最后一个租约归还, 补记清理应答（释放）, 再停止、销毁并回收名额
+    logExtensionRefusal("receive_receipt", pluginName, extensionModule_.receive_receipt(recordId));
+    logExtensionRefusal("stop_instance", pluginName, extensionModule_.stop_instance(recordId));
+    logExtensionRefusal("destroy_instance", pluginName, extensionModule_.destroy_instance(recordId));
+    const auto* done = extensionModule_.find(recordId);
+    if (done != nullptr && done->inst == verify::InstState::Destroyed) {
+        (void)extensionModule_.forget(recordId);
+    }
+}
+
 /// 移除实例的业务注册: 让本实例从**全部挂载**上摘掉
 ///
 /// 禁用 / 卸载路径进入这里: 只移除主程序侧生效的注册, 保留每个挂载上的记录
@@ -1417,6 +1560,39 @@ asio::awaitable<void>
     }
 
     auto ordered = topoSortPlugins(std::move(items));
+
+    // 受检扩展模块（verify::ExtensionModule）：核对依赖顺序
+    // - 每条边（依赖方 → 被依赖方）的被依赖方都要排在前面；有环或缺项返回 Cycle
+    // - 节点号 = 排好后的位置 + 1；判定码不是 Ok 只记日志
+    {
+        std::vector<uint32_t> order;
+        order.reserve(ordered.size());
+        for (size_t i = 0; i < ordered.size(); ++i) {
+            order.push_back(static_cast<uint32_t>(i + 1));
+        }
+        std::vector<std::pair<uint32_t, uint32_t>> edges;
+        for (size_t i = 0; i < ordered.size(); ++i) {
+            for (const auto& dep : ordered[i].depends) {
+                for (size_t j = 0; j < ordered.size(); ++j) {
+                    if (ordered[j].name != dep) {
+                        continue;
+                    }
+                    edges.emplace_back(
+                        static_cast<uint32_t>(i + 1),
+                        static_cast<uint32_t>(j + 1)
+                    );
+                    break;
+                }
+            }
+        }
+        if (const auto code = verify::check_dependencies(edges, order);
+            code != verify::Code::Ok) {
+            XX_LOGW(
+                "Plugins load order: extension model refused check_dependencies: {}",
+                verify::codeName(code)
+            );
+        }
+    }
 
     for (const auto& it : ordered) {
         if (it.name.empty()) {

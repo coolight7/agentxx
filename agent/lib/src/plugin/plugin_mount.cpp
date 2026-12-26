@@ -196,6 +196,88 @@ utilxx_base::Json PluginMount::infoJson() {
 }
 
 // =====================================================================
+// 受检扩展模块（verify::ExtensionModule）
+// =====================================================================
+
+namespace {
+
+/// 判定码不是 Ok 时记一条警告 (只记日志, 不改变挂载行为)
+void logExtensionRefusal(std::string_view what, std::string_view plugin, verify::Code code) {
+    if (code != verify::Code::Ok) {
+        XX_LOGW(
+            "Plugin `{}`: extension model refused {}: {}",
+            plugin,
+            what,
+            verify::codeName(code)
+        );
+    }
+}
+
+} // namespace
+
+void PluginMount::extensionBeginMount(PluginInstance& inst) {
+    auto host = host_.lock();
+    if (!host) {
+        return;
+    }
+    auto* entry = findEntry(&inst);
+    if (entry == nullptr) {
+        return;
+    }
+    // 一次挂载一条记录: 新建记录（进入运行状态）并开第一代挂载
+    entry->mount.extensionRecordId = host->extensionBeginMount(inst.name);
+}
+
+void PluginMount::extensionNoteRegistration(PluginInstance* inst) {
+    auto host = host_.lock();
+    if (!host || inst == nullptr) {
+        return;
+    }
+    const auto* entry = findEntry(inst);
+    if (entry == nullptr || entry->mount.extensionRecordId == 0) {
+        return;
+    }
+    host->extensionNoteRegistration(entry->mount.extensionRecordId, inst->name);
+}
+
+void PluginMount::extensionSealMount(PluginInstance& inst) {
+    auto host = host_.lock();
+    if (!host) {
+        return;
+    }
+    const auto* entry = findEntry(&inst);
+    if (entry == nullptr || entry->mount.extensionRecordId == 0) {
+        return;
+    }
+    host->extensionSealMount(entry->mount.extensionRecordId, inst.name);
+}
+
+void PluginMount::extensionBeginUnmount(PluginInstance* inst) {
+    auto host = host_.lock();
+    if (!host || inst == nullptr) {
+        return;
+    }
+    const auto* entry = findEntry(inst);
+    if (entry == nullptr || entry->mount.extensionRecordId == 0) {
+        return;
+    }
+    host->extensionBeginUnmount(entry->mount.extensionRecordId, inst->name);
+}
+
+void PluginMount::extensionCompleteUnmount(PluginInstance* inst) {
+    auto host = host_.lock();
+    if (!host || inst == nullptr) {
+        return;
+    }
+    auto* entry = findEntry(inst);
+    if (entry == nullptr || entry->mount.extensionRecordId == 0) {
+        return;
+    }
+    // 清理完成后记录被回收, 本挂载不再引用它
+    host->extensionCompleteUnmount(entry->mount.extensionRecordId, inst->name);
+    entry->mount.extensionRecordId = 0;
+}
+// =====================================================================
 // 建立挂载
 // =====================================================================
 
@@ -254,6 +336,12 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         }
     }
 
+    // 受检扩展模块: 这一代挂载开始 (登记凭据是这一代的代次)
+    extensionBeginMount(*inst);
+    // 记录编号提到局部: 等待挂载回调期间条目可能被其它协程摘掉
+    const uint64_t extensionRecordId
+        = findEntry(inst.get()) != nullptr ? findEntry(inst.get())->mount.extensionRecordId : 0;
+
     // 清单声明的资源 (skill/memory/mcp) 属于本挂载: 先应用, 插件的 mount 回调里
     // 还能继续声明 (资源声明在挂载收尾才冻结)
     applyManifestResourcesNow(*inst);
@@ -263,6 +351,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         entry->mount.pluginMounted   = true;
         entry->mount.mountInFlight   = false;
         entry->mount.resourcesFrozen = true;
+        extensionSealMount(*inst);
         co_return true;
     }
 
@@ -310,6 +399,9 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
             failed->mount.mountInFlight   = false;
             failed->mount.resourcesFrozen = false; // 允许重新挂载时再次声明
         }
+        // 受检扩展模块: 挂载失败回滚, 这一代直接吊销并释放
+        extensionBeginUnmount(inst.get());
+        extensionCompleteUnmount(inst.get());
         std::erase_if(entries_, [&inst](const Entry& item) {
             return item.inst.get() == inst.get();
         });
@@ -328,6 +420,9 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
     auto* live = findEntry(inst.get());
     if (live == nullptr) {
         XX_LOGW("agent '{}' plugin `{}` mount record disappeared while mounting", agentId_, inst->name);
+        // 受检扩展模块: 条目已被摘掉, 直接用记录编号收尾
+        host->extensionBeginUnmount(extensionRecordId, inst->name);
+        host->extensionCompleteUnmount(extensionRecordId, inst->name);
         if (inst->unmountFn && mountResult != nullptr) {
             std::string rollbackError;
             co_await pluginxx::awaitPluginLifecycleVoid(
@@ -347,6 +442,8 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
     live->mount.pluginMounted   = true;
     live->mount.mountInFlight   = false;
     live->mount.resourcesFrozen = true; // 挂载收尾: 资源声明固定 (运行时注册会被拒)
+    // 受检扩展模块: 登记冻结, 之后不再接受登记, 可以取租约
+    extensionSealMount(*inst);
     // 挂载期间实例被请求关闭: 立刻拆掉, 否则注册会在关闭流程之后残留
     if (inst->lifetime && inst->lifetime->closeRequested()) {
         co_await unmountOneAsync(inst);
@@ -372,6 +469,8 @@ asio::awaitable<void> PluginMount::unmountOneAsync(std::shared_ptr<PluginInstanc
     }
     // 拆挂载后该 agent 上的资源声明也一并撤销; 重新挂载时插件会再次声明
     const bool callUnmount = inst->unmountFn != nullptr;
+    // 受检扩展模块: 开始卸载, 这一代的登记凭据与租约立刻作废
+    extensionBeginUnmount(inst.get());
     entry->mount.resourcesFrozen = false;
     entry->mount.unmountPending  = false;
     entry->mount.pluginMounted   = false;
@@ -396,6 +495,8 @@ asio::awaitable<void> PluginMount::unmountOneAsync(std::shared_ptr<PluginInstanc
     if (auto* live = findEntry(inst.get()); live != nullptr) {
         revokeEntry(*live);
     }
+    // 受检扩展模块: 清理完成 (还有进行中的插件调用就转入隔离, 等租约归还)
+    extensionCompleteUnmount(inst.get());
     std::erase_if(entries_, [&inst](const Entry& item) {
         return item.inst.get() == inst.get();
     });
@@ -506,6 +607,8 @@ void PluginMount::detachInstance(PluginInstance* inst) {
         return;
     }
     revokeEntry(*entry);
+    // 受检扩展模块: 禁用 = 先吊销这一代 (插件 unmount 回调在 IO 线程补)
+    extensionBeginUnmount(inst);
     // 禁用 = 拆挂载 (设计: disable → 全部挂载 unmount; enable → 重新 mount):
     // 注册同步摘干净, 插件 unmount 回调记为欠着, 由 [unmountOneAsync] 在 IO 线程补。
     // entry 本身保留 —— 回调还要用它上面的 `mountUserData`。

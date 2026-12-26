@@ -68,6 +68,7 @@ int PluginMount::registerSkillDir(PluginInstance* inst, PluginxxStringView path)
         return AGENTXX_RESULT_ERR_FAILED;
     }
     XX_LOGI("Plugin `{}` registered skill dir `{}`", inst->name, pathStr);
+    extensionNoteRegistration(inst);
     return AGENTXX_RESULT_OK;
 }
 
@@ -123,6 +124,7 @@ int PluginMount::registerMemoryFile(PluginInstance* inst, PluginxxStringView pat
         return AGENTXX_RESULT_ERR_FAILED;
     }
     XX_LOGI("Plugin `{}` registered memory file `{}`", inst->name, pathStr);
+    extensionNoteRegistration(inst);
     return AGENTXX_RESULT_OK;
 }
 
@@ -194,6 +196,7 @@ int PluginMount::registerMcpServer(PluginInstance* inst, PluginxxStringView spec
             return AGENTXX_RESULT_ERR_FAILED;
         }
         XX_LOGI("Plugin `{}` registered mcp server `{}` ({})", inst->name, ns, url);
+        extensionNoteRegistration(inst);
         return AGENTXX_RESULT_OK;
     } catch (const std::exception& e) {
         XX_LOGE("Plugin `{}` register_mcp_server invalid json: {}", inst->name, e.what());

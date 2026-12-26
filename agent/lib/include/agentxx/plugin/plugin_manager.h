@@ -13,6 +13,7 @@
 #include "agentxx/plugin/session_cancel_snapshot.h"
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/tools/tool.h"
+#include "agentxx/verify/extension_module.h"
 #include "asio/awaitable.hpp"
 #include "asio/thread_pool.hpp"
 #include "pluginxx/host/domain_services.h"
@@ -139,7 +140,8 @@ public:
         std::shared_ptr<PluginInstance>             instance,
         AgentxxPluginToolSpec                       spec,
         std::string                                 agentId  = {},
-        uint64_t                                    mountSeq = 0
+        uint64_t                                    mountSeq = 0,
+        uint64_t                                    extensionRecordId = 0
     );
 
     neograph::ChatTool get_definition() const override;
@@ -172,6 +174,8 @@ private:
     /// 注册时所在挂载的作用域 (拿会话工作目录用)
     std::string agentId_;
     uint64_t    mountSeq_ = 0;
+    /// 受检扩展模块里的记录编号 (工具调用持租约用; 0 = 没登记)
+    uint64_t extensionRecordId_ = 0;
 };
 
 /// 插件管理器 (agent 侧主程序, 进程一份)
@@ -352,6 +356,33 @@ public:
 
     /// 各挂载上该实例的生效注册汇总
     PluginMount::RegistrationInventory registrationInventory(const PluginInstance& inst) const;
+
+    // =====================================================================
+    // 受检扩展模块（verify::ExtensionModule，对应 Lean 模型 M5Extension）
+    //
+    // 一条模块记录对应一次插件挂载（一个实例在一个 agent 上的挂载）：新建记录时
+    // 进入运行状态并开第一代挂载，卸载清理完成后销毁记录、回收名额。
+    // =====================================================================
+
+    /// 扩展实例的加载、挂载代次、注册冻结、卸载与租约状态机本体
+    verify::ExtensionModule& extensionModule() noexcept {
+        return extensionModule_;
+    }
+
+    /// 为一次挂载新建一条记录并开第一代挂载；`return` 记录编号（0 = 没记上）
+    uint64_t extensionBeginMount(std::string_view pluginName);
+    /// 登记一条记录里的一个条目（凭据是当前代次）
+    void extensionNoteRegistration(uint64_t recordId, std::string_view pluginName);
+    /// 冻结登记：之后不再是挂载中，可以取租约
+    void extensionSealMount(uint64_t recordId, std::string_view pluginName);
+    /// 开始卸载：立刻吊销这一代
+    void extensionBeginUnmount(uint64_t recordId, std::string_view pluginName);
+    /// 清理完成并回收记录；还有租约时转入隔离，等最后一个租约归还时收尾
+    void extensionCompleteUnmount(uint64_t recordId, std::string_view pluginName);
+    /// 取一个扩展租约（插件代码开始执行）；`return` 租约是否记上（记不上不阻止执行）
+    [[nodiscard]] bool extensionAcquireLease(uint64_t recordId, std::string_view pluginName);
+    /// 归还一个扩展租约；隔离中的记录在租约归零后补记清理应答并收尾
+    void extensionReleaseLease(uint64_t recordId, std::string_view pluginName);
 
     /// 执行图定义的占用者 (多挂载时取第一个非空占用者)
     std::string graphDefinitionOwner() const;
@@ -1043,6 +1074,11 @@ private:
 
     /// 挂载序号分配器 (每次成功建立挂载 +1)
     uint64_t nextMountSeq_ = 1;
+
+    /// 受检扩展模块：一次插件挂载一条记录的状态机（记录编号 = Entry::mount::extensionRecordId）
+    verify::ExtensionModule extensionModule_;
+    /// 下一个记录编号（从 1 起）
+    uint64_t nextExtensionRecord_ = 1;
 
     // =====================================================================
     // 会话取消快照 (插件线程只读)

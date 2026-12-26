@@ -67,7 +67,8 @@ PluginTool::PluginTool(
     std::shared_ptr<PluginInstance>             instance,
     AgentxxPluginToolSpec                       spec,
     std::string                                 agentId,
-    uint64_t                                    mountSeq
+    uint64_t                                    mountSeq,
+    uint64_t                                    extensionRecordId
 ) :
     XXToolBase(
         std::string{spec.name.data ? spec.name.data : "", spec.name.size},
@@ -87,7 +88,8 @@ PluginTool::PluginTool(
     parameters_(utilxx_base::Json::object()),
     instance_(std::move(instance)),
     agentId_(std::move(agentId)),
-    mountSeq_(mountSeq) {
+    mountSeq_(mountSeq),
+    extensionRecordId_(extensionRecordId) {
     spec_      = spec;
     spec_.name = agentxx::plugin::PluginStringView::from(name_.data(), name_.size());
     spec_.description
@@ -153,6 +155,26 @@ asio::awaitable<agentxx::util::ToolResult> PluginTool::execute_async(const utilx
     }
     if (!spec_.execute_start && !spec_.execute_start_invoke) {
         throw std::runtime_error("plugin tool has null execute_start callback");
+    }
+    // 受检扩展模块（verify::ExtensionModule）：这次调用算一个租约（插件代码执行中）；
+    // 结束（含取消、异常）时归还。租约记不上不阻止调用
+    struct ExtensionLease {
+        std::shared_ptr<PluginManager> manager;
+        uint64_t                       recordId = 0;
+        std::string                    pluginName;
+
+        ~ExtensionLease() {
+            if (manager && recordId != 0) {
+                manager->extensionReleaseLease(recordId, pluginName);
+            }
+        }
+    } extensionLease;
+    if (auto manager = inst->manager.lock(); manager
+        && extensionRecordId_ != 0
+        && manager->extensionAcquireLease(extensionRecordId_, inst->name)) {
+        extensionLease.manager    = std::move(manager);
+        extensionLease.recordId   = extensionRecordId_;
+        extensionLease.pluginName = inst->name;
     }
 
     std::string argsJson   = arguments.dump();
@@ -272,13 +294,21 @@ int PluginMount::registerTool(PluginInstance* inst, const AgentxxPluginToolSpec*
     if (!shared) {
         return AGENTXX_RESULT_ERR_STATE;
     }
-    auto tool = std::make_shared<PluginTool>(agent_, shared, *spec, agentId(), mountSeq());
+    auto tool = std::make_shared<PluginTool>(
+        agent_,
+        shared,
+        *spec,
+        agentId(),
+        mountSeq(),
+        entryOf(inst).mount.extensionRecordId
+    );
     if (!toolRegistry()->registerTool(toolName, tool)) {
         return AGENTXX_RESULT_ERR_CONFLICT;
     }
     entryOf(inst).tools.names.push_back(toolName);
     entryOf(inst).tools.objects.push_back(tool);
     XX_LOGI("Plugin `{}` registered tool `{}`", inst->name, toolName);
+    extensionNoteRegistration(inst);
     return AGENTXX_RESULT_OK;
 }
 
@@ -408,6 +438,7 @@ int PluginMount::registerToolPermission(
         entryOf(inst).permissions.tools.push_back(toolName);
     }
     XX_LOGI("Plugin `{}` registered tool permission for `{}`", inst->name, toolName);
+    extensionNoteRegistration(inst);
     return AGENTXX_RESULT_OK;
 }
 
@@ -606,6 +637,7 @@ int PluginMount::registerGraphNodeType(
         );
     }
     XX_LOGI("Plugin `{}` registered graph node type `{}`", inst->name, type);
+    extensionNoteRegistration(inst);
     return AGENTXX_RESULT_OK;
 }
 
@@ -687,6 +719,7 @@ int PluginMount::setGraphJson(PluginInstance* inst, PluginxxStringView graph_jso
             inst->name,
             graphDefinitionOwner_
         );
+        extensionNoteRegistration(inst);
         return AGENTXX_RESULT_OK;
     } catch (const std::exception& e) {
         XX_LOGW("Plugin `{}` set_graph_json parse failed: {}", inst->name, e.what());

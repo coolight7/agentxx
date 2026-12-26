@@ -140,6 +140,8 @@ public:
             bool resourcesFrozen = false;
             /// 本挂载的插件配置 JSON (加载表 args 与 `plugin.mount[].args` 的合并结果)
             std::string configJson;
+            /// 受检扩展模块（verify::ExtensionModule）里的记录编号 (0 = 没登记)
+            uint64_t extensionRecordId = 0;
         };
 
         /// 本挂载上注册的工具 (对象保活执行中的调用)
@@ -593,6 +595,15 @@ private:
 
     /// 撤销本挂载上一个实例的全部实体 (拆挂载 / 挂载失败回滚)
     void revokeEntry(Entry& entry);
+
+    /// 受检扩展模块（verify::ExtensionModule）：一代挂载开始 / 登记一项 /
+    /// 冻结登记 / 开始卸载 / 清理完成（判定码不是 Ok 只记日志，不改变行为）
+    /// - 一次挂载对应模块里的一条记录，编号记在 `Entry::mount::extensionRecordId`
+    void extensionBeginMount(PluginInstance& inst);
+    void extensionNoteRegistration(PluginInstance* inst);
+    void extensionSealMount(PluginInstance& inst);
+    void extensionBeginUnmount(PluginInstance* inst);
+    void extensionCompleteUnmount(PluginInstance* inst);
 
     std::weak_ptr<PluginManager>                host_;
     std::weak_ptr<agentxx::agent::AgentContext> agent_;

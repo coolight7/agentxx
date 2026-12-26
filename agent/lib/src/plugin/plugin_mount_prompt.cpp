@@ -275,6 +275,7 @@ int PluginMount::setPromptJson(PluginInstance* inst, PluginxxStringView prompt_j
         for (const auto& key : touched) {
             recomposePromptKey(key);
         }
+        extensionNoteRegistration(inst);
         return AGENTXX_RESULT_OK;
     } catch (...) {
         return AGENTXX_RESULT_ERR_JSON;

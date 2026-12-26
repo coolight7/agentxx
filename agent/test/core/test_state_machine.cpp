@@ -869,6 +869,13 @@ void testExtensionModule() {
     expectCode(plan_dispatch(plan, {104}), Code::Ok);
     expectCode(next_listener(plan, listener), Code::Ok);
     XX_TEST_EXPECT_TRUE(listener.has_value() && *listener == 104);
+
+    // 回收名额：只有已经销毁的记录能丢弃，丢弃之后名额可以复用
+    XX_TEST_EXPECT_FALSE(mod.forget(2)); // 只是停了，还没销毁
+    XX_TEST_EXPECT_TRUE(mod.forget(1));  // 已经销毁
+    XX_TEST_EXPECT_TRUE(mod.find(1) == nullptr);
+    XX_TEST_EXPECT_FALSE(mod.forget(1));        // 已经丢弃
+    expectCode(mod.load_instance(1), Code::Ok); // 名额可以复用
 }
 
 void testSessionModule() {

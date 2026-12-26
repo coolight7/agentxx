@@ -97,6 +97,15 @@ Code ExtensionModule::destroy_instance(uint64_t id) noexcept {
     return Code::Ok;
 }
 
+bool ExtensionModule::forget(uint64_t id) noexcept {
+    auto* rec = locate(id);
+    if (rec == nullptr || rec->inst != InstState::Destroyed) {
+        return false;
+    }
+    *rec = ExtensionRecord{};
+    return true;
+}
+
 Code ExtensionModule::begin_mount(uint64_t id, uint64_t gen) noexcept {
     auto* rec = locate(id);
     if (rec == nullptr) {

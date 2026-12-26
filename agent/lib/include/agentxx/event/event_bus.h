@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/util/exception.h"
+#include "agentxx/verify/extension_module.h"
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
@@ -122,18 +123,39 @@ public:
             snapshot.push_back(entry.second);
         }
 
-        for (auto& sub : snapshot) {
-            co_await agentxx::util::catchErrorAsync<bool>(
-                [&]() -> asio::awaitable<bool> {
-                    co_await sub.handle(data);
-                    co_return true;
-                },
-                [&](std::string errinfo) -> asio::awaitable<bool> {
-                    XX_LOGE("EventStream `{}` listener exception: {}", name, errinfo);
-                    co_return false;
-                }
-            );
+        // 受检扩展模块（verify::ExtensionModule）的分发计划: 名单在派发开始时固定,
+        // 一次只取一位 (取出的要先离开才能取下一位), 派发完关闭计划
+        verify::DispatchPlan plan;
+        auto                 listenerIds = std::vector<uint32_t>{};
+        listenerIds.reserve(snapshot.size());
+        for (const auto& sub : snapshot) {
+            listenerIds.push_back(static_cast<uint32_t>(sub.id));
         }
+        if (verify::plan_dispatch(plan, std::move(listenerIds)) != verify::Code::Ok) {
+            co_return;
+        }
+
+        std::optional<uint32_t> next;
+        while (verify::next_listener(plan, next) == verify::Code::Ok && next.has_value()) {
+            for (const auto& sub : snapshot) {
+                if (static_cast<uint32_t>(sub.id) != *next) {
+                    continue;
+                }
+                co_await agentxx::util::catchErrorAsync<bool>(
+                    [&]() -> asio::awaitable<bool> {
+                        co_await sub.handle(data);
+                        co_return true;
+                    },
+                    [&](std::string errinfo) -> asio::awaitable<bool> {
+                        XX_LOGE("EventStream `{}` listener exception: {}", name, errinfo);
+                        co_return false;
+                    }
+                );
+                break;
+            }
+            (void)verify::leave_listener(plan, *next);
+        }
+        (void)verify::close_plan(plan);
 
         // 派发完成后才递减/移除有限订阅 (execHit>0):
         // - 若在派发前递减, 中途因外层取消提前退出时剩余订阅者的次数已被扣掉,
