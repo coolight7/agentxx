@@ -39,6 +39,7 @@
 | [design/benchmark.md](design/benchmark.md) | 资源与性能基准：采集指标、场景清单、最新实测（历史数据在 `design/benchmark/`） |
 | [design/implementation-notes.md](design/implementation-notes.md) | 实现注意事项：协程帧、闭包生命周期、SSE 收尾、控制台状态等 |
 | [design/roadmap.md](design/roadmap.md) | 实施状态清单 |
+| [design/verification.md](design/verification.md) | 受检模块与形式化验证：状态机、不变量、可信基、怎样跑 Lean 与 ESBMC 检查 |
 
 ## 英文文档
 
