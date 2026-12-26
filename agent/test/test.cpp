@@ -8,6 +8,7 @@
 #include "agentxx-test/core/test_async_work.h"
 #include "agentxx-test/core/test_async_tools.h"
 #include "agentxx-test/core/test_boundaries.h"
+#include "agentxx-test/core/test_state_machine.h"
 #include "agentxx-test/core/test_cancel.h"
 #include "agentxx-test/core/test_chatbot_core.h"
 #include "agentxx-test/core/test_chatbot_media.h"

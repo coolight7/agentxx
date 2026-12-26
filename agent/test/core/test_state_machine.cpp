@@ -1,0 +1,576 @@
+#include "agentxx-test/core/test_state_machine.h"
+
+#include "agentxx-test/core/token_replay.h"
+#include "agentxx/verify/tool_module.h"
+#include <charconv>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace {
+// 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
+int g_sm_passed = 0;
+int g_sm_failed = 0;
+} // namespace
+
+#define XX_TEST_PASSED g_sm_passed
+#define XX_TEST_FAILED g_sm_failed
+
+namespace agentxx {
+namespace test {
+
+namespace {
+
+using namespace agentxx::verify;
+
+// 凭据类型约束: 不可拷贝, 只能移动
+static_assert(!std::is_copy_constructible_v<CallToken>);
+static_assert(!std::is_copy_assignable_v<CallToken>);
+static_assert(std::is_move_constructible_v<CallToken>);
+static_assert(!std::is_default_constructible_v<CallToken>);
+static_assert(!std::is_copy_constructible_v<ToolGrant>);
+static_assert(!std::is_default_constructible_v<SettleToken>);
+
+std::string codeStr(Code code) {
+    return std::string{codeName(code)};
+}
+
+/// 判定码断言：失败时打印判定码短名
+#define expectCode(actual, expected) XX_TEST_EXPECT_EQ(codeStr(actual), codeStr(expected))
+
+std::string_view trimSpaces(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+std::vector<std::string_view> splitSpaces(std::string_view s) {
+    std::vector<std::string_view> out;
+    size_t                        i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
+            ++i;
+        }
+        const size_t start = i;
+        while (i < s.size() && s[i] != ' ' && s[i] != '\t') {
+            ++i;
+        }
+        if (i > start) {
+            out.push_back(s.substr(start, i - start));
+        }
+    }
+    return out;
+}
+
+bool parseU32(std::string_view s, uint32_t* out) {
+    uint32_t   v   = 0;
+    const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (res.ec != std::errc{} || res.ptr != s.data() + s.size()) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+/// 解析 `位置:代次`
+bool parsePair(std::string_view s, uint32_t* slot, uint32_t* gen) {
+    const auto colon = s.find(':');
+    if (colon == std::string_view::npos) {
+        return false;
+    }
+    return parseU32(s.substr(0, colon), slot) && parseU32(s.substr(colon + 1), gen);
+}
+
+std::string tokenText(uint32_t slot, uint32_t gen) {
+    return std::to_string(slot) + ":" + std::to_string(gen);
+}
+
+const char* routeName(CancelRoute route) {
+    switch (route) {
+        case CancelRoute::Keep:
+            return "keep";
+        case CancelRoute::Aborted:
+            return "aborted";
+        default:
+            return "abortedBefore";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lean 生成的测试向量回放
+// ---------------------------------------------------------------------------
+
+/// 回放 `test/fixtures/state_machine/m2_tool_vectors.txt`：
+/// C++ 侧按同一顺序调用 verify::ToolModule，逐行比对判定码、新签发的凭据与缺失列表。
+/// 任何一行不一致都说明 C++ 转移函数与 Lean 模型出现了偏差。
+void replayM2Vectors() {
+    const auto    path = sourceFilePath("test/fixtures/state_machine/m2_tool_vectors.txt");
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        ++XX_TEST_FAILED;
+        TEST_FAIL << "缺少测试向量文件: " << path.string()
+                  << "（用 agent/script/lean_check 生成）" << std::endl;
+        return;
+    }
+    // 模型容量 Cap = 4，与 Lean 侧一致
+    auto        mod = std::make_unique<ToolModule>(4);
+    std::string line;
+    int         lineNo   = 0;
+    size_t      replayed = 0;
+    while (std::getline(ifs, line)) {
+        ++lineNo;
+        auto sv = trimSpaces(line);
+        if (sv.empty() || sv.front() == '#') {
+            continue;
+        }
+        const auto bar = sv.find('|');
+        if (bar == std::string_view::npos) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "向量第 " << lineNo << " 行格式错误: " << line << std::endl;
+            continue;
+        }
+        const auto parts      = splitSpaces(trimSpaces(sv.substr(0, bar)));
+        const auto expectText = std::string{trimSpaces(sv.substr(bar + 1))};
+        if (parts.empty()) {
+            continue;
+        }
+        auto check = [&](const std::string& got) {
+            if (got == expectText) {
+                XX_TEST_PASSED++;
+            } else {
+                XX_TEST_FAILED++;
+                TEST_FAIL << "向量第 " << lineNo << " 行不一致: " << line << " / 实际: " << got
+                          << std::endl;
+            }
+        };
+        const auto& op = parts[0];
+        if (op == "reset") {
+            // 向量段开头：重建模块，回到初始状态
+            mod = std::make_unique<ToolModule>(4);
+            check("ok");
+            continue;
+        }
+        if (op == "declare") {
+            uint32_t step = 0;
+            uint32_t tag  = 0;
+            if (parts.size() != 3 || !parseU32(parts[1], &step) || !parseU32(parts[2], &tag)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            std::optional<CallToken> tok;
+            const auto               code = mod->declare(step, tag, &tok);
+            std::string text = codeStr(code);
+            if (tok.has_value()) {
+                text += " " + tokenText(tok->slot(), tok->generation());
+            }
+            check(text);
+        } else if (op == "decide") {
+            uint32_t slot = 0;
+            uint32_t gen  = 0;
+            uint32_t step = 0;
+            if (parts.size() != 4 || !parsePair(parts[1], &slot, &gen)
+                || !parseU32(parts[3], &step)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            ToolDecision d = ToolDecision::Ask;
+            if (parts[2] == "allow") {
+                d = ToolDecision::Allow;
+            } else if (parts[2] == "deny") {
+                d = ToolDecision::Deny;
+            }
+            std::optional<AskToken> ask;
+            const auto code = mod->decide(TokenReplay::make<CallToken>(slot, gen), d, step, &ask);
+            std::string text = codeStr(code);
+            if (ask.has_value()) {
+                text += " " + tokenText(ask->slot(), ask->generation());
+            }
+            check(text);
+        } else if (op == "resolveAsk") {
+            uint32_t slot = 0;
+            uint32_t gen  = 0;
+            if (parts.size() != 3 || !parsePair(parts[1], &slot, &gen)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            AskOutcome outcome = AskOutcome::AllowedOnce;
+            if (parts[2] == "rejected") {
+                outcome = AskOutcome::Rejected;
+            } else if (parts[2] == "canceled") {
+                outcome = AskOutcome::Canceled;
+            } else if (parts[2] == "unavailable") {
+                outcome = AskOutcome::Unavailable;
+            }
+            std::optional<ToolGrant> grant;
+            const auto code
+                = mod->resolve_ask(TokenReplay::make<AskToken>(slot, gen), outcome, &grant);
+            std::string text = codeStr(code);
+            if (grant.has_value()) {
+                text += " " + tokenText(grant->slot(), grant->generation());
+            }
+            check(text);
+        } else if (op == "grant") {
+            uint32_t slot = 0;
+            uint32_t gen  = 0;
+            if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            std::optional<ToolGrant> out;
+            const auto               code = mod->grant(TokenReplay::make<CallToken>(slot, gen), &out);
+            std::string text = codeStr(code);
+            if (out.has_value()) {
+                text += " " + tokenText(out->slot(), out->generation());
+            }
+            check(text);
+        } else if (op == "dispatch") {
+            uint32_t slot = 0;
+            uint32_t gen  = 0;
+            if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            std::optional<DispatchToken> out;
+            const auto                   code
+                = mod->dispatch(TokenReplay::make<ToolGrant>(slot, gen), &out);
+            std::string text = codeStr(code);
+            if (out.has_value()) {
+                text += " " + tokenText(out->slot(), out->generation());
+            }
+            check(text);
+        } else if (op == "settle") {
+            uint32_t slot = 0;
+            uint32_t gen  = 0;
+            if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            std::optional<SettleToken> out;
+            const auto                 code
+                = mod->settle(TokenReplay::make<DispatchToken>(slot, gen), &out);
+            std::string text = codeStr(code);
+            if (out.has_value()) {
+                text += " " + tokenText(out->slot(), out->generation());
+            }
+            check(text);
+        } else if (op == "publish") {
+            uint32_t slot = 0;
+            uint32_t gen  = 0;
+            if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            const auto  code = mod->publish(TokenReplay::make<SettleToken>(slot, gen));
+            std::string text = codeStr(code);
+            check(text);
+        } else if (op == "cancel") {
+            std::vector<CanceledCall> buf(mod->capacity());
+            bool                      truncated = false;
+            const auto                count
+                = mod->cancel(buf.data(), static_cast<uint32_t>(buf.size()), &truncated);
+            std::string text = "ok";
+            for (uint32_t i = 0; i < count; ++i) {
+                text += " " + std::to_string(buf[i].tag) + ":"
+                        + tokenText(buf[i].slot, buf[i].generation) + ":"
+                        + routeName(buf[i].route);
+            }
+            check(text);
+        } else if (op == "stepEnd") {
+            uint32_t step = 0;
+            if (parts.size() != 2 || !parseU32(parts[1], &step)) {
+                ++XX_TEST_FAILED;
+                continue;
+            }
+            std::vector<MissingCall> buf(mod->capacity());
+            uint32_t                 count = 0;
+            const auto               code
+                = mod->step_end(step, buf.data(), static_cast<uint32_t>(buf.size()), &count);
+            std::string text = codeStr(code);
+            for (uint32_t i = 0; i < count && i < buf.size(); ++i) {
+                text += " " + tokenText(buf[i].slot, buf[i].generation);
+            }
+            check(text);
+        } else {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "向量第 " << lineNo << " 行未知操作: " << op << std::endl;
+            continue;
+        }
+        ++replayed;
+    }
+    XX_TEST_EXPECT_GE(replayed, size_t{100});
+}
+
+// ---------------------------------------------------------------------------
+// 定向用例
+// ---------------------------------------------------------------------------
+
+void testHappyPathAndOnce() {
+    ToolModule mod(4);
+    std::optional<CallToken> call;
+    expectCode(mod.declare(0, 7, &call), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(call);
+
+    expectCode(mod.decide(*call, ToolDecision::Allow, 0), Code::Ok);
+    std::optional<ToolGrant> grant;
+    expectCode(mod.grant(*call, &grant), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(grant);
+
+    // 一次授权：派发一次之后再派发被拒
+    std::optional<DispatchToken> dispatchToken;
+    expectCode(mod.dispatch(*grant, &dispatchToken), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(dispatchToken);
+    expectCode(mod.dispatch(*grant, &dispatchToken), Code::WrongPhase);
+
+    // 结算一次、发布一次
+    std::optional<SettleToken> settleToken;
+    expectCode(mod.settle(*dispatchToken, &settleToken), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(settleToken);
+    expectCode(mod.settle(*dispatchToken, &settleToken), Code::WrongPhase);
+    expectCode(mod.publish(*settleToken), Code::Ok);
+    expectCode(mod.publish(*settleToken), Code::WrongPhase);
+
+    uint32_t missingCount = 1;
+    expectCode(mod.step_end(0, nullptr, 0, &missingCount), Code::Ok);
+    XX_TEST_EXPECT_EQ(missingCount, uint32_t{0});
+    XX_TEST_EXPECT_EQ(mod.phase_of(call->slot()), CallPhase::Free);
+}
+
+void testAskFlow() {
+    ToolModule mod(4);
+    std::optional<CallToken> call;
+    expectCode(mod.declare(1, 3, &call), Code::Ok);
+
+    std::optional<AskToken> ask;
+    expectCode(mod.decide(*call, ToolDecision::Ask, 1, &ask), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(ask);
+
+    // 询问只能应答一次
+    std::optional<ToolGrant> grant;
+    expectCode(mod.resolve_ask(*ask, AskOutcome::AllowedOnce, &grant), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(grant);
+    expectCode(mod.resolve_ask(*ask, AskOutcome::AllowedOnce, &grant), Code::WrongPhase);
+
+    // 询问给出的授权同样只能派发一次
+    std::optional<DispatchToken> dispatchToken;
+    expectCode(mod.dispatch(*grant, &dispatchToken), Code::Ok);
+    expectCode(mod.dispatch(*grant, &dispatchToken), Code::WrongPhase);
+
+    // 拒绝的询问不会给出授权
+    std::optional<CallToken> call2;
+    expectCode(mod.declare(1, 4, &call2), Code::Ok);
+    std::optional<AskToken> ask2;
+    expectCode(mod.decide(*call2, ToolDecision::Ask, 1, &ask2), Code::Ok);
+    std::optional<ToolGrant> grant2;
+    expectCode(mod.resolve_ask(*ask2, AskOutcome::Rejected, &grant2), Code::Ok);
+    XX_TEST_EXPECT_FALSE(grant2.has_value());
+    expectCode(mod.grant(*call2, &grant2), Code::WrongPhase);
+}
+
+void testStepMismatch() {
+    ToolModule mod(4);
+    std::optional<CallToken> call;
+    expectCode(mod.declare(2, 0, &call), Code::Ok);
+    // 步骤号不符：判定被拒且状态不变
+    expectCode(mod.decide(*call, ToolDecision::Allow, 1), Code::StepMismatch);
+    expectCode(mod.decide(*call, ToolDecision::Allow, 2), Code::Ok);
+}
+
+void testSlotReuseAndGeneration() {
+    ToolModule mod(2);
+    std::optional<CallToken> call;
+    expectCode(mod.declare(0, 0, &call), Code::Ok);
+    XX_TEST_EXPECT_HAS_VALUE(call);
+    const uint32_t slot = call->slot();
+    const uint32_t gen  = call->generation();
+
+    // 拒绝：终态，step_end 回收位置
+    expectCode(mod.decide(*call, ToolDecision::Deny, 0), Code::Ok);
+    expectCode(mod.step_end(0, nullptr, 0, nullptr), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.phase_of(slot), CallPhase::Free);
+
+    // 位置复用：代次加一
+    std::optional<CallToken> call2;
+    expectCode(mod.declare(1, 1, &call2), Code::Ok);
+    XX_TEST_EXPECT_EQ(call2->slot(), slot);
+    XX_TEST_EXPECT_EQ(call2->generation(), gen + 1);
+
+    // 旧凭据被拒（代次不符）：判定、签发、派发都不行
+    expectCode(mod.decide(*call, ToolDecision::Allow, 1), Code::StaleToken);
+    std::optional<ToolGrant> grant;
+    expectCode(mod.grant(*call, &grant), Code::StaleToken);
+}
+
+void testSlotFull() {
+    ToolModule mod(2);
+    std::optional<CallToken> a;
+    std::optional<CallToken> b;
+    std::optional<CallToken> c;
+    expectCode(mod.declare(0, 0, &a), Code::Ok);
+    expectCode(mod.declare(0, 1, &b), Code::Ok);
+    // 位置满：声明被拒，不覆盖在用位置
+    expectCode(mod.declare(0, 2, &c), Code::Full);
+    XX_TEST_EXPECT_FALSE(c.has_value());
+    XX_TEST_EXPECT_EQ(mod.epoch(), uint32_t{1});
+    expectCode(mod.decide(*a, ToolDecision::Allow, 0), Code::Ok);
+}
+
+void testCancelFence() {
+    ToolModule mod(8);
+    std::optional<CallToken> declaredOnly;
+    std::optional<CallToken> grantedCall;
+    std::optional<CallToken> dispatchedCall;
+    std::optional<CallToken> settledCall;
+    std::optional<CallToken> publishedCall;
+    expectCode(mod.declare(0, 10, &declaredOnly), Code::Ok);
+    expectCode(mod.declare(0, 11, &grantedCall), Code::Ok);
+    expectCode(mod.decide(*grantedCall, ToolDecision::Allow, 0), Code::Ok);
+    std::optional<ToolGrant> grant;
+    expectCode(mod.grant(*grantedCall, &grant), Code::Ok);
+
+    expectCode(mod.declare(0, 12, &dispatchedCall), Code::Ok);
+    expectCode(mod.decide(*dispatchedCall, ToolDecision::Allow, 0), Code::Ok);
+    std::optional<ToolGrant> grant2;
+    expectCode(mod.grant(*dispatchedCall, &grant2), Code::Ok);
+    std::optional<DispatchToken> dispatchToken;
+    expectCode(mod.dispatch(*grant2, &dispatchToken), Code::Ok);
+
+    expectCode(mod.declare(0, 13, &settledCall), Code::Ok);
+    expectCode(mod.decide(*settledCall, ToolDecision::Allow, 0), Code::Ok);
+    std::optional<ToolGrant> grant3;
+    expectCode(mod.grant(*settledCall, &grant3), Code::Ok);
+    std::optional<DispatchToken> dispatch3;
+    expectCode(mod.dispatch(*grant3, &dispatch3), Code::Ok);
+    std::optional<SettleToken> settle3;
+    expectCode(mod.settle(*dispatch3, &settle3), Code::Ok);
+
+    expectCode(mod.declare(0, 14, &publishedCall), Code::Ok);
+    expectCode(mod.decide(*publishedCall, ToolDecision::Deny, 0), Code::Ok);
+
+    // 取消：代次前进
+    std::vector<CanceledCall> calls(mod.capacity());
+    bool                      truncated = false;
+    const uint32_t            reported
+        = mod.cancel(calls.data(), static_cast<uint32_t>(calls.size()), &truncated);
+    XX_TEST_EXPECT_FALSE(truncated);
+    XX_TEST_EXPECT_EQ(mod.epoch(), uint32_t{2});
+    XX_TEST_EXPECT_EQ(reported, uint32_t{4});
+
+    // 路由：已结算保留结果，已派发写取消信封，其余写取消占位
+    bool seenSettledKeep = false;
+    bool seenDispatched  = false;
+    for (uint32_t i = 0; i < reported; ++i) {
+        if (calls[i].tag == 13) {
+            seenSettledKeep = calls[i].route == CancelRoute::Keep;
+        }
+        if (calls[i].tag == 12) {
+            seenDispatched = calls[i].route == CancelRoute::Aborted;
+        }
+        if (calls[i].tag == 10 || calls[i].tag == 11) {
+            XX_TEST_EXPECT_EQ(
+                static_cast<int>(calls[i].route),
+                static_cast<int>(CancelRoute::AbortedBeforeDispatch)
+            );
+        }
+    }
+    XX_TEST_EXPECT_TRUE(seenSettledKeep);
+    XX_TEST_EXPECT_TRUE(seenDispatched);
+
+    // 取消之后：旧凭据的决定/签发/派发/结算都被拒
+    expectCode(mod.decide(*declaredOnly, ToolDecision::Allow, 0), Code::WrongEpoch);
+    expectCode(mod.grant(*grantedCall, &grant), Code::WrongEpoch);
+    std::optional<DispatchToken> stale;
+    expectCode(mod.dispatch(*grant, &stale), Code::WrongEpoch);
+    std::optional<SettleToken> staleSettle;
+    expectCode(mod.settle(*dispatchToken, &staleSettle), Code::WrongEpoch);
+
+    // 已结算的调用仍能发布保留的结果，而且只能发布一次
+    expectCode(mod.publish(*settle3), Code::Ok);
+    expectCode(mod.publish(*settle3), Code::WrongPhase);
+
+    // 取消之后的阶段
+    XX_TEST_EXPECT_EQ(mod.phase_of(declaredOnly->slot()), CallPhase::CanceledBefore);
+    XX_TEST_EXPECT_EQ(mod.phase_of(dispatchedCall->slot()), CallPhase::CanceledAfter);
+    XX_TEST_EXPECT_EQ(mod.phase_of(publishedCall->slot()), CallPhase::Denied);
+
+    // 终态调用在 step_end 时回收；取消后新轮次仍可声明
+    XX_TEST_EXPECT_EQ(codeStr(mod.step_end(0, nullptr, 0, nullptr)), codeStr(Code::Ok));
+    std::optional<CallToken> fresh;
+    expectCode(mod.declare(0, 20, &fresh), Code::Ok);
+}
+
+void testStepEndMissing() {
+    ToolModule mod(4);
+    std::optional<CallToken> a;
+    std::optional<CallToken> b;
+    std::optional<CallToken> other;
+    expectCode(mod.declare(0, 5, &a), Code::Ok);
+    expectCode(mod.declare(0, 6, &b), Code::Ok);
+    expectCode(mod.declare(1, 7, &other), Code::Ok);
+
+    std::vector<MissingCall> missing(mod.capacity());
+    uint32_t                 count = 0;
+    expectCode(
+        mod.step_end(0, missing.data(), static_cast<uint32_t>(missing.size()), &count),
+        Code::MissingCalls
+    );
+    XX_TEST_EXPECT_EQ(count, uint32_t{2});
+    XX_TEST_EXPECT_EQ(missing[0].tag, uint32_t{5});
+    XX_TEST_EXPECT_EQ(missing[1].tag, uint32_t{6});
+
+    // 补齐终态后通过；别的步骤的调用不受影响
+    expectCode(mod.decide(*a, ToolDecision::Deny, 0), Code::Ok);
+    expectCode(mod.decide(*b, ToolDecision::Deny, 0), Code::Ok);
+    expectCode(
+        mod.step_end(0, missing.data(), static_cast<uint32_t>(missing.size()), &count),
+        Code::Ok
+    );
+    XX_TEST_EXPECT_EQ(count, uint32_t{0});
+    XX_TEST_EXPECT_EQ(mod.phase_of(a->slot()), CallPhase::Free);
+    XX_TEST_EXPECT_EQ(mod.phase_of(other->slot()), CallPhase::Declared);
+}
+
+void testInvalidToken() {
+    ToolModule mod(4);
+    // 越界位置号与从未签发过的代次都被拒
+    expectCode(mod.decide(TokenReplay::make<CallToken>(9, 1), ToolDecision::Allow, 0), Code::StaleToken);
+    expectCode(mod.decide(TokenReplay::make<CallToken>(0, 7), ToolDecision::Allow, 0), Code::StaleToken);
+    expectCode(mod.publish(TokenReplay::make<SettleToken>(0, 7)), Code::StaleToken);
+
+    // 空位置：任何凭据都无效
+    std::optional<ToolGrant> grant;
+    expectCode(mod.grant(TokenReplay::make<CallToken>(1, 1), &grant), Code::StaleToken);
+
+    // 凭据被移动后为无效状态（不参与判定，只表示被拿走）
+    std::optional<CallToken> call;
+    expectCode(mod.declare(0, 0, &call), Code::Ok);
+    CallToken moved   = std::move(*call);
+    XX_TEST_EXPECT_TRUE(moved.valid());
+    XX_TEST_EXPECT_FALSE(call->valid());
+    expectCode(mod.decide(moved, ToolDecision::Allow, 0), Code::Ok);
+}
+
+} // namespace
+
+TestResult testStateMachine() {
+    replayM2Vectors();
+    testHappyPathAndOnce();
+    testAskFlow();
+    testStepMismatch();
+    testSlotReuseAndGeneration();
+    testSlotFull();
+    testCancelFence();
+    testStepEndMissing();
+    testInvalidToken();
+    return TestResult{g_sm_passed, g_sm_failed};
+}
+
+} // namespace test
+} // namespace agentxx

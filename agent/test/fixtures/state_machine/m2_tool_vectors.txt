@@ -1,0 +1,807 @@
+# M2 ToolModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# 每行: <op> <参数...> | <判定码> [token] [缺失列表]
+# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::ToolModule，逐行比对）
+# 向量段 1（种子 12345）
+reset | ok
+decide 9:9 ask 0 | staleToken
+declare 0 0 | ok 0:1
+dispatch 0:1 | wrongPhase
+declare 1 1 | ok 1:1
+dispatch 0:1 | wrongPhase
+settle 1:1 | wrongPhase
+grant 0:1 | wrongPhase
+cancel | ok 0:0:1:abortedBefore 1:1:1:abortedBefore
+cancel | ok 
+declare 2 2 | ok 2:1
+dispatch 1:1 | wrongEpoch
+decide 1:1 ask 1 | wrongEpoch
+stepEnd 1 | ok
+settle 1:1 | staleToken
+dispatch 2:1 | wrongPhase
+declare 0 3 | ok 1:2
+publish 1:1 | staleToken
+decide 0:1 ask 0 | wrongEpoch
+declare 1 4 | ok 3:1
+settle 1:1 | staleToken
+decide 2:1 ask 2 | ok 2:1
+grant 1:2 | wrongPhase
+dispatch 3:1 | wrongPhase
+declare 2 5 | full
+resolveAsk 2:1 unavailable | ok
+declare 0 6 | full
+declare 1 7 | full
+resolveAsk 2:1 canceled | wrongPhase
+decide 0:1 allow 0 | wrongEpoch
+resolveAsk 1:1 allowedOnce | staleToken
+dispatch 3:1 | wrongPhase
+declare 2 8 | full
+resolveAsk 3:1 unavailable | wrongPhase
+decide 1:1 allow 1 | staleToken
+settle 0:1 | wrongEpoch
+resolveAsk 0:1 canceled | wrongEpoch
+publish 0:1 | wrongEpoch
+declare 0 9 | full
+declare 1 10 | full
+resolveAsk 2:1 canceled | wrongPhase
+declare 2 11 | full
+declare 0 12 | full
+resolveAsk 1:1 rejected | staleToken
+dispatch 1:2 | wrongPhase
+declare 1 13 | full
+declare 2 14 | full
+declare 0 15 | full
+declare 1 16 | full
+decide 3:1 deny 0 | stepMismatch
+decide 2:1 ask 2 | wrongPhase
+declare 2 17 | full
+declare 0 18 | full
+resolveAsk 2:1 unavailable | wrongPhase
+settle 1:2 | wrongPhase
+declare 1 19 | full
+dispatch 1:2 | wrongPhase
+declare 2 20 | full
+publish 2:1 | wrongPhase
+declare 0 21 | full
+declare 1 22 | full
+resolveAsk 3:1 unavailable | wrongPhase
+cancel | ok 3:1:2:abortedBefore 4:3:1:abortedBefore
+dispatch 1:2 | wrongEpoch
+decide 2:1 ask 2 | wrongEpoch
+stepEnd 2 | ok
+declare 2 23 | ok 2:2
+settle 3:1 | wrongEpoch
+declare 0 24 | full
+stepEnd 0 | ok
+dispatch 3:1 | wrongEpoch
+publish 1:1 | staleToken
+settle 3:1 | wrongEpoch
+resolveAsk 1:1 unavailable | staleToken
+dispatch 2:2 | wrongPhase
+cancel | ok 23:2:2:abortedBefore
+decide 2:1 ask 2 | staleToken
+declare 1 25 | ok 0:2
+cancel | ok 25:0:2:abortedBefore
+declare 2 26 | ok 1:3
+declare 0 27 | full
+resolveAsk 2:1 unavailable | staleToken
+decide 0:1 deny 0 | staleToken
+dispatch 1:3 | wrongPhase
+declare 1 28 | full
+declare 2 29 | full
+resolveAsk 1:3 allowedOnce | wrongPhase
+grant 2:1 | staleToken
+decide 0:2 ask 0 | wrongEpoch
+declare 0 30 | full
+dispatch 3:1 | wrongEpoch
+dispatch 1:3 | wrongPhase
+declare 1 31 | full
+grant 3:1 | wrongEpoch
+grant 3:1 | wrongEpoch
+stepEnd 2 | missingCalls 1:3
+settle 0:2 | wrongEpoch
+publish 0:1 | staleToken
+resolveAsk 2:2 allowedOnce | wrongEpoch
+declare 2 32 | full
+declare 0 33 | full
+dispatch 2:1 | staleToken
+declare 1 34 | full
+decide 1:3 ask 1 | stepMismatch
+dispatch 1:3 | wrongPhase
+settle 1:3 | wrongPhase
+declare 2 35 | full
+settle 2:1 | staleToken
+publish 0:2 | wrongEpoch
+declare 0 36 | full
+declare 1 37 | full
+dispatch 3:1 | wrongEpoch
+declare 2 38 | full
+settle 2:1 | staleToken
+decide 0:1 ask 0 | staleToken
+cancel | ok 26:1:3:abortedBefore
+resolveAsk 1:1 canceled | staleToken
+decide 2:2 deny 2 | wrongEpoch
+declare 0 39 | full
+dispatch 3:1 | wrongEpoch
+declare 1 40 | full
+declare 2 41 | full
+settle 1:2 | staleToken
+resolveAsk 0:2 rejected | wrongEpoch
+declare 0 42 | full
+decide 2:2 allow 2 | wrongEpoch
+cancel | ok 
+decide 1:3 ask 1 | wrongEpoch
+declare 1 43 | full
+resolveAsk 2:1 unavailable | staleToken
+publish 0:1 | staleToken
+stepEnd 1 | ok
+declare 2 44 | ok 0:3
+dispatch 1:2 | staleToken
+declare 0 45 | ok 3:2
+grant 1:3 | wrongEpoch
+decide 0:3 deny 0 | stepMismatch
+decide 1:2 deny 1 | staleToken
+decide 2:1 deny 2 | staleToken
+stepEnd 2 | missingCalls 0:3
+settle 3:2 | wrongPhase
+resolveAsk 1:2 unavailable | staleToken
+declare 1 46 | full
+decide 3:2 deny 0 | ok
+declare 2 47 | full
+decide 1:2 allow 1 | staleToken
+cancel | ok 44:0:3:abortedBefore
+declare 0 48 | full
+declare 1 49 | full
+declare 2 50 | full
+dispatch 2:1 | staleToken
+resolveAsk 0:3 rejected | wrongEpoch
+decide 0:3 deny 0 | wrongEpoch
+grant 1:3 | wrongEpoch
+declare 0 51 | full
+declare 1 52 | full
+dispatch 0:3 | wrongEpoch
+publish 2:1 | staleToken
+resolveAsk 0:2 allowedOnce | staleToken
+decide 3:2 ask 0 | wrongEpoch
+dispatch 0:2 | staleToken
+decide 1:2 deny 1 | staleToken
+dispatch 2:2 | wrongEpoch
+grant 0:3 | wrongEpoch
+dispatch 2:2 | wrongEpoch
+decide 1:3 allow 1 | wrongEpoch
+dispatch 0:2 | staleToken
+decide 3:2 allow 0 | wrongEpoch
+decide 0:3 ask 0 | wrongEpoch
+settle 1:3 | wrongEpoch
+declare 2 53 | full
+declare 0 54 | full
+dispatch 1:3 | wrongEpoch
+declare 1 55 | full
+dispatch 3:1 | staleToken
+decide 3:2 ask 0 | wrongEpoch
+declare 2 56 | full
+dispatch 1:2 | staleToken
+declare 0 57 | full
+settle 2:2 | wrongEpoch
+decide 3:1 ask 0 | staleToken
+grant 0:2 | staleToken
+resolveAsk 1:3 allowedOnce | wrongEpoch
+cancel | ok 
+dispatch 3:1 | staleToken
+decide 1:2 deny 1 | staleToken
+dispatch 2:2 | wrongEpoch
+grant 0:3 | wrongEpoch
+resolveAsk 3:1 canceled | staleToken
+declare 1 58 | full
+cancel | ok 
+resolveAsk 0:3 rejected | wrongEpoch
+declare 2 59 | full
+publish 3:2 | wrongEpoch
+declare 0 60 | full
+stepEnd 0 | ok
+declare 1 61 | ok 3:3
+decide 0:3 allow 0 | wrongEpoch
+decide 1:3 allow 1 | wrongEpoch
+grant 3:3 | wrongPhase
+cancel | ok 61:3:3:abortedBefore
+declare 2 62 | full
+dispatch 3:1 | staleToken
+decide 0:2 allow 0 | staleToken
+resolveAsk 3:1 canceled | staleToken
+declare 0 63 | full
+dispatch 3:3 | wrongEpoch
+decide 3:3 ask 0 | wrongEpoch
+dispatch 2:2 | wrongEpoch
+grant 1:2 | staleToken
+cancel | ok 
+grant 3:1 | staleToken
+dispatch 2:2 | wrongEpoch
+dispatch 2:2 | wrongEpoch
+dispatch 2:2 | wrongEpoch
+dispatch 3:3 | wrongEpoch
+decide 3:2 deny 0 | staleToken
+publish 0:2 | staleToken
+settle 0:3 | wrongEpoch
+decide 0:2 allow 0 | staleToken
+grant 0:2 | staleToken
+declare 1 64 | full
+declare 2 65 | full
+grant 2:2 | wrongEpoch
+publish 1:2 | staleToken
+declare 0 66 | full
+dispatch 1:2 | staleToken
+stepEnd 1 | ok
+resolveAsk 3:3 canceled | staleToken
+grant 3:3 | staleToken
+cancel | ok 
+resolveAsk 1:3 rejected | wrongEpoch
+declare 1 67 | ok 3:4
+declare 2 68 | full
+decide 3:1 allow 0 | staleToken
+grant 3:3 | staleToken
+declare 0 69 | full
+resolveAsk 2:2 unavailable | wrongEpoch
+decide 0:3 deny 0 | wrongEpoch
+decide 3:4 deny 0 | stepMismatch
+settle 0:3 | wrongEpoch
+declare 1 70 | full
+grant 3:1 | staleToken
+settle 0:2 | staleToken
+resolveAsk 0:2 canceled | staleToken
+decide 3:2 allow 0 | staleToken
+grant 2:2 | wrongEpoch
+dispatch 0:3 | wrongEpoch
+stepEnd 2 | ok
+declare 2 71 | ok 0:4
+declare 0 72 | ok 1:4
+stepEnd 2 | missingCalls 0:4
+dispatch 0:3 | staleToken
+dispatch 0:3 | staleToken
+declare 1 73 | ok 2:3
+dispatch 1:4 | wrongPhase
+declare 2 74 | full
+publish 3:2 | staleToken
+dispatch 1:3 | staleToken
+stepEnd 1 | missingCalls 2:3 3:4
+dispatch 3:2 | staleToken
+declare 0 75 | full
+grant 1:4 | wrongPhase
+dispatch 2:3 | wrongPhase
+settle 3:2 | staleToken
+decide 0:3 allow 0 | staleToken
+declare 1 76 | full
+settle 3:2 | staleToken
+resolveAsk 1:3 canceled | staleToken
+dispatch 3:2 | staleToken
+declare 2 77 | full
+cancel | ok 71:0:4:abortedBefore 72:1:4:abortedBefore 73:2:3:abortedBefore 67:3:4:abortedBefore
+declare 0 78 | full
+declare 1 79 | full
+decide 1:3 ask 1 | staleToken
+decide 3:3 ask 0 | staleToken
+decide 3:2 allow 0 | staleToken
+dispatch 2:3 | wrongEpoch
+declare 2 80 | full
+publish 3:4 | wrongEpoch
+declare 0 81 | full
+dispatch 0:4 | wrongEpoch
+dispatch 1:4 | wrongEpoch
+decide 3:3 deny 0 | staleToken
+declare 1 82 | full
+dispatch 3:4 | wrongEpoch
+grant 3:4 | wrongEpoch
+resolveAsk 3:4 rejected | wrongEpoch
+settle 1:4 | wrongEpoch
+cancel | ok 
+decide 1:3 allow 1 | staleToken
+stepEnd 0 | ok
+publish 1:3 | staleToken
+cancel | ok 
+resolveAsk 3:2 allowedOnce | staleToken
+declare 2 83 | ok 1:5
+declare 0 84 | full
+declare 1 85 | full
+decide 0:3 deny 0 | staleToken
+dispatch 1:4 | staleToken
+resolveAsk 3:3 canceled | staleToken
+decide 1:4 ask 1 | staleToken
+declare 2 86 | full
+dispatch 2:3 | wrongEpoch
+resolveAsk 3:4 canceled | wrongEpoch
+publish 3:4 | wrongEpoch
+grant 3:3 | staleToken
+dispatch 3:4 | wrongEpoch
+decide 3:3 deny 0 | staleToken
+declare 0 87 | full
+cancel | ok 83:1:5:abortedBefore
+stepEnd 2 | ok
+declare 1 88 | ok 0:5
+resolveAsk 3:2 unavailable | staleToken
+decide 3:2 ask 0 | staleToken
+declare 2 89 | ok 1:6
+settle 0:4 | staleToken
+decide 1:5 ask 1 | staleToken
+decide 2:3 ask 2 | wrongEpoch
+declare 0 90 | full
+resolveAsk 2:3 canceled | wrongEpoch
+dispatch 3:3 | staleToken
+grant 1:5 | staleToken
+dispatch 0:4 | staleToken
+declare 1 91 | full
+grant 2:3 | wrongEpoch
+decide 2:3 ask 2 | wrongEpoch
+declare 2 92 | full
+declare 0 93 | full
+declare 1 94 | full
+declare 2 95 | full
+declare 0 96 | full
+decide 0:4 deny 0 | staleToken
+declare 1 97 | full
+resolveAsk 0:5 allowedOnce | wrongPhase
+cancel | ok 88:0:5:abortedBefore 89:1:6:abortedBefore
+stepEnd 2 | ok
+dispatch 1:4 | staleToken
+grant 0:4 | staleToken
+declare 2 98 | ok 1:7
+decide 1:4 deny 1 | staleToken
+publish 3:4 | wrongEpoch
+decide 1:5 ask 1 | staleToken
+declare 0 99 | full
+declare 1 100 | full
+declare 2 101 | full
+publish 1:6 | staleToken
+decide 2:3 ask 2 | wrongEpoch
+stepEnd 2 | missingCalls 1:7
+dispatch 1:4 | staleToken
+publish 1:4 | staleToken
+declare 0 102 | full
+grant 1:4 | staleToken
+decide 0:4 ask 0 | staleToken
+decide 3:4 allow 0 | wrongEpoch
+grant 2:3 | wrongEpoch
+decide 1:4 deny 1 | staleToken
+grant 1:5 | staleToken
+cancel | ok 98:1:7:abortedBefore
+decide 1:7 deny 1 | wrongEpoch
+declare 1 103 | full
+publish 0:4 | staleToken
+decide 3:4 allow 0 | wrongEpoch
+stepEnd 0 | ok
+grant 2:3 | wrongEpoch
+declare 2 104 | full
+declare 0 105 | full
+declare 1 106 | full
+decide 1:6 allow 1 | staleToken
+publish 0:4 | staleToken
+decide 3:4 allow 0 | wrongEpoch
+declare 2 107 | full
+publish 2:3 | wrongEpoch
+declare 0 108 | full
+declare 1 109 | full
+grant 0:5 | wrongEpoch
+declare 2 110 | full
+grant 0:5 | wrongEpoch
+declare 0 111 | full
+decide 2:3 ask 2 | wrongEpoch
+declare 1 112 | full
+declare 2 113 | full
+decide 1:5 ask 1 | staleToken
+declare 0 114 | full
+dispatch 0:4 | staleToken
+cancel | ok 
+declare 1 115 | full
+decide 2:3 ask 2 | wrongEpoch
+decide 1:4 deny 1 | staleToken
+declare 2 116 | full
+declare 0 117 | full
+declare 1 118 | full
+resolveAsk 1:5 canceled | staleToken
+declare 2 119 | full
+grant 0:5 | wrongEpoch
+declare 0 120 | full
+grant 1:6 | staleToken
+publish 1:5 | staleToken
+decide 1:5 allow 1 | staleToken
+settle 0:4 | staleToken
+declare 1 121 | full
+# 向量段 2（种子 987654321）
+reset | ok
+declare 0 0 | ok 0:1
+cancel | ok 0:0:1:abortedBefore
+dispatch 0:1 | wrongEpoch
+declare 1 1 | ok 1:1
+declare 2 2 | ok 2:1
+declare 0 3 | ok 3:1
+stepEnd 0 | missingCalls 3:1
+declare 1 4 | full
+publish 2:1 | wrongPhase
+decide 0:1 allow 0 | wrongEpoch
+declare 2 5 | full
+declare 0 6 | full
+cancel | ok 1:1:1:abortedBefore 2:2:1:abortedBefore 3:3:1:abortedBefore
+declare 1 7 | full
+settle 3:1 | wrongEpoch
+decide 2:1 allow 2 | wrongEpoch
+declare 2 8 | full
+decide 0:1 ask 0 | wrongEpoch
+declare 0 9 | full
+declare 1 10 | full
+resolveAsk 3:1 unavailable | wrongEpoch
+declare 2 11 | full
+stepEnd 0 | ok
+dispatch 2:1 | wrongEpoch
+resolveAsk 1:1 unavailable | wrongEpoch
+cancel | ok 
+stepEnd 1 | ok
+resolveAsk 2:1 canceled | wrongEpoch
+grant 1:1 | staleToken
+dispatch 0:1 | staleToken
+grant 2:1 | wrongEpoch
+decide 2:1 ask 2 | wrongEpoch
+declare 0 12 | ok 0:2
+grant 0:1 | staleToken
+settle 2:1 | wrongEpoch
+resolveAsk 3:1 canceled | staleToken
+declare 1 13 | ok 1:2
+resolveAsk 3:1 allowedOnce | staleToken
+grant 1:1 | staleToken
+cancel | ok 12:0:2:abortedBefore 13:1:2:abortedBefore
+declare 2 14 | ok 3:2
+decide 3:2 allow 0 | stepMismatch
+declare 0 15 | full
+declare 1 16 | full
+grant 0:2 | wrongEpoch
+dispatch 2:1 | wrongEpoch
+settle 3:1 | staleToken
+decide 3:1 ask 0 | staleToken
+stepEnd 0 | ok
+cancel | ok 14:3:2:abortedBefore
+decide 0:1 ask 0 | staleToken
+declare 2 17 | ok 0:3
+cancel | ok 17:0:3:abortedBefore
+declare 0 18 | full
+resolveAsk 1:1 rejected | staleToken
+declare 1 19 | full
+dispatch 1:2 | wrongEpoch
+dispatch 0:1 | staleToken
+grant 3:1 | staleToken
+declare 2 20 | full
+grant 0:2 | staleToken
+cancel | ok 
+decide 0:3 allow 0 | wrongEpoch
+publish 0:2 | staleToken
+grant 3:1 | staleToken
+decide 0:1 deny 0 | staleToken
+declare 0 21 | full
+resolveAsk 3:1 canceled | staleToken
+decide 1:2 deny 1 | wrongEpoch
+dispatch 1:2 | wrongEpoch
+decide 0:3 allow 0 | wrongEpoch
+settle 0:3 | wrongEpoch
+cancel | ok 
+grant 0:1 | staleToken
+settle 3:2 | wrongEpoch
+decide 2:1 ask 2 | wrongEpoch
+stepEnd 1 | ok
+declare 1 22 | ok 1:3
+dispatch 1:2 | staleToken
+stepEnd 1 | missingCalls 1:3
+decide 2:1 ask 2 | wrongEpoch
+decide 1:1 ask 1 | staleToken
+decide 0:2 allow 0 | staleToken
+settle 1:3 | wrongPhase
+resolveAsk 1:2 unavailable | staleToken
+declare 2 23 | full
+decide 1:3 ask 1 | ok 1:3
+decide 0:3 allow 0 | wrongEpoch
+dispatch 0:3 | wrongEpoch
+publish 1:1 | staleToken
+stepEnd 1 | missingCalls 1:3
+declare 0 24 | full
+grant 1:3 | wrongPhase
+dispatch 3:2 | wrongEpoch
+declare 1 25 | full
+grant 1:2 | staleToken
+decide 2:1 allow 2 | wrongEpoch
+decide 1:1 allow 1 | staleToken
+declare 2 26 | full
+decide 3:1 allow 0 | staleToken
+dispatch 3:2 | wrongEpoch
+dispatch 3:1 | staleToken
+decide 1:3 ask 1 | wrongPhase
+declare 0 27 | full
+resolveAsk 1:3 unavailable | ok
+decide 1:1 allow 1 | staleToken
+grant 0:3 | wrongEpoch
+decide 3:1 ask 0 | staleToken
+decide 3:2 allow 0 | wrongEpoch
+settle 2:1 | wrongEpoch
+declare 1 28 | full
+declare 2 29 | full
+dispatch 3:2 | wrongEpoch
+cancel | ok 
+settle 1:3 | wrongEpoch
+declare 0 30 | full
+declare 1 31 | full
+settle 1:2 | staleToken
+decide 1:3 ask 1 | wrongEpoch
+stepEnd 2 | ok
+decide 2:1 allow 2 | staleToken
+decide 1:1 allow 1 | staleToken
+stepEnd 1 | ok
+dispatch 3:1 | staleToken
+resolveAsk 1:2 unavailable | staleToken
+cancel | ok 
+declare 2 32 | ok 0:4
+declare 0 33 | ok 1:4
+decide 0:2 allow 0 | staleToken
+cancel | ok 32:0:4:abortedBefore 33:1:4:abortedBefore
+decide 3:2 allow 0 | staleToken
+declare 1 34 | ok 2:2
+publish 0:2 | staleToken
+stepEnd 2 | ok
+stepEnd 1 | missingCalls 2:2
+cancel | ok 34:2:2:abortedBefore
+grant 0:4 | staleToken
+publish 1:4 | wrongEpoch
+declare 2 35 | ok 0:5
+declare 0 36 | ok 3:3
+grant 0:3 | staleToken
+cancel | ok 35:0:5:abortedBefore 36:3:3:abortedBefore
+decide 3:3 allow 0 | wrongEpoch
+publish 3:3 | wrongEpoch
+decide 0:3 allow 0 | staleToken
+declare 1 37 | full
+grant 0:3 | staleToken
+declare 2 38 | full
+publish 1:3 | staleToken
+publish 0:4 | staleToken
+declare 0 39 | full
+settle 0:4 | staleToken
+cancel | ok 
+declare 1 40 | full
+decide 0:4 ask 0 | staleToken
+cancel | ok 
+declare 2 41 | full
+decide 1:4 allow 1 | wrongEpoch
+declare 0 42 | full
+resolveAsk 0:5 canceled | wrongEpoch
+declare 1 43 | full
+cancel | ok 
+stepEnd 0 | ok
+decide 1:3 allow 1 | staleToken
+decide 2:2 allow 2 | wrongEpoch
+stepEnd 2 | ok
+declare 2 44 | ok 0:6
+declare 0 45 | ok 1:5
+declare 1 46 | ok 3:4
+cancel | ok 44:0:6:abortedBefore 45:1:5:abortedBefore 46:3:4:abortedBefore
+resolveAsk 0:6 rejected | wrongEpoch
+publish 0:6 | wrongEpoch
+decide 0:6 allow 0 | wrongEpoch
+resolveAsk 3:4 allowedOnce | wrongEpoch
+decide 3:4 ask 0 | wrongEpoch
+decide 1:5 deny 1 | wrongEpoch
+grant 0:6 | wrongEpoch
+cancel | ok 
+stepEnd 0 | ok
+declare 2 47 | ok 1:6
+publish 3:4 | wrongEpoch
+declare 0 48 | full
+publish 1:6 | wrongPhase
+declare 1 49 | full
+declare 2 50 | full
+publish 2:2 | wrongEpoch
+decide 3:3 allow 0 | staleToken
+resolveAsk 2:2 canceled | wrongEpoch
+resolveAsk 1:5 unavailable | staleToken
+grant 0:6 | wrongEpoch
+dispatch 0:6 | wrongEpoch
+resolveAsk 1:6 canceled | wrongPhase
+resolveAsk 3:3 unavailable | staleToken
+declare 0 51 | full
+decide 3:3 allow 0 | staleToken
+settle 0:6 | wrongEpoch
+grant 1:6 | wrongPhase
+resolveAsk 1:5 allowedOnce | staleToken
+settle 3:3 | staleToken
+settle 1:6 | wrongPhase
+publish 3:4 | wrongEpoch
+decide 1:4 allow 1 | staleToken
+grant 3:3 | staleToken
+cancel | ok 47:1:6:abortedBefore
+declare 1 52 | full
+resolveAsk 1:4 allowedOnce | staleToken
+decide 1:6 allow 1 | wrongEpoch
+declare 2 53 | full
+publish 1:4 | staleToken
+declare 0 54 | full
+decide 3:3 allow 0 | staleToken
+declare 1 55 | full
+decide 1:5 ask 1 | staleToken
+publish 1:4 | staleToken
+resolveAsk 0:5 rejected | staleToken
+declare 2 56 | full
+decide 2:2 allow 2 | wrongEpoch
+cancel | ok 
+declare 0 57 | full
+declare 1 58 | full
+decide 1:5 deny 1 | staleToken
+dispatch 0:6 | wrongEpoch
+settle 0:6 | wrongEpoch
+stepEnd 1 | ok
+declare 2 59 | ok 2:3
+resolveAsk 1:5 allowedOnce | staleToken
+declare 0 60 | ok 3:5
+resolveAsk 3:3 canceled | staleToken
+decide 1:6 ask 1 | wrongEpoch
+declare 1 61 | full
+settle 3:3 | staleToken
+declare 2 62 | full
+decide 3:3 allow 0 | staleToken
+cancel | ok 59:2:3:abortedBefore 60:3:5:abortedBefore
+declare 0 63 | full
+dispatch 1:6 | wrongEpoch
+declare 1 64 | full
+declare 2 65 | full
+settle 3:3 | staleToken
+dispatch 3:4 | staleToken
+declare 0 66 | full
+decide 0:5 ask 0 | staleToken
+declare 1 67 | full
+declare 2 68 | full
+stepEnd 1 | ok
+dispatch 0:5 | staleToken
+resolveAsk 1:6 rejected | wrongEpoch
+decide 2:3 ask 2 | wrongEpoch
+declare 0 69 | full
+declare 1 70 | full
+declare 2 71 | full
+grant 0:5 | staleToken
+declare 0 72 | full
+dispatch 3:5 | wrongEpoch
+settle 1:5 | staleToken
+cancel | ok 
+declare 1 73 | full
+declare 2 74 | full
+dispatch 0:5 | staleToken
+dispatch 0:6 | wrongEpoch
+resolveAsk 3:3 unavailable | staleToken
+cancel | ok 
+resolveAsk 1:6 rejected | wrongEpoch
+declare 0 75 | full
+dispatch 2:3 | wrongEpoch
+decide 0:5 ask 0 | staleToken
+resolveAsk 0:6 rejected | wrongEpoch
+cancel | ok 
+declare 1 76 | full
+declare 2 77 | full
+cancel | ok 
+cancel | ok 
+stepEnd 0 | ok
+declare 0 78 | ok 3:6
+resolveAsk 3:4 rejected | staleToken
+publish 3:4 | staleToken
+declare 1 79 | full
+cancel | ok 78:3:6:abortedBefore
+resolveAsk 3:4 rejected | staleToken
+dispatch 0:6 | wrongEpoch
+dispatch 3:4 | staleToken
+declare 2 80 | full
+dispatch 3:4 | staleToken
+declare 0 81 | full
+declare 1 82 | full
+resolveAsk 1:6 allowedOnce | wrongEpoch
+decide 3:6 allow 0 | wrongEpoch
+publish 3:4 | staleToken
+settle 2:3 | wrongEpoch
+declare 2 83 | full
+declare 0 84 | full
+decide 1:5 allow 1 | staleToken
+declare 1 85 | full
+grant 1:6 | wrongEpoch
+dispatch 3:4 | staleToken
+settle 1:6 | wrongEpoch
+dispatch 3:3 | staleToken
+declare 2 86 | full
+grant 0:6 | wrongEpoch
+dispatch 1:5 | staleToken
+declare 0 87 | full
+declare 1 88 | full
+declare 2 89 | full
+declare 0 90 | full
+declare 1 91 | full
+cancel | ok 
+grant 3:4 | staleToken
+cancel | ok 
+stepEnd 0 | ok
+decide 1:6 allow 1 | wrongEpoch
+decide 3:6 allow 0 | staleToken
+settle 3:5 | staleToken
+declare 2 92 | ok 3:7
+declare 0 93 | full
+decide 1:6 allow 1 | wrongEpoch
+declare 1 94 | full
+declare 2 95 | full
+decide 2:3 allow 2 | wrongEpoch
+settle 3:7 | wrongPhase
+declare 0 96 | full
+dispatch 3:5 | staleToken
+dispatch 1:5 | staleToken
+cancel | ok 92:3:7:abortedBefore
+decide 3:4 deny 0 | staleToken
+declare 1 97 | full
+decide 2:3 deny 2 | wrongEpoch
+resolveAsk 3:4 rejected | staleToken
+declare 2 98 | full
+dispatch 1:5 | staleToken
+declare 0 99 | full
+declare 1 100 | full
+declare 2 101 | full
+decide 3:5 allow 0 | staleToken
+declare 0 102 | full
+declare 1 103 | full
+declare 2 104 | full
+declare 0 105 | full
+declare 1 106 | full
+stepEnd 2 | ok
+dispatch 0:6 | staleToken
+dispatch 1:5 | staleToken
+declare 2 107 | ok 0:7
+decide 0:7 ask 0 | stepMismatch
+stepEnd 0 | ok
+dispatch 3:7 | staleToken
+publish 3:5 | staleToken
+declare 0 108 | ok 1:7
+stepEnd 0 | missingCalls 1:7
+decide 3:7 allow 0 | staleToken
+dispatch 1:7 | wrongPhase
+declare 1 109 | ok 2:4
+grant 3:7 | staleToken
+publish 0:7 | wrongPhase
+publish 3:5 | staleToken
+settle 2:4 | wrongPhase
+resolveAsk 3:7 canceled | staleToken
+declare 2 110 | ok 3:8
+cancel | ok 107:0:7:abortedBefore 108:1:7:abortedBefore 109:2:4:abortedBefore 110:3:8:abortedBefore
+cancel | ok 
+declare 0 111 | full
+decide 3:5 allow 0 | staleToken
+decide 2:3 ask 2 | staleToken
+decide 3:7 ask 0 | staleToken
+decide 3:6 allow 0 | staleToken
+publish 3:7 | staleToken
+grant 0:7 | wrongEpoch
+dispatch 3:5 | staleToken
+resolveAsk 2:4 canceled | wrongEpoch
+declare 1 112 | full
+dispatch 0:7 | wrongEpoch
+resolveAsk 2:3 rejected | staleToken
+declare 2 113 | full
+resolveAsk 3:7 unavailable | staleToken
+grant 3:5 | staleToken
+declare 0 114 | full
+declare 1 115 | full
+decide 3:5 allow 0 | staleToken
+declare 2 116 | full
+decide 3:7 ask 0 | staleToken
+declare 0 117 | full
+dispatch 3:5 | staleToken
+declare 1 118 | full
+stepEnd 1 | ok
+decide 2:4 ask 2 | staleToken
+decide 3:5 ask 0 | staleToken
+declare 2 119 | ok 2:5
+dispatch 2:4 | staleToken
+resolveAsk 3:8 canceled | wrongEpoch
+resolveAsk 1:7 unavailable | wrongEpoch
+settle 2:5 | wrongPhase
+declare 0 120 | full
+declare 1 121 | full
+dispatch 2:4 | staleToken
+dispatch 3:5 | staleToken
+grant 0:7 | wrongEpoch
+decide 3:7 ask 0 | staleToken
+dispatch 1:7 | wrongEpoch
+stepEnd 1 | ok
+dispatch 3:8 | wrongEpoch
+resolveAsk 3:7 canceled | staleToken

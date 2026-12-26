@@ -16,6 +16,7 @@
 /// 条目顺序：先同步模块（通用在前、仅 client 在后），再异步模块；清单文档按这一顺序列出。
 #define AGENTXX_TEST_MODULE_LIST(X) \
     X("boundaries", Sync, Common, testBoundaries) \
+    X("state_machine", Sync, Common, testStateMachine) \
     X("assembly_snapshot", Sync, Common, testAssemblySnapshotConfig) \
     X("config_validation", Sync, Common, testConfigValidation) \
     X("control_identity", Sync, Common, testControlIdentity) \

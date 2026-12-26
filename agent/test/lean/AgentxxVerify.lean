@@ -1,0 +1,8 @@
+/-
+agentxx 受检模块的 Lean 模型根文件。
+
+每个模块一个文件，导入顺序不敏感（各文件只依赖 `Common.lean`）。
+由 `agent/script/lean_check.ps1` / `agent/script/lean_check.sh` 运行 `lake build` 机检。
+-/
+import AgentxxVerify.Common
+import AgentxxVerify.M2Tool

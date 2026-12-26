@@ -1,0 +1,14 @@
+# Lean 4 工程: agentxx 受检模块的模型与证明
+#
+# 只依赖 Lean 4 核心库 (没有 Mathlib)。由 `agent/script/lean_check.ps1` /
+# `agent/script/lean_check.sh` 运行, 不参与普通构建, 也不进 CI。
+name = "agentxx_verify"
+version = "0.1.0"
+defaultTargets = ["AgentxxVerify", "gen_vectors"]
+
+[[lean_lib]]
+name = "AgentxxVerify"
+
+[[lean_exe]]
+name = "gen_vectors"
+root = "GenVectors"

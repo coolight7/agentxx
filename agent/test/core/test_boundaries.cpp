@@ -262,6 +262,7 @@ struct LibModuleRule {
 /// - 新增子模块时要在这里登记, 否则规则直接报违规 (不静默放行)
 constexpr LibModuleRule kLibModuleRules[] = {
     {"base",        ""                                                                     },
+    {"verify",      ""                                                                     },
     {"ui_desc",     ""                                                                     },
     {"deps",        ""                                                                     },
     {"util",        "base"                                                                 },
@@ -2140,6 +2141,37 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
     }
 }
 
+/// 规则 20: 受检模块凭据不伪造
+///
+/// 凭据（位置下标 + 代次）只能由受检模块签发。测试回放用的凭据工厂 `TokenReplay`
+/// 只允许出现在 `agent/test` 下；lib / client / plugins / ffi 里出现它的调用就是绕过了模块 API。
+void checkVerifyTokenAccess(const fs::path& root, Violations& v, size_t& scanned) {
+    std::vector<fs::path> files;
+    collectSources(root / "lib", files);
+    collectSources(root / "client", files);
+    collectSources(root / "plugins", files);
+    collectSources(root / "ffi", files);
+    for (const auto& f : files) {
+        ++scanned;
+        std::ifstream ifs(f, std::ios::binary);
+        if (!ifs) {
+            continue;
+        }
+        std::string line;
+        int         lineNo = 0;
+        while (std::getline(ifs, line)) {
+            ++lineNo;
+            if (line.find("TokenReplay::") == std::string::npos) {
+                continue;
+            }
+            v.push_back(
+                toGeneric(f.lexically_relative(root)) + ":" + std::to_string(lineNo)
+                + ": 产品代码不得使用 TokenReplay（凭据只能由受检模块签发）"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 规则清单
 // ---------------------------------------------------------------------------
@@ -2283,6 +2315,12 @@ const BoundaryRule kRuleTable[] = {
          checkFfiBindings(ctx.root, v);
          return v;
      }},
+    {"受检模块凭据不伪造",
+     [](RuleContext& ctx) {
+         Violations v;
+         checkVerifyTokenAccess(ctx.root, v, ctx.scannedPlatform);
+         return v;
+     }},
 };
 
 /// 规则的报告标签 (形如 `规则 9: 接口表四件套`)
@@ -2335,7 +2373,7 @@ TestResult testBoundaries() {
     XX_TEST_EXPECT_GE(ctx.scannedPlatform, static_cast<size_t>(cfg.minScannedPlatform));
     XX_TEST_EXPECT_GE(ctx.scannedLibModule, static_cast<size_t>(cfg.minScannedLibModule));
     // 规则数量: 增删规则时一并更新这里的期望值
-    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{19});
+    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{20});
 
     // 报告标签带规则编号 (编号来自 kRuleTable 顺序, 不再手写)
     for (size_t i = 0; i < results.size(); ++i) {
