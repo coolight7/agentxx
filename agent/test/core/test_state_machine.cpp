@@ -616,6 +616,13 @@ void testEventModule() {
     // 表满：不再接受新事件
     XX_TEST_EXPECT_EQ(codeStr(mod.define(4, 20, 0)), codeStr(Code::Ok));
     XX_TEST_EXPECT_EQ(codeStr(mod.define(5, 20, 0)), codeStr(Code::Full));
+
+    // 移除之后才能释放表项，释放后名额可以再用
+    XX_TEST_EXPECT_TRUE(!mod.forget(4));
+    expectCode(mod.remove(4, 20), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.forget(4));
+    XX_TEST_EXPECT_TRUE(mod.find(4) == nullptr);
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(5, 20, 0)), codeStr(Code::Ok));
 }
 
 void testTaskModule() {

@@ -69,6 +69,42 @@ constexpr int64_t kSweepPeriodMs = 500;
 /// `await` 轮询周期: 值到达没有回调唤醒时的兜底检查 (同时检查取消令牌)
 constexpr int64_t kAwaitPollMs = 25;
 
+/// 受检事件模块 (verify::EventModule) 的判定码不是 Ok 时记一条警告
+/// - 判定码只做记录: 事件中心照常工作, 不因为模块拒绝而改变行为
+void logEventModelCode(const char* what, std::string_view name, verify::Code code) {
+    if (code != verify::Code::Ok) {
+        XX_LOGW(
+            "[event_hub] event model {} refused: event=`{}` code={}",
+            what,
+            name,
+            verify::codeName(code)
+        );
+    }
+}
+
+/// 受检事件模块里归属编号的起点 (0..2 留给发布者角色, 不和归属编号冲突)
+constexpr uint32_t kVerifyOwnerBase = 32;
+
+/// 发布者角色在受检事件模块里的编号 (与 PublishMask 的位一致: Model=0, Plugin=1, Builtin=2)
+uint32_t verifyRoleId(PublishRole role) {
+    switch (role) {
+        case PublishRole::Model:
+            return 0;
+        case PublishRole::Plugin:
+            return 1;
+        case PublishRole::Builtin:
+            return 2;
+    }
+    return 2;
+}
+
+/// 受检事件模块的容量: 跟随事件表的预算 (至少默认容量, 不超过模块上限)
+uint32_t eventModelCapacity(const EventHub::Config& cfg) {
+    const auto want = static_cast<uint64_t>(cfg.maxEvents == 0 ? 1 : cfg.maxEvents);
+    const auto size = std::max<uint64_t>(want, verify::EventModule::kDefaultCapacity);
+    return static_cast<uint32_t>(std::min<uint64_t>(size, verify::EventModule::kMaxCapacity));
+}
+
 /// 定时源事件名前缀 (`agentxx.agent.event.timer.`)
 constexpr std::string_view kTimerEventPrefix = "agentxx.agent.event.timer.";
 
@@ -117,7 +153,8 @@ EventHub::Config EventHub::defaultConfig() {
 EventHub::EventHub(asio::any_io_executor ex, Config cfg) :
     executor_(std::move(ex)),
     hubThreadId_(std::this_thread::get_id()),
-    cfg_(std::move(cfg)) {}
+    cfg_(std::move(cfg)),
+    eventModule_(eventModelCapacity(cfg_)) {}
 
 bool EventHub::isHubThread() const noexcept {
     return std::this_thread::get_id() == hubThreadId_;
@@ -253,6 +290,7 @@ EventHub::RecordEntry*
             }
             ++stats_.eventsEvicted;
             releaseRetained(retainedBytesOf(oldest->second.rec));
+            verifyForgetRecord(oldest->second, oldest->second.verifyOwner);
             records_.erase(oldest);
         }
         if (records_.size() >= cfg_.maxEvents) {
@@ -269,6 +307,7 @@ EventHub::RecordEntry*
     entry.rec.updatedAtMs   = entry.rec.createdAtMs;
     auto& stored            = records_[std::string{name}];
     stored                  = std::move(entry);
+    stored.verifyKey        = ++verifyKeySeq_;
     return &stored;
 }
 
@@ -372,6 +411,74 @@ bool mayCreateByPublish(std::string_view name, std::string_view publisherOwner) 
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// 受检事件模块 (verify::EventModule, 对应 Lean 模型 M4Event)
+// ---------------------------------------------------------------------------
+
+uint32_t EventHub::verifyOwnerId(std::string_view owner) {
+    auto it = verifyOwnerIds_.find(owner);
+    if (it != verifyOwnerIds_.end()) {
+        return it->second;
+    }
+    const auto id = static_cast<uint32_t>(kVerifyOwnerBase + verifyOwnerIds_.size());
+    verifyOwnerIds_.emplace(std::string{owner}, id);
+    return id;
+}
+
+uint32_t EventHub::verifyWhoFor(std::string_view publisher, const RecordEntry& rec) const {
+    if (publisher == rec.rec.owner) {
+        return rec.verifyOwner; // 记录自己的归属 (登记时分配的编号, 不随后续变更)
+    }
+    return verifyRoleId(publishRoleOf(publisher));
+}
+
+void EventHub::verifyDefineRecord(RecordEntry& entry) {
+    if (entry.verifyDefined) {
+        return;
+    }
+    entry.verifyDefined = true; // 只登记一次 (表满时也不再重试)
+    entry.verifyOwner   = verifyOwnerId(entry.rec.owner);
+    // 发布者掩码的 3 个位正好对应角色编号 0..2
+    uint32_t mask = static_cast<uint32_t>(entry.rec.publishMask) & 0x7u;
+    // 框架自己的事件段对内置源总是放行 (与 mayPublish 一致)
+    if (isFrameworkEventName(entry.rec.name)) {
+        mask |= static_cast<uint32_t>(PublishMask::Builtin);
+    }
+    logEventModelCode(
+        "define",
+        entry.rec.name,
+        eventModule_.define(entry.verifyKey, entry.verifyOwner, mask)
+    );
+}
+
+void EventHub::verifyForgetRecord(RecordEntry& entry, uint32_t who) {
+    logEventModelCode("remove", entry.rec.name, eventModule_.remove(entry.verifyKey, who));
+    (void)eventModule_.forget(entry.verifyKey);
+}
+
+void EventHub::verifyWaitClosed(WaitEntry& entry, WaitState state) {
+    auto* rec = findRecord(entry.wait.spec.event);
+    if (nullptr == rec || rec->verifyWaitId != entry.wait.waitId) {
+        return; // 没跟踪这条等待, 或者记录已经不在表里
+    }
+    rec->verifyWaitId.clear();
+    verify::Code code = verify::Code::Ok;
+    switch (state) {
+        case WaitState::Satisfied:
+            code = eventModule_.fulfill(rec->verifyKey);
+            break;
+        case WaitState::TimedOut:
+            code = eventModule_.expire(rec->verifyKey);
+            break;
+        case WaitState::Canceled:
+            code = eventModule_.cancel_wait(rec->verifyKey);
+            break;
+        case WaitState::Armed:
+            return;
+    }
+    logEventModelCode("wait", entry.wait.spec.event, code);
+}
+
 bool EventHub::define(const EventDefineSpec& spec, std::string* err) {
     auto fail = [&](std::string msg) {
         if (err) {
@@ -428,6 +535,7 @@ bool EventHub::define(const EventDefineSpec& spec, std::string* err) {
     if (spec.kind == EventKind::Single || spec.historyLimit == 0) {
         created->rec.historyLimit = 1;
     }
+    verifyDefineRecord(*created);
     return true;
 }
 
@@ -504,6 +612,15 @@ std::expected<PublishOutcome, std::string>
     if (nullptr == rec) {
         return std::unexpected{fmt::format("too many events (limit {})", cfg_.maxEvents)};
     }
+    if (outcome.created) {
+        verifyDefineRecord(*rec);
+    }
+    // 受检事件模块: 发布权限与状态由模块再核一次 (判定码只记日志)
+    logEventModelCode(
+        "publish",
+        name,
+        eventModule_.publish(rec->verifyKey, verifyWhoFor(publisher, *rec))
+    );
     if (rec->rec.kind == EventKind::Single && rec->rec.published > 0) {
         ++rec->rec.overwritten;
         XX_LOGW("[event_hub] single-value event `{}` got another value, overwriting", name);
@@ -682,6 +799,12 @@ std::expected<EndOutcome, std::string>
     rec->rec.endedAtMs   = systemNowMs();
     rec->rec.updatedAtMs = rec->rec.endedAtMs;
     rec->rec.summary     = summary.is_null() ? Json::object() : std::move(summary);
+    // 受检事件模块: 结束事件只对 owner 生效 (判定码只记日志)
+    logEventModelCode(
+        "end",
+        name,
+        eventModule_.end(rec->verifyKey, verifyWhoFor(publisher, *rec))
+    );
     const auto nameCopy    = rec->rec.name;
     const auto count       = rec->rec.published;
     const auto summaryText = rec->rec.summary.dump();
@@ -739,6 +862,7 @@ bool EventHub::removeEvent(std::string_view name, std::string_view owner, std::s
             finishWait(entry, WaitState::Satisfied, "event-removed", true);
         }
     }
+    verifyForgetRecord(it->second, verifyWhoFor(publisher, it->second));
     releaseRetained(retainedBytesOf(it->second.rec));
     records_.erase(it);
     return true;
@@ -1023,6 +1147,7 @@ void EventHub::finishWait(
         const auto snapshot = wait;
         callback(snapshot);
     }
+    verifyWaitClosed(entry, state);
 }
 
 std::string EventHub::contentText(std::string_view eventName, const std::vector<Json>& values) {
@@ -1073,6 +1198,7 @@ void EventHub::trimRetainedBytes() {
         );
         ++stats_.eventsEvicted;
         releaseRetained(retainedBytesOf(oldest->second.rec));
+        verifyForgetRecord(oldest->second, oldest->second.verifyOwner);
         records_.erase(oldest);
     }
 }
@@ -1121,14 +1247,16 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec, EventT
 
     // 有人在等这个事件: 建一条记录 (即使发布方还没 define), 否则查询与
     // 回放都看不到它
-    if (nullptr
-        == ensureRecord(
-            spec.event,
-            ownerOfName(spec.event, spec.owner.empty() ? "watch" : spec.owner),
-            spec.groupKey
-        )) {
+    auto* watchRecord = ensureRecord(
+        spec.event,
+        ownerOfName(spec.event, spec.owner.empty() ? "watch" : spec.owner),
+        spec.groupKey
+    );
+    if (nullptr == watchRecord) {
         return std::unexpected{fmt::format("too many events (limit {})", cfg_.maxEvents)};
     }
+    // 新记录在受检事件模块里登记 (已有记录不重复登记)
+    verifyDefineRecord(*watchRecord);
     XX_LOGI(
         "[event_hub] watch {}: events={} waits={}",
         spec.event,
@@ -1148,6 +1276,18 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec, EventT
     entry.wait.spec   = std::move(spec);
     auto& stored      = waits_[waitId];
     stored            = std::move(entry);
+
+    // 受检事件模块: 一条记录只跟踪一个等待 (模型里一条记录只有一份等待状态)
+    if (auto* rec = findRecord(stored.wait.spec.event);
+        nullptr != rec && rec->verifyDefined && !rec->verifyWaitUsed) {
+        const auto code = eventModule_.watch(rec->verifyKey);
+        if (code != verify::Code::Ok) {
+            logEventModelCode("watch", stored.wait.spec.event, code);
+        } else {
+            rec->verifyWaitUsed = true;
+            rec->verifyWaitId   = stored.wait.waitId;
+        }
+    }
 
     // 回放: 注册之前到达的值也要给 (减少"我明明发了它却没收到"的往返)
     if (stored.wait.spec.replay) {
@@ -1392,6 +1532,9 @@ bool EventHub::armTimer(std::string_view name, int64_t afterMs, int64_t interval
     spec.description = fmt::format("timer source `{}`", shortName);
     spec.historyLimit = 1;
     define(spec, &defineErr);
+    if (auto* rec = findRecord(eventName)) {
+        logEventModelCode("armTimer", eventName, eventModule_.arm_timer(rec->verifyKey));
+    }
 
     TimerSource src;
     src.eventName  = eventName;
@@ -1413,6 +1556,9 @@ bool EventHub::cancelTimer(std::string_view name) {
     if (it->second.timer) {
         it->second.timer->cancel();
     }
+    if (auto* rec = findRecord(key)) {
+        logEventModelCode("cancelTimer", key, eventModule_.cancel_timer(rec->verifyKey));
+    }
     timers_.erase(it);
     return true;
 }
@@ -1421,6 +1567,13 @@ void EventHub::cancelAllTimers() {
     for (auto& [_, src] : timers_) {
         if (src.timer) {
             src.timer->cancel();
+        }
+        if (auto* rec = findRecord(src.eventName)) {
+            logEventModelCode(
+                "cancelTimer",
+                src.eventName,
+                eventModule_.cancel_timer(rec->verifyKey)
+            );
         }
     }
     timers_.clear();
@@ -1454,6 +1607,9 @@ void EventHub::fireTimer(std::string_view key) {
         return;
     }
     auto& src = it->second;
+    if (auto* rec = findRecord(src.eventName)) {
+        logEventModelCode("fireTimer", src.eventName, eventModule_.fire_timer(rec->verifyKey));
+    }
     ++src.fired;
     Json value = Json::object();
     value["name"]      = timerShortName(src.eventName);

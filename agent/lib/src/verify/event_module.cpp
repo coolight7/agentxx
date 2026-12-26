@@ -108,6 +108,15 @@ Code EventModule::remove(uint64_t key, uint32_t who) noexcept {
     return Code::Ok;
 }
 
+bool EventModule::forget(uint64_t key) noexcept {
+    auto* rec = locate(key);
+    if (rec == nullptr || rec->ev != EventState::Removed) {
+        return false;
+    }
+    *rec = EventRecord{};
+    return true;
+}
+
 Code EventModule::watch(uint64_t key) noexcept {
     auto* rec = locate(key);
     if (rec == nullptr) {

@@ -3,6 +3,7 @@
 #include "agentxx/event/naming.h"
 #include "agentxx/event/text_sections.h"
 #include "agentxx/store/store_types.h"
+#include "agentxx/verify/event_module.h"
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
 #include "asio/steady_timer.hpp"
@@ -558,6 +559,17 @@ private:
 
     struct RecordEntry {
         EventRecord rec;
+        /// 受检事件模块 (`verify::EventModule`) 里这条记录的编号
+        uint64_t verifyKey = 0;
+        /// 这条记录是否已在模块里登记 (只登记一次; 表满时也不再重试)
+        bool verifyDefined = false;
+        /// 模块里的归属编号 (登记时分配; 记录归属后来改了也用它)
+        uint32_t verifyOwner = 0;
+        /// 模块里这条记录的等待是否已经用过
+        /// - 模型里一条记录只有一份等待状态, 完成/超时/取消之后不能再登记
+        bool verifyWaitUsed = false;
+        /// 模块里当前尚未结束的等待 (`waitId`; 空 = 没有)
+        std::string verifyWaitId;
     };
 
     struct WaitEntry {
@@ -585,6 +597,9 @@ private:
     /// hub 线程 (构造时所在线程); 跨线程调用方据此判断能否直接执行
     std::thread::id                             hubThreadId_;
     Config                                      cfg_;
+    /// 受检事件模块: 事件状态、等待与定时器 (verify::EventModule, 对应 Lean 模型 M4Event)
+    /// - 跟 records_ / waits_ / timers_ 一起只在 hub 线程访问, 不加锁
+    verify::EventModule                         eventModule_;
 
     std::map<std::string, RecordEntry, std::less<>> records_;
     /// 所有记录里保留的正文总字节数 (随 history 增删维护)
@@ -599,6 +614,10 @@ private:
     std::shared_ptr<asio::steady_timer> sweepTimer_;
     EventHubStats                       stats_;
     uint64_t                            waitSeq_ = 0;
+    /// 模块里下一条事件记录的编号
+    uint64_t                            verifyKeySeq_ = 0;
+    /// 归属字符串 → 模块里的数字编号 (第一次见到时分配, 从 32 起算, 不占角色编号 0..2)
+    std::map<std::string, uint32_t, std::less<>> verifyOwnerIds_;
     bool                                closed_  = false;
     /// sweep 定时器是否已安排 (避免重复 arm)
     bool                                sweepArmed_ = false;
@@ -649,6 +668,20 @@ private:
 
     /// 中止并清空全部等待 (closeAll 用)
     void cancelAllWaits(std::string_view reason);
+
+    /// ---- 受检事件模块 (verify::EventModule) ----
+    /// - 状态变化同步到模块, 判定码非 Ok 只记日志 (事件中心照常工作)
+
+    /// 归属在模块里的数字编号 (第一次见到时分配)
+    [[nodiscard]] uint32_t verifyOwnerId(std::string_view owner);
+    /// 发布者在模块里的编号: 是记录归属就用记录的归属编号, 否则用角色编号
+    [[nodiscard]] uint32_t verifyWhoFor(std::string_view publisher, const RecordEntry& rec) const;
+    /// 新记录在模块里登记 (掩码与角色编号对应)
+    void verifyDefineRecord(RecordEntry& entry);
+    /// 记录移出事件表: 模块里先移除再释放表项, 让名额可以复用
+    void verifyForgetRecord(RecordEntry& entry, uint32_t who);
+    /// 等待完成/超时/取消后同步模块里的等待状态 (只处理模块跟踪的那条等待)
+    void verifyWaitClosed(WaitEntry& entry, WaitState state);
 };
 
 // ---------------------------------------------------------------------------

@@ -80,6 +80,9 @@ public:
 
     /// 移除事件：只有 owner；已移除的事件只生效一次
     [[nodiscard]] Code remove(uint64_t key, uint32_t who) noexcept;
+    /// 丢弃已经移除的表项，让名额可以复用（表自己的记录管理，不是模型状态迁移）
+    /// - 只对已经 `remove` 过的记录生效；`return` 是否释放
+    [[nodiscard]] bool forget(uint64_t key) noexcept;
 
     /// 登记等待：同一时刻只有一个等待，已有等待时被拒
     [[nodiscard]] Code watch(uint64_t key) noexcept;
