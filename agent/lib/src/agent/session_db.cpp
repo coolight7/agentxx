@@ -1,6 +1,7 @@
 #include "agentxx/agent/session_db.h"
 
 #include "agentxx/agent/config_static.h"
+#include "agentxx/agent/session_journal_db.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/hash.h"
@@ -23,18 +24,25 @@ namespace {
 /// - Windows 默认 MAX_PATH=260, 需控制单段长度
 static constexpr size_t kMaxSessionDataDirLen = 96;
 
-/// 会话完整状态 SQL (session.db: view_message/llm_context/meta/store/usage 单库)
+/// 会话完整状态 SQL (session.db: view_message/llm_context/meta/store/usage/journal 单库)
 /// 表结构 (幂等)
-/// - view_message: seq 自增主键 + json; msg_id 为消息 id 的独立列 (带索引),
-///   供 updateViewMessage 走索引定位
-/// - 老库 (无 msg_id 列) 由 [SessionDb::ensureViewMessageMsgIdColumn] 迁移补齐
-/// - usage: 每次模型调用的用量记录 (成功/失败各一行), 供界面与诊断聚合
+/// - 会话日志 `journal` 是权威记录: 每行一帧事件（序号、种类、载荷文本、长度、CRC32）
+/// - view_message / llm_context / session_input / usage / meta 是日志的投影表
+/// - 旧版本会话库不再支持（见 [SessionDb::ensureSchema]）
 static constexpr const char* kSessionSchema = R"sql(
+CREATE TABLE IF NOT EXISTS journal (
+    seq     INTEGER PRIMARY KEY,
+    kind    INTEGER NOT NULL,
+    payload TEXT    NOT NULL,
+    length  INTEGER NOT NULL,
+    crc32   INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS view_message (
     seq    INTEGER PRIMARY KEY AUTOINCREMENT,
     json   TEXT NOT NULL,
     msg_id TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_view_message_msg_id ON view_message(msg_id);
 CREATE TABLE IF NOT EXISTS llm_context (
     id   INTEGER PRIMARY KEY CHECK (id = 1),
     json TEXT NOT NULL
@@ -140,11 +148,13 @@ std::optional<agentxx::util::SqliteDb>
         [&]() -> bool {
             agentxx::util::SqliteDb db;
             db.open(dbFile);
-            if (const int version = readSchemaVersion(db); version > kSchemaVersion) {
-                // 高版本库 (由更新的程序写入) 拒绝读取: 新结构可能已改变表/列语义
+            if (const int version = readSchemaVersion(db); version != kSchemaVersion) {
+                // 不是当前版本的库 (旧库或更新的程序写的) 拒绝读取:
+                // 旧会话库不再支持（由用户自行清理），新版本结构仍可能不同
                 XX_LOGE(
-                    "SessionStore: {}({}) refused: session db schema version {} is newer than "
-                    "supported {} ({})",
+                    "SessionStore: {}({}) refused: session db schema version {} is not the "
+                    "current {} (session data from an older version is not compatible; remove "
+                    "the old session directory) ({})",
                     opName,
                     sessionId,
                     version,
@@ -312,8 +322,12 @@ SessionDb::SessionConnection& SessionDb::dbs(std::string_view sessionId) {
     entry.conn->sessionDb.open(dbFile);
     try {
         ensureSchema(entry.conn->sessionDb, dbFile);
+        // 会话日志校验与投影修复（尾部不完整的帧裁掉并重放；中间损坏拒绝打开）
+        SessionJournalDb::recover(entry.conn->sessionDb, sessionId);
+        // 每次打开写连接领取一个新的写入方代次
+        entry.conn->writerEpoch = SessionJournalDb::claimWriterEpoch(entry.conn->sessionDb);
     } catch (...) {
-        // 迁移失败/库版本过高: 释放已获取的连接与租约, 记录原因
+        // 迁移失败/库版本不支持/日志损坏: 释放已获取的连接与租约, 记录原因
         noteWriteError(sessionId, fmt::format("open session db {} failed (see log)", dbFile));
         entry.conn->sessionDb.close();
         entry.conn->writerLease.reset();
@@ -392,15 +406,10 @@ void SessionDb::writeSchemaVersion(agentxx::util::SqliteDb& sessionDb, int versi
     stmt.step();
 }
 
-void SessionDb::backupDbFile(
-    agentxx::util::SqliteDb& sessionDb,
-    const std::string&       dbFilePath,
-    int                      fromVersion
-) {
-    if (dbFilePath.empty()) {
-        return;
-    }
-    // 全新库 (没有任何表) 无需备份, 避免产生无意义的文件
+namespace {
+
+/// 库里是否已经有表（全新库为 0）
+bool sessionDbHasTables(agentxx::util::SqliteDb& sessionDb) {
     bool hasTable = false;
     agentxx::util::catchError<bool>(
         [&]() -> bool {
@@ -411,204 +420,56 @@ void SessionDb::backupDbFile(
             }
             return true;
         },
-        [&](std::string errmsg) -> bool {
-            XX_LOGW("SessionStore: inspect schema before migration failed: {}", errmsg);
+        [&](std::string) -> bool {
             return false;
         }
     );
-    if (!hasTable) {
-        return;
-    }
-    // 备份前把 WAL 内容合并回主库, 否则复制出的文件缺最近提交
-    (void)agentxx::util::catchError<bool>(
-        [&]() -> bool {
-            sessionDb.exec("PRAGMA wal_checkpoint(FULL)");
-            return true;
-        },
-        [&](std::string errmsg) -> bool {
-            XX_LOGW("SessionStore: wal_checkpoint before backup failed: {}", errmsg);
-            return false;
-        }
-    );
-    const auto      src = fs::path{dbFilePath};
-    const auto      dst = fs::path{dbFilePath + fmt::format(".bak.v{}", fromVersion)};
-    std::error_code ec;
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-        // 备份失败不阻断迁移: 记录后继续 (迁移本身每步独立事务, 幂等)
-        XX_LOGW(
-            "SessionStore: backup {} -> {} failed: {}",
-            src.string(),
-            dst.string(),
-            ec.message()
-        );
-        return;
-    }
-    XX_LOGI(
-        "SessionStore: schema migration backup written: {} (from version {})",
-        dst.string(),
-        fromVersion
-    );
+    return hasTable;
 }
+
+} // namespace
 
 void SessionDb::ensureSchema(agentxx::util::SqliteDb& sessionDb, const std::string& dbFilePath) {
     const int current = readSchemaVersion(sessionDb);
-    if (current > kSchemaVersion) {
-        // 高版本库 (由更新的程序写入) 拒绝打开: 旧程序不认识新结构, 继续写会毁数据
-        throw std::runtime_error{fmt::format(
-            "SessionStore: session db schema version {} is newer than supported {} ({}); "
-            "open it with a newer agentxx build",
-            current,
+    if (current == kSchemaVersion) {
+        // 已是当前版本: 建表语句是幂等的, 再执行一次补齐可能缺的索引
+        sessionDb.exec(kSessionSchema);
+        return;
+    }
+    if (current == 0 && !sessionDbHasTables(sessionDb)) {
+        // 全新库: 建表并写 schema 版本与初始计数
+        runTransaction(sessionDb, [&]() {
+            sessionDb.exec(kSessionSchema);
+            writeSchemaVersion(sessionDb, kSchemaVersion);
+            const auto putMeta = [&](std::string_view key, int64_t value) {
+                auto stmt = sessionDb.prepare(
+                    "INSERT INTO meta(key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                );
+                stmt.bindText(1, key);
+                stmt.bindInt64(2, value);
+                stmt.step();
+            };
+            putMeta(session_store_detail::kMetaCommittedSeq, 0);
+            putMeta(session_store_detail::kMetaProjectionSeq, 0);
+            putMeta(session_store_detail::kMetaGeneration, 1);
+            putMeta(session_store_detail::kMetaWriterEpoch, 0);
+        });
+        XX_LOGI(
+            "SessionStore: new session db schema v{} created ({})",
             kSchemaVersion,
             dbFilePath
-        )};
-    }
-    if (current == kSchemaVersion) {
+        );
         return;
     }
-    // 迁移前备份 (老库才有内容; 全新库直接建表)
-    backupDbFile(sessionDb, dbFilePath, current);
-    for (int step = current + 1; step <= kSchemaVersion; ++step) {
-        // 每一步独立事务: 中途失败已提交的步骤保持有效, 下次打开从该版本续做
-        runTransaction(sessionDb, [&]() {
-            applyMigrationStep(sessionDb, step);
-            writeSchemaVersion(sessionDb, step);
-        });
-        XX_LOGI("SessionStore: schema migrated to version {} ({})", step, dbFilePath);
-    }
+    // 旧版本的库 (或未记录版本的旧库) 不再支持: 不做迁移也不读旧数据
+    throw std::runtime_error{fmt::format(
+        "SessionStore: session db schema version {} is not the current {} ({}); "
+        "session data from an older version is not compatible and must be removed",
+        current,
+        kSchemaVersion,
+        dbFilePath
+    )};
 }
-
-void SessionDb::applyMigrationStep(agentxx::util::SqliteDb& sessionDb, int step) {
-    switch (step) {
-        case 1:
-            // v1: 基线结构 (四张老表 + msg_id 列/索引 + 用量记录表)
-            // - 老库 (无 schema_version 记录) 走这一步补齐缺失的表与列
-            // - 建表全部 IF NOT EXISTS, 重复执行安全
-            sessionDb.exec(kSessionSchema);
-            ensureViewMessageMsgIdColumn(sessionDb);
-            break;
-        case 2:
-            // v2: 输入收件箱 (session_input 表)
-            // - 老库补表; 新库建表时已含 (IF NOT EXISTS 幂等)
-            // - 无需数据写回: 老库中的输入要么已经执行完 (不在库内), 要么随进程
-            //   退出丢失 (老版本不持久化输入)
-            sessionDb.exec("CREATE TABLE IF NOT EXISTS session_input ("
-                           "    id           TEXT PRIMARY KEY,"
-                           "    payload      TEXT NOT NULL,"
-                           "    delivery     TEXT NOT NULL DEFAULT '',"
-                           "    status       TEXT NOT NULL DEFAULT 'admitted',"
-                           "    admitted_seq INTEGER NOT NULL DEFAULT 0,"
-                           "    promoted_seq INTEGER NOT NULL DEFAULT 0,"
-                           "    created_ms   INTEGER NOT NULL DEFAULT 0"
-                           ")");
-            sessionDb.exec(
-                "CREATE INDEX IF NOT EXISTS idx_session_input_status ON session_input(status)"
-            );
-            break;
-        case 3:
-            // v3: 用量记录补"缓存写入量"列 (cache_write_prompt_tokens)
-            // - Anthropic 的 cache_creation_input_tokens (写入 prompt 缓存的量) 与
-            //   cached_prompt_tokens (命中缓存的读取量) 分开记账, 便于评估
-            //   `cache_control` 断点的收益
-            // - 老库补列 (默认 0); 新库建表时已含该列 (幂等)
-            ensureUsageCacheWriteColumn(sessionDb);
-            break;
-        case 4:
-            // v4: share store 表增加命名空间列 (ns, id) 主键
-            // - 各命名空间各自从 1 开始编号, 同一会话里工具输出/用户输入/事件值互不干扰
-            // - 老表 (id INTEGER PRIMARY KEY) 的全部行落到 `tool` 命名空间:
-            //   历史消息里的纯数字提示指向的就是这些行, 迁移后仍可读
-            ensureShareStoreNamespace(sessionDb);
-            break;
-        default:
-            throw std::runtime_error{
-                fmt::format("SessionStore: unknown schema migration step {}", step)
-            };
-    }
-}
-
-/// 迁移: 保证 view_message 有 msg_id 列与索引 (幂等)
-/// - 新库: CREATE TABLE 已含该列, 此处只补索引
-/// - 老库 (无该列): ALTER 增加列 → 从 json 补齐 → 建索引; 已有数据不受影响
-///   (补齐只补 msg_id, 不触碰 json 内容)
-void SessionDb::ensureViewMessageMsgIdColumn(agentxx::util::SqliteDb& sessionDb) {
-    bool hasMsgId = false;
-    {
-        auto stmt = sessionDb.prepare("PRAGMA table_info(view_message)");
-        while (stmt.step()) {
-            // 列信息: cid, name, type, notnull, dflt_value, pk
-            if (stmt.columnText(1) == "msg_id") {
-                hasMsgId = true;
-                break;
-            }
-        }
-    }
-    if (false == hasMsgId) {
-        sessionDb.exec("ALTER TABLE view_message ADD COLUMN msg_id TEXT");
-        XX_LOGI("SessionStore: view_message migrated (added msg_id column), backfilling ...");
-        sessionDb.exec(
-            "UPDATE view_message SET msg_id = json_extract(json, '$.id') WHERE msg_id IS NULL"
-        );
-    }
-    sessionDb.exec("CREATE INDEX IF NOT EXISTS idx_view_message_msg_id ON view_message(msg_id)");
-}
-
-/// 迁移: 保证 usage 有 cache_write_prompt_tokens 列 (幂等)
-/// - 新库: CREATE TABLE 已含该列, 此处什么都不用做
-/// - 老库 (无该列): ALTER 增加列并默认 0 (历史记录没有缓存写入量, 不猜测写回)
-void SessionDb::ensureUsageCacheWriteColumn(agentxx::util::SqliteDb& sessionDb) {
-    bool hasColumn = false;
-    {
-        auto stmt = sessionDb.prepare("PRAGMA table_info(usage)");
-        while (stmt.step()) {
-            // 列信息: cid, name, type, notnull, dflt_value, pk
-            if (stmt.columnText(1) == "cache_write_prompt_tokens") {
-                hasColumn = true;
-                break;
-            }
-        }
-    }
-    if (false == hasColumn) {
-        sessionDb.exec(
-            "ALTER TABLE usage ADD COLUMN cache_write_prompt_tokens INTEGER NOT NULL DEFAULT 0"
-        );
-        XX_LOGI("SessionStore: usage table migrated (added cache_write_prompt_tokens column)");
-    }
-}
-
-/// 迁移: 保证 share store 表带命名空间列 (幂等)
-/// - 新库: CREATE TABLE 已含该列, 此处什么都不用做
-/// - 老库 (id INTEGER PRIMARY KEY): 新建带 (ns, id) 主键的表, 把旧行整份搬进
-///   `tool` 命名空间, 再换名回 store
-/// - 迁移在 [applyMigrationStep] 的外层事务里执行: 中途失败回滚到迁移前状态
-void SessionDb::ensureShareStoreNamespace(agentxx::util::SqliteDb& sessionDb) {
-    bool hasNs = false;
-    {
-        auto stmt = sessionDb.prepare("PRAGMA table_info(store)");
-        while (stmt.step()) {
-            // 列信息: cid, name, type, notnull, dflt_value, pk
-            if (stmt.columnText(1) == "ns") {
-                hasNs = true;
-                break;
-            }
-        }
-    }
-    if (hasNs) {
-        return;
-    }
-    sessionDb.exec("DROP TABLE IF EXISTS store_migrate_v4");
-    sessionDb.exec("CREATE TABLE store_migrate_v4 ("
-                   "    ns    TEXT    NOT NULL,"
-                   "    id    INTEGER NOT NULL,"
-                   "    value TEXT    NOT NULL,"
-                   "    PRIMARY KEY (ns, id)"
-                   ")");
-    sessionDb.exec("INSERT INTO store_migrate_v4(ns, id, value) "
-                   "SELECT 'tool', id, value FROM store");
-    sessionDb.exec("DROP TABLE store");
-    sessionDb.exec("ALTER TABLE store_migrate_v4 RENAME TO store");
-    XX_LOGI("SessionStore: share store table migrated (added namespace column)");
-}
-
 } // namespace agent
 } // namespace agentxx

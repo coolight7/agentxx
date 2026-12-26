@@ -1,5 +1,6 @@
 #include "agentxx/agent/session_tables.h"
 
+#include "agentxx/agent/session_journal_db.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
@@ -9,25 +10,6 @@ namespace agentxx {
 namespace agent {
 
 namespace {
-
-/// 修正从库里读回的展示消息
-///
-/// - 提示消息的"运行中"标记 (`running`) 清掉: 它表示界面在折叠标记处显示加载
-///   动画 (如"正在压缩上下文")。发起方在结束时用同一条消息 (同一 id) 的更新
-///   副本清除它; 但进程在结束前退出/被杀死时, 库里留下的是带 `running` 的
-///   副本 —— 重启后没有任何工作在跑, 若照旧渲染, 加载动画会一直转
-/// - 仍在等待操作的中断行改为已过期: 中断询问是进程内的活状态, 重启后没有
-///   对应的等待, 留着 Waiting 会让界面显示一个永远交不了的表单
-void normalizeLoadedViewMessage(ViewMessage& msg) {
-    if (msg.tip) {
-        msg.tip->running = false;
-    }
-    if (msg.interrupt
-        && msg.interrupt->interruptStatus == ViewMessage::InterruptStatus::Waiting) {
-        msg.interrupt->interruptStatus = ViewMessage::InterruptStatus::Expired;
-        msg.collapsed                  = true;
-    }
-}
 
 /// 持久化轻量化：剥离附件的 dataUrl (Base64 数据)，仅保留文件路径与元数据
 ViewMessage stripAttachmentDataUrl(const ViewMessage& msg) {
@@ -61,117 +43,111 @@ std::string dumpJsonUtf8(const utilxx_base::Json& j) {
 
 } // namespace
 
+void normalizeLoadedViewMessage(ViewMessage& msg) {
+    if (msg.tip) {
+        msg.tip->running = false;
+    }
+    if (msg.interrupt
+        && msg.interrupt->interruptStatus == ViewMessage::InterruptStatus::Waiting) {
+        msg.interrupt->interruptStatus = ViewMessage::InterruptStatus::Expired;
+        msg.collapsed                  = true;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ViewMessageTable
 // ---------------------------------------------------------------------------
 
-void ViewMessageTable::append(
-    std::string_view   sessionId,
-    const ViewMessage& msg,
-    uint64_t           msgIdCounter,
-    uint64_t           seq
+void ViewMessageTable::applyAppend(
+    agentxx::util::SqliteDb& db,
+    std::string_view         sessionId,
+    const ViewMessage&       msg,
+    uint64_t                 msgIdCounter,
+    uint64_t                 viewSeq
 ) {
-    db_.writeOp(sessionId, "appendViewMessage", [&](agentxx::util::SqliteDb& db) {
-        SessionDb::runTransaction(db, [&]() {
-            // 显式序号: seq > 0 时按调用方给的展示历史序号写入
-            // (会话内单调递增, 与内存中的 viewMessages 一一对应); seq == 0
-            // (老调用方) 才用库内自增
-            auto insert
-                = seq > 0
-                      ? db.prepare("INSERT INTO view_message(seq, json, msg_id) VALUES (?, ?, ?)")
-                      : db.prepare("INSERT INTO view_message(json, msg_id) VALUES (?, ?)");
-            if (seq > 0) {
-                insert.bindInt64(1, static_cast<int64_t>(seq));
-                insert.bindText(2, dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson()));
-                insert.bindText(3, msg.id);
-            } else {
-                insert.bindText(1, dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson()));
-                insert.bindText(2, msg.id);
-            }
-            insert.step();
+    // 序号由日志事件给出 (会话内单调递增, 与内存中的展示历史一一对应)
+    auto insert = db.prepare("INSERT INTO view_message(seq, json, msg_id) VALUES (?, ?, ?)");
+    insert.bindInt64(1, static_cast<int64_t>(viewSeq));
+    insert.bindText(2, dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson()));
+    insert.bindText(3, msg.id);
+    insert.step();
 
-            // UPSERT 计数: 新线程首条消息时 meta 不存在, 需 INSERT
-            auto meta = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
-                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-            meta.bindText(1, session_store_detail::kMetaMsgIdCounter);
-            meta.bindInt64(2, static_cast<int64_t>(msgIdCounter));
-            meta.step();
+    // UPSERT 计数: 新线程首条消息时 meta 不存在, 需 INSERT
+    auto meta = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    meta.bindText(1, session_store_detail::kMetaMsgIdCounter);
+    meta.bindInt64(2, static_cast<int64_t>(msgIdCounter));
+    meta.step();
 
-            // 展示历史序号计数 (供重启后继续编号与增量补拉)
-            if (seq > 0) {
-                meta.reset();
-                meta.bindText(1, session_store_detail::kMetaViewSeqCounter);
-                meta.bindInt64(2, static_cast<int64_t>(seq));
-                meta.step();
-            }
+    // 展示历史序号计数 (供重启后继续编号与增量补拉)
+    meta.reset();
+    meta.bindText(1, session_store_detail::kMetaViewSeqCounter);
+    meta.bindInt64(2, static_cast<int64_t>(viewSeq));
+    meta.step();
 
-            // ---- 会话列表元数据 (供 listSessions 展示, 与消息同事务提交) ----
-            // 原始 sessionId (目录名经清洗后可能失真)
-            meta.reset();
-            meta.bindText(1, session_store_detail::kMetaSessionId);
-            meta.bindText(2, std::string{sessionId});
-            meta.step();
-            // 最近活动时间: 取消息开始时间戳 (毫秒)
-            if (msg.startTimeMs > 0) {
-                meta.reset();
-                meta.bindText(1, session_store_detail::kMetaLastActiveMs);
-                meta.bindInt64(2, msg.startTimeMs);
-                meta.step();
-            }
-            // 会话名称: 首条输入消息的单行预览 (仅首次写入, 不覆盖)
-            // - 事件投递的输入同样算 (否则事件开头的会话没有标题)
-            if ((msg.role == ViewMessage::Role::User || msg.role == ViewMessage::Role::Event)
-                && !msg.text.empty()) {
-                auto title = sessionTitlePreview(msg.text, 60);
-                if (!title.empty()) {
-                    auto titleStmt = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
-                                                "ON CONFLICT(key) DO NOTHING");
-                    titleStmt.bindText(1, session_store_detail::kMetaTitle);
-                    titleStmt.bindText(2, title);
-                    titleStmt.step();
-                    // 标题来源: 自动标题 (用户改名会覆盖为 "user")
-                    titleStmt.reset();
-                    titleStmt.bindText(1, session_store_detail::kMetaTitleSource);
-                    titleStmt.bindText(2, "auto");
-                    titleStmt.step();
-                }
-            }
-        });
-    });
+    // ---- 会话列表元数据 (供 listSessions 展示, 与消息同事务提交) ----
+    // 原始 sessionId (目录名经清洗后可能失真)
+    meta.reset();
+    meta.bindText(1, session_store_detail::kMetaSessionId);
+    meta.bindText(2, std::string{sessionId});
+    meta.step();
+    // 最近活动时间: 取消息开始时间戳 (毫秒)
+    if (msg.startTimeMs > 0) {
+        meta.reset();
+        meta.bindText(1, session_store_detail::kMetaLastActiveMs);
+        meta.bindInt64(2, msg.startTimeMs);
+        meta.step();
+    }
+    // 会话名称: 首条输入消息的单行预览 (仅首次写入, 不覆盖)
+    // - 事件投递的输入同样算 (否则事件开头的会话没有标题)
+    if ((msg.role == ViewMessage::Role::User || msg.role == ViewMessage::Role::Event)
+        && !msg.text.empty()) {
+        auto title = sessionTitlePreview(msg.text, 60);
+        if (!title.empty()) {
+            auto titleStmt = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
+                                        "ON CONFLICT(key) DO NOTHING");
+            titleStmt.bindText(1, session_store_detail::kMetaTitle);
+            titleStmt.bindText(2, title);
+            titleStmt.step();
+            // 标题来源: 自动标题 (用户改名会覆盖为 "user")
+            titleStmt.reset();
+            titleStmt.bindText(1, session_store_detail::kMetaTitleSource);
+            titleStmt.bindText(2, "auto");
+            titleStmt.step();
+        }
+    }
 }
 
-void ViewMessageTable::update(std::string_view sessionId, const ViewMessage& msg) {
+void ViewMessageTable::applyUpdate(agentxx::util::SqliteDb& db, const ViewMessage& msg) {
     if (msg.id.empty()) {
-        XX_LOGD("SessionStore: updateViewMessage({}) skipped (empty msg id)", sessionId);
         return;
     }
-    db_.writeOp(sessionId, "updateViewMessage", [&](agentxx::util::SqliteDb& db) {
-        auto payload = dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson());
+    auto payload = dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson());
 
-        // 主路径: 按 msg_id 索引列定位 (idx_view_message_msg_id)
-        int64_t affected = 0;
-        {
-            auto update = db.prepare("UPDATE view_message SET json = ? WHERE msg_id = ?");
-            update.bindText(1, payload);
-            update.bindText(2, msg.id);
-            update.step();
-            auto changed = db.prepare("SELECT changes()");
-            if (changed.step()) {
-                affected = changed.columnInt64(0);
-            }
+    // 主路径: 按 msg_id 索引列定位 (idx_view_message_msg_id)
+    int64_t affected = 0;
+    {
+        auto update = db.prepare("UPDATE view_message SET json = ? WHERE msg_id = ?");
+        update.bindText(1, payload);
+        update.bindText(2, msg.id);
+        update.step();
+        auto changed = db.prepare("SELECT changes()");
+        if (changed.step()) {
+            affected = changed.columnInt64(0);
         }
-        if (affected == 0) {
-            // 回退: 历史行 msg_id 为空 (老库迁移前写入且 json 中无 id) ——
-            // 用 json_extract 定位并顺带补齐 msg_id (下次即走索引)
-            auto update = db.prepare("UPDATE view_message SET json = ?, msg_id = ? "
-                                     "WHERE msg_id IS NULL AND json_extract(json, '$.id') = ?");
-            update.bindText(1, payload);
-            update.bindText(2, msg.id);
-            update.bindText(3, msg.id);
-            update.step();
-        }
-    });
+    }
+    if (affected == 0) {
+        // 回退: 历史行 msg_id 为空 (老库迁移前写入且 json 中无 id) ——
+        // 用 json_extract 定位并顺带补齐 msg_id (下次即走索引)
+        auto update = db.prepare("UPDATE view_message SET json = ?, msg_id = ? "
+                                 "WHERE msg_id IS NULL AND json_extract(json, '$.id') = ?");
+        update.bindText(1, payload);
+        update.bindText(2, msg.id);
+        update.bindText(3, msg.id);
+        update.step();
+    }
 }
+
 
 bool ViewMessageTable::exists(std::string_view sessionId, std::string_view msgId) {
     if (msgId.empty()) {
@@ -186,54 +162,50 @@ bool ViewMessageTable::exists(std::string_view sessionId, std::string_view msgId
     return found;
 }
 
-void ViewMessageTable::rewrite(
+void ViewMessageTable::applyRewrite(
+    agentxx::util::SqliteDb&        db,
     std::string_view                sessionId,
     const std::vector<ViewMessage>& msgs,
     uint64_t                        msgIdCounter,
     uint64_t                        viewSeqCounter
 ) {
-    db_.writeOp(sessionId, "rewriteViewMessages", [&](agentxx::util::SqliteDb& db) {
-        SessionDb::runTransaction(db, [&]() {
-            // 整段替换: 先清空旧行再按新顺序写回 (seq 从 1 开始, 与内存下标一致)
-            db.exec("DELETE FROM view_message");
-            auto insert = db.prepare(
-                "INSERT INTO view_message(seq, json, msg_id) VALUES (?, ?, ?)"
-            );
-            int64_t  lastActiveMs = 0;
-            uint64_t seq          = 0;
-            for (const auto& msg : msgs) {
-                ++seq;
-                insert.reset();
-                insert.bindInt64(1, static_cast<int64_t>(seq));
-                insert.bindText(2, dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson()));
-                insert.bindText(3, msg.id);
-                insert.step();
-                if (msg.startTimeMs > lastActiveMs) {
-                    lastActiveMs = msg.startTimeMs;
-                }
-            }
+    // 整段替换: 先清空旧行再按新顺序写回 (seq 从 1 开始, 与内存下标一致)
+    db.exec("DELETE FROM view_message");
+    auto insert
+        = db.prepare("INSERT INTO view_message(seq, json, msg_id) VALUES (?, ?, ?)");
+    int64_t  lastActiveMs = 0;
+    uint64_t seq          = 0;
+    for (const auto& msg : msgs) {
+        ++seq;
+        insert.reset();
+        insert.bindInt64(1, static_cast<int64_t>(seq));
+        insert.bindText(2, dumpJsonUtf8(stripAttachmentDataUrl(msg).toJson()));
+        insert.bindText(3, msg.id);
+        insert.step();
+        if (msg.startTimeMs > lastActiveMs) {
+            lastActiveMs = msg.startTimeMs;
+        }
+    }
 
-            auto meta = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
-                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-            meta.bindText(1, session_store_detail::kMetaMsgIdCounter);
-            meta.bindInt64(2, static_cast<int64_t>(msgIdCounter));
-            meta.step();
-            meta.reset();
-            meta.bindText(1, session_store_detail::kMetaViewSeqCounter);
-            meta.bindInt64(2, static_cast<int64_t>(viewSeqCounter));
-            meta.step();
-            meta.reset();
-            meta.bindText(1, session_store_detail::kMetaSessionId);
-            meta.bindText(2, std::string{sessionId});
-            meta.step();
-            if (lastActiveMs > 0) {
-                meta.reset();
-                meta.bindText(1, session_store_detail::kMetaLastActiveMs);
-                meta.bindInt64(2, lastActiveMs);
-                meta.step();
-            }
-        });
-    });
+    auto meta = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    meta.bindText(1, session_store_detail::kMetaMsgIdCounter);
+    meta.bindInt64(2, static_cast<int64_t>(msgIdCounter));
+    meta.step();
+    meta.reset();
+    meta.bindText(1, session_store_detail::kMetaViewSeqCounter);
+    meta.bindInt64(2, static_cast<int64_t>(viewSeqCounter));
+    meta.step();
+    meta.reset();
+    meta.bindText(1, session_store_detail::kMetaSessionId);
+    meta.bindText(2, std::string{sessionId});
+    meta.step();
+    if (lastActiveMs > 0) {
+        meta.reset();
+        meta.bindText(1, session_store_detail::kMetaLastActiveMs);
+        meta.bindInt64(2, lastActiveMs);
+        meta.step();
+    }
 }
 
 std::vector<ViewMessage>
@@ -244,6 +216,20 @@ std::vector<ViewMessage>
     }
     const int64_t endSeq = static_cast<int64_t>(startIndex) + static_cast<int64_t>(count);
     db_.readOp(sessionId, "loadViewMessagesPage", [&](agentxx::util::SqliteDb& db) {
+        // 投影表落后于日志 (写连接打开时才修复): 按日志在内存里重放再切片
+        if (SessionJournalDb::projectionSeq(db) != SessionJournalDb::committedSeq(db)) {
+            const auto state = SessionJournalDb::replay(db, SessionJournalDb::committedSeq(db));
+            for (size_t i = 0; i < state.viewMessages.size(); ++i) {
+                const uint64_t seq = state.viewSeqs[i];
+                if (static_cast<int64_t>(seq) > static_cast<int64_t>(startIndex)
+                    && static_cast<int64_t>(seq) <= endSeq) {
+                    auto msg = state.viewMessages[i];
+                    normalizeLoadedViewMessage(msg);
+                    out.push_back(std::move(msg));
+                }
+            }
+            return;
+        }
         auto stmt = db.prepare(
             "SELECT json FROM view_message WHERE seq > ? AND seq <= ? ORDER BY seq"
         );
@@ -280,6 +266,24 @@ std::vector<SequencedViewMessage> ViewMessageTable::loadAfter(
 ) {
     std::vector<SequencedViewMessage> out;
     db_.readOp(sessionId, "loadViewMessagesAfter", [&](agentxx::util::SqliteDb& db) {
+        // 投影表落后于日志 (写连接打开时才修复): 按日志在内存里重放再过滤
+        if (SessionJournalDb::projectionSeq(db) != SessionJournalDb::committedSeq(db)) {
+            const auto state = SessionJournalDb::replay(db, SessionJournalDb::committedSeq(db));
+            for (size_t i = 0; i < state.viewMessages.size(); ++i) {
+                if (state.viewSeqs[i] <= afterSeq) {
+                    continue;
+                }
+                SequencedViewMessage row;
+                row.seq     = state.viewSeqs[i];
+                row.message = state.viewMessages[i];
+                normalizeLoadedViewMessage(row.message);
+                out.push_back(std::move(row));
+                if (limit > 0 && out.size() >= limit) {
+                    break;
+                }
+            }
+            return;
+        }
         auto stmt = limit > 0
                         ? db.prepare("SELECT seq, json FROM view_message WHERE seq > ? "
                                      "ORDER BY seq LIMIT ?")
@@ -398,25 +402,21 @@ void ViewMessageTable::fillMissingCounters(
 // LlmContextTable
 // ---------------------------------------------------------------------------
 
-void LlmContextTable::save(std::string_view sessionId, std::string_view llmMessagesJson) {
-    db_.writeOp(sessionId, "saveLlmMessages", [&](agentxx::util::SqliteDb& db) {
-        SessionDb::runTransaction(db, [&]() {
-            // 整表替换 (单行上下文)
-            db.exec("DELETE FROM llm_context");
-            auto insert = db.prepare("INSERT INTO llm_context(id, json) VALUES (1, ?)");
-            // 直接绑定会话给出的文本 (与旧路径 dumpJsonUtf8(llmMessages) 等价:
-            // 文本非法 UTF-8 时同样按 U+FFFD 修复, 保证库内可被 simdjson 解析)
-            // allowBackstop = true: 含 U+FFFD 的文本仍是合法 UTF-8, 不需要修复
-            if (utilxx_base::utf8IsAvail(llmMessagesJson, /*allowBackstop=*/true)) {
-                insert.bindText(1, llmMessagesJson);
-            } else {
-                std::string repaired{llmMessagesJson};
-                (void)utilxx_base::utf8Repair(repaired);
-                insert.bindText(1, repaired);
-            }
-            insert.step();
-        });
-    });
+void LlmContextTable::applySave(agentxx::util::SqliteDb& db, std::string_view llmMessagesJson) {
+    // 整表替换 (单行上下文)
+    db.exec("DELETE FROM llm_context");
+    auto insert = db.prepare("INSERT INTO llm_context(id, json) VALUES (1, ?)");
+    // 直接绑定会话给出的文本 (与旧路径 dumpJsonUtf8(llmMessages) 等价:
+    // 文本非法 UTF-8 时同样按 U+FFFD 修复, 保证库内可被 simdjson 解析)
+    // allowBackstop = true: 含 U+FFFD 的文本仍是合法 UTF-8, 不需要修复
+    if (utilxx_base::utf8IsAvail(llmMessagesJson, /*allowBackstop=*/true)) {
+        insert.bindText(1, llmMessagesJson);
+    } else {
+        std::string repaired{llmMessagesJson};
+        (void)utilxx_base::utf8Repair(repaired);
+        insert.bindText(1, repaired);
+    }
+    insert.step();
 }
 
 void LlmContextTable::read(agentxx::util::SqliteDb& db, utilxx_base::Json& out) {
@@ -430,67 +430,60 @@ void LlmContextTable::read(agentxx::util::SqliteDb& db, utilxx_base::Json& out) 
 // SessionInputTable
 // ---------------------------------------------------------------------------
 
-void SessionInputTable::add(
-    std::string_view                       sessionId,
+void SessionInputTable::applyAdd(
+    agentxx::util::SqliteDb&                db,
     const SessionStore::SessionInputRecord& record
 ) {
     if (record.id.empty()) {
         return;
     }
-    db_.accessOp(sessionId, "addSessionInput", [&](agentxx::util::SqliteDb& db) {
-        auto insert = db.prepare(
-            "INSERT INTO session_input(id, payload, delivery, status, admitted_seq, "
-            "promoted_seq, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, "
-            "delivery = excluded.delivery, status = excluded.status"
-        );
-        insert.bindText(1, record.id);
-        insert.bindText(2, record.payload);
-        insert.bindText(3, record.delivery);
-        insert.bindText(
-            4,
-            record.status.empty() ? std::string{SessionStore::SessionInputStatus::Admitted}
-                                  : record.status
-        );
-        insert.bindInt64(5, record.admittedSeq);
-        insert.bindInt64(6, record.promotedSeq);
-        insert.bindInt64(7, record.createdMs);
-        insert.step();
-    });
+    auto insert = db.prepare(
+        "INSERT INTO session_input(id, payload, delivery, status, admitted_seq, "
+        "promoted_seq, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, "
+        "delivery = excluded.delivery, status = excluded.status"
+    );
+    insert.bindText(1, record.id);
+    insert.bindText(2, record.payload);
+    insert.bindText(3, record.delivery);
+    insert.bindText(
+        4,
+        record.status.empty() ? std::string{SessionStore::SessionInputStatus::Admitted}
+                              : record.status
+    );
+    insert.bindInt64(5, record.admittedSeq);
+    insert.bindInt64(6, record.promotedSeq);
+    insert.bindInt64(7, record.createdMs);
+    insert.step();
 }
 
-void SessionInputTable::markPromoted(
-    std::string_view sessionId,
-    std::string_view id,
-    uint64_t         promotedSeq
+void SessionInputTable::applyPromoted(
+    agentxx::util::SqliteDb& db,
+    std::string_view         id,
+    uint64_t                 promotedSeq
 ) {
     if (id.empty()) {
         return;
     }
-    db_.accessOp(sessionId, "markSessionInputPromoted", [&](agentxx::util::SqliteDb& db) {
-        auto update
-            = db.prepare("UPDATE session_input SET status = ?, promoted_seq = ? WHERE id = ?");
-        update.bindText(1, std::string{SessionStore::SessionInputStatus::Promoted});
-        update.bindInt64(2, static_cast<int64_t>(promotedSeq));
-        update.bindText(3, id);
-        update.step();
-    });
+    auto update = db.prepare("UPDATE session_input SET status = ?, promoted_seq = ? WHERE id = ?");
+    update.bindText(1, std::string{SessionStore::SessionInputStatus::Promoted});
+    update.bindInt64(2, static_cast<int64_t>(promotedSeq));
+    update.bindText(3, id);
+    update.step();
 }
 
-void SessionInputTable::setStatus(
-    std::string_view sessionId,
-    std::string_view id,
-    std::string_view status
+void SessionInputTable::applyStatus(
+    agentxx::util::SqliteDb& db,
+    std::string_view         id,
+    std::string_view         status
 ) {
     if (id.empty() || status.empty()) {
         return;
     }
-    db_.accessOp(sessionId, "setSessionInputStatus", [&](agentxx::util::SqliteDb& db) {
-        auto update = db.prepare("UPDATE session_input SET status = ? WHERE id = ?");
-        update.bindText(1, status);
-        update.bindText(2, id);
-        update.step();
-    });
+    auto update = db.prepare("UPDATE session_input SET status = ? WHERE id = ?");
+    update.bindText(1, status);
+    update.bindText(2, id);
+    update.step();
 }
 
 std::vector<SessionStore::SessionInputRecord>
@@ -531,25 +524,26 @@ std::vector<SessionStore::SessionInputRecord>
 // UsageTable
 // ---------------------------------------------------------------------------
 
-void UsageTable::add(std::string_view sessionId, const SessionStore::UsageRecord& record) {
-    db_.accessOp(sessionId, "addUsage", [&](agentxx::util::SqliteDb& db) {
-        auto insert
-            = db.prepare("INSERT INTO usage(time_ms, model, prompt_tokens, completion_tokens, "
-                         "total_tokens, cached_prompt_tokens, cache_write_prompt_tokens, "
-                         "reasoning_tokens, ok, error_kind) "
-                         "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        insert.bindInt64(1, record.timeMs);
-        insert.bindText(2, record.model);
-        insert.bindInt64(3, record.promptTokens);
-        insert.bindInt64(4, record.completionTokens);
-        insert.bindInt64(5, record.totalTokens);
-        insert.bindInt64(6, record.cachedPromptTokens);
-        insert.bindInt64(7, record.cacheWritePromptTokens);
-        insert.bindInt64(8, record.reasoningTokens);
-        insert.bindInt64(9, record.ok ? 1 : 0);
-        insert.bindText(10, record.errorKind);
-        insert.step();
-    });
+void UsageTable::applyAdd(
+    agentxx::util::SqliteDb&              db,
+    const SessionStore::UsageRecord& record
+) {
+    auto insert
+        = db.prepare("INSERT INTO usage(time_ms, model, prompt_tokens, completion_tokens, "
+                     "total_tokens, cached_prompt_tokens, cache_write_prompt_tokens, "
+                     "reasoning_tokens, ok, error_kind) "
+                     "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    insert.bindInt64(1, record.timeMs);
+    insert.bindText(2, record.model);
+    insert.bindInt64(3, record.promptTokens);
+    insert.bindInt64(4, record.completionTokens);
+    insert.bindInt64(5, record.totalTokens);
+    insert.bindInt64(6, record.cachedPromptTokens);
+    insert.bindInt64(7, record.cacheWritePromptTokens);
+    insert.bindInt64(8, record.reasoningTokens);
+    insert.bindInt64(9, record.ok ? 1 : 0);
+    insert.bindText(10, record.errorKind);
+    insert.step();
 }
 
 SessionStore::UsageSummary UsageTable::summary(std::string_view sessionId) {

@@ -41,9 +41,13 @@ public:
     /// 会话标题来源: "user" (用户改名) / "auto" (首条用户消息预览) / 空 (未知)
     std::string titleSource(std::string_view sessionId);
 
-    /// 设置会话标题并标记来源为用户 (再写入 meta.titleSource = "user")
-    /// - 空标题忽略并返回 false
-    bool setTitle(std::string_view sessionId, std::string_view title);
+    /// 把"设置会话标题"事件应用到 meta 表（title + titleSource 一起写）
+    /// - 写路径是 SessionStore::setSessionTitle（先追加日志事件，再调本函数投影）
+    static void applyTitle(
+        agentxx::util::SqliteDb& db,
+        std::string_view         title,
+        std::string_view         source
+    );
 
     /// 读取已打开读连接上的 meta 计数与标题 (供 SessionStore::loadSession)
     /// - 读取 msgIdCounter / viewSeqCounter / title; 数据库错误抛出交给调用方

@@ -2,10 +2,12 @@
 
 #include "agentxx/agent/session_catalog.h"
 #include "agentxx/agent/session_db.h"
+#include "agentxx/agent/session_journal_db.h"
 #include "agentxx/agent/session_tables.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
+#include <cstddef>
 #include <fmt/format.h>
 
 namespace agentxx {
@@ -53,11 +55,13 @@ std::string previewOfTitle(std::string_view s, size_t max) {
 
 } // namespace
 
-/// SessionStore 的实现组成: 连接与迁移 (SessionDb) + 各表读写对象 + 目录检索
+/// SessionStore 的实现组成: 连接与恢复 (SessionDb) + 各表读写对象 + 目录检索
+///
+/// 写入都经日志事件 (SessionJournalDb::commitEvent): 日志帧、投影与进度同一事务;
+/// 各表对象只保留读取与投影应用方法。
 struct SessionStore::Impl {
     SessionDb         db;
     ViewMessageTable  viewMessages;
-    LlmContextTable   llmContext;
     SessionInputTable sessionInputs;
     UsageTable        usage;
     ShareStoreTable   shareStore;
@@ -66,7 +70,6 @@ struct SessionStore::Impl {
     Impl(std::string rootDir, bool enableWriterLease) :
         db(std::move(rootDir), enableWriterLease),
         viewMessages(db),
-        llmContext(db),
         sessionInputs(db),
         usage(db),
         shareStore(db),
@@ -113,10 +116,94 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
     // - 另一进程正在写该会话 (持有写租约) 时, 本进程仍可读取历史, 不会因
     //   读操作而互相阻塞; 写操作才需要租约
     // - 文件不存在 = 从未写入过, 直接返回空 (避免只读访问创建目录/空文件)
-    // - 库版本高于本程序支持的版本时拒绝读取 (按老结构解析只会得到空历史)
+    // - 库版本不是当前版本时拒绝读取
     auto db = impl_->db.openRead(sessionId, "loadSession");
     if (!db) {
         return out;
+    }
+    // 会话日志校验: 日志是会话的权威记录
+    // - 中间损坏: 拒绝打开 (记日志并按空结构返回)
+    // - 尾部不完整或投影表落后: 按完整帧在内存里重放, 得到与投影一致的会话状态
+    //   (库内修复在下次打开写连接时做, 见 SessionJournalDb::recover)
+    // - 日志完整且投影跟上: 直接读投影表 (与原来同一条路径)
+    uint64_t committed  = 0;
+    uint64_t projection = 0;
+    auto     check      = SessionJournalDb::CheckResult{};
+    const bool journalRead = agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            committed  = SessionJournalDb::committedSeq(*db);
+            projection = SessionJournalDb::projectionSeq(*db);
+            check      = SessionJournalDb::validate(*db, committed);
+            return true;
+        },
+        [&](std::string errmsg) -> bool {
+            XX_LOGE(
+                "SessionStore: loadSession({}) failed to check the session journal: {}",
+                sessionId,
+                errmsg
+            );
+            return false;
+        }
+    );
+    if (!journalRead) {
+        return out;
+    }
+    if (check.status == SessionJournalDb::CheckStatus::Corrupted) {
+        XX_LOGE(
+            "SessionStore: loadSession({}) refused: the session journal is damaged at seq {} "
+            "(committed {}, valid {})",
+            sessionId,
+            check.badSeq,
+            committed,
+            check.validSeq
+        );
+        return out;
+    }
+    if (check.status == SessionJournalDb::CheckStatus::TornTail || projection != committed) {
+        const uint64_t upToSeq = check.status == SessionJournalDb::CheckStatus::TornTail
+                                     ? check.validSeq
+                                     : committed;
+        XX_LOGW(
+            "SessionStore: loadSession({}) replays the session journal (committed {}, "
+            "projection {}, valid {}, torn tail {})",
+            sessionId,
+            committed,
+            projection,
+            check.validSeq,
+            check.status == SessionJournalDb::CheckStatus::TornTail
+        );
+        const bool replayed = agentxx::util::catchError<bool>(
+            [&]() -> bool {
+                const auto state = SessionJournalDb::replay(*db, upToSeq);
+                const auto total = state.viewMessages.size();
+                size_t     begin = 0;
+                if (tailCount > 0 && total > tailCount) {
+                    begin = total - tailCount;
+                }
+                out.viewMessages.assign(
+                    state.viewMessages.begin() + static_cast<std::ptrdiff_t>(begin),
+                    state.viewMessages.end()
+                );
+                for (auto& msg : out.viewMessages) {
+                    normalizeLoadedViewMessage(msg);
+                }
+                // 窗口首条的绝对下标 = 首条消息的 seq - 1 (与 readWindow 用同一规则)
+                if (begin < state.viewSeqs.size() && state.viewSeqs[begin] > 0) {
+                    out.viewWindowBase = state.viewSeqs[begin] - 1;
+                }
+                out.llmMessages  = state.llmMessages;
+                out.msgIdCounter = state.msgIdCounter;
+                out.lastViewSeq  = state.lastViewSeq;
+                out.usage        = state.usage;
+                out.title        = state.title;
+                return true;
+            },
+            [&](std::string errmsg) -> bool {
+                XX_LOGE("SessionStore: loadSession({}) replay failed: {}", sessionId, errmsg);
+                return false;
+            }
+        );
+        return replayed ? out : LoadedSession{};
     }
     // 分区恢复 (崩溃/断电后尽量少丢数据):
     // - 单行 JSON 解析失败 (历史遗留脏数据/编码异常) 只跳过该行, 不再整体丢弃
@@ -231,11 +318,29 @@ void SessionStore::appendViewMessage(
     uint64_t           msgIdCounter,
     uint64_t           seq
 ) {
-    impl_->viewMessages.append(sessionId, msg, msgIdCounter, seq);
+    impl_->db.writeOp(sessionId, "appendViewMessage", [&](agentxx::util::SqliteDb& db) {
+        // seq == 0 的老调用方: 序号接着投影表里最大的序号往后排
+        const uint64_t viewSeq = seq > 0 ? seq : SessionJournalDb::nextViewSeq(db);
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeViewAppendEvent(msg, msgIdCounter, viewSeq)
+        );
+    });
 }
 
 void SessionStore::updateViewMessage(std::string_view sessionId, const ViewMessage& msg) {
-    impl_->viewMessages.update(sessionId, msg);
+    if (msg.id.empty()) {
+        XX_LOGD("SessionStore: updateViewMessage({}) skipped (empty msg id)", sessionId);
+        return;
+    }
+    impl_->db.writeOp(sessionId, "updateViewMessage", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeViewUpdateEvent(msg)
+        );
+    });
 }
 
 bool SessionStore::viewMessageExists(std::string_view sessionId, std::string_view msgId) {
@@ -248,18 +353,39 @@ void SessionStore::rewriteViewMessages(
     uint64_t                        msgIdCounter,
     uint64_t                        viewSeqCounter
 ) {
-    impl_->viewMessages.rewrite(sessionId, msgs, msgIdCounter, viewSeqCounter);
+    impl_->db.writeOp(sessionId, "rewriteViewMessages", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeViewRewriteEvent(msgs, msgIdCounter, viewSeqCounter)
+        );
+    });
 }
 
 void SessionStore::saveLlmMessages(std::string_view sessionId, std::string_view llmMessagesJson) {
-    impl_->llmContext.save(sessionId, llmMessagesJson);
+    impl_->db.writeOp(sessionId, "saveLlmMessages", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeLlmContextSaveEvent(llmMessagesJson)
+        );
+    });
 }
 
 void SessionStore::addSessionInput(
     std::string_view                        sessionId,
     const SessionStore::SessionInputRecord& record
 ) {
-    impl_->sessionInputs.add(sessionId, record);
+    if (record.id.empty()) {
+        return;
+    }
+    impl_->db.writeOp(sessionId, "addSessionInput", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeInputAddEvent(record)
+        );
+    });
 }
 
 void SessionStore::markSessionInputPromoted(
@@ -267,7 +393,16 @@ void SessionStore::markSessionInputPromoted(
     std::string_view id,
     uint64_t         promotedSeq
 ) {
-    impl_->sessionInputs.markPromoted(sessionId, id, promotedSeq);
+    if (id.empty()) {
+        return;
+    }
+    impl_->db.writeOp(sessionId, "markSessionInputPromoted", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeInputPromoteEvent(id, promotedSeq)
+        );
+    });
 }
 
 void SessionStore::setSessionInputStatus(
@@ -275,7 +410,16 @@ void SessionStore::setSessionInputStatus(
     std::string_view id,
     std::string_view status
 ) {
-    impl_->sessionInputs.setStatus(sessionId, id, status);
+    if (id.empty() || status.empty()) {
+        return;
+    }
+    impl_->db.writeOp(sessionId, "setSessionInputStatus", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeInputStatusEvent(id, status)
+        );
+    });
 }
 
 std::vector<SessionStore::SessionInputRecord>
@@ -284,7 +428,13 @@ std::vector<SessionStore::SessionInputRecord>
 }
 
 void SessionStore::addUsage(std::string_view sessionId, const UsageRecord& record) {
-    impl_->usage.add(sessionId, record);
+    impl_->db.writeOp(sessionId, "addUsage", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeUsageAddEvent(record)
+        );
+    });
 }
 
 SessionStore::UsageSummary SessionStore::usageSummary(std::string_view sessionId) {
@@ -305,7 +455,16 @@ std::string SessionStore::sessionTitleSource(std::string_view sessionId) {
 }
 
 bool SessionStore::setSessionTitle(std::string_view sessionId, std::string_view title) {
-    return impl_->catalog.setTitle(sessionId, title);
+    if (title.empty()) {
+        return false;
+    }
+    return impl_->db.writeOp(sessionId, "setSessionTitle", [&](agentxx::util::SqliteDb& db) {
+        SessionJournalDb::commitEvent(
+            db,
+            sessionId,
+            SessionJournalDb::makeTitleSetEvent(title, "user")
+        );
+    });
 }
 
 std::vector<SessionStore::SessionSearchHit>

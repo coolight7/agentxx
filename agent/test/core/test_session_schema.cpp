@@ -1,6 +1,8 @@
 #include "agentxx-test/core/test_session_schema.h"
 
 #include "agentxx-test/fixtures/foreign_writer_lock.h"
+#include "agentxx/agent/session_journal.h"
+#include "agentxx/agent/session_journal_db.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/sqlite.h"
@@ -80,6 +82,22 @@ agentxx::agent::ViewMessage makeMsg(std::string id, std::string text) {
     return msg;
 }
 
+/// 在指定库文件上直接执行一条 SQL (测试注入/检查用)
+void execSql(const std::string& dbFile, std::string_view sql) {
+    (void)agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            agentxx::util::SqliteDb db;
+            db.open(dbFile);
+            db.exec(sql);
+            return true;
+        },
+        [&](std::string errmsg) -> bool {
+            XX_LOGW("test: exec sql on {} failed: {}", dbFile, errmsg);
+            return false;
+        }
+    );
+}
+
 /// 读取 meta.schema_version (-1 = 无记录/读失败)
 int readSchemaVersionAt(const std::string& dbFile) {
     int out = -1;
@@ -90,6 +108,27 @@ int readSchemaVersionAt(const std::string& dbFile) {
             auto stmt = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'");
             if (stmt.step()) {
                 out = static_cast<int>(stmt.columnInt64(0));
+            }
+            return true;
+        },
+        [&](std::string) -> bool {
+            return false;
+        }
+    );
+    return out;
+}
+
+/// 读取 meta 里的一个数字 (-1 = 无该键/读失败)
+int64_t readMetaInt(const std::string& dbFile, std::string_view key) {
+    int64_t out = -1;
+    agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            agentxx::util::SqliteDb db;
+            db.open(dbFile);
+            auto stmt = db.prepare("SELECT value FROM meta WHERE key = ?");
+            stmt.bindText(1, key);
+            if (stmt.step()) {
+                out = stmt.columnInt64(0);
             }
             return true;
         },
@@ -186,8 +225,80 @@ std::string jsonOfMsgId(const std::string& dbFile, std::string_view msgId) {
     return out;
 }
 
+/// 日志里某一帧的种类编号 (-1 = 没有这一帧/读失败)
+int64_t journalKindAt(const std::string& dbFile, int64_t seq) {
+    int64_t out = -1;
+    agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            agentxx::util::SqliteDb db;
+            db.open(dbFile);
+            auto stmt = db.prepare("SELECT kind FROM journal WHERE seq = ?");
+            stmt.bindInt64(1, seq);
+            if (stmt.step()) {
+                out = stmt.columnInt64(0);
+            }
+            return true;
+        },
+        [&](std::string) -> bool {
+            return false;
+        }
+    );
+    return out;
+}
+
+/// 已提交前缀的每一帧都完整 (种类、长度、CRC32 都对)
+bool journalValidAt(const std::string& dbFile) {
+    bool ok = false;
+    agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            agentxx::util::SqliteDb db;
+            db.open(dbFile);
+            const auto committed = agentxx::agent::SessionJournalDb::committedSeq(db);
+            const auto check     = agentxx::agent::SessionJournalDb::validate(db, committed);
+            ok = check.status == agentxx::agent::SessionJournalDb::CheckStatus::Ok
+                 && check.validSeq == committed;
+            return true;
+        },
+        [&](std::string) -> bool {
+            return false;
+        }
+    );
+    return ok;
+}
+
+/// 把日志里指定序号的帧改掉一个字节 (长度不变, CRC 不再对): 模拟帧损坏
+void corruptJournalFrameAt(const std::string& dbFile, int64_t seq) {
+    (void)agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            agentxx::util::SqliteDb db;
+            db.open(dbFile);
+            std::string payload;
+            {
+                auto stmt = db.prepare("SELECT payload FROM journal WHERE seq = ?");
+                stmt.bindInt64(1, seq);
+                if (!stmt.step()) {
+                    return true;
+                }
+                payload = stmt.columnText(0);
+            }
+            if (!payload.empty()) {
+                auto& ch = payload[payload.size() / 2];
+                ch       = (ch == 'x') ? 'y' : 'x';
+            }
+            auto update = db.prepare("UPDATE journal SET payload = ? WHERE seq = ?");
+            update.bindText(1, payload);
+            update.bindInt64(2, seq);
+            update.step();
+            return true;
+        },
+        [&](std::string) -> bool {
+            return false;
+        }
+    );
+}
+
 /// 建立一个"老版本"会话库: 只有四张老表, 无 msg_id 列 / 无 schema_version /
-/// 无 usage 表 (模拟早期版本的历史数据结构)
+/// 无 usage 表 / 无 journal 表 (模拟早期版本的历史数据结构)
 void createLegacyDb(const std::string& dbFile) {
     fs::create_directories(utilxx_base::utf8ToPath(fs::path{dbFile}.parent_path().string()));
     agentxx::util::SqliteDb db;
@@ -216,61 +327,6 @@ CREATE TABLE store (
     db.close();
 }
 
-/// 建立一个 v2 结构的会话库 (缓存写入量列迁移的起点):
-/// 结构上到 v2 为止 (usage 表**没有** cache_write_prompt_tokens 列, 有 session_input),
-/// 且 meta.schema_version = 2, 用于验证按相邻步骤迁移到 v3
-void createV2Db(const std::string& dbFile) {
-    fs::create_directories(utilxx_base::utf8ToPath(fs::path{dbFile}.parent_path().string()));
-    agentxx::util::SqliteDb db;
-    db.open(dbFile);
-    db.exec(R"sql(
-CREATE TABLE view_message (
-    seq    INTEGER PRIMARY KEY AUTOINCREMENT,
-    json   TEXT NOT NULL,
-    msg_id TEXT
-);
-CREATE TABLE llm_context (
-    id   INTEGER PRIMARY KEY CHECK (id = 1),
-    json TEXT NOT NULL
-);
-CREATE TABLE meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE store (
-    id    INTEGER PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE usage (
-    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
-    time_ms              INTEGER NOT NULL,
-    model                TEXT NOT NULL,
-    prompt_tokens        INTEGER NOT NULL DEFAULT 0,
-    completion_tokens    INTEGER NOT NULL DEFAULT 0,
-    total_tokens         INTEGER NOT NULL DEFAULT 0,
-    cached_prompt_tokens INTEGER NOT NULL DEFAULT 0,
-    reasoning_tokens     INTEGER NOT NULL DEFAULT 0,
-    ok                   INTEGER NOT NULL DEFAULT 1,
-    error_kind           TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE session_input (
-    id           TEXT PRIMARY KEY,
-    payload      TEXT NOT NULL,
-    delivery     TEXT NOT NULL DEFAULT '',
-    status       TEXT NOT NULL DEFAULT 'admitted',
-    admitted_seq INTEGER NOT NULL DEFAULT 0,
-    promoted_seq INTEGER NOT NULL DEFAULT 0,
-    created_ms   INTEGER NOT NULL DEFAULT 0
-);
-)sql");
-    db.exec("INSERT INTO meta(key, value) VALUES('schema_version', '2')");
-    // 历史用量记录: v2 形态 (没有"缓存写入量"这一列)
-    db.exec("INSERT INTO usage(time_ms, model, prompt_tokens, completion_tokens, total_tokens, "
-            "cached_prompt_tokens, reasoning_tokens, ok, error_kind) "
-            "VALUES(1700000000000, 'legacy-model', 10, 5, 15, 3, 1, 1, '')");
-    db.close();
-}
-
 } // namespace
 
 TestResult testSessionSchema() {
@@ -280,7 +336,7 @@ TestResult testSessionSchema() {
     auto root = makeTempRoot();
 
     // -----------------------------------------------------------------------
-    // A) 新库: 首次写入即建立完整结构并记录 schema 版本
+    // A) 新库: 首次写入即建立完整结构、记录 schema 版本, 并写下一帧日志
     // -----------------------------------------------------------------------
     const auto dbNew = sessionDbFile(root, "s-new");
     {
@@ -291,69 +347,86 @@ TestResult testSessionSchema() {
         XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "view_message", "msg_id"));
         XX_TEST_EXPECT_TRUE(tableExists(dbNew, "usage"));
         XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "usage", "error_kind"));
-        XX_TEST_EXPECT_FALSE(fs::exists(utilxx_base::utf8ToPath(dbNew + ".bak.v0")));
+        XX_TEST_EXPECT_TRUE(tableExists(dbNew, "journal"));
+        XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "journal", "seq"));
+        XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "journal", "kind"));
+        XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "journal", "payload"));
+        XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "journal", "length"));
+        XX_TEST_EXPECT_TRUE(tableHasColumn(dbNew, "journal", "crc32"));
+        // 一条事件: 日志帧 + 投影 + 进度计数
+        XX_TEST_EXPECT_EQ(countRows(dbNew, "journal"), int64_t{1});
+        XX_TEST_EXPECT_EQ(countRows(dbNew, "view_message"), int64_t{1});
+        XX_TEST_EXPECT_EQ(readMetaInt(dbNew, "committed_seq"), int64_t{1});
+        XX_TEST_EXPECT_EQ(readMetaInt(dbNew, "projection_seq"), int64_t{1});
+        XX_TEST_EXPECT_EQ(readMetaInt(dbNew, "generation"), int64_t{1});
+        XX_TEST_EXPECT_EQ(readMetaInt(dbNew, "writer_epoch"), int64_t{1});
+        XX_TEST_EXPECT_EQ(
+            journalKindAt(dbNew, 1),
+            static_cast<int64_t>(agentxx::agent::SessionEventKind::ViewAppend)
+        );
+        XX_TEST_EXPECT_TRUE(journalValidAt(dbNew));
     }
 
     // -----------------------------------------------------------------------
-    // B) 老库: 缺少 msg_id 列 / schema_version / usage 表时自动补齐, 数据保留,
-    //    迁移前留一份备份
+    // B) 旧库 (无 schema_version): 读/写都拒绝, 不迁移也不动老数据
     // -----------------------------------------------------------------------
     const auto dbLegacy = sessionDbFile(root, "s-legacy");
     createLegacyDb(dbLegacy);
     {
         SessionStore store{root};
-        // 读路径不迁移: 老库的历史按老结构照常读到
+        // 读路径: 拒绝打开 (按空结构返回), 版本号未变
         auto loaded = store.loadSession("s-legacy");
-        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(loaded.viewMessages[0].id, std::string{"legacy-1"});
-        XX_TEST_EXPECT_EQ(loaded.msgIdCounter, uint64_t{1});
-        XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbLegacy), -1); // 还没写过, 版本仍未记录
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{0});
+        XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbLegacy), -1);
 
-        // 写路径触发迁移
-        store.appendViewMessage("s-legacy", makeMsg("m2", "after migration"), 2);
-        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+        // 写路径: 明确失败并记下该会话的写失败原因
+        store.appendViewMessage("s-legacy", makeMsg("m2", "should not be written"), 2);
+        XX_TEST_EXPECT_FALSE(store.lastWriteError().empty());
+        XX_TEST_EXPECT_FALSE(store.lastWriteError("s-legacy").empty());
+        XX_TEST_EXPECT_TRUE(store.lastWriteError("s-other").empty());
+        store.saveLlmMessages("s-legacy", "[]");
+        XX_TEST_EXPECT_FALSE(store.lastWriteError("s-legacy").empty());
     }
-    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbLegacy), SessionStore::kSchemaVersion);
-    XX_TEST_EXPECT_TRUE(tableHasColumn(dbLegacy, "view_message", "msg_id"));
-    XX_TEST_EXPECT_TRUE(tableExists(dbLegacy, "usage"));
-    XX_TEST_EXPECT_EQ(countRows(dbLegacy, "view_message"), int64_t{2});
-    // 老行的 msg_id 由 json 写回
-    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbLegacy, "legacy-1").empty());
-    XX_TEST_EXPECT_TRUE(fs::exists(utilxx_base::utf8ToPath(dbLegacy + ".bak.v0")));
+    // 老库原样保留: 仍是老表结构, 旧行还在, 没有新写的数据
+    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbLegacy), -1);
+    XX_TEST_EXPECT_EQ(countRows(dbLegacy, "view_message"), int64_t{1});
+    XX_TEST_EXPECT_FALSE(tableExists(dbLegacy, "journal"));
+    XX_TEST_EXPECT_TRUE(jsonOfMsgId(dbLegacy, "m2").empty());
+    {
+        // 用户清掉旧目录后, 同一 sessionId 重新建立当前版本的库
+        std::error_code ec;
+        fs::remove_all(utilxx_base::utf8ToPath(sessionDir(root, "s-legacy")), ec);
+        SessionStore store{root};
+        store.appendViewMessage("s-legacy", makeMsg("m2", "fresh start"), 1);
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+        XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbLegacy), SessionStore::kSchemaVersion);
+        XX_TEST_EXPECT_EQ(countRows(dbLegacy, "view_message"), int64_t{1});
+        XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbLegacy, "m2").empty());
+    }
 
     // -----------------------------------------------------------------------
-    // C) 幂等: 再次打开并写入不重复迁移 (版本不变, 备份文件不被重写)
+    // C) 上一版 schema (v4) 的库同样拒绝: 只接受当前版本
     // -----------------------------------------------------------------------
-    std::error_code ec;
-    const auto      backupFile = dbLegacy + ".bak.v0";
-    const auto      backupTime = fs::last_write_time(utilxx_base::utf8ToPath(backupFile), ec);
-    const int64_t   backupSize
-        = static_cast<int64_t>(fs::file_size(utilxx_base::utf8ToPath(backupFile), ec));
-    std::this_thread::sleep_for(std::chrono::milliseconds{30});
+    const auto dbV4 = sessionDbFile(root, "s-v4");
+    createLegacyDb(dbV4);
+    execSql(dbV4, "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', '4')");
     {
         SessionStore store{root};
-        store.appendViewMessage("s-legacy", makeMsg("m3", "third"), 3);
-        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+        auto         loaded = store.loadSession("s-v4");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{0});
+        store.appendViewMessage("s-v4", makeMsg("v4-new", "should not be written"), 2);
+        XX_TEST_EXPECT_FALSE(store.lastWriteError("s-v4").empty());
     }
-    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbLegacy), SessionStore::kSchemaVersion);
-    XX_TEST_EXPECT_EQ(countRows(dbLegacy, "view_message"), int64_t{3});
-    XX_TEST_EXPECT_EQ(
-        fs::last_write_time(utilxx_base::utf8ToPath(backupFile), ec).time_since_epoch().count(),
-        backupTime.time_since_epoch().count()
-    );
-    (void)backupSize;
+    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbV4), 4);
+    XX_TEST_EXPECT_EQ(countRows(dbV4, "view_message"), int64_t{1});
+    XX_TEST_EXPECT_FALSE(tableExists(dbV4, "journal"));
 
     // -----------------------------------------------------------------------
-    // D) 高版本库: 读写都拒绝, 不破坏原有数据
+    // D) 高版本库 (比本程序新): 读写都拒绝, 不破坏原有数据
     // -----------------------------------------------------------------------
     const auto dbFuture = sessionDbFile(root, "s-future");
     createLegacyDb(dbFuture);
-    {
-        agentxx::util::SqliteDb db;
-        db.open(dbFuture);
-        db.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', '99')");
-        db.close();
-    }
+    execSql(dbFuture, "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', '99')");
     {
         SessionStore store{root};
         auto         loaded = store.loadSession("s-future");
@@ -371,102 +444,343 @@ TestResult testSessionSchema() {
     XX_TEST_EXPECT_EQ(countRows(dbFuture, "view_message"), int64_t{1});
 
     // -----------------------------------------------------------------------
-    // D2) 迁移中断: 迁移步骤失败时不推进版本、不改坏老数据;
-    //     排除故障后重新打开可从旧版本续做 (每步独立事务)
+    // E) 日志恢复: 尾部不完整的帧裁掉、重放投影、补一条恢复事件
     // -----------------------------------------------------------------------
-    const auto dbBroken = sessionDbFile(root, "s-broken");
-    createLegacyDb(dbBroken);
-    {
-        // 制造"迁移做不下去"的库状态: 建一个与 schema 里 session_input 同名的视图,
-        // 迁移建索引时必然失败 (SQLite: views may not be indexed)
-        agentxx::util::SqliteDb db;
-        db.open(dbBroken);
-        db.exec("CREATE VIEW session_input AS SELECT 1 AS id");
-        db.close();
-    }
+    const auto dbTail = sessionDbFile(root, "s-tail");
     {
         SessionStore store{root};
-        // 读路径不受影响: 老库的历史按老结构照常读到
-        auto loaded = store.loadSession("s-broken");
-        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{1});
-        // 写路径: 迁移失败明确失败, 不落数据
-        store.appendViewMessage("s-broken", makeMsg("m-broken", "should not be written"), 2);
+        store.appendViewMessage("s-tail", makeMsg("t1", "one"), 1);
+        store.appendViewMessage("s-tail", makeMsg("t2", "two"), 2);
+        store.appendViewMessage("s-tail", makeMsg("t3", "three"), 3);
+        store.setSessionTitle("s-tail", "tail title");
+        store.saveLlmMessages("s-tail", R"([{"role":"user","content":"ctx"}])");
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+    }
+    // 5 条事件: 3 条追加 + TitleSet + LlmContextSave
+    XX_TEST_EXPECT_EQ(countRows(dbTail, "journal"), int64_t{5});
+    XX_TEST_EXPECT_EQ(countRows(dbTail, "llm_context"), int64_t{1});
+    // 破坏最后一帧 (LlmContextSave): 尾部不完整
+    corruptJournalFrameAt(dbTail, 5);
+    {
+        // 只读加载: 按完整前缀在内存里重放 (最后一条事件被丢弃, 标题保留)
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-tail");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{3});
+        XX_TEST_EXPECT_EQ(loaded.title, std::string{"tail title"});
+        XX_TEST_EXPECT_TRUE(loaded.llmMessages.is_array());
+        XX_TEST_EXPECT_TRUE(loaded.llmMessages.empty());
+        XX_TEST_EXPECT_EQ(loaded.lastViewSeq, uint64_t{3});
+    }
+    {
+        // 写连接打开时修复: 裁掉坏帧、重放 1..4、补恢复事件 (seq 5), 再写新事件 (seq 6)
+        SessionStore store{root};
+        store.appendViewMessage("s-tail", makeMsg("t4", "four"), 4);
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+    }
+    XX_TEST_EXPECT_EQ(countRows(dbTail, "journal"), int64_t{6});
+    XX_TEST_EXPECT_EQ(
+        journalKindAt(dbTail, 5),
+        static_cast<int64_t>(agentxx::agent::SessionEventKind::Recovery)
+    );
+    XX_TEST_EXPECT_EQ(
+        journalKindAt(dbTail, 6),
+        static_cast<int64_t>(agentxx::agent::SessionEventKind::ViewAppend)
+    );
+    XX_TEST_EXPECT_EQ(readMetaInt(dbTail, "committed_seq"), int64_t{6});
+    XX_TEST_EXPECT_EQ(readMetaInt(dbTail, "projection_seq"), int64_t{6});
+    XX_TEST_EXPECT_TRUE(journalValidAt(dbTail));
+    XX_TEST_EXPECT_EQ(countRows(dbTail, "llm_context"), int64_t{0});
+    XX_TEST_EXPECT_EQ(countRows(dbTail, "view_message"), int64_t{4});
+    {
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-tail");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{4});
+        XX_TEST_EXPECT_EQ(loaded.msgIdCounter, uint64_t{4});
+        XX_TEST_EXPECT_EQ(loaded.lastViewSeq, uint64_t{4});
+        XX_TEST_EXPECT_EQ(loaded.title, std::string{"tail title"});
+        XX_TEST_EXPECT_TRUE(loaded.llmMessages.empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // E2) 已提交序号之后缺帧 (日志行缺失): 同样按尾部不完整处理
+    // -----------------------------------------------------------------------
+    const auto dbGap = sessionDbFile(root, "s-gap");
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-gap", makeMsg("g1", "one"), 1);
+        store.appendViewMessage("s-gap", makeMsg("g2", "two"), 2);
+        store.appendViewMessage("s-gap", makeMsg("g3", "three"), 3);
+    }
+    // 删掉最后一帧但保留 committed_seq = 3
+    execSql(dbGap, "DELETE FROM journal WHERE seq = 3");
+    {
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-gap");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(loaded.viewMessages[1].text, std::string{"two"});
+        // 下一次写入触发修复: 重放 1..2, 补恢复事件 (seq 3), 再写 TitleSet (seq 4)
+        XX_TEST_EXPECT_TRUE(store.setSessionTitle("s-gap", "repaired"));
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+    }
+    XX_TEST_EXPECT_EQ(countRows(dbGap, "journal"), int64_t{4});
+    XX_TEST_EXPECT_EQ(
+        journalKindAt(dbGap, 3),
+        static_cast<int64_t>(agentxx::agent::SessionEventKind::Recovery)
+    );
+    XX_TEST_EXPECT_EQ(
+        journalKindAt(dbGap, 4),
+        static_cast<int64_t>(agentxx::agent::SessionEventKind::TitleSet)
+    );
+    XX_TEST_EXPECT_EQ(readMetaInt(dbGap, "committed_seq"), int64_t{4});
+    XX_TEST_EXPECT_EQ(countRows(dbGap, "view_message"), int64_t{2});
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbGap, "g1").empty());
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbGap, "g2").empty());
+    {
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-gap");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(loaded.title, std::string{"repaired"});
+    }
+
+    // -----------------------------------------------------------------------
+    // E3) 中间损坏 (坏帧后面还有帧): 读写都拒绝, 数据不变
+    // -----------------------------------------------------------------------
+    const auto dbMid = sessionDbFile(root, "s-mid");
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-mid", makeMsg("c1", "one"), 1);
+        store.appendViewMessage("s-mid", makeMsg("c2", "two"), 2);
+        store.appendViewMessage("s-mid", makeMsg("c3", "three"), 3);
+        store.appendViewMessage("s-mid", makeMsg("c4", "four"), 4);
+    }
+    corruptJournalFrameAt(dbMid, 2);
+    {
+        SessionStore store{root};
+        // 读路径: 拒绝打开
+        auto loaded = store.loadSession("s-mid");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{0});
+        // 写路径: 拒绝打开并记写失败原因, 不写新数据
+        store.appendViewMessage("s-mid", makeMsg("cx", "must not be written"), 5);
         XX_TEST_EXPECT_FALSE(store.lastWriteError().empty());
+        XX_TEST_EXPECT_FALSE(store.lastWriteError("s-mid").empty());
     }
-    // 版本未推进 (仍是老库), 老数据不丢, 失败步骤没有留下半成品结构
-    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbBroken), -1);
-    XX_TEST_EXPECT_EQ(countRows(dbBroken, "view_message"), int64_t{1});
-    XX_TEST_EXPECT_FALSE(tableExists(dbBroken, "usage"));
-    XX_TEST_EXPECT_FALSE(tableHasColumn(dbBroken, "view_message", "msg_id"));
-    // 迁移失败前的老行仍在, 只是还没有补齐 msg_id
-    XX_TEST_EXPECT_TRUE(jsonOfMsgId(dbBroken, "legacy-1").empty());
-
-    {
-        // 排除故障后重新打开: 从旧版本续做, 迁移完成且历史保留
-        agentxx::util::SqliteDb db;
-        db.open(dbBroken);
-        db.exec("DROP VIEW session_input");
-        db.close();
-    }
-    {
-        SessionStore store{root};
-        store.appendViewMessage("s-broken", makeMsg("m-after", "after fix"), 2);
-        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
-    }
-    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbBroken), SessionStore::kSchemaVersion);
-    XX_TEST_EXPECT_EQ(countRows(dbBroken, "view_message"), int64_t{2});
-    // 迁移失败期间被拒的消息确实没写进去, 修好后写入的是新消息
-    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbBroken, "legacy-1").empty());
-    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbBroken, "m-after").empty());
-    XX_TEST_EXPECT_TRUE(jsonOfMsgId(dbBroken, "m-broken").empty());
+    XX_TEST_EXPECT_EQ(countRows(dbMid, "journal"), int64_t{4});
+    XX_TEST_EXPECT_EQ(countRows(dbMid, "view_message"), int64_t{4});
+    XX_TEST_EXPECT_EQ(readMetaInt(dbMid, "committed_seq"), int64_t{4});
+    XX_TEST_EXPECT_TRUE(jsonOfMsgId(dbMid, "cx").empty());
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbMid, "c1").empty());
 
     // -----------------------------------------------------------------------
-    // D2) v2 -> v3: 用量记录补"缓存写入量"列, 老记录按 0 保留
+    // E4) 投影落后: 读路径按日志重放, 写连接打开时补齐投影
     // -----------------------------------------------------------------------
-    const auto dbV2 = sessionDbFile(root, "s-v2");
-    createV2Db(dbV2);
-    XX_TEST_EXPECT_TRUE(tableExists(dbV2, "usage"));
-    XX_TEST_EXPECT_FALSE(tableHasColumn(dbV2, "usage", "cache_write_prompt_tokens"));
-    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbV2), 2);
+    const auto dbBehind = sessionDbFile(root, "s-behind");
     {
         SessionStore store{root};
-        // 写路径触发迁移; 迁移后写入一条带缓存写入量的记录
-        SessionStore::UsageRecord rec;
-        rec.timeMs                 = 2000;
-        rec.model                  = "claude-x";
-        rec.promptTokens           = 1512;
-        rec.completionTokens       = 20;
-        rec.totalTokens            = 1532;
-        rec.cachedPromptTokens     = 900;
-        rec.cacheWritePromptTokens = 512;
-        store.addUsage("s-v2", rec);
+        store.appendViewMessage("s-behind", makeMsg("p1", "one"), 1);
+        store.appendViewMessage("s-behind", makeMsg("p2", "two"), 2);
+        store.appendViewMessage("s-behind", makeMsg("p3", "three"), 3);
+        store.saveLlmMessages("s-behind", R"([{"role":"user","content":"ctx"}])");
+    }
+    // 模拟投影只应用到第 2 条事件: 删掉后面的投影行
+    execSql(dbBehind, "UPDATE meta SET value = '2' WHERE key = 'projection_seq'");
+    execSql(dbBehind, "DELETE FROM view_message WHERE seq > 2");
+    execSql(dbBehind, "DELETE FROM llm_context");
+    {
+        SessionStore store{root};
+        // 读路径: 按日志重放, 看不到落后
+        auto loaded = store.loadSession("s-behind");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{3});
+        XX_TEST_EXPECT_EQ(loaded.lastViewSeq, uint64_t{3});
+        XX_TEST_EXPECT_EQ(loaded.msgIdCounter, uint64_t{3});
+        XX_TEST_EXPECT_EQ(loaded.llmMessages.size(), size_t{1});
+        // 分页与增量补拉同样按日志重放
+        XX_TEST_EXPECT_EQ(store.loadViewMessagesPage("s-behind", 1, 2).size(), size_t{2});
+        XX_TEST_EXPECT_EQ(store.loadViewMessagesAfter("s-behind", 1).size(), size_t{2});
+        // 写连接打开: 重放缺的两条事件 (ViewAppend p3 + LlmContextSave), 再写新事件 (seq 5)
+        store.appendViewMessage("s-behind", makeMsg("p4", "four"), 4);
         XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
     }
-    XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbV2), SessionStore::kSchemaVersion);
-    XX_TEST_EXPECT_TRUE(tableHasColumn(dbV2, "usage", "cache_write_prompt_tokens"));
-    XX_TEST_EXPECT_TRUE(fs::exists(utilxx_base::utf8ToPath(dbV2 + ".bak.v2")));
+    XX_TEST_EXPECT_EQ(readMetaInt(dbBehind, "projection_seq"), int64_t{5});
+    XX_TEST_EXPECT_EQ(readMetaInt(dbBehind, "committed_seq"), int64_t{5});
+    XX_TEST_EXPECT_EQ(countRows(dbBehind, "view_message"), int64_t{4});
+    XX_TEST_EXPECT_EQ(countRows(dbBehind, "llm_context"), int64_t{1});
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbBehind, "p2").empty());
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbBehind, "p3").empty());
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbBehind, "p4").empty());
     {
         SessionStore store{root};
-        auto         recent = store.recentUsage("s-v2", 5);
-        XX_TEST_EXPECT_EQ(recent.size(), size_t{2});
-        if (recent.size() == 2) {
-            // 新记录: 缓存读/写量都在
-            XX_TEST_EXPECT_EQ(recent[0].cachedPromptTokens, int64_t{900});
-            XX_TEST_EXPECT_EQ(recent[0].cacheWritePromptTokens, int64_t{512});
-            // 老记录: 无缓存写入量 → 0, 其余字段原样保留
-            XX_TEST_EXPECT_EQ(recent[1].model, std::string{"legacy-model"});
-            XX_TEST_EXPECT_EQ(recent[1].promptTokens, int64_t{10});
-            XX_TEST_EXPECT_EQ(recent[1].cachedPromptTokens, int64_t{3});
-            XX_TEST_EXPECT_EQ(recent[1].cacheWritePromptTokens, int64_t{0});
+        auto         loaded = store.loadSession("s-behind");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{4});
+        XX_TEST_EXPECT_EQ(loaded.llmMessages.size(), size_t{1});
+    }
+
+    // -----------------------------------------------------------------------
+    // E5) 投影超前 (进度计数不一致): 按日志整份重建投影
+    // -----------------------------------------------------------------------
+    const auto dbAhead = sessionDbFile(root, "s-ahead");
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-ahead", makeMsg("a1", "one"), 1);
+        store.appendViewMessage("s-ahead", makeMsg("a2", "two"), 2);
+    }
+    execSql(dbAhead, "UPDATE meta SET value = '99' WHERE key = 'projection_seq'");
+    execSql(dbAhead, "DELETE FROM view_message");
+    {
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-ahead");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
+        // 写连接打开时整份重建投影: 清空后重放 1..2, 再写 TitleSet (seq 3)
+        XX_TEST_EXPECT_TRUE(store.setSessionTitle("s-ahead", "rebuilt"));
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+    }
+    XX_TEST_EXPECT_EQ(readMetaInt(dbAhead, "projection_seq"), int64_t{3});
+    XX_TEST_EXPECT_EQ(countRows(dbAhead, "view_message"), int64_t{2});
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbAhead, "a1").empty());
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbAhead, "a2").empty());
+    {
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-ahead");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(loaded.viewMessages[0].text, std::string{"one"});
+        XX_TEST_EXPECT_EQ(loaded.viewMessages[1].text, std::string{"two"});
+        XX_TEST_EXPECT_EQ(loaded.title, std::string{"rebuilt"});
+    }
+
+    // -----------------------------------------------------------------------
+    // E6) 写入方代次: 每次打开写连接领取一个新代次
+    // -----------------------------------------------------------------------
+    const auto dbEpoch = sessionDbFile(root, "s-epoch");
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-epoch", makeMsg("e1", "one"), 1);
+    }
+    XX_TEST_EXPECT_EQ(readMetaInt(dbEpoch, "writer_epoch"), int64_t{1});
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-epoch", makeMsg("e2", "two"), 2);
+    }
+    XX_TEST_EXPECT_EQ(readMetaInt(dbEpoch, "writer_epoch"), int64_t{2});
+    XX_TEST_EXPECT_EQ(readMetaInt(dbEpoch, "generation"), int64_t{1});
+
+    // -----------------------------------------------------------------------
+    // F) 写入 API 各记一种日志事件, 投影与读接口一致
+    // -----------------------------------------------------------------------
+    const auto dbEvents = sessionDbFile(root, "s-events");
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-events", makeMsg("v1", "first"), 1);
+        auto updated = makeMsg("v1", "first (updated)");
+        store.updateViewMessage("s-events", updated);
+        store.rewriteViewMessages(
+            "s-events",
+            {makeMsg("w1", "rewritten one"), makeMsg("w2", "rewritten two")},
+            2,
+            2
+        );
+        store.saveLlmMessages("s-events", R"([{"role":"user","content":"hello"}])");
+
+        SessionStore::SessionInputRecord input;
+        input.id          = "q-1";
+        input.payload     = R"({"text":"queued"})";
+        input.delivery    = "next-turn";
+        input.status      = "admitted";
+        input.admittedSeq = 5;
+        input.createdMs   = 1000;
+        store.addSessionInput("s-events", input);
+        store.markSessionInputPromoted("s-events", "q-1", 42);
+        store.setSessionInputStatus("s-events", "q-1", "dropped");
+
+        SessionStore::UsageRecord usage;
+        usage.timeMs           = 2000;
+        usage.model            = "test-sim";
+        usage.promptTokens     = 7;
+        usage.completionTokens = 3;
+        usage.totalTokens      = 10;
+        store.addUsage("s-events", usage);
+
+        XX_TEST_EXPECT_TRUE(store.setSessionTitle("s-events", "events title"));
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+    }
+    // 事件顺序: 1 ViewAppend, 2 ViewUpdate, 3 ViewRewrite, 4 LlmContextSave,
+    //           5 InputAdd, 6 InputPromote, 7 InputStatus, 8 UsageAdd, 9 TitleSet
+    const auto kindAt = [&](int64_t seq) {
+        return journalKindAt(dbEvents, seq);
+    };
+    using K = agentxx::agent::SessionEventKind;
+    XX_TEST_EXPECT_EQ(countRows(dbEvents, "journal"), int64_t{9});
+    XX_TEST_EXPECT_EQ(kindAt(1), static_cast<int64_t>(K::ViewAppend));
+    XX_TEST_EXPECT_EQ(kindAt(2), static_cast<int64_t>(K::ViewUpdate));
+    XX_TEST_EXPECT_EQ(kindAt(3), static_cast<int64_t>(K::ViewRewrite));
+    XX_TEST_EXPECT_EQ(kindAt(4), static_cast<int64_t>(K::LlmContextSave));
+    XX_TEST_EXPECT_EQ(kindAt(5), static_cast<int64_t>(K::InputAdd));
+    XX_TEST_EXPECT_EQ(kindAt(6), static_cast<int64_t>(K::InputPromote));
+    XX_TEST_EXPECT_EQ(kindAt(7), static_cast<int64_t>(K::InputStatus));
+    XX_TEST_EXPECT_EQ(kindAt(8), static_cast<int64_t>(K::UsageAdd));
+    XX_TEST_EXPECT_EQ(kindAt(9), static_cast<int64_t>(K::TitleSet));
+    XX_TEST_EXPECT_EQ(readMetaInt(dbEvents, "committed_seq"), int64_t{9});
+    XX_TEST_EXPECT_EQ(readMetaInt(dbEvents, "projection_seq"), int64_t{9});
+    XX_TEST_EXPECT_TRUE(journalValidAt(dbEvents));
+    {
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-events");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
+        if (loaded.viewMessages.size() == 2) {
+            XX_TEST_EXPECT_EQ(loaded.viewMessages[0].text, std::string{"rewritten one"});
+            XX_TEST_EXPECT_EQ(loaded.viewMessages[1].text, std::string{"rewritten two"});
         }
-        auto sum = store.usageSummary("s-v2");
-        XX_TEST_EXPECT_EQ(sum.calls, int64_t{2});
-        XX_TEST_EXPECT_EQ(sum.cachedPromptTokens, int64_t{903});
-        XX_TEST_EXPECT_EQ(sum.cacheWritePromptTokens, int64_t{512});
+        XX_TEST_EXPECT_EQ(loaded.llmMessages.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(loaded.title, std::string{"events title"});
+
+        auto inputs = store.listSessionInputs("s-events");
+        XX_TEST_EXPECT_EQ(inputs.size(), size_t{1});
+        if (inputs.size() == 1) {
+            XX_TEST_EXPECT_EQ(inputs[0].id, std::string{"q-1"});
+            XX_TEST_EXPECT_EQ(inputs[0].status, std::string{"dropped"});
+        }
+        auto sum = store.usageSummary("s-events");
+        XX_TEST_EXPECT_EQ(sum.calls, int64_t{1});
+        XX_TEST_EXPECT_EQ(sum.totalTokens, int64_t{10});
+    }
+    {
+        // 按日志重放 (模拟投影落后): 重放结果与投影表一致 (含 ViewUpdate 与 ViewRewrite)
+        execSql(dbEvents, "UPDATE meta SET value = '0' WHERE key = 'projection_seq'");
+        execSql(dbEvents, "DELETE FROM view_message");
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-events");
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
+        if (loaded.viewMessages.size() == 2) {
+            XX_TEST_EXPECT_EQ(loaded.viewMessages[0].text, std::string{"rewritten one"});
+            XX_TEST_EXPECT_EQ(loaded.viewMessages[1].text, std::string{"rewritten two"});
+        }
+        XX_TEST_EXPECT_EQ(loaded.llmMessages.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(loaded.title, std::string{"events title"});
+        XX_TEST_EXPECT_EQ(loaded.usage.calls, int64_t{1});
+        XX_TEST_EXPECT_EQ(loaded.usage.totalTokens, int64_t{10});
     }
 
     // -----------------------------------------------------------------------
-    // E) 用量记录: 追加、聚合、最近若干条
+    // G) 更新一条 msg_id 为空的历史行: 按 json 里的 id 定位并补齐 msg_id
+    // -----------------------------------------------------------------------
+    const auto dbNullId = sessionDbFile(root, "s-null-id");
+    {
+        SessionStore store{root};
+        store.appendViewMessage("s-null-id", makeMsg("n1", "before"), 1);
+    }
+    execSql(dbNullId, "UPDATE view_message SET msg_id = NULL WHERE seq = 1");
+    {
+        SessionStore store{root};
+        auto         updated = makeMsg("n1", "after");
+        store.updateViewMessage("s-null-id", updated);
+        XX_TEST_EXPECT_TRUE(store.lastWriteError().empty());
+    }
+    XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbNullId, "n1").empty());
+    XX_TEST_EXPECT_EQ(
+        jsonOfMsgId(dbNullId, "n1").find("after") != std::string::npos,
+        true
+    );
+
+    // -----------------------------------------------------------------------
+    // H) 用量记录: 追加、聚合、最近若干条
     // -----------------------------------------------------------------------
     {
         SessionStore store{root};
@@ -529,9 +843,22 @@ TestResult testSessionSchema() {
         XX_TEST_EXPECT_EQ(sum.calls, int64_t{3});
         XX_TEST_EXPECT_EQ(sum.totalTokens, int64_t{165});
     }
+    // 重放得到的用量聚合与投影表一致
+    {
+        const auto dbUsage = sessionDbFile(root, "s-usage");
+        execSql(dbUsage, "UPDATE meta SET value = '0' WHERE key = 'projection_seq'");
+        execSql(dbUsage, "DELETE FROM usage");
+        SessionStore store{root};
+        auto         loaded = store.loadSession("s-usage");
+        XX_TEST_EXPECT_EQ(loaded.usage.calls, int64_t{3});
+        XX_TEST_EXPECT_EQ(loaded.usage.failedCalls, int64_t{1});
+        XX_TEST_EXPECT_EQ(loaded.usage.totalTokens, int64_t{165});
+        XX_TEST_EXPECT_EQ(loaded.usage.cachedPromptTokens, int64_t{80});
+        XX_TEST_EXPECT_EQ(loaded.usage.reasoningTokens, int64_t{20});
+    }
 
     // -----------------------------------------------------------------------
-    // F) 写租约集成: 目录被外部占用时写操作明确失败 (lastWriteError 非空),
+    // I) 写租约集成: 目录被外部占用时写操作明确失败 (lastWriteError 非空),
     //    且不产出任何数据; 外部锁释放后恢复可写
     // -----------------------------------------------------------------------
     const auto dbBusy  = sessionDbFile(root, "s-busy");
@@ -560,7 +887,7 @@ TestResult testSessionSchema() {
     }
 
     // -----------------------------------------------------------------------
-    // G) 会话标题与检索: 自动标题与来源、用户改名、关键词检索
+    // J) 会话标题与检索: 自动标题与来源、用户改名、关键词检索
     // -----------------------------------------------------------------------
     {
         SessionStore store{root};
@@ -625,7 +952,9 @@ TestResult testSessionSchema() {
         XX_TEST_EXPECT_EQ(store.searchSessions("needle-keyword", 1).size(), size_t{1});
     }
 
-    // ---- 展示历史序号与增量补拉 ----
+    // -----------------------------------------------------------------------
+    // K) 展示历史序号与增量补拉
+    // -----------------------------------------------------------------------
     {
         SessionStore      store{root};
         const std::string seqSession = "s-seq";
@@ -639,6 +968,7 @@ TestResult testSessionSchema() {
         XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{3});
         XX_TEST_EXPECT_EQ(loaded.lastViewSeq, uint64_t{12});
         XX_TEST_EXPECT_EQ(loaded.msgIdCounter, uint64_t{3});
+        XX_TEST_EXPECT_EQ(loaded.viewWindowBase, uint64_t{9});
 
         // 增量补拉: 只回补序号更大的消息
         auto after10 = store.loadViewMessagesAfter(seqSession, 10);
@@ -666,29 +996,19 @@ TestResult testSessionSchema() {
             XX_TEST_EXPECT_EQ(rows[0].message.text, std::string{"third (updated)"});
         }
 
-        // 老库 (无 viewSeqCounter 记录) 回退: 取库内最大行序号
-        {
-            const auto dbFile
-                = fs::path(utilxx_base::utf8ToPath(root))
-                  / utilxx_base::utf8ToPath(SessionStore::sanitizeSessionId("s-seq-legacy"))
-                  / "session.db";
-            fs::create_directories(dbFile.parent_path());
-            agentxx::util::SqliteDb db;
-            db.open(dbFile.string());
-            db.exec(
-                "CREATE TABLE view_message (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT "
-                "NULL, msg_id TEXT)"
-            );
-            db.exec("INSERT INTO view_message(json, msg_id) VALUES ('{\"id\":\"l1\",\"role\":"
-                    "\"user\",\"text\":\"legacy one\"}', 'l1')");
-            db.exec("INSERT INTO view_message(json, msg_id) VALUES ('{\"id\":\"l2\",\"role\":"
-                    "\"user\",\"text\":\"legacy two\"}', 'l2')");
-            db.close();
-
-            auto legacy = store.loadSession("s-seq-legacy");
-            XX_TEST_EXPECT_EQ(legacy.viewMessages.size(), size_t{2});
-            XX_TEST_EXPECT_EQ(legacy.lastViewSeq, uint64_t{2});
-        }
+        // 投影表没有计数记录时 (手工删掉两个 meta 键) 按库内行数与最大序号回退
+        const std::string noCounterSession = "s-seq-nocounter";
+        store.appendViewMessage(noCounterSession, makeMsg("n1", "first"), 1);
+        store.appendViewMessage(noCounterSession, makeMsg("n2", "second"), 2);
+    }
+    {
+        const auto dbNoCounter = sessionDbFile(root, "s-seq-nocounter");
+        execSql(dbNoCounter, "DELETE FROM meta WHERE key IN ('msgIdCounter', 'viewSeqCounter')");
+        SessionStore store{root};
+        auto         legacy = store.loadSession("s-seq-nocounter");
+        XX_TEST_EXPECT_EQ(legacy.viewMessages.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(legacy.lastViewSeq, uint64_t{2});
+        XX_TEST_EXPECT_EQ(legacy.msgIdCounter, uint64_t{2});
     }
 
     removeTempRoot(root);

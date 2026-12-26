@@ -11,37 +11,52 @@
 namespace agentxx {
 namespace agent {
 
+/// 修正从会话库里读回的展示消息
+///
+/// - 提示消息的"运行中"标记 (`running`) 清掉: 它表示界面在折叠标记处显示加载
+///   动画; 进程在结束前退出/被杀死时, 库里留下的是带 `running` 的副本
+/// - 仍在等待操作的中断行改为已过期: 中断询问是进程内的活状态, 重启后没有
+///   对应的等待
+///
+/// 读取投影表与按日志重放两条路径都用本函数整理消息。
+void normalizeLoadedViewMessage(ViewMessage& msg);
+
 /// view_message 表读写 (展示历史: 追加、写回、分页与增量读取)
 ///
-/// 每个方法只写 SQL 与解析步骤; 连接、锁、事务与失败记录由 [SessionDb] 负责。
+/// 写方法 (applyAppend / applyUpdate / applyRewrite) 是日志投影：把日志事件
+/// 应用到表里，由 SessionStore 的写路径与日志重放调用；连接、锁、事务与进度
+/// 计数由调用方负责。读方法只写 SQL 与解析步骤。
 class ViewMessageTable {
 public:
 
     explicit ViewMessageTable(SessionDb& db) : db_(db) {}
 
-    /// 追加一条展示历史 (事务: 消息 + msgIdCounter + viewSeqCounter 一起提交)
-    /// - [msgIdCounter] 为追加后会话的计数 (新消息 id 序号), 供重启恢复
-    /// - [seq] 为该消息的展示历史持久化序号; 0 表示由库内自增 (老调用方)
-    void append(
-        std::string_view   sessionId,
-        const ViewMessage& msg,
-        uint64_t           msgIdCounter,
-        uint64_t           seq = 0
+    /// 把"追加一条展示历史"事件应用到表里
+    /// - 同一条消息一起写入 msgIdCounter / viewSeqCounter、会话 id 与最近活动时间，
+    ///   首条用户/事件消息顺带写入自动标题（已存在的标题不覆盖）
+    /// - [viewSeq] 为这条消息的展示历史序号（日志事件里已经定好，必须大于 0）
+    static void applyAppend(
+        agentxx::util::SqliteDb& db,
+        std::string_view         sessionId,
+        const ViewMessage&       msg,
+        uint64_t                 msgIdCounter,
+        uint64_t                 viewSeq
     );
 
-    /// 更新一条已持久化的展示历史消息 (按 msg.id 定位行)
-    void update(std::string_view sessionId, const ViewMessage& msg);
+    /// 把"更新一条展示历史"事件应用到表里（按 msg.id 定位行）
+    static void applyUpdate(agentxx::util::SqliteDb& db, const ViewMessage& msg);
 
-    /// 查询一条展示历史是否还在会话库里 (按 msg_id 主键索引)
-    bool exists(std::string_view sessionId, std::string_view msgId);
-
-    /// 整段替换展示历史 (单事务: 清空后按顺序以 seq = 1..N 写回, 并写回两项计数)
-    void rewrite(
+    /// 把"整段替换展示历史"事件应用到表里（清空后按顺序以 seq = 1..N 写回）
+    static void applyRewrite(
+        agentxx::util::SqliteDb&        db,
         std::string_view                sessionId,
         const std::vector<ViewMessage>& msgs,
         uint64_t                        msgIdCounter,
         uint64_t                        viewSeqCounter
     );
+
+    /// 查询一条展示历史是否还在会话库里 (按 msg_id 主键索引)
+    bool exists(std::string_view sessionId, std::string_view msgId);
 
     /// 读取展示历史页 `[startIndex, startIndex + count)` (绝对下标区间)
     std::vector<ViewMessage>
@@ -78,17 +93,11 @@ private:
 class LlmContextTable {
 public:
 
-    explicit LlmContextTable(SessionDb& db) : db_(db) {}
-
-    /// 保存 LLM 上下文消息 (整表替换; 非法 UTF-8 按替换字符修复)
-    void save(std::string_view sessionId, std::string_view llmMessagesJson);
+    /// 把"保存 LLM 上下文"事件应用到表里（整表替换; 非法 UTF-8 按替换字符修复）
+    static void applySave(agentxx::util::SqliteDb& db, std::string_view llmMessagesJson);
 
     /// 在已打开的读连接上读取上下文 JSON; 解析失败抛出, 由调用方决定回退
     static void read(agentxx::util::SqliteDb& db, utilxx_base::Json& out);
-
-private:
-
-    SessionDb& db_;
 };
 
 /// session_input 表读写 (输入收件箱: 受理、投递、丢弃与恢复列表)
@@ -97,14 +106,25 @@ public:
 
     explicit SessionInputTable(SessionDb& db) : db_(db) {}
 
-    /// 写入一条收件箱条目 (同 id 覆盖; 失败仅记日志)
-    void add(std::string_view sessionId, const SessionStore::SessionInputRecord& record);
+    /// 把"写入一条收件箱条目"事件应用到表里（同 id 覆盖）
+    static void applyAdd(
+        agentxx::util::SqliteDb&                db,
+        const SessionStore::SessionInputRecord& record
+    );
 
-    /// 标记条目已投递 (status=promoted + promotedSeq)
-    void markPromoted(std::string_view sessionId, std::string_view id, uint64_t promotedSeq);
+    /// 把"条目已投递"事件应用到表里 (status=promoted + promotedSeq)
+    static void applyPromoted(
+        agentxx::util::SqliteDb& db,
+        std::string_view         id,
+        uint64_t                 promotedSeq
+    );
 
-    /// 标记条目终态 (dropped 等)
-    void setStatus(std::string_view sessionId, std::string_view id, std::string_view status);
+    /// 把"条目终态"事件应用到表里 (dropped 等)
+    static void applyStatus(
+        agentxx::util::SqliteDb& db,
+        std::string_view         id,
+        std::string_view         status
+    );
 
     /// 列出收件箱条目 (按受理顺序; statusFilter 为空时不过滤)
     std::vector<SessionStore::SessionInputRecord>
@@ -121,8 +141,11 @@ public:
 
     explicit UsageTable(SessionDb& db) : db_(db) {}
 
-    /// 追加一条用量记录
-    void add(std::string_view sessionId, const SessionStore::UsageRecord& record);
+    /// 把"追加一条用量记录"事件应用到表里
+    static void applyAdd(
+        agentxx::util::SqliteDb&              db,
+        const SessionStore::UsageRecord& record
+    );
 
     /// 会话用量聚合; 无记录/读取失败返回全 0
     SessionStore::UsageSummary summary(std::string_view sessionId);

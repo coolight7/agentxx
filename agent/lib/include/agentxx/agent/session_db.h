@@ -18,12 +18,13 @@ namespace agent {
 namespace session_store_detail {
 
 /// 当前支持的最新 schema 版本 (新增结构变更时递增并追加迁移步骤)
-/// - v4: `store` 表增加命名空间列 (`ns`, `id`), 旧行全部落在 `tool` 命名空间
-inline constexpr int kSchemaVersion = 4;
+/// - v5: 会话日志 `journal` 表 + 进度计数（`committed_seq` / `projection_seq`）、
+///   写入方代次（`writer_epoch`）与 `generation`; 旧库直接丢弃，不做迁移
+inline constexpr int kSchemaVersion = 5;
 
 /// meta 键名
 inline constexpr std::string_view kMetaMsgIdCounter   = "msgIdCounter";
-/// schema 结构版本 (迁移步骤见 SessionDb::applyMigrationStep)
+/// schema 结构版本
 inline constexpr std::string_view kMetaSchemaVersion  = "schema_version";
 /// 会话元数据 (供会话列表展示): 原始 sessionId / 会话名称 / 最近活动时间
 inline constexpr std::string_view kMetaSessionId      = "sessionId";
@@ -33,6 +34,14 @@ inline constexpr std::string_view kMetaLastActiveMs   = "lastActiveMs";
 inline constexpr std::string_view kMetaTitleSource    = "titleSource";
 /// 展示历史持久化序号计数
 inline constexpr std::string_view kMetaViewSeqCounter = "viewSeqCounter";
+/// 已提交的日志序号（会话日志是权威记录）
+inline constexpr std::string_view kMetaCommittedSeq   = "committed_seq";
+/// 投影表已应用到哪一条日志序号
+inline constexpr std::string_view kMetaProjectionSeq  = "projection_seq";
+/// 会话库的代次（新建库时为 1）
+inline constexpr std::string_view kMetaGeneration     = "generation";
+/// 写入方代次（每次打开写连接加一）
+inline constexpr std::string_view kMetaWriterEpoch    = "writer_epoch";
 
 } // namespace session_store_detail
 
@@ -123,6 +132,8 @@ private:
         agentxx::util::SqliteDb             sessionDb;
         /// 会话目录写租约 (跨进程互斥; 随连接一同释放)
         std::shared_ptr<SessionWriterLease> writerLease;
+        /// 本次写连接领取的写入方代次（每次打开写连接加一）
+        uint64_t                            writerEpoch = 0;
     };
 
     /// 连接缓存条目 (含最近使用序号, 供 LRU 淘汰)
@@ -143,7 +154,7 @@ private:
     /// - 调用方必须持有 [mutex_]
     void evictLruDbs();
 
-    /// 建表 + schema 迁移 (幂等); 版本过高时抛异常拒绝打开
+    /// 建表 + 校验 schema 版本 (幂等); 版本不是当前版本时抛异常拒绝打开
     static void ensureSchema(agentxx::util::SqliteDb& sessionDb, const std::string& dbFilePath);
 
     /// 读取 meta.schema_version (无该表/无该键时返回 0)
@@ -151,25 +162,6 @@ private:
 
     /// 写入 meta.schema_version (UPSERT)
     static void writeSchemaVersion(agentxx::util::SqliteDb& sessionDb, int version);
-
-    /// 执行单个迁移步骤 (幂等; 由 [ensureSchema] 按顺序调用)
-    static void applyMigrationStep(agentxx::util::SqliteDb& sessionDb, int step);
-
-    /// 迁移前备份库文件 (仅库内已有表时执行; 失败只记日志, 不阻断迁移)
-    static void backupDbFile(
-        agentxx::util::SqliteDb& sessionDb,
-        const std::string&       dbFilePath,
-        int                      fromVersion
-    );
-
-    /// 迁移 view_message 的 msg_id 列与索引 (幂等; 老库 ALTER + 写回)
-    static void ensureViewMessageMsgIdColumn(agentxx::util::SqliteDb& sessionDb);
-
-    /// 迁移 usage 的 cache_write_prompt_tokens 列 (幂等; 老库 ALTER 补列)
-    static void ensureUsageCacheWriteColumn(agentxx::util::SqliteDb& sessionDb);
-
-    /// 迁移 share store 表的命名空间列 (幂等; 老表整份搬进 `tool` 命名空间)
-    static void ensureShareStoreNamespace(agentxx::util::SqliteDb& sessionDb);
 
     /// 记录某会话最近一次写失败原因 (调用方已持有 mutex_)
     void noteWriteError(std::string_view sessionId, std::string error);

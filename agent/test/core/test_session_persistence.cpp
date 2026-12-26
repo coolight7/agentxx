@@ -1535,12 +1535,11 @@ static TestResult testStoreConnectionLruEviction() {
 }
 
 // ---------------------------------------------------------------------------
-// view_message.msg_id 列迁移:
-// - 老库 (只有 seq/json 两列) 首次经 SessionStore 打开时: ALTER 增加 msg_id
-//   列 → 从 json 补齐 → 建索引, 原有数据与 update 语义不受影响
-// - 幂等: 再次打开不再 ALTER
+// 旧 schema 的会话库不再支持:
+// - 读路径拒绝打开 (返回空并记日志), 写路径记写失败原因
+// - 老库文件原样保留 (不迁移, 不删改); 用户清掉旧目录后可重建当前版本
 // ---------------------------------------------------------------------------
-static TestResult testViewMessageMsgIdMigration() {
+static TestResult testLegacySchemaRefused() {
     using agentxx::agent::SessionStore;
     using agentxx::util::SqliteDb;
     using V = agentxx::agent::ViewMessage;
@@ -1550,7 +1549,7 @@ static TestResult testViewMessageMsgIdMigration() {
     auto dir  = fs::path(root) / SessionStore::sanitizeSessionId(sid);
     fs::create_directories(dir);
 
-    // 1) 用"老 schema"建库并写入两行 (无 msg_id 列)
+    // 1) 用"老 schema"建库并写入两行 (无 schema_version / 无 journal 表)
     {
         SqliteDb db;
         db.open((dir / "session.db").string());
@@ -1578,53 +1577,47 @@ static TestResult testViewMessageMsgIdMigration() {
         meta.step();
     }
 
-    // 2) 经 SessionStore 打开 (触发迁移) 并读回历史
+    // 2) 读路径拒绝打开; 写路径明确失败并记下原因 (不写数据)
     {
         auto p      = std::make_shared<SessionStore>(root);
         auto loaded = p->loadSession(sid);
-        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{2});
-        if (loaded.viewMessages.size() == 2) {
-            XX_TEST_EXPECT_EQ(loaded.viewMessages[0].id, std::string{"msg_000001"});
-            XX_TEST_EXPECT_EQ(loaded.viewMessages[1].id, std::string{"msg_000002"});
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{0});
 
-            // 3) 更新历史行: 走 msg_id 索引路径 (迁移已补齐 msg_id)
-            auto updated = loaded.viewMessages[0];
-            updated.text = "legacy updated";
-            p->updateViewMessage(sid, updated);
-        }
+        p->appendViewMessage(sid, V::makeText(V::Role::User, "should not be written"), 3);
+        XX_TEST_EXPECT_FALSE(p->lastWriteError().empty());
+        XX_TEST_EXPECT_FALSE(p->lastWriteError(sid).empty());
     }
 
-    // 4) 校验迁移结果: msg_id 已写回 + 内容已更新 + 索引存在
+    // 3) 老库原样保留: 仍是老结构, 旧行还在, 没有新写的数据
     {
         SqliteDb db;
         db.open((dir / "session.db").string());
         {
-            auto st = db.prepare("SELECT msg_id FROM view_message WHERE seq = 1");
+            auto st = db.prepare("SELECT count(*) FROM view_message");
             XX_TEST_EXPECT_TRUE(st.step());
-            XX_TEST_EXPECT_EQ(st.columnText(0), std::string{"msg_000001"});
+            XX_TEST_EXPECT_EQ(st.columnInt64(0), int64_t{2});
         }
         {
-            auto st = db.prepare("SELECT json FROM view_message WHERE seq = 1");
+            auto st = db.prepare("SELECT count(*) FROM sqlite_master WHERE type = 'table' "
+                                 "AND name = 'journal'");
             XX_TEST_EXPECT_TRUE(st.step());
-            XX_TEST_EXPECT_TRUE(st.columnText(0).find("legacy updated") != std::string::npos);
+            XX_TEST_EXPECT_EQ(st.columnInt64(0), int64_t{0});
         }
         {
-            auto st = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' "
-                                 "AND name = 'idx_view_message_msg_id'");
-            XX_TEST_EXPECT_TRUE(st.step());
+            auto st = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'");
+            XX_TEST_EXPECT_FALSE(st.step());
         }
     }
 
-    // 5) 再次打开 (已迁移): 幂等, 数据不变
+    // 4) 用户清掉旧目录后, 同一 sessionId 重新建立当前版本的库
     {
-        auto p       = std::make_shared<SessionStore>(root);
-        auto loaded2 = p->loadSession(sid);
-        XX_TEST_EXPECT_EQ(loaded2.viewMessages.size(), size_t{2});
-        if (loaded2.viewMessages.size() == 2) {
-            XX_TEST_EXPECT_TRUE(
-                loaded2.viewMessages[0].text.find("legacy updated") != std::string::npos
-            );
-        }
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        auto p = std::make_shared<SessionStore>(root);
+        p->appendViewMessage(sid, V::makeText(V::Role::User, "fresh start"), 1);
+        XX_TEST_EXPECT_TRUE(p->lastWriteError().empty());
+        auto loaded = p->loadSession(sid);
+        XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{1});
     }
 
     removeTempRoot(root);
@@ -2109,7 +2102,7 @@ asio::awaitable<TestResult> run_session_persistence_tests() {
     testSessionDestructorThreadSafety();
     testPersistenceResilience();
     testStoreConnectionLruEviction();
-    testViewMessageMsgIdMigration();
+    testLegacySchemaRefused();
     testPendingViewOpsIndexReplay();
     testViewWindowPaging();
     testToolViewArgsNormalizeOnLoad();

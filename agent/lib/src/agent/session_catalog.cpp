@@ -412,24 +412,21 @@ std::string SessionCatalog::titleSource(std::string_view sessionId) {
     return readMetaValue(sessionId, kMetaTitleSource);
 }
 
-bool SessionCatalog::setTitle(std::string_view sessionId, std::string_view title) {
-    if (title.empty()) {
-        return false;
-    }
-    return db_.accessOp(sessionId, "setSessionTitle", [&](agentxx::util::SqliteDb& db) {
-        SessionDb::runTransaction(db, [&]() {
-            // 标题与来源一起提交: 界面据此区分"自动标题/用户改名"
-            auto stmt = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
-                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-            stmt.bindText(1, kMetaTitle);
-            stmt.bindText(2, title);
-            stmt.step();
-            stmt.reset();
-            stmt.bindText(1, kMetaTitleSource);
-            stmt.bindText(2, "user");
-            stmt.step();
-        });
-    });
+void SessionCatalog::applyTitle(
+    agentxx::util::SqliteDb& db,
+    std::string_view         title,
+    std::string_view         source
+) {
+    // 标题与来源一起提交: 界面据此区分"自动标题/用户改名"
+    auto stmt = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    stmt.bindText(1, kMetaTitle);
+    stmt.bindText(2, title);
+    stmt.step();
+    stmt.reset();
+    stmt.bindText(1, kMetaTitleSource);
+    stmt.bindText(2, source);
+    stmt.step();
 }
 
 void SessionCatalog::readLoadedMeta(

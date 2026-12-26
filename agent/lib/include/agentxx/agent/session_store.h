@@ -42,9 +42,12 @@ std::string sessionTitlePreview(std::string_view text, size_t max = 60);
 ///                   同一会话目录同时只允许一个进程写入, 第二个进程写操作
 ///                   明确失败而不是互相覆盖; 读操作不取锁
 ///
-/// schema 版本: meta.schema_version 记录结构版本; 打开写连接时
-/// 按相邻步骤迁移 (每步独立事务、幂等、迁移前备份 session.db.bak.v{n});
-/// 库版本高于本程序支持的版本时拒绝打开, 避免新数据被旧程序改坏。
+/// schema 版本: meta.schema_version 记录结构版本; 只接受当前版本 (`kSchemaVersion`)，
+/// 旧版本或更新的版本都拒绝打开 (旧会话库直接丢弃，不写迁移)：读路径记日志并返回空结果,
+/// 写路径记日志并返回写失败原因。
+///
+/// 会话日志 (`journal` 表) 是权威记录: 每次写入在同一事务里追加一条事件、
+/// 应用投影表并推进进度计数；投影落后或日志尾部不完整时在打开写连接时按日志重放恢复。
 ///
 /// 默认 root: {dataDir}/sqlite/sessions/ (dataDir 为空时 ~/.agentxx/,
 /// 取不到用户主目录时回退系统临时目录), 数据目录统一由 client 经
@@ -61,9 +64,10 @@ std::string sessionTitlePreview(std::string_view text, size_t max = 60);
 class SessionStore : public agentxx::store::ShareStoreBackend {
 public:
 
-    /// 当前支持的最新 schema 版本 (新增结构变更时递增并追加迁移步骤)
-    /// - v4: `store` 表增加命名空间列 (`ns`, `id`), 旧行全部落在 `tool` 命名空间
-    static constexpr int kSchemaVersion = 4;
+    /// 当前支持的最新 schema 版本
+    /// - v5: 会话日志 `journal` 表 + 进度计数 (`committed_seq` / `projection_seq`)、
+    ///   写入方代次 (`writer_epoch`) 与 `generation`；旧库直接丢弃，不做迁移
+    static constexpr int kSchemaVersion = 5;
 
     /// - [rootDir] 数据根目录; 为空使用默认 {dataDir}/sqlite/sessions/
     ///   (dataDir 为空时 ~/.agentxx/, 取不到用户主目录时回退系统临时目录)
