@@ -34,6 +34,10 @@ enum class Code : uint8_t {
     NotAllowed,
     /// 已被取消
     Canceled,
+    /// 依赖图成环（找不到拓扑序）
+    Cycle,
+    /// 还有未归还的租约（清理未完成）
+    NotDrained,
 };
 
 /// 判定码的短名（日志与测试用；与 Lean 侧的 `codeName` 一致）
@@ -65,6 +69,10 @@ enum class Code : uint8_t {
             return "notAllowed";
         case Code::Canceled:
             return "canceled";
+        case Code::Cycle:
+            return "cycle";
+        case Code::NotDrained:
+            return "notDrained";
     }
     return "unknown";
 }

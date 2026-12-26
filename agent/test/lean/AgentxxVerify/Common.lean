@@ -37,6 +37,8 @@ inductive Code
   | noSuchItem
   | notAllowed
   | canceled
+  | cycle          -- 依赖图成环（找不到拓扑序）
+  | notDrained     -- 还有未归还的租约（清理未完成）
   deriving DecidableEq, Repr
 
 end AgentxxVerify

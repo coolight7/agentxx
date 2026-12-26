@@ -2,6 +2,7 @@
 
 #include "agentxx-test/core/token_replay.h"
 #include "agentxx/verify/event_module.h"
+#include "agentxx/verify/extension_module.h"
 #include "agentxx/verify/subscriber_module.h"
 #include "agentxx/verify/task_module.h"
 #include "agentxx/verify/tool_module.h"
@@ -733,6 +734,116 @@ void testSubscriberModule() {
     expectCode(mod.attach(5, 0), Code::Full);
 }
 
+void testExtensionModule() {
+    ExtensionModule mod(8);
+    // 没加载过的实例：所有转移都返回 unknown
+    expectCode(mod.begin_mount(1, 1), Code::Unknown);
+    expectCode(mod.stop_instance(1), Code::Unknown);
+
+    // 加载与重复加载
+    expectCode(mod.load_instance(1), Code::Ok);
+    expectCode(mod.load_instance(1), Code::Duplicate);
+    // 没有打开的挂载时可以停，停止之后才能销毁
+    expectCode(mod.destroy_instance(1), Code::WrongPhase);
+    expectCode(mod.stop_instance(1), Code::Ok);
+    expectCode(mod.destroy_instance(1), Code::Ok);
+    expectCode(mod.destroy_instance(1), Code::WrongPhase);
+    // 销毁之后不能再挂载
+    expectCode(mod.begin_mount(1, 1), Code::WrongPhase);
+
+    // 正常运行中的实例：挂载、登记、冻结
+    expectCode(mod.load_instance(2), Code::Ok);
+    // 第一次挂载代次必须比 0 大
+    expectCode(mod.begin_mount(2, 0), Code::StaleToken);
+    expectCode(mod.begin_mount(2, 1), Code::Ok);
+    expectCode(mod.register_item(2, 0), Code::StaleToken);
+    expectCode(mod.register_item(2, 1), Code::Ok);
+    expectCode(mod.seal(2, 0), Code::StaleToken);
+    expectCode(mod.seal(2, 1), Code::Ok);
+    // 冻结之后不能再登记；没冻结时不能取租约
+    expectCode(mod.register_item(2, 1), Code::WrongPhase);
+    expectCode(mod.acquire_lease(2, 0), Code::StaleToken);
+    expectCode(mod.acquire_lease(2, 1), Code::Ok);
+    expectCode(mod.acquire_lease(2, 1), Code::Ok);
+    // 挂载没结束时不能开始新一代
+    expectCode(mod.begin_mount(2, 2), Code::WrongPhase);
+    expectCode(mod.stop_instance(2), Code::WrongPhase);
+
+    // 开始卸载：登记与取租约都被拒
+    expectCode(mod.unmount_begin(2, 0), Code::StaleToken);
+    expectCode(mod.unmount_begin(2, 1), Code::Ok);
+    expectCode(mod.register_item(2, 1), Code::WrongPhase);
+    expectCode(mod.acquire_lease(2, 1), Code::WrongPhase);
+    // 租约没归零不能释放
+    expectCode(mod.cleanup_complete(2), Code::NotDrained);
+    expectCode(mod.release_lease(2), Code::Ok);
+    expectCode(mod.release_lease(2), Code::Ok);
+    expectCode(mod.release_lease(2), Code::Unknown);
+    expectCode(mod.cleanup_complete(2), Code::Ok);
+    // 释放之后可以停实例
+    expectCode(mod.stop_instance(2), Code::Ok);
+
+    // 新一代：停止之后不能再挂载
+    expectCode(mod.begin_mount(2, 3), Code::WrongPhase);
+    ExtensionModule mod2(4);
+    expectCode(mod2.load_instance(7), Code::Ok);
+    expectCode(mod2.begin_mount(7, 5), Code::Ok);
+    expectCode(mod2.unmount_begin(7, 5), Code::Ok);
+    // 清理超时进隔离：只生效一次，隔离中拒绝新代次
+    expectCode(mod2.cleanup_timeout(7), Code::Ok);
+    expectCode(mod2.cleanup_timeout(7), Code::WrongPhase);
+    expectCode(mod2.begin_mount(7, 6), Code::WrongPhase);
+    // 收到清理应答之后允许更大代次的新挂载
+    expectCode(mod2.receive_receipt(7), Code::Ok);
+    const auto* rec = mod2.find(7);
+    XX_TEST_EXPECT_TRUE(rec != nullptr && rec->mnt == MountState::Released && rec->cleanupReceipt);
+    expectCode(mod2.begin_mount(7, 6), Code::Ok);
+    // 卸载中不能再次 begin_mount
+    expectCode(mod2.unmount_begin(7, 6), Code::Ok);
+    expectCode(mod2.begin_mount(7, 7), Code::WrongPhase);
+
+    // 表满：不再接受新实例
+    expectCode(mod2.load_instance(8), Code::Ok);
+    expectCode(mod2.load_instance(9), Code::Ok);
+    expectCode(mod2.load_instance(10), Code::Ok);
+    expectCode(mod2.load_instance(11), Code::Full);
+
+    // 依赖检查：依赖方排在依赖对象之后
+    expectCode(check_dependencies({{1, 0}, {2, 1}}, {0, 1, 2}), Code::Ok);
+    expectCode(check_dependencies({{1, 0}, {2, 1}}, {1, 0, 2}), Code::Cycle);
+    expectCode(check_dependencies({{1, 0}}, {0}), Code::Cycle);
+    expectCode(check_dependencies({}, {}), Code::Ok);
+
+    // 分发计划：名单固定，逐个取用，取出的先离开才能取下一位
+    DispatchPlan plan;
+    expectCode(close_plan(plan), Code::Stale);
+    std::optional<uint32_t> listener;
+    expectCode(next_listener(plan, listener), Code::WrongPhase);
+    expectCode(plan_dispatch(plan, {101, 102}), Code::Ok);
+    expectCode(plan_dispatch(plan, {103}), Code::Duplicate);
+    expectCode(next_listener(plan, listener), Code::Ok);
+    XX_TEST_EXPECT_TRUE(listener.has_value() && *listener == 101);
+    expectCode(next_listener(plan, listener), Code::WrongPhase);
+    XX_TEST_EXPECT_FALSE(listener.has_value());
+    expectCode(leave_listener(plan, 102), Code::Unknown);
+    expectCode(leave_listener(plan, 101), Code::Ok);
+    expectCode(leave_listener(plan, 101), Code::Unknown);
+    expectCode(next_listener(plan, listener), Code::Ok);
+    XX_TEST_EXPECT_TRUE(listener.has_value() && *listener == 102);
+    expectCode(leave_listener(plan, 102), Code::Ok);
+    // 名单走完：ok 但没有监听者
+    expectCode(next_listener(plan, listener), Code::Ok);
+    XX_TEST_EXPECT_FALSE(listener.has_value());
+    // 关闭之后不再派发，也不能重复关闭
+    expectCode(close_plan(plan), Code::Ok);
+    expectCode(close_plan(plan), Code::Stale);
+    expectCode(next_listener(plan, listener), Code::WrongPhase);
+    // 关闭之后可以再建一份新计划
+    expectCode(plan_dispatch(plan, {104}), Code::Ok);
+    expectCode(next_listener(plan, listener), Code::Ok);
+    XX_TEST_EXPECT_TRUE(listener.has_value() && *listener == 104);
+}
+
 } // namespace
 
 TestResult testStateMachine() {
@@ -748,6 +859,7 @@ TestResult testStateMachine() {
     testEventModule();
     testTaskModule();
     testSubscriberModule();
+    testExtensionModule();
     return TestResult{g_sm_passed, g_sm_failed};
 }
 

@@ -37,6 +37,8 @@ def codeName : Code → String
   | .noSuchItem => "noSuchItem"
   | .notAllowed => "notAllowed"
   | .canceled => "canceled"
+  | .cycle => "cycle"
+  | .notDrained => "notDrained"
 
 def decisionName : Decision → String
   | .allow => "allow"
