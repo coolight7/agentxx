@@ -1124,6 +1124,17 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
         }
     }
     connections_.remove(transport);
+    // 受检订阅模块: 连接断开时在它关注过的每个会话里断开这条记录
+    focuses_.forEachFocusedSessionOf(
+        transport,
+        [&](const std::string& agentId, const std::string& sessionId) {
+            if (auto aep = findAgentEndpoint(agentId)) {
+                if (auto rt = aep->findSession(sessionId)) {
+                    rt->onFocusDetached(transport);
+                }
+            }
+        }
+    );
     focuses_.eraseConnection(transport);
 
     // 全部界面连接都断了: 打开的会话运行时按配置进入宽限期
@@ -1216,6 +1227,12 @@ void HostEndpoint::unfocusSession(
     const std::string&                           sessionId
 ) {
     focuses_.erase(transport, agentId, sessionId);
+    // 受检订阅模块: 取消关注在这条连接的订阅记录里断开
+    if (auto ep = findAgentEndpoint(agentId)) {
+        if (auto rt = ep->findSession(sessionId)) {
+            rt->onFocusDetached(transport);
+        }
+    }
 }
 bool HostEndpoint::isFocused(
     const std::shared_ptr<AgentIOTransportBase>& transport,

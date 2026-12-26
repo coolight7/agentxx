@@ -17,6 +17,7 @@
 #include "agentxx/agent/io/agent_model_permissions.h"
 #include "agentxx/agent/io/agent_host_tool_bridge.h"
 #include "agentxx/agent/session_input_sink.h"
+#include "agentxx/verify/subscriber_module.h"
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
 #include "asio/experimental/concurrent_channel.hpp"
@@ -246,6 +247,9 @@ public:
 
     /// 界面连接全部断开: 打开"断线停止"时进入宽限期
     void onUiConnectionsLost();
+
+    /// 一条连接不再关注本会话 (取消关注或连接断开)
+    void onFocusDetached(const std::shared_ptr<AgentIOTransportBase>& transport);
 
     /// 关注该会话时向这条连接补发当前状态 (由 HostEndpoint 调用)
     /// - 同步 (完整 / 尾窗 / 增量补拉 / delta 重放)、模型、上下文统计、后台任务、
@@ -488,6 +492,15 @@ private:
     void scheduleAsyncWorksStatsPush(std::chrono::milliseconds delay);
     bool hasActiveAsyncWorks() const;
 
+    // ----- 受检订阅模块 (verify::SubscriberModule, 对应 Lean 模型 M6Subscriber) -----
+
+    /// 取连接在模块里的编号 (第一次见到时分配)
+    uint64_t subscriberIdFor(const std::shared_ptr<AgentIOTransportBase>& transport);
+    /// 把重放窗口的起点告诉模块 (重放判定靠它)
+    void syncSubscriberRetainedFrom(uint64_t subId);
+    /// 表满时放掉已断开又不在宽限里的记录
+    void pruneDetachedSubscribers();
+
     // ----- 订阅 (压缩完成) -----
 
     void subscribeSessionEvents();
@@ -520,6 +533,14 @@ private:
     GraceTimer graceTimer_;
     /// 输入记录持久化 (session_input 表)
     InputLedger ledger_;
+
+    /// 受检订阅模块: 关注本会话的每条连接一条记录 (verify::SubscriberModule)
+    /// - 和订阅表在同一线程 (ex_ 线程) 访问, 不加锁
+    verify::SubscriberModule subscriberModule_{};
+    /// 连接 → 模块里的订阅编号 (第一次关注时分配)
+    std::map<std::shared_ptr<AgentIOTransportBase>, uint64_t, std::owner_less<>> subscriberIds_;
+    /// 下一条订阅编号
+    uint64_t nextSubscriberId_ = 0;
 
     // collect 静默合并窗口定时器 (由 SessionRuntime 持有, 到期刷 inbox_)
     std::shared_ptr<asio::steady_timer> collectTimer_;

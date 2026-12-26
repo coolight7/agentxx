@@ -87,6 +87,22 @@ public:
         }
     }
 
+    /// 对某条连接关注的每个会话调用 fn(agentId, sessionId)
+    template<typename Fn>
+    void forEachFocusedSessionOf(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        Fn&&                                         fn
+    ) const {
+        const auto it = focuses_.find(transport);
+        if (it == focuses_.end()) {
+            return;
+        }
+        for (const auto& [key, _] : it->second) {
+            (void)_;
+            fn(key.agentId, key.sessionId);
+        }
+    }
+
 private:
 
     std::map<

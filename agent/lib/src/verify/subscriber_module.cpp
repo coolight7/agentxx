@@ -69,6 +69,15 @@ Code SubscriberModule::detach(uint64_t id) noexcept {
     return Code::Ok;
 }
 
+bool SubscriberModule::forget(uint64_t id) noexcept {
+    auto* rec = locate(id);
+    if (rec == nullptr || rec->attached) {
+        return false;
+    }
+    *rec = SubscriberRecord{};
+    return true;
+}
+
 Code SubscriberModule::publish(uint64_t id, uint64_t seq) noexcept {
     auto* rec = locate(id);
     if (rec == nullptr) {

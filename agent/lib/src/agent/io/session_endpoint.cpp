@@ -66,11 +66,20 @@ void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std
     );
 }
 
-} // namespace
+    // 受检订阅模块 (verify::SubscriberModule) 的判定码不是 Ok 时记一条警告
+    // - 判定码只做记录: 会话照常推送与重放, 不因为模块拒绝而改变行为
+    void logSubscriberModelCode(const char* what, uint64_t id, verify::Code code) {
+        if (code != verify::Code::Ok) {
+            XX_LOGW(
+                "[session] subscriber model {} refused: conn={} code={}",
+                what,
+                id,
+                verify::codeName(code)
+            );
+        }
+    }
 
-// ---------------------------------------------------------------------------
-// SessionIOAdapter
-// ---------------------------------------------------------------------------
+} // namespace
 
 SessionIOAdapter::SessionIOAdapter(asio::any_io_executor ex, std::weak_ptr<SessionRuntime> runtime) :
     ex_(std::move(ex)),
@@ -260,6 +269,57 @@ bool SessionRuntime::publish(WireMessage msg) {
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// 受检订阅模块 (verify::SubscriberModule, 对应 Lean 模型 M6Subscriber)
+// ---------------------------------------------------------------------------
+
+uint64_t SessionRuntime::subscriberIdFor(const std::shared_ptr<AgentIOTransportBase>& transport) {
+    auto it = subscriberIds_.find(transport);
+    if (it != subscriberIds_.end()) {
+        return it->second;
+    }
+    const auto id = ++nextSubscriberId_;
+    subscriberIds_.emplace(transport, id);
+    return id;
+}
+
+void SessionRuntime::syncSubscriberRetainedFrom(uint64_t subId) {
+    auto retained = deltaBuffer_.retainedFrom();
+    if (retained == 0) {
+        // 缓冲里没有可重放的内容: 窗口起点放在已发布序号之后, 重放一律要求全量同步
+        const auto* rec = subscriberModule_.find(subId);
+        retained        = (rec != nullptr ? rec->publishedSeq : 0) + 1;
+    }
+    logSubscriberModelCode(
+        "retainedFrom",
+        subId,
+        subscriberModule_.set_retained_from(subId, retained)
+    );
+}
+
+void SessionRuntime::pruneDetachedSubscribers() {
+    for (const auto& [_, subId] : subscriberIds_) {
+        (void)_;
+        const auto* rec = subscriberModule_.find(subId);
+        if (rec != nullptr && !rec->attached && !rec->graceActive) {
+            (void)subscriberModule_.forget(subId);
+        }
+    }
+}
+
+void SessionRuntime::onFocusDetached(const std::shared_ptr<AgentIOTransportBase>& transport) {
+    auto it = subscriberIds_.find(transport);
+    if (it == subscriberIds_.end()) {
+        return;
+    }
+    const auto  subId = it->second;
+    const auto* rec   = subscriberModule_.find(subId);
+    if (rec == nullptr || !rec->attached) {
+        return;
+    }
+    logSubscriberModelCode("detach", subId, subscriberModule_.detach(subId));
+}
+
 bool SessionRuntime::publishFromSession(WireMessage msg) {
     // 自动标题 (首条用户消息的预览标题) 在消息写入磁盘时同步到会话统计:
     // 这里在每条产出前检查, 使标题随首条插入消息一起推出, 不必等轮次结束
@@ -269,6 +329,16 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
     // 重放路径重新发布的旧 seq 不重复入缓冲
     if (const auto* d = std::get_if<WireDelta>(&msg)) {
         deltaBuffer_.push(*d, sessionId_);
+        // 受检订阅模块: 新 delta 的序号公布给每条已关注的连接
+        // - 只公布序号前进的 delta (重放路径重新发布的旧序号不重复公布)
+        for (const auto& [_, subId] : subscriberIds_) {
+            (void)_;
+            const auto* sub = subscriberModule_.find(subId);
+            if (sub == nullptr || !sub->attached || d->seq <= sub->publishedSeq) {
+                continue;
+            }
+            logSubscriberModelCode("publish", subId, subscriberModule_.publish(subId, d->seq));
+        }
     }
     // 轮次结果留给直接调用方等本轮结束用 (见 waitTurnResult)
     if (const auto* result = std::get_if<WireTurnResult>(&msg)) {
@@ -394,7 +464,31 @@ void SessionRuntime::sendFocusState(
 
     cancelGraceTimer();
 
-    // 关注应答已把当前标题带给这条连接: 记下已推值, 后续增量不再重复推同一标题
+    // 受检订阅模块: 这条连接关注本会话 (第一次) 或重新关注 (宽限期里回来算重连)
+    const auto  subId  = subscriberIdFor(transport);
+    const auto* subRec = subscriberModule_.find(subId);
+    if (subRec != nullptr && subRec->attached) {
+        if (subRec->graceActive) {
+            logSubscriberModelCode("reconnected", subId, subscriberModule_.reconnected(subId));
+        }
+    } else {
+        const bool rejoining = subRec != nullptr && subRec->graceActive;
+        auto       code      = subscriberModule_.attach(subId, focus.lastSeq);
+        if (code == verify::Code::Full) {
+            // 表满: 先放掉已断开又不在宽限里的记录, 再试一次
+            pruneDetachedSubscribers();
+            code = subscriberModule_.attach(subId, focus.lastSeq);
+        }
+        logSubscriberModelCode("attach", subId, code);
+        if (code == verify::Code::Ok) {
+            if (rejoining) {
+                logSubscriberModelCode("reconnected", subId, subscriberModule_.reconnected(subId));
+            }
+            syncSubscriberRetainedFrom(subId);
+        }
+    }
+
+    // 关注应答已把当前标题带给这条连接: 记下已推值, 后续增量不重复推同一标题
     if (auto title = currentTitle(); !title.empty()) {
         lastPublishedTitle_ = std::move(title);
     }
@@ -427,11 +521,31 @@ void SessionRuntime::sendFocusState(
     // ② 增量补拉: 给出已持有的展示历史序号时只补差量
     // ③ 完整/尾窗同步: 首次关注或序列不匹配时的回退
     if (focus.lastSeq > 0) {
+        // 受检订阅模块: 重放范围由模块判定 (与实际补发对账, 不一致只记日志)
+        std::optional<verify::ReplayResult> modelReplay;
+        if (const auto* sub = subscriberModule_.find(subId); sub != nullptr && sub->attached) {
+            syncSubscriberRetainedFrom(subId);
+            modelReplay = subscriberModule_.replay_request(subId, focus.lastSeq);
+        }
         auto deltas = deltaBuffer_.since(focus.lastSeq, sessionId_);
         if (deltas.has_value()) {
             replayDeltas = std::move(deltas.value());
         } else {
             deltaBufferMissed = true;
+        }
+        if (modelReplay.has_value()) {
+            const bool modelRange = modelReplay->kind == verify::ReplayKind::Range;
+            if (modelRange != !replayDeltas.empty()) {
+                XX_LOGW(
+                    "[session] subscriber model replay disagrees: conn={} afterSeq={} model={} "
+                    "actualDeltas={} (session={})",
+                    subId,
+                    focus.lastSeq,
+                    modelRange ? "range" : "fallback",
+                    replayDeltas.size(),
+                    sessionId_
+                );
+            }
         }
     }
 
@@ -1787,6 +1901,13 @@ void SessionRuntime::startGraceTimer() {
         return;
     }
     graceTimer_.start(config_.gracePeriod);
+    // 受检订阅模块: 宽限期开始 (断线时这些连接已经不在关注状态)
+    for (const auto& [_, subId] : subscriberIds_) {
+        (void)_;
+        if (subscriberModule_.find(subId) != nullptr) {
+            logSubscriberModelCode("beginGrace", subId, subscriberModule_.begin_grace(subId));
+        }
+    }
 }
 
 void SessionRuntime::onGraceExpired() {
@@ -1794,6 +1915,19 @@ void SessionRuntime::onGraceExpired() {
     auto host = ep ? ep->endpoint() : nullptr;
     if (host && host->hasAliveUiConnection()) {
         return; // 宽限期内有客户端接入
+    }
+    // 受检订阅模块: 宽限到点 (没有连接回来), 每条记录各取消一次; 之后释放这些记录
+    for (const auto& [_, subId] : subscriberIds_) {
+        (void)_;
+        const auto* rec = subscriberModule_.find(subId);
+        if (rec == nullptr || !rec->graceActive) {
+            continue;
+        }
+        const auto modelCode = subscriberModule_.expire_grace(subId, true);
+        logSubscriberModelCode("expireGrace", subId, modelCode);
+        if (modelCode == verify::Code::Ok) {
+            (void)subscriberModule_.forget(subId);
+        }
     }
     XX_LOGW(
         "[session] no client reconnected within grace period; canceling turn (session={})",

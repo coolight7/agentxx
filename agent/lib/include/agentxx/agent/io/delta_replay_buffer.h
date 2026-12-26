@@ -42,6 +42,17 @@ public:
         return buffer_.size();
     }
 
+    /// 重放窗口的起点（订阅模块 `set_retained_from` 用的事实 =
+    /// - 缓冲里还留着的最早序号；因超大消息留了缺口时取缺口之后
+    /// - 缓冲为空且没有缺口时返回 0（没有可重放的窗口）
+    uint64_t retainedFrom() const noexcept {
+        uint64_t from = buffer_.empty() ? 0 : buffer_.front().seq;
+        if (skippedSeq_ != 0 && (from == 0 || skippedSeq_ + 1 > from)) {
+            from = skippedSeq_ + 1;
+        }
+        return from;
+    }
+
     size_t capacity() const noexcept {
         return capacity_;
     }

@@ -752,6 +752,13 @@ void testSubscriberModule() {
     // 表满：不再接受新连接
     expectCode(mod.attach(4, 0), Code::Ok);
     expectCode(mod.attach(5, 0), Code::Full);
+
+    // 还在关注的表项不能释放；断开之后才能释放，释放后名额可以再用
+    XX_TEST_EXPECT_TRUE(!mod.forget(4));
+    expectCode(mod.detach(4), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.forget(4));
+    XX_TEST_EXPECT_TRUE(mod.find(4) == nullptr);
+    expectCode(mod.attach(5, 0), Code::Ok);
 }
 
 void testExtensionModule() {

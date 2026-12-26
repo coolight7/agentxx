@@ -74,6 +74,9 @@ public:
     [[nodiscard]] Code attach(uint64_t id, uint64_t seq) noexcept;
     /// 断开关注：本来就没关注时返回 `Code::Unknown`
     [[nodiscard]] Code detach(uint64_t id) noexcept;
+    /// 丢弃已经断开的表项，让名额可以复用（表自己的记录管理，不是模型状态迁移）
+    /// - 只对已经 `detach` 过的记录生效；`return` 是否释放
+    [[nodiscard]] bool forget(uint64_t id) noexcept;
 
     /// 发布一条增量：序号必须比上一条大；断开之后不再发布
     [[nodiscard]] Code publish(uint64_t id, uint64_t seq) noexcept;
