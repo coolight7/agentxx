@@ -25,12 +25,12 @@ libagentxx 的其余部分（模型调用、工具执行、插件加载、协程
 | 模块 | C++ 实现 | Lean 模型 | 证明状态 |
 |---|---|---|---|
 | M2 工具调用 `ToolModule` | `verify/tool_module.h`、`verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | 已建模并机检；测试已接（向量回放）；工具调用路径已接生命周期与取消（见 2.2） |
-| M2 权限策略 `PolicyModule` | 见 `plan.md` 的 M2-c | 见 `plan.md` 的 M2-c | 待实施 |
-| M1 会话 `SessionModule` | `verify/session_module.h`、`verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
-| M3 任务 `TaskModule` | `verify/task_module.h`、`verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
-| M4 事件 `EventModule` | `verify/event_module.h`、`verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
-| M5 扩展 `ExtensionModule` | `verify/extension_module.h`、`verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
-| M6 订阅 `SubscriberModule` | `verify/subscriber_module.h`、`verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/M6Subscriber.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
+| M2 权限策略 `PolicyModule` | `verify/policy_module.h`、`verify/policy_module.cpp` | `agent/test/lean/AgentxxVerify/M2Policy.lean` | 已建模并机检；已接入权限中间件（见 2.2） |
+| M1 会话 `SessionModule` | `verify/session_module.h`、`verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | 已建模并机检；中断位置已接 `AgentRunner`（见 2.3）；日志/投影/流式/收件箱尚未接入 |
+| M3 任务 `TaskModule` | `verify/task_module.h`、`verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | 已建模并机检；已接入 `AsyncWorkManager`（见 2.3） |
+| M4 事件 `EventModule` | `verify/event_module.h`、`verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | 已建模并机检；已接入 `EventHub`（见 2.3） |
+| M5 扩展 `ExtensionModule` | `verify/extension_module.h`、`verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | 已建模并机检；模型测试在 `state_machine`；尚未接入产品路径（见 5） |
+| M6 订阅 `SubscriberModule` | `verify/subscriber_module.h`、`verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/M6Subscriber.lean` | 已建模并机检；已接入 `SessionRuntime` / `HostEndpoint`（见 2.3） |
 
 ### 2.1 M2 `ToolModule`
 
@@ -83,16 +83,59 @@ Lean 里机检的性质（`M2Tool.lean`）：
 判定码不是 `Ok` 时只记日志，不改现有行为（拿不到授权就当作这一条不跟踪）。凭据留在
 `baseRun` 的局部表里：`PreparedToolCall` 会被拷进并发批次，不能放只能移动的凭据。
 
-尚未接入的部分（计划里的 M2、M1 剩余项）：`PolicyModule`（权限模式、一次性授权替代
-`approvedTargets_`、`reverifyApprovedTargets` 的删除）、中间件的批准后改参数入口
-`onToolcallArgsAfterApproval`、`AgentRunner` 的中断位置。
+### 2.2.1 权限策略（`PolicyModule`）
+
+`PermissionMiddlewareHandle`（`agent/lib/include/agentxx/middlewares/permission.h`）持一份
+`verify::PolicyModule`（默认 16 个模式，上限 256）：
+
+- 构造时登记内置模式 0（按规则表判定）；`setFilesystemPermission` 记完规则后调
+  `remember_rule`；`setFullAuthorized(true)` 先用一次 `resolve_ask` 取得来源，再
+  `set_full_auth(source)`，`false` 调 `disable_full_auth`；`inheritRuntimeStateFrom`
+  重放规则后补 `remember_rule`，父上下文完全授权时用自有来源重做一遍；
+- `checkToolPermission` 允许时调 `decide(Allow)`（判定与策略代次绑定），不再写
+  `approvedTargets_`；
+- 删除的内容：`approvedTargets_`、`ApprovedTargets`、`reverifyApprovedTargets`、
+  `ReverifyResult`、`approvedTargetsKey`、`reverifyServerId_`，以及事件总线上的
+  `Topic::PermissionReverify` / `ReqPermissionReverify` / `RespPermissionReverify`。
+
+### 2.2.2 批准后改参数入口
+
+`middleware_handle.h` 新增 `onToolcallArgsAfterApprovalFunc(in, toolName, args)`：在
+`grant` 之后、`dispatch` 之前遍历中间件，返回后参数与批准时的摘要不同就记一条审计日志
+（`Toolcall audit: args changed after approval`，摘要是 FNV-1a 64 位）。普通异常转成这一条
+调用失败的结果；取消与中断照常重抛。
+
+### 2.2.3 AgentRunner 的中断位置
+
+`Session`（`context.h`）持一份 `verify::SessionModule`；`AgentRunner::run` 的中断循环里：
+
+- 每个 HIL 中断参数先 `open_interrupt(requestId, writerEpoch)`（`requestId` 由
+  `Session::nextInterruptRequestId` 发），`ReqInterrupt` 带上 `reqId` / `epoch`；
+- 应答回来后如果取消令牌已置位，先 `cancel()`（推进代次、清掉中断位置），再
+  `resolve_interrupt(reqId, epoch)`；判定码不是 `Ok`（取消后的迟到应答）时只记日志，
+  不写回 resume 值；
+- `RespInterrupt` 新增 `reqId` / `epoch`（应答者原样回显）；`AgentIOBase::registerOnBus` 与
+  `installAsyncInterruptResponders` 已同步回显；
+- 已知差异：`ReqInterrupt` 由不属于 `AgentSession` 的应答者（测试里直接 `registerServer`）
+  应答时，回显的编号与代次为 0，会被判为失效。
 
 ### 2.3 其余受检模块（M1、M3、M4、M5、M6）
 
 这五个模块的 C++ 实现与 Lean 模型同名同义，模型是「一个记录」的状态机，C++ 侧是对应的
 单份状态（`SessionModule`）或按编号索引的记录表（`TaskModule`、`EventModule`、
 `ExtensionModule`、`SubscriberModule`，默认 64 条、上限 4096，找不到返回 `Code::Unknown`）。
-测试在 `agentxx_test state_machine` 的定向用例里；**产品路径尚未接入**（见 §5）。
+测试在 `agentxx_test state_machine` 的定向用例里。
+
+已接入的位置：
+
+| 模块 | 接入点 | 说明 |
+|---|---|---|
+| M1 | `AgentRunner` 中断循环 | 见 2.2.3；日志/投影/压缩/流式/收件箱尚未接入 |
+| M3 | `AsyncWorkManager`（`async_work.h/.cpp`） | 任务表同一把锁内：submit/admit、start、finish/cancel、deliver、claim_result、register_waiter、prune + forget（复用表项）。排队超时按 `finish(id, false)` 从排队中结束（模型允许排队中结束） |
+| M4 | `EventHub`（`event/hub.h/.cpp`） | 每条记录在模块里有一个数字编号；define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer 同步。一条记录只跟踪一个等待（模型里一份等待状态）。产品允许结束之后再发布并把事件重新打开，这与模型不符，日志里会出现 `event model publish refused ... wrongPhase`（只记日志，不改行为） |
+| M6 | `SessionRuntime`、`HostEndpoint` | `sendFocusState` 里 attach / reconnected / retained_from / replay_request（与实际补发对账）；`publishFromSession` 里 publish；`unfocusSession` 与 `onDisconnect` 通知 detach；`startGraceTimer` 里 begin_grace；`onGraceExpired` 里 expire_grace 后 forget |
+
+M5 还没有接入：`PluginMount`/`PluginManager` 的挂载生命周期与插件 ABI 仍是旧写法（见 5）。
 
 | 模块 | 模块管的转移 | 主要定理（Lean 里机检） |
 |---|---|---|
@@ -104,7 +147,7 @@ Lean 里机检的性质（`M2Tool.lean`）：
 
 几处写法上的简化（C++ 与 Lean 一致，测试里能直接看到）：
 
-- M1 的中断登记、待确认输入跨轮次结转不在模型里，中断的 peer 检查留在 M2 的取消围栏那边；
+- M1 的中断位置只记「有没有开着、请求编号、代次」；待确认输入跨轮次结转不在模型里；
 - M5 的依赖检查由调用方给出先后顺序、模块核对每条依赖（两端在序里、被依赖方在前），
   `checkDependencies_acyclic` 证明核对通过的边集没有环；`ExtensionRecord` 不放注册条目内容，
   只记已登记条目数；
@@ -188,10 +231,10 @@ cancel | ok 0:0:1:abortedBefore
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、模型。
   C++ 与模型的一致性靠第 3 节的对应约定、第 4.1 节的向量回放测试与代码评审保证，
   不把 C++ 实现称为「已证明」。
-- **尚未接入产品路径的**：M1/M3/M4/M5/M6 的模型与 C++ 实现已就位，但会话、任务、事件、
-  插件、订阅重放的现有代码还没改成调用它们（M2 已接入，见 2.2）；`PolicyModule` 还没写。
-  因此这些模块的定理现在只约束模块本身，不影响现有行为；接入时按各模块头文件的不变量
-  写调用与测试。
+- **尚未接入产品路径的**：`ExtensionModule`（`PluginMount` / `PluginManager` 挂载生命周期与
+  插件 ABI）；`SessionModule` 的日志准备/提交、轮次与步骤、工具配对、压缩事务、流式定稿、
+  收件箱认领（计划里的阶段 2：会话单一事件日志 + 投影 + 新 schema 的会话库）。这些模块的
+  定理现在只约束模块本身，不影响现有行为；接入时按各模块头文件的不变量写调用与测试。
 
 ## 6. 识别约定与检查
 

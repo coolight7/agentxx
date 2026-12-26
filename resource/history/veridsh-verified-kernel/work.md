@@ -300,12 +300,43 @@
 验证：`lake build` 0 error 0 warning；`agent/script/lean_check.ps1 -Check` 向量一致；
 `agentxx_test state_machine` 1193 条断言全过；其余相关测试模块仍过。
 
+## 第十七步：受检模块接入（第二轮）
+
+继续按 `plan.md` 推进，每完成一段单独提交（git log 由旧到新）：
+
+1. `e18a8104` 验证: 修正受检模块注释用词（boundaries 规则 15）。
+2. `68488b92` 文档: 更新受检模块实施进度与说明。
+3. `1563b97b` 验证: 新增 M2 权限策略模块 `PolicyModule`（`M2Policy.lean` +
+   `verify/policy_module.{h,cpp}` + `state_machine` 定向用例）。
+4. `5dd5dc93` 权限: `PermissionMiddlewareHandle` 接入 `PolicyModule`，删除
+   `approvedTargets_` / `reverifyApprovedTargets` 与总线上的 PermissionReverify 主题。
+5. `9ec0e1bd` 工具调用: 新增批准后改参数入口 `onToolcallArgsAfterApprovalFunc` 与审计日志。
+6. `01878451` 任务: `AsyncWorkManager` 接入 `verify::TaskModule`（统一锁内转移，
+   `TaskModule::forget` 回收表项；排队超时按 `finish(id, false)` 处理，模型同步改为
+   允许排队中的任务结束）。
+7. `3fa6475a` 事件: `EventHub` 接入 `verify::EventModule`（记录编号与归属编号映射，
+   等待一条记录只跟踪一个，定时器与重开差异见 `verification.md` §2.3）。
+8. `c4cd3cb9` 订阅: `SessionRuntime` / `HostEndpoint` 接入 `verify::SubscriberModule`
+   （attach/detach/publish/replay_request/宽限；`SubscriberModule::forget` 与
+   `DeltaReplayBuffer::retainedFrom`）。
+9. `b38c6c97` 会话: `Session` 持 `verify::SessionModule`，`AgentRunner` 的中断询问用
+   `open_interrupt` / `resolve_interrupt`（`ReqInterrupt` / `RespInterrupt` 新增
+   `reqId` / `epoch` 回显；取消推进代次并清掉位置，迟到应答判 `Stale`）。
+
+验证：`lake build` 0 error 0 warning；`agentxx_test state_machine` 1269 条断言全过；
+`async_work async_tools event_* session_sync session_admin local_host_runtime interrupt_bus
+interrupt_ui permission summarization cancel race_guards message_supplement toolcall_parallel
+agent boundaries` 全过。每个接入点实际跑一遍日志确认没有意外的判定码告警
+（事件重开是模型与产品的已知差异，只记日志）。
+
 ## 遗留事项
 
-- 阶段 2–4 的**产品路径接入未做**：M1/M3/M4/M5/M6 的模型与 C++ 实现已就位并有测试，但
-  会话（日志/投影/轮次/收件箱/压缩/流式）、任务表、事件中心、插件挂载、订阅重放还没改成
-  调用它们；`PolicyModule` 未写（权限模式、一次性授权替代 `approvedTargets_`、
-  `reverifyApprovedTargets` 删除）；中间件批准后改参数入口 `onToolcallArgsAfterApproval` 与
-  `AgentRunner` 中断位置未做。
+- 阶段 2 的会话改写未做：`SessionModule` 的日志准备/提交、轮次与步骤、工具配对、
+  压缩事务、流式定稿、收件箱认领还没接到 `Session` / `ViewHistory` / `LlmContext` /
+  `SummarizationMiddlewareHandle` / `SessionInbox`；会话库的新 schema（`journal` 表、
+  `committed_seq`、`writer_epoch`、帧 CRC）与投影也未做。
+- 阶段 4 的插件挂载未做：`PluginMount` / `PluginManager` 尚未接入 `ExtensionModule`，
+  插件 ABI 未改，依赖环检查与分发计划未接。
 - ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
-- 中断登记、待确认输入跨轮次结转未进 M1 模型（见 `docs/zh-cn/design/verification.md` §2.3）。
+- 会话库旧数据丢弃、客户端提示版本不兼容的加载失败路径随阶段 2 一起做。
+- 英文文档（`docs/en`）没有对应的 `verification.md`，待补。
