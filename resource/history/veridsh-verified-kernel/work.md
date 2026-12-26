@@ -270,8 +270,42 @@
   token 代次、`step_end` 返回 `MissingTokens`。
 - 6 个文件仍为 UTF-8 无 BOM、LF 换行；只改了 `resource/history/veridsh-verified-kernel/` 下的文件。
 
+## 第十六步：实施受检模块（Lean 模型 + C++ 实现 + 测试）
+
+按用户要求开始完整实施 `plan.md`，每完成一段单独提交。
+
+已完成并提交（git log 由旧到新）：
+
+1. `f60116f5` 验证: 新增 M2 工具调用状态机与 Lean 模型证明
+   - Lean 工程 `agent/test/lean/`（`lean-toolchain` leanprover/lean4:v4.36.0、`lakefile.toml`、
+     `AgentxxVerify.lean`、`AgentxxVerify/Common.lean`、`AgentxxVerify/M2Tool.lean`）；
+   - 生成器 `GenVectors.lean` 与向量 `agent/test/fixtures/state_machine/m2_tool_vectors.txt`；
+   - 脚本 `agent/script/{lean_check,esbmc_check,verify_check}.{ps1,sh}`；
+     `agent/test/lean/esbmc/m2_tool_bmc.cpp`（本地 clang++ 编译断言成立，ESBMC 未安装未跑）；
+   - C++：`verify/code.h`、`verify/token.h`、`verify/tool_module.{h,cpp}`；
+   - 测试：`test_state_machine`（向量回放 + 定向用例）、`TokenReplay`、模块清单与
+     `docs/zh-cn/design/test-modules.md` 重生成；boundaries 规则 20（受检凭据工厂不进军产品代码）。
+2. `22712f1a` 文档: 新增受检模块与形式化验证说明（`docs/zh-cn/design/verification.md` 与 README 目录）。
+3. `14a4cb5b` 工具调用: 接入受检模块 verify::ToolModule 的生命周期与取消
+   （`src/nodes/toolcall.cpp` 的 baseRun；判定码非 Ok 只记日志）。验证：`state_machine toolcall_parallel
+   cancel race_guards permission agent interrupt_bus message_supplement` 全过。
+4. `ca321727` 验证: 新增 M4 事件模块（`M4Event.lean` + `verify/event_module.{h,cpp}`）。
+5. `e97e372e` 验证: 新增 M3 任务模块（`M3Task.lean` + `verify/task_module.{h,cpp}`）。
+6. `a94efb1a` 验证: 新增 M6 订阅模块（`M6Subscriber.lean` + `verify/subscriber_module.{h,cpp}`）。
+7. `b0891c6d` 验证: 新增 M5 扩展模块（`M5Extension.lean` + `verify/extension_module.{h,cpp}`；
+   判定码新增 `Cycle`、`NotDrained`）。
+8. `f3088648` 验证: 新增 M1 会话模块（`M1Session.lean` + `verify/session_module.{h,cpp}`；
+   判定码新增 `PairingBroken`）。
+
+验证：`lake build` 0 error 0 warning；`agent/script/lean_check.ps1 -Check` 向量一致；
+`agentxx_test state_machine` 1193 条断言全过；其余相关测试模块仍过。
+
 ## 遗留事项
 
-- 方案尚未实施；第五轮后没有待确认的问题，可以直接进入阶段 0。
-- 本次没有逐行读完 `summarization.cpp` 与 `host_endpoint.cpp` 的全部实现（只读了头文件与关键
-  路径）；阶段 2/3 动手前需要按计划再核对细节。
+- 阶段 2–4 的**产品路径接入未做**：M1/M3/M4/M5/M6 的模型与 C++ 实现已就位并有测试，但
+  会话（日志/投影/轮次/收件箱/压缩/流式）、任务表、事件中心、插件挂载、订阅重放还没改成
+  调用它们；`PolicyModule` 未写（权限模式、一次性授权替代 `approvedTargets_`、
+  `reverifyApprovedTargets` 删除）；中间件批准后改参数入口 `onToolcallArgsAfterApproval` 与
+  `AgentRunner` 中断位置未做。
+- ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
+- 中断登记、待确认输入跨轮次结转未进 M1 模型（见 `docs/zh-cn/design/verification.md` §2.3）。

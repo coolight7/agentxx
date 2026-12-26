@@ -25,12 +25,12 @@ libagentxx 的其余部分（模型调用、工具执行、插件加载、协程
 | 模块 | C++ 实现 | Lean 模型 | 证明状态 |
 |---|---|---|---|
 | M2 工具调用 `ToolModule` | `verify/tool_module.h`、`verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | 已建模并机检；测试已接（向量回放）；工具调用路径已接生命周期与取消（见 2.2） |
-| M2 权限策略 `PolicyModule` | `verify/policy_module.h` | 见 `plan.md` 的 M2-c | 待实施 |
-| M1 会话 `SessionModule` | 见 `plan.md` 的 M1 | 见 `plan.md` 的 M1-a 至 M1-d | 待实施 |
-| M3 任务 `TaskModule` | 见 `plan.md` 的 M3 | `plan.md` 的 M3-a | 待实施 |
-| M4 事件 `EventModule` | 见 `plan.md` 的 M4 | `plan.md` 的 M4-a | 待实施 |
-| M5 扩展 `ExtensionModule` | 见 `plan.md` 的 M5 | `plan.md` 的 M5-a 至 M5-b | 待实施 |
-| M6 订阅 `SubscriberModule` | 见 `plan.md` 的 M6 | `plan.md` 的 M6-a | 待实施 |
+| M2 权限策略 `PolicyModule` | 见 `plan.md` 的 M2-c | 见 `plan.md` 的 M2-c | 待实施 |
+| M1 会话 `SessionModule` | `verify/session_module.h`、`verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
+| M3 任务 `TaskModule` | `verify/task_module.h`、`verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
+| M4 事件 `EventModule` | `verify/event_module.h`、`verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
+| M5 扩展 `ExtensionModule` | `verify/extension_module.h`、`verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
+| M6 订阅 `SubscriberModule` | `verify/subscriber_module.h`、`verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/M6Subscriber.lean` | 已建模并机检；模型测试在 `state_machine`（见 2.3）；未接入产品路径 |
 
 ### 2.1 M2 `ToolModule`
 
@@ -47,7 +47,8 @@ libagentxx 的其余部分（模型调用、工具执行、插件加载、协程
 - 凭据：`CallToken`、`AskToken`、`ToolGrant`、`DispatchToken`、`SettleToken`，
   内部都是「位置下标 + 代次」，由编译器区分用途。
 - 判定码（`Code`）：`Ok`、`Full`、`StaleToken`、`WrongPhase`、`WrongEpoch`、
-  `StepMismatch`、`MissingCalls`。
+  `StepMismatch`、`MissingCalls`；其余受检模块共用这张表，另有 `Duplicate`、`Unknown`、
+  `Stale`、`NoSuchItem`、`NotAllowed`、`Canceled`、`Cycle`、`NotDrained`、`PairingBroken`。
 
 Lean 里机检的性质（`M2Tool.lean`）：
 
@@ -84,7 +85,30 @@ Lean 里机检的性质（`M2Tool.lean`）：
 
 尚未接入的部分（计划里的 M2、M1 剩余项）：`PolicyModule`（权限模式、一次性授权替代
 `approvedTargets_`、`reverifyApprovedTargets` 的删除）、中间件的批准后改参数入口
-`onToolcallArgsAfterApproval`、`AgentRunner` 的中断位置槽位。
+`onToolcallArgsAfterApproval`、`AgentRunner` 的中断位置。
+
+### 2.3 其余受检模块（M1、M3、M4、M5、M6）
+
+这五个模块的 C++ 实现与 Lean 模型同名同义，模型是「一个记录」的状态机，C++ 侧是对应的
+单份状态（`SessionModule`）或按编号索引的记录表（`TaskModule`、`EventModule`、
+`ExtensionModule`、`SubscriberModule`，默认 64 条、上限 4096，找不到返回 `Code::Unknown`）。
+测试在 `agentxx_test state_machine` 的定向用例里；**产品路径尚未接入**（见 §5）。
+
+| 模块 | 模块管的转移 | 主要定理（Lean 里机检） |
+|---|---|---|
+| M1 `SessionModule` | 日志准备/提交/归还、取消推进写入代次、轮次与步骤、工具声明与结算、压缩事务、流式分块与定稿、收件箱认领/提交/丢弃 | `prepare_last_seq_mono`、`commit_needs_pending`、`commit_once`、`commit_advances`；`cancel_advances_epoch`、`old_epoch_refused_*`（六个转移）；`begin_turn_single_lane`、`start_step_needs_open_turn`、`end_step_needs_pairing`、`end_turn_needs_closed_step`、`settle_needs_declared`；`compaction_commit_needs_safe_cut`、`compaction_commit_refuses_unsafe_cut`、`compaction_commit_rewrites_usage`、`compaction_commit_once`、`compaction_begin_single`；`stream_chunk_keeps_seq`、`stream_finalize_once`、`stream_finalize_advances`；`claim_once`、`commit_claim_once`、`claim_keeps_promoted`、`commit_promotes` |
+| M3 `TaskModule` | 提交、入队、开始、完成/失败、取消、登记等待者、结果投递与取走、回收 | `finish_once`、`cancel_once`、`failed_terminal`、`deliver_once`、`deliver_only_terminal`、`prune_only_terminal`、`prune_once`、`claim_once`、`claim_only_finished`、`deliver_route_waiter`、`deliver_route_session` |
+| M4 `EventModule` | 登记、发布、结束、移除、等待（完成/过期/取消）、定时器（装/触发/取消） | `publish_refused_after_end`、`only_owner_can_end`、`only_owner_can_remove`、`publish_refused_without_right`、`wait_fulfilled_once`、`wait_expired_once`、`wait_canceled_once`、`timer_stale_after_cancel`、`timer_fire_once`、`watch_refused_when_pending` |
+| M5 `ExtensionModule` | 加载/停止/销毁实例、挂载代次、登记/冻结/卸载、租约与清理、隔离与清理应答；依赖检查；分发计划 | `register_refused_after_seal`、`register_refused_after_unmount`、`lease_needs_active`、`lease_refused_after_unmount`、`cleanup_needs_zero_leases`、`cleanup_timeout_once`、`quarantine_blocks_generation`、`receipt_allows_new_generation`、`begin_mount_generation`、`begin_mount_not_while_open`；`checkDependencies_acyclic`；`next_listener_once`、`plan_listeners_fixed`、`leave_only_active`、`closed_plan_no_dispatch`、`plan_dispatch_once` |
+| M6 `SubscriberModule` | 关注/断开、发布、确认进度、重放请求、缓冲窗口起点、断线宽限与重连 | `replay_range_bounds`、`publish_refused_after_detach`、`ack_no_backwards`、`ack_not_past_published`、`grace_once`、`grace_needs_all_detached`、`reconnected_clears_grace` |
+
+几处写法上的简化（C++ 与 Lean 一致，测试里能直接看到）：
+
+- M1 的中断登记、待确认输入跨轮次结转不在模型里，中断的 peer 检查留在 M2 的取消围栏那边；
+- M5 的依赖检查由调用方给出先后顺序、模块核对每条依赖（两端在序里、被依赖方在前），
+  `checkDependencies_acyclic` 证明核对通过的边集没有环；`ExtensionRecord` 不放注册条目内容，
+  只记已登记条目数；
+- M6 的已发布序号与缓冲窗口起点由调用方告知模块（`publish` 与 `set_retained_from`）。
 
 ## 3. C++ 与 Lean 的对应
 
@@ -164,6 +188,10 @@ cancel | ok 0:0:1:abortedBefore
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、模型。
   C++ 与模型的一致性靠第 3 节的对应约定、第 4.1 节的向量回放测试与代码评审保证，
   不把 C++ 实现称为「已证明」。
+- **尚未接入产品路径的**：M1/M3/M4/M5/M6 的模型与 C++ 实现已就位，但会话、任务、事件、
+  插件、订阅重放的现有代码还没改成调用它们（M2 已接入，见 2.2）；`PolicyModule` 还没写。
+  因此这些模块的定理现在只约束模块本身，不影响现有行为；接入时按各模块头文件的不变量
+  写调用与测试。
 
 ## 6. 识别约定与检查
 
