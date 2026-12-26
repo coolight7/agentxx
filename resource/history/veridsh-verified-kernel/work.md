@@ -441,6 +441,20 @@ event_tools event_delivery event_subagent event_bridge agent toolcall_parallel m
 interrupt_bus interrupt_ui async_work permission summarization cancel race_guards` 全过；
 日志里没有 `extension model refused` 告警。
 
+## 第二十一步：收尾（阶段 5）
+
+1. `090dcb94` 文档: 新增英文验证说明并补受检模块开发纪律
+   - 新增 `docs/en/design/verification.md`（中文页的英文版，文首写翻译基准）；
+   - `docs/zh-cn/develop.md` 与 `docs/en/develop.md` 新增 §8「受检模块与形式化检查」；
+   - `AGENTS.md` 文档入口加 `verification.md`，硬性规则新增 §3.8「受检模块（verify）」。
+2. 检查：
+   - `agent/script/lean_check.ps1 -Check` 通过（Lean 4.36.0，26 jobs，测试向量与仓库一致）；
+   - `agentxx_test`（全量，`--log-level warn`）49362 条断言全过，日志里没有 `model refused` 告警；
+   - `boundaries` 26 项全过；
+   - `agentxx_benchmark code_agent_init` 可跑通（10 次，中位 205.96 ms；运行时机器 CPU 约
+     34%~38%，其余基准未复测——本次没有为性能改代码）；
+   - ESBMC 未安装（`esbmc_check.ps1` 退出码 2，如实记录）。
+
 ## 遗留事项
 
 - 插件 ABI 的凭据化未做：`PluginxxScopeRef.mount_seq` 仍是挂载序号，vtable 调用没有带模块签发的
@@ -448,4 +462,3 @@ interrupt_bus interrupt_ui async_work permission summarization cancel race_guard
 - 阶段 2 还剩 `EventBridge` 的 delta 派生没有改成由已提交日志派生；其余接入差异记在
   `docs/zh-cn/design/verification.md` §2.3.1。
 - ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
-- 英文文档（`docs/en`）没有对应的 `verification.md`，待补。
