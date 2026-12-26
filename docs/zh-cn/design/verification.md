@@ -29,7 +29,7 @@ libagentxx 的其余部分（模型调用、工具执行、插件加载、协程
 | M1 会话 `SessionModule` | `verify/session_module.h`、`verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | 已建模并机检；中断位置、日志写入、轮次与步骤、工具配对、压缩事务、流式输出、收件箱认领已接（见 2.2.3、2.3.1） |
 | M3 任务 `TaskModule` | `verify/task_module.h`、`verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | 已建模并机检；已接入 `AsyncWorkManager`（见 2.3） |
 | M4 事件 `EventModule` | `verify/event_module.h`、`verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | 已建模并机检；已接入 `EventHub`（见 2.3） |
-| M5 扩展 `ExtensionModule` | `verify/extension_module.h`、`verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | 已建模并机检；模型测试在 `state_machine`；尚未接入产品路径（见 5） |
+| M5 扩展 `ExtensionModule` | `verify/extension_module.h`、`verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | 已建模并机检；挂载生命周期、依赖检查与事件分发已接（见 2.3.2） |
 | M6 订阅 `SubscriberModule` | `verify/subscriber_module.h`、`verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/M6Subscriber.lean` | 已建模并机检；已接入 `SessionRuntime` / `HostEndpoint`（见 2.3） |
 
 ### 2.1 M2 `ToolModule`
@@ -133,9 +133,10 @@ Lean 里机检的性质（`M2Tool.lean`）：
 | M1 | `AgentRunner`、`BaseAgent::runInternalAsync`、`Session`、`session_store_hooks`、`toolcall`、`summarization`、`session_endpoint` | 见 2.2.3 与 2.3.1 |
 | M3 | `AsyncWorkManager`（`async_work.h/.cpp`） | 任务表同一把锁内：submit/admit、start、finish/cancel、deliver、claim_result、register_waiter、prune + forget（复用表项）。排队超时按 `finish(id, false)` 从排队中结束（模型允许排队中结束） |
 | M4 | `EventHub`（`event/hub.h/.cpp`） | 每条记录在模块里有一个数字编号；define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer 同步。一条记录只跟踪一个等待（模型里一份等待状态）。产品允许结束之后再发布并把事件重新打开，这与模型不符，日志里会出现 `event model publish refused ... wrongPhase`（只记日志，不改行为） |
+| M5 | `PluginManager`、`PluginMount`、`PluginTool`、`EventStream`（事件总线） | 见 2.3.2 |
 | M6 | `SessionRuntime`、`HostEndpoint` | `sendFocusState` 里 attach / reconnected / retained_from / replay_request（与实际补发对账）；`publishFromSession` 里 publish；`unfocusSession` 与 `onDisconnect` 通知 detach；`startGraceTimer` 里 begin_grace；`onGraceExpired` 里 expire_grace 后 forget |
 
-M5 还没有接入：`PluginMount`/`PluginManager` 的挂载生命周期与插件 ABI 仍是旧写法（见 5）。
+M5 的接入见 2.3.2。
 
 ### 2.3.1 会话日志、轮次与收件箱（M1 接入）
 
@@ -177,6 +178,42 @@ M5 还没有接入：`PluginMount`/`PluginManager` 的挂载生命周期与插�
   没有互相同步。
 - `loadSession` 遇到尾部不完整或投影落后只在内存里重放，不写库；真正修库在下一次打开写连接时。
 
+### 2.3.2 插件挂载、依赖与分发（M5 接入）
+
+`PluginManager`（`plugin_manager.h`）持一份 `verify::ExtensionModule`；一条模块记录对应
+**一次插件挂载**（一个实例在一个 agent 上的挂载），编号记在 `PluginMount::Entry::mount`
+的 `extensionRecordId`。判定码不是 `Ok` 只记日志，不改插件行为。
+
+- 挂载：`PluginMount::mountOneAsync` 开头 `extensionBeginMount` → `extensionModule().load_instance`
+  + `begin_mount(id, 1)`；挂载期间的登记（工具、工具权限、提示词、图节点类型、图定义、
+  skill/memory/mcp 资源）各记一次 `register_item`；挂载回调成功（或无挂载入口）时 `seal`；
+  挂载失败回滚、或等待期间挂载记录消失时，用同一个编号 `unmount_begin` → `cleanup_complete`。
+- 卸载：`unmountOneAsync` / `detachInstance` 开头 `unmount_begin`；插件 unmount 回调与
+  注册撤销之后 `cleanup_complete`（Released）→ `stop_instance` → `destroy_instance` →
+  `forget` 回收记录名额。
+- 租约：一次插件工具调用（`PluginTool::execute_async`）在记录冻结中时取一个租约
+  （`acquire_lease`），调用结束（包括取消、异常）时归还（`release_lease`）。
+- 隔离：卸载清理时还有租约没归零，`cleanup_complete` 返回 `NotDrained` → 按清理超时处理
+  （`cleanup_timeout` → `Quarantined`）；最后一个租约归还时补记清理应答
+  （`receive_receipt` → `Released`）并销毁记录。
+- 依赖：`loadConfiguredPlugins` 在 `topoSortPlugins` 之后把每条依赖（依赖方、被依赖方）
+  与排序结果交给 `check_dependencies`，有环或缺项返回 `Cycle`（记日志）。
+- 分发：`EventStream::publish`（`event_bus.h`）把监听者名单交给 `plan_dispatch`，逐个
+  `next_listener` / `leave_listener`，派发完 `close_plan`。
+
+已知差异：
+
+- 模块记录的加载/停止/销毁状态跟着挂载走（建记录时进入运行状态，清理完成时停掉并销毁）；
+  实例在进程里的加载与卸载本身没有单独的记录。
+- 插件 ABI 没改：`PluginxxScopeRef.mount_seq` 仍是挂载序号，vtable 调用没有带模块签发的凭据；
+  注册与租约的凭据是记录当前代次，由 `PluginMount` / `PluginTool` 内部取用。
+- 冻结（`seal`）之后与开始卸载之后的登记产品仍然接受（脚本运行器在挂载回调返回之后才
+  登记工具），模块会拒（`wrongPhase`），只记调试日志；挂载期间的登记正常计入。
+- 租约只记在插件工具调用上；图节点回调、广播处理器、命令等其他插件代码路径没有记租约。
+- 卸载时不等租约归零：直接按清理超时进入隔离，等最后一个租约归还再补清理应答。
+- 分发计划只用在事件总线的监听者派发上；中间件链与广播订阅（在 `agent/third_party/cxx_pluginxx`
+  里）的派发未改。
+
 | 模块 | 模块管的转移 | 主要定理（Lean 里机检） |
 |---|---|---|
 | M1 `SessionModule` | 打开对齐、日志准备/提交/归还、取消推进写入代次、轮次与步骤、工具声明与结算、压缩事务、流式分块与定稿、收件箱认领/提交/丢弃 | `open_adopts`、`open_refuses_stale_epoch`、`open_refuses_bad_progress`、`open_refuses_rewind`；`prepare_last_seq_mono`、`commit_needs_pending`、`commit_once`、`commit_advances`；`cancel_advances_epoch`、`old_epoch_refused_*`（六个转移）；`begin_turn_single_lane`、`start_step_needs_open_turn`、`end_step_needs_pairing`、`end_turn_needs_closed_step`、`settle_needs_declared`；`compaction_commit_needs_safe_cut`、`compaction_commit_refuses_unsafe_cut`、`compaction_commit_rewrites_usage`、`compaction_commit_once`、`compaction_begin_single`；`stream_chunk_keeps_seq`、`stream_finalize_once`、`stream_finalize_advances`；`claim_once`、`commit_claim_once`、`claim_keeps_promoted`、`commit_promotes` |
@@ -188,6 +225,8 @@ M5 还没有接入：`PluginMount`/`PluginManager` 的挂载生命周期与插�
 几处写法上的简化（C++ 与 Lean 一致，测试里能直接看到）：
 
 - M1 的中断位置只记「有没有开着、请求编号、代次」；待确认输入跨轮次结转不在模型里；
+- M5 的一条记录对应一次挂载（一个实例在一个 agent 上的挂载），实例可以同时挂在多个 agent 上；
+  记录销毁后用 `forget` 回收名额（同 `TaskModule` / `SubscriberModule` 的表项回收）；
 - M5 的依赖检查由调用方给出先后顺序、模块核对每条依赖（两端在序里、被依赖方在前），
   `checkDependencies_acyclic` 证明核对通过的边集没有环；`ExtensionRecord` 不放注册条目内容，
   只记已登记条目数；
@@ -271,9 +310,9 @@ cancel | ok 0:0:1:abortedBefore
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、模型。
   C++ 与模型的一致性靠第 3 节的对应约定、第 4.1 节的向量回放测试与代码评审保证，
   不把 C++ 实现称为「已证明」。
-- **尚未接入产品路径的**：`ExtensionModule`（`PluginMount` / `PluginManager` 挂载生命周期与
-  插件 ABI）。`SessionModule` 已接入会话路径，差异见 2.3.1。这些模块的定理只约束模块本身，
-  不影响现有行为；接入时按各模块头文件的不变量写调用与测试。
+- **尚未接入的部分**：插件 ABI 的凭据化（`PluginxxScopeRef` 与 vtable 调用带模块签发的凭据）；
+  中间件链与广播订阅的分发计划（在第三方 `cxx_pluginxx` 里）。六个受检模块已接入产品路径，
+  各自差异见 2.3.1、2.3.2；接入点的定理只约束模块本身，不改变其余代码。
 
 ## 6. 识别约定与检查
 

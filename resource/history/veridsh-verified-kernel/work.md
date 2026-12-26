@@ -404,11 +404,48 @@ prompt_cache_prefix assembly_snapshot_io startup_check shutdown_stages openai_pr
 anthropic_provider usage_ledger memgrowth remote_agent summarization cancel toolcall_parallel
 message_supplement storage_consistency view_replica wire_roundtrip writer_lease`）全过，日志里没有
 `session model refused` 告警。
+## 第二十步：插件挂载、依赖与分发接入受检模块（阶段 4）
+
+按 `plan.md` 阶段 4 推进（插件 ABI 的凭据化没做，差异见 `verification.md` §2.3.2）：
+
+1. `22350aee` 插件: 挂载生命周期、依赖检查与事件分发接入受检模块 verify::ExtensionModule
+   - `verify/extension_module.{h,cpp}`：新增 `forget(id)`（只回收已销毁的表项，同
+     `TaskModule` / `SubscriberModule` 的表项回收）；`state_machine` 加对应断言。
+   - `PluginManager`（`plugin_manager.h` / `plugin_manager_lifecycle.cpp`）：持一份
+     `verify::ExtensionModule`，封装 `extensionBeginMount`（新建记录 + 第一代挂载）、
+     `extensionNoteRegistration`、`extensionSealMount`、`extensionBeginUnmount`、
+     `extensionCompleteUnmount`（`cleanup_complete` → 停止 → 销毁 → 回收名额；租约没归零
+     时按清理超时进隔离）、`extensionAcquireLease` / `extensionReleaseLease`（隔离中的记录在
+     最后一个租约归还时补清理应答并收尾）。判定码不是 `Ok` 只记日志；冻结之后的登记
+     （脚本运行器在挂载回调返回之后登记工具）记调试日志。
+   - `PluginMount`（`plugin_mount.h` / `plugin_mount.cpp` 及 prompt / resources /
+     adapters 的登记入口）：`Entry::mount` 加 `extensionRecordId`；挂载开头建记录并开挂载、
+     各登记入口记 `register_item`、挂载成功（或无挂载入口）`seal`；失败回滚与记录消失路径
+     用同一个编号收尾；`unmountOneAsync` / `detachInstance` 开头 `unmount_begin`，
+     注册撤销后 `cleanup_complete` 并回收记录。
+   - `PluginTool`（`plugin_manager_adapters.cpp`）：构造时带上记录编号；`execute_async` 开头
+     取一个租约，结束（含取消、异常）时归还。
+   - 依赖检查：`loadConfiguredPlugins` 在 `topoSortPlugins` 之后把依赖边与排序结果交给
+     `check_dependencies`，不是 `Ok` 记日志。
+   - 分发计划：`EventStream::publish`（`event_bus.h`）改用 `plan_dispatch` /
+     `next_listener` / `leave_listener` / `close_plan`。
+   - `boundaries` 规则 18：`plugin` 子模块允许引用 `verify`。
+2. 文档：`docs/zh-cn/design/verification.md`（M5 模块行、2.3 接入点、新增 2.3.2 与已知差异、
+   §5 未接入部分）、本文件。
+
+验证：`agentxx_test state_machine`（含新增 `forget` 断言）、`boundaries`、
+`plugin_runtime plugin_sdk plugin_bridge plugin_cleanup plugins plugin_feature plugin_multi_mount
+plugin_multi_instance plugin_host_mount plugin_agent_runtime plugin_dispatch plugin_broadcast
+plugin_resources plugin_point plugin_net plugin_executor client_plugins event_stream event_hub
+event_tools event_delivery event_subagent event_bridge agent toolcall_parallel message_supplement
+interrupt_bus interrupt_ui async_work permission summarization cancel race_guards` 全过；
+日志里没有 `extension model refused` 告警。
+
 ## 遗留事项
 
+- 插件 ABI 的凭据化未做：`PluginxxScopeRef.mount_seq` 仍是挂载序号，vtable 调用没有带模块签发的
+  凭据；中间件链与广播订阅的分发未走 `plan_dispatch`（见 `docs/zh-cn/design/verification.md` §2.3.2）。
 - 阶段 2 还剩 `EventBridge` 的 delta 派生没有改成由已提交日志派生；其余接入差异记在
   `docs/zh-cn/design/verification.md` §2.3.1。
-- 阶段 4 的插件挂载未做：`PluginMount` / `PluginManager` 尚未接入 `ExtensionModule`，
-  插件 ABI 未改，依赖环检查与分发计划未接。
 - ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
 - 英文文档（`docs/en`）没有对应的 `verification.md`，待补。
