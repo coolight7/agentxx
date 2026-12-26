@@ -351,15 +351,28 @@ model.
 
 `agent/test/lean/esbmc/m2_tool_bmc.cpp` is a copy of the M2 transition rules without the
 standard library (fixed-size arrays and integer state), with assertions for invariants and
-semantic properties; ESBMC unrolls it with `--unwind 10` (8 loop iterations). It checks the copy
-of the rules for a bounded number of steps and does not replace the Lean proof; the result and
-the unroll depth are recorded below.
+semantic properties. The script runs ESBMC with
+`--function main --unwind 10 --ir --quiet`; the main loop is unrolled for 4 steps. It checks
+the copy of the rules for a bounded number of steps and does not replace the Lean proof.
 
-- Confirmed to compile and run: built and run with the local `clang++`, all assertions hold
-  (fixed-seed pseudo random numbers replace `nondet_uint`).
-- ESBMC itself has not been run: it is not installed on this machine, and `esbmc_check.ps1`
-  reports it missing with exit code 2. Once installed, running the script fills this line in;
-  the expected command and unroll depth are `--function main --unwind 10`.
+- Verified with ESBMC 8.9 (Windows x86_64 release package, bundled Z3 v4.13.3):
+  `esbmc_check.ps1` exits with 0, `0 of 103 properties failed`, about 55 seconds.
+  It has not been run on Linux yet.
+- The 103 properties include the assertions written in the harness (invariants, one dispatch
+  per grant, one settle and one publish, old tokens rejected after cancel) and the array
+  bounds and alignment checks ESBMC adds by itself.
+- Why 4 steps: solving time grows fast with the unroll depth (about 4 s for 2 steps, about 55 s
+  for 4 steps, 6 steps did not finish within 10 minutes). 4 steps already reach the
+  declare -> decide -> grant -> dispatch -> settle -> publish and cancel sequences.
+- Solving uses `--ir` (integer arithmetic): the values in the harness are small (epoch,
+  generation, step), and integer and bit-vector arithmetic agree on them; the default
+  bit-vector encoding is much slower: 2 steps did not finish within 5 minutes (stopped by hand).
+  `--parallel-solving` was tried too and took 174 s for 4 steps, so it is not used.
+- Non-deterministic values come from `pick` (bounded with `__ESBMC_assume` under ESBMC) instead
+  of modulo: modulo was slower at the same depth (82 s for 4 steps).
+- Whether the frontend runs under ESBMC is decided by `__ESBMC_execution` (8.x defines it, not
+  `__ESBMC__`). The non-ESBMC branch replaces `nondet_uint` with fixed-seed pseudo random
+  numbers; `clang++ m2_tool_bmc.cpp` builds and runs with all assertions holding.
 
 ## 5. Proof coverage and trusted base
 

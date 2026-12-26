@@ -455,10 +455,38 @@ interrupt_bus interrupt_ui async_work permission summarization cancel race_guard
      34%~38%，其余基准未复测——本次没有为性能改代码）；
    - ESBMC 未安装（`esbmc_check.ps1` 退出码 2，如实记录）。
 
+## 第二十二步：ESBMC 有界检查跑通（ESBMC 8.9）
+
+1. 工具：下载 ESBMC 8.9 Windows x86_64 发行包（放在仓库外的
+   `D:\0Acoolight\Program\cpp\.tools\esbmc-8.9-windows\`，自带 Z3 v4.13.3），
+   脚本通过 `AGENTXX_ESBMC` 找到它。
+2. `33556802` 验证: ESBMC 有界检查改用 __ESBMC_execution 判断、assume 取值与 4 步展开
+   - `agent/test/lean/esbmc/m2_tool_bmc.cpp`：
+     - 判断 ESBMC 的宏改用 `__ESBMC_execution`：8.x 定义它，不定义 `__ESBMC__`。原来只认
+       `__ESBMC__`，入口走了本地伪随机分支，断言被常量折叠，第一次跑出的 30 条全是指针与
+       对齐属性，一条自己写的断言都没检查到；
+     - 非确定值改由 `pick` 取（ESBMC 下用 `__ESBMC_assume` 限定范围，本地复核用取模），
+       不写 `nondet_uint() % k`：4 步下取模 82 秒，assume 56 秒；
+     - 主循环 8 步改为 4 步：Z3 的求解时间随步数增长很快（2 步 3.6 秒，4 步约 55 秒，
+       6 步超过 10 分钟没有结束，中断），4 步已能走到声明到发布与取消的序列；
+     - 去掉注释里不存在的 `-DESBMC_LOCAL_RUN` 宏。
+   - `agent/script/esbmc_check.ps1` 与 `.sh`：加 `--ir`（整数算术；默认的位向量编码下 2 步
+     超过 5 分钟没有结果，手动中断）与 `--quiet`（不打印展开信息），注释写明步数与理由。
+     试过 `--parallel-solving`，4 步要 174 秒，没有采用。
+3. 验证：
+   - `esbmc_check.ps1`（`AGENTXX_ESBMC` 指向 8.9 的 `esbmc.exe`）：退出码 0，两次实测 53.8 秒
+     与 57.1 秒，`0 of 103 properties failed`，`VERIFICATION SUCCESSFUL`；自己写的断言有
+     `check_inv.assertion.1`、`check_inv.assertion.4` 与 `main.assertion.1` 到 `main.assertion.9`，
+     全部 PASSED；
+   - 本地 `clang++ -std=c++23 -Wall -Wextra m2_tool_bmc.cpp` 编译运行，退出码 0（4 步断言成立）；
+   - `agentxx_test boundaries` 26 项全过。
+4. 文档：`docs/zh-cn/design/verification.md` §4.2、`docs/en/design/verification.md` §4.2、
+   本文件。
+
 ## 遗留事项
 
 - 插件 ABI 的凭据化未做：`PluginxxScopeRef.mount_seq` 仍是挂载序号，vtable 调用没有带模块签发的
   凭据；中间件链与广播订阅的分发未走 `plan_dispatch`（见 `docs/zh-cn/design/verification.md` §2.3.2）。
 - 阶段 2 还剩 `EventBridge` 的 delta 派生没有改成由已提交日志派生；其余接入差异记在
   `docs/zh-cn/design/verification.md` §2.3.1。
-- ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
+- ESBMC 有界检查只在 Windows 上跑过（ESBMC 8.9 发行包），Linux 上还没跑；展开步数固定为 4 步。
