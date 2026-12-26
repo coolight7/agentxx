@@ -26,7 +26,7 @@ libagentxx 的其余部分（模型调用、工具执行、插件加载、协程
 |---|---|---|---|
 | M2 工具调用 `ToolModule` | `verify/tool_module.h`、`verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | 已建模并机检；测试已接（向量回放）；工具调用路径已接生命周期与取消（见 2.2） |
 | M2 权限策略 `PolicyModule` | `verify/policy_module.h`、`verify/policy_module.cpp` | `agent/test/lean/AgentxxVerify/M2Policy.lean` | 已建模并机检；已接入权限中间件（见 2.2） |
-| M1 会话 `SessionModule` | `verify/session_module.h`、`verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | 已建模并机检；中断位置已接 `AgentRunner`（见 2.3）；日志/投影/流式/收件箱尚未接入 |
+| M1 会话 `SessionModule` | `verify/session_module.h`、`verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | 已建模并机检；中断位置、日志写入、轮次与步骤、工具配对、压缩事务、流式输出、收件箱认领已接（见 2.2.3、2.3.1） |
 | M3 任务 `TaskModule` | `verify/task_module.h`、`verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | 已建模并机检；已接入 `AsyncWorkManager`（见 2.3） |
 | M4 事件 `EventModule` | `verify/event_module.h`、`verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | 已建模并机检；已接入 `EventHub`（见 2.3） |
 | M5 扩展 `ExtensionModule` | `verify/extension_module.h`、`verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | 已建模并机检；模型测试在 `state_machine`；尚未接入产品路径（见 5） |
@@ -130,16 +130,56 @@ Lean 里机检的性质（`M2Tool.lean`）：
 
 | 模块 | 接入点 | 说明 |
 |---|---|---|
-| M1 | `AgentRunner` 中断循环 | 见 2.2.3；日志/投影/压缩/流式/收件箱尚未接入 |
+| M1 | `AgentRunner`、`BaseAgent::runInternalAsync`、`Session`、`session_store_hooks`、`toolcall`、`summarization`、`session_endpoint` | 见 2.2.3 与 2.3.1 |
 | M3 | `AsyncWorkManager`（`async_work.h/.cpp`） | 任务表同一把锁内：submit/admit、start、finish/cancel、deliver、claim_result、register_waiter、prune + forget（复用表项）。排队超时按 `finish(id, false)` 从排队中结束（模型允许排队中结束） |
 | M4 | `EventHub`（`event/hub.h/.cpp`） | 每条记录在模块里有一个数字编号；define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer 同步。一条记录只跟踪一个等待（模型里一份等待状态）。产品允许结束之后再发布并把事件重新打开，这与模型不符，日志里会出现 `event model publish refused ... wrongPhase`（只记日志，不改行为） |
 | M6 | `SessionRuntime`、`HostEndpoint` | `sendFocusState` 里 attach / reconnected / retained_from / replay_request（与实际补发对账）；`publishFromSession` 里 publish；`unfocusSession` 与 `onDisconnect` 通知 detach；`startGraceTimer` 里 begin_grace；`onGraceExpired` 里 expire_grace 后 forget |
 
 M5 还没有接入：`PluginMount`/`PluginManager` 的挂载生命周期与插件 ABI 仍是旧写法（见 5）。
 
+### 2.3.1 会话日志、轮次与收件箱（M1 接入）
+
+`Session`（`context.h`）持一份 `verify::SessionModule`；判定码不是 `Ok` 只记日志，不改现有行为。
+
+- 打开对齐：`SessionStore::loadSession` 给出 `journalSeq`（日志已提交到哪一条）；
+  `SessionsManager::restoreSessionFrom` 调 `open(writerEpoch, journalSeq, journalSeq)`
+  把已分配序号与已提交序号从它起算。
+- 日志写入：`session_store_hooks.cpp` 的四个写入回调（追加/更新展示历史、保存 LLM 上下文、
+  重写展示历史）都包一层 `writeJournalEvent`：`prepare_append(1)` → 写库 → `commit(1)`；
+  写失败 `release()`；流式定稿已占好一条（`pendingCount = 1`）时这次写入直接提交它。
+- 轮次与步骤：`SessionTurnScope`（`agent_runner.h/.cpp`）在 `AgentRunner::run` 开头开一轮、
+  开一步，图执行（含中断处理与恢复）结束时 `end_step` → `end_turn`；被拒或异常退出（取消、
+  协程被销毁）就 `cancel()`。`BaseAgent::runInternalAsync`（A2A / ACP / 训练 / 一次性输入）
+  用同一个作用域。`BaseAgent::runTurnAsync` 在轮次出错或取消时再 `cancel()` 一次。
+- 工具配对：`toolcall.cpp` 的 `declareCall` 调 `declare_tool`，`publishCall` 调 `settle_tool`
+  （与 `ToolModule` 各自记账）。
+- 压缩事务：`SummarizationMiddlewareHandle::runCompaction` 开头 `compaction_begin(cut, spanEnd)`，
+  写入压缩后的用量后 `compaction_commit`；中途离开（取消/中断/异常）由局部守卫
+  `compaction_abort` 归还位置。
+- 流式输出：`Session::beginStreamingView` / `appendStreamingText` / `mergeStreamingThink` /
+  `finalizeStreamingView` / `clearStreamingView` 对应 `stream_begin` / `stream_chunk` /
+  `stream_finalize` / `stream_abort`，只在装了写入回调的会话上跟踪。
+- 收件箱：`SessionRuntime::persistInputAdmitted` 与 `recoverPendingInputs` 每入一条
+  `enqueue_input(1)`；`run()` 从队列取出后 `claim_input()`，写完已投递状态后 `commit_claim()`。
+
+已知差异：
+
+- 一轮只开一步：同一轮里的多次模型调用与工具批都算在这一步里（计划里一步对应一次模型调用）；
+  中断恢复后重新执行工具批时配对可能不完整（`end_step` 被拒，用 `cancel()` 收尾）。
+- 准备/提交只包住四个展示历史与上下文写入回调；收件箱、用量、标题的写入由 `SessionStore`
+  直接写日志，所以数据库的已提交序号会走在模块的 `committedSeq` 前面。
+- 流式定稿占下的那一条由下一次展示历史写入提交；展示历史按窗口合并写入，所以再次定稿前
+  先刷出待写入队列，队列已被清掉时用 `release()` 归还位置。日志序号以数据库为准，模块里
+  的计数只跟着走，可能差一两条事件。
+- `claim_input` 每次一条；`drop_claim` 没有接到产品路径（放弃输入是直接改记录状态）。
+- `EventBridge` 的展示增量仍是即时发布，没有改成由已提交日志派生。
+- 模块的 `writerEpoch` 与数据库的 `writer_epoch` 各自记录（数据库每次打开写连接自增），
+  没有互相同步。
+- `loadSession` 遇到尾部不完整或投影落后只在内存里重放，不写库；真正修库在下一次打开写连接时。
+
 | 模块 | 模块管的转移 | 主要定理（Lean 里机检） |
 |---|---|---|
-| M1 `SessionModule` | 日志准备/提交/归还、取消推进写入代次、轮次与步骤、工具声明与结算、压缩事务、流式分块与定稿、收件箱认领/提交/丢弃 | `prepare_last_seq_mono`、`commit_needs_pending`、`commit_once`、`commit_advances`；`cancel_advances_epoch`、`old_epoch_refused_*`（六个转移）；`begin_turn_single_lane`、`start_step_needs_open_turn`、`end_step_needs_pairing`、`end_turn_needs_closed_step`、`settle_needs_declared`；`compaction_commit_needs_safe_cut`、`compaction_commit_refuses_unsafe_cut`、`compaction_commit_rewrites_usage`、`compaction_commit_once`、`compaction_begin_single`；`stream_chunk_keeps_seq`、`stream_finalize_once`、`stream_finalize_advances`；`claim_once`、`commit_claim_once`、`claim_keeps_promoted`、`commit_promotes` |
+| M1 `SessionModule` | 打开对齐、日志准备/提交/归还、取消推进写入代次、轮次与步骤、工具声明与结算、压缩事务、流式分块与定稿、收件箱认领/提交/丢弃 | `open_adopts`、`open_refuses_stale_epoch`、`open_refuses_bad_progress`、`open_refuses_rewind`；`prepare_last_seq_mono`、`commit_needs_pending`、`commit_once`、`commit_advances`；`cancel_advances_epoch`、`old_epoch_refused_*`（六个转移）；`begin_turn_single_lane`、`start_step_needs_open_turn`、`end_step_needs_pairing`、`end_turn_needs_closed_step`、`settle_needs_declared`；`compaction_commit_needs_safe_cut`、`compaction_commit_refuses_unsafe_cut`、`compaction_commit_rewrites_usage`、`compaction_commit_once`、`compaction_begin_single`；`stream_chunk_keeps_seq`、`stream_finalize_once`、`stream_finalize_advances`；`claim_once`、`commit_claim_once`、`claim_keeps_promoted`、`commit_promotes` |
 | M3 `TaskModule` | 提交、入队、开始、完成/失败、取消、登记等待者、结果投递与取走、回收 | `finish_once`、`cancel_once`、`failed_terminal`、`deliver_once`、`deliver_only_terminal`、`prune_only_terminal`、`prune_once`、`claim_once`、`claim_only_finished`、`deliver_route_waiter`、`deliver_route_session` |
 | M4 `EventModule` | 登记、发布、结束、移除、等待（完成/过期/取消）、定时器（装/触发/取消） | `publish_refused_after_end`、`only_owner_can_end`、`only_owner_can_remove`、`publish_refused_without_right`、`wait_fulfilled_once`、`wait_expired_once`、`wait_canceled_once`、`timer_stale_after_cancel`、`timer_fire_once`、`watch_refused_when_pending` |
 | M5 `ExtensionModule` | 加载/停止/销毁实例、挂载代次、登记/冻结/卸载、租约与清理、隔离与清理应答；依赖检查；分发计划 | `register_refused_after_seal`、`register_refused_after_unmount`、`lease_needs_active`、`lease_refused_after_unmount`、`cleanup_needs_zero_leases`、`cleanup_timeout_once`、`quarantine_blocks_generation`、`receipt_allows_new_generation`、`begin_mount_generation`、`begin_mount_not_while_open`；`checkDependencies_acyclic`；`next_listener_once`、`plan_listeners_fixed`、`leave_only_active`、`closed_plan_no_dispatch`、`plan_dispatch_once` |
@@ -232,9 +272,8 @@ cancel | ok 0:0:1:abortedBefore
   C++ 与模型的一致性靠第 3 节的对应约定、第 4.1 节的向量回放测试与代码评审保证，
   不把 C++ 实现称为「已证明」。
 - **尚未接入产品路径的**：`ExtensionModule`（`PluginMount` / `PluginManager` 挂载生命周期与
-  插件 ABI）；`SessionModule` 的日志准备/提交、轮次与步骤、工具配对、压缩事务、流式定稿、
-  收件箱认领（计划里的阶段 2：会话单一事件日志 + 投影 + 新 schema 的会话库）。这些模块的
-  定理现在只约束模块本身，不影响现有行为；接入时按各模块头文件的不变量写调用与测试。
+  插件 ABI）。`SessionModule` 已接入会话路径，差异见 2.3.1。这些模块的定理只约束模块本身，
+  不影响现有行为；接入时按各模块头文件的不变量写调用与测试。
 
 ## 6. 识别约定与检查
 

@@ -362,11 +362,52 @@ storage_consistency view_replica wire_roundtrip writer_lease session_persistence
 session_admin session_sync local_host_runtime event_bridge agent jsonl_mode summarization cancel race_guards
 toolcall_parallel message_supplement boundaries state_machine` 全过。
 
+## 第十九步：会话模块接入（阶段 2 第二步）
+
+继续按 `plan.md` 推进，每完成一段单独提交：
+
+1. `edfa2df3` 会话: SessionModule 接入日志写入、轮次步骤、工具配对、压缩与收件箱
+   - Lean 与模块：`M1Session.lean` 新增 `openSession`（条件 `epoch < writerEpoch ∨ last < committed ∨
+     committed < committedSeq` → `wrongEpoch`）与四条定理（`open_adopts`、`open_refuses_stale_epoch`、
+     `open_refuses_bad_progress`、`open_refuses_rewind`）；`verify::SessionModule::open(epoch, lastSeq,
+     committedSeq)` 对齐打开进度；`state_machine` 的 `testSessionModule` 增加定向用例（1283 条断言）。
+   - 会话存储：`SessionStore::LoadedSession` 加 `journalSeq`（快路径取已提交序号，重放路径取
+     重放到的序号）；`appendViewMessage` / `updateViewMessage` / `rewriteViewMessages` /
+     `saveLlmMessages` / `addSessionInput` / `markSessionInputPromoted` / `setSessionInputStatus` /
+     `addUsage` 返回 `bool`（空闲参数早退返回 false，`writeOp` 返回写库成败）。
+   - 打开对齐：`SessionsManager::restoreSessionFrom` 增参 `journalSeq`，调
+     `sessionModule().open(writerEpoch, journalSeq, journalSeq)`，被拒记警告。
+   - 日志写入：`session_store_hooks.cpp` 新增 `writeJournalEvent`（`prepare_append(1)` → 写库 →
+     `commit(1)`，失败 `release()`；`pending && pendingCount == 1` 时这次写入直接提交那条），
+     追加/更新展示历史、保存 LLM 上下文、重写展示历史四个回调都包上。
+   - 流式输出：`context.h` 的五个直播槽方法改为非内联实现（`context.cpp`），对应 `stream_begin` /
+     `stream_chunk` / `stream_finalize` / `stream_abort`，只在装了写入回调的会话上跟踪；再次定稿前
+     先 `flushPendingWrites`，队列已被清掉时 `release()` 归还位置。
+   - 轮次与步骤：`agent_runner.h/.cpp` 新增 `SessionTurnScope`，`AgentRunner::run` 与
+     `BaseAgent::runInternalAsync` 用它开轮开步并收尾（`end_step` 被拒、`end_turn` 被拒或异常退出
+     `cancel()`）；`BaseAgent::runTurnAsync` 去掉原先的开关轮次代码，只在出错/取消时 `cancel()`。
+   - 工具配对：`toolcall.cpp` 的 `declareCall` 调 `declare_tool`，`publishCall` 调 `settle_tool`。
+   - 压缩事务：`summarization.cpp` 的 `runCompaction` 加 `compaction_begin` / `compaction_commit`
+     与局部守卫 `CompactionGuard`（未提交离开时 `compaction_abort`）。
+   - 收件箱：`session_endpoint.cpp` 加 `enqueue_input(1)`（受理与恢复）、`claim_input()`、
+     `commit_claim()`。
+2. 文档：`docs/zh-cn/design/verification.md`（模块表、2.3 接入点、新增 2.3.1 与已知差异、
+   M1 定理行、§5 未接入清单）、本文件。
+
+验证：`agent/script/lean_check.ps1 -Check` 通过（向量一致）；`agentxx_test state_machine` 1283、
+`session_schema` 225、`boundaries` 26 全过；其余相关模块（`agent permission race_guards
+session_persistence session_sync input_delivery session_admin event_bridge interrupt_bus interrupt_ui
+persist_semantics observability jsonl_mode agent_host checkpoint_store subagent_bus subagent_tool
+async_work async_tools training a2a acp event_stream event_hub event_tools event_delivery
+event_subagent feature_points media_prepare local_host_runtime prompt_stability_io prompt_sources
+prompt_cache_prefix assembly_snapshot_io startup_check shutdown_stages openai_provider fake_provider
+anthropic_provider usage_ledger memgrowth remote_agent summarization cancel toolcall_parallel
+message_supplement storage_consistency view_replica wire_roundtrip writer_lease`）全过，日志里没有
+`session model refused` 告警。
 ## 遗留事项
 
-- 阶段 2 的会话改写未做：`SessionModule` 的日志准备/提交、轮次与步骤、工具配对、
-  压缩事务、流式定稿、收件箱认领还没接到 `Session` / `ViewHistory` / `LlmContext` /
-  `SummarizationMiddlewareHandle` / `SessionInbox`；`EventBridge` 的 delta 派生也未改。
+- 阶段 2 还剩 `EventBridge` 的 delta 派生没有改成由已提交日志派生；其余接入差异记在
+  `docs/zh-cn/design/verification.md` §2.3.1。
 - 阶段 4 的插件挂载未做：`PluginMount` / `PluginManager` 尚未接入 `ExtensionModule`，
   插件 ABI 未改，依赖环检查与分发计划未接。
 - ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
