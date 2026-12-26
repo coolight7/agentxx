@@ -45,26 +45,6 @@ bool isTerminalPhase(CallPhase phase) noexcept {
     }
 }
 
-std::string_view codeName(Code code) noexcept {
-    switch (code) {
-        case Code::Ok:
-            return "ok";
-        case Code::Full:
-            return "full";
-        case Code::StaleToken:
-            return "staleToken";
-        case Code::WrongPhase:
-            return "wrongPhase";
-        case Code::WrongEpoch:
-            return "wrongEpoch";
-        case Code::StepMismatch:
-            return "stepMismatch";
-        case Code::MissingCalls:
-            return "missingCalls";
-    }
-    return "unknown";
-}
-
 ToolModule::ToolModule(uint32_t capacity) noexcept {
     if (capacity < 1) {
         capacity = 1;

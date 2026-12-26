@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agentxx/verify/code.h"
 #include "agentxx/verify/token.h"
 #include <cstdint>
 #include <optional>
@@ -39,25 +40,6 @@ enum class CallPhase : uint8_t {
 /// 终态：不再接受任何带凭据的转移。
 [[nodiscard]] bool isTerminalPhase(CallPhase phase) noexcept;
 
-/// 判定码（与 Lean 模型 `AgentxxVerify.Code` 同名同义）。
-enum class Code : uint8_t {
-    Ok = 0,
-    /// 位置表已满，声明被拒
-    Full,
-    /// 位置空闲 / 代次不符 / 下标越界
-    StaleToken,
-    /// 当前阶段不接受该转移
-    WrongPhase,
-    /// 轮次代次不符（取消之后拿旧凭据来用）
-    WrongEpoch,
-    /// 步骤号不符
-    StepMismatch,
-    /// 还有未到终态的调用（见 `ToolModule::step_end` 的缺失列表）
-    MissingCalls,
-};
-
-/// 判定码的短名（日志与测试用）
-[[nodiscard]] std::string_view codeName(Code code) noexcept;
 
 /// 权限判定的三种结果
 enum class ToolDecision : uint8_t {

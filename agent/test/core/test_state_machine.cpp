@@ -1,6 +1,7 @@
 #include "agentxx-test/core/test_state_machine.h"
 
 #include "agentxx-test/core/token_replay.h"
+#include "agentxx/verify/event_module.h"
 #include "agentxx/verify/tool_module.h"
 #include <charconv>
 #include <fstream>
@@ -557,6 +558,61 @@ void testInvalidToken() {
     expectCode(mod.decide(moved, ToolDecision::Allow, 0), Code::Ok);
 }
 
+void testEventModule() {
+    EventModule mod(4);
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(1, 10, 0b10)), codeStr(Code::Ok));
+    // 重复登记被拒
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(1, 10, 0b10)), codeStr(Code::Duplicate));
+    // 发布权限：owner 或掩码里登记过的订阅者
+    expectCode(mod.publish(1, 10), Code::Ok);
+    expectCode(mod.publish(1, 1), Code::Ok);
+    expectCode(mod.publish(1, 2), Code::NotAllowed);
+    expectCode(mod.publish(99, 10), Code::Unknown);
+
+    // 等待：一个事件同时只能有一个等待；完成一次之后其余转移都被拒
+    expectCode(mod.watch(1), Code::Ok);
+    expectCode(mod.watch(1), Code::WrongPhase);
+    expectCode(mod.fulfill(1), Code::Ok);
+    expectCode(mod.fulfill(1), Code::WrongPhase);
+    expectCode(mod.expire(1), Code::WrongPhase);
+    expectCode(mod.cancel_wait(1), Code::WrongPhase);
+
+    // 定时器：触发一次之后失效；取消之后触发无效
+    expectCode(mod.arm_timer(1), Code::Ok);
+    expectCode(mod.fire_timer(1), Code::Ok);
+    expectCode(mod.fire_timer(1), Code::Stale);
+    expectCode(mod.arm_timer(1), Code::Ok);
+    expectCode(mod.cancel_timer(1), Code::Ok);
+    expectCode(mod.fire_timer(1), Code::Stale);
+
+    // 结束：只有 owner 能结束；结束之后不能再发布
+    expectCode(mod.end(1, 1), Code::NotAllowed);
+    expectCode(mod.end(1, 10), Code::Ok);
+    expectCode(mod.publish(1, 10), Code::WrongPhase);
+    expectCode(mod.end(1, 10), Code::WrongPhase);
+
+    // 移除：只有 owner；重复移除被拒
+    expectCode(mod.remove(1, 1), Code::NotAllowed);
+    expectCode(mod.remove(1, 10), Code::Ok);
+    expectCode(mod.remove(1, 10), Code::WrongPhase);
+    const auto* rec = mod.find(1);
+    XX_TEST_EXPECT_TRUE(rec != nullptr && rec->ev == EventState::Removed);
+
+    // 过期与取消各一次
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(2, 20, 0)), codeStr(Code::Ok));
+    expectCode(mod.watch(2), Code::Ok);
+    expectCode(mod.expire(2), Code::Ok);
+    expectCode(mod.fulfill(2), Code::WrongPhase);
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(3, 20, 0)), codeStr(Code::Ok));
+    expectCode(mod.watch(3), Code::Ok);
+    expectCode(mod.cancel_wait(3), Code::Ok);
+    expectCode(mod.expire(3), Code::WrongPhase);
+
+    // 表满：不再接受新事件
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(4, 20, 0)), codeStr(Code::Ok));
+    XX_TEST_EXPECT_EQ(codeStr(mod.define(5, 20, 0)), codeStr(Code::Full));
+}
+
 } // namespace
 
 TestResult testStateMachine() {
@@ -569,6 +625,7 @@ TestResult testStateMachine() {
     testCancelFence();
     testStepEndMissing();
     testInvalidToken();
+    testEventModule();
     return TestResult{g_sm_passed, g_sm_failed};
 }
 

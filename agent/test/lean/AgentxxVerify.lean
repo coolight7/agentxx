@@ -6,3 +6,4 @@ agentxx 受检模块的 Lean 模型根文件。
 -/
 import AgentxxVerify.Common
 import AgentxxVerify.M2Tool
+import AgentxxVerify.M4Event
