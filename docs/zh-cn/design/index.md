@@ -281,19 +281,27 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   非法字符替换/超长截断/Windows 保留名规避, 发生改写时附加 FNV hash 尾缀防碰撞;
   dataDir 由 yaml `data_dir` 指定, **未配置 dataDir 且未指定 sessionStoreDirectory 时不持久化**:
   设置/会话/codegraph 数据仅存内存, BaseAgent 初始化时输出警告)
-- 分库设计 (单库 `session.db`, 四表, 启用 WAL + busy_timeout), schema 版本 `kSchemaVersion=4`:
-  - `view_message` 表: 展示历史 (append-only, 每消息一行 JSON, `seq` 主键即绝对下标 + 1):
-    加载时只解析尾部窗口, 更早的行按 `seq` 区间查询; 窗口淘汰只删内存, 这张表一行不删
-  - `llm_context` 表: 会话 LLM 上下文 (单行整体替换; Json 形态由 typed 上下文按需生成)
-  - `meta` 表: viewSeqCounter (历史总条数)/msgIdCounter/title/lastActiveMs
+- 分库设计 (单库 `session.db`, 启用 WAL + busy_timeout), schema 版本 `kSchemaVersion=5`:
+  - `journal` 表: 会话日志 (权威记录), 每行一帧事件 (`seq` 主键 / `kind` 种类 /
+    `payload` 载荷文本 / `length` 帧长 / `crc32` 校验); 每次写入在同一事务里追加一帧、
+    应用投影并推进进度计数 (`meta.committed_seq` / `meta.projection_seq`)
+  - 投影表 (由日志事件得到): `view_message` (展示历史, 每消息一行 JSON, `seq` 主键即绝对下标 + 1;
+    只解析尾部窗口, 更早的行按 `seq` 区间查询; 窗口淘汰只删内存, 这张表一行不删)、
+    `llm_context` (会话 LLM 上下文, 单行整体替换)、`session_input` (输入收件箱)、`usage` (用量记录),
+    以及 `meta` 里的计数与标题 (viewSeqCounter / msgIdCounter / title / titleSource / lastActiveMs / sessionId)
+  - `meta` 其余键: schema_version / generation / writer_epoch (每次打开写连接加一)
   - `store` 表: 共享存储条目, 主键 `(ns, id)`, `ns` 取 `tool` / `call` / `input` / `event`;
     每个命名空间的 id 自增 = 该命名空间现有最大 id + 1, 重启后延续;
     读取按 id 直接查库 (内容只存一份, 不在进程内存里留副本) ——
     与消息历史同一生命周期 (随 session 创建/删除); 存储只属于会话,
     不再有 agent / 主程序作用域的库文件
-  - v3 → v4 迁移: 旧 `store` 表 (`id` 单键) 的行全部落到 `tool` 命名空间 —— 旧提示里
-    只有数字 id, 而当年写这张表的只有 `agentxx_share_store` 手动存储; 迁移在事务内完成,
-    迁移前备份 `session.db.bak.v3`; 迁移后旧版本程序 (schema 版本更高) 拒绝打开该库
+  - 恢复: 打开写连接时校验已提交前缀的帧 (序号连续、长度与 CRC32 对得上):
+    尾部不完整 (最后一帧损坏, 或已提交序号之后缺帧) 裁到最后一个完整帧, 清空投影按日志重放,
+    再补一条 `Recovery` 事件; 投影落后按日志补播缺的帧, 投影超前整份重建;
+    中间损坏 (坏帧后面还有帧, 或序号不连续) 拒绝打开并记写失败原因。
+    只读加载 (`loadSession` / 分页 / 增量补拉) 遇尾部不完整或投影落后时按日志在内存里重放,
+    中间损坏拒绝打开 (返回空)
+  - 旧版本库 (schema_version 不是 5) 与更新的版本都拒绝打开: 不做迁移, 旧会话目录由用户自行清理
 - **展示历史窗口化** (内存只留尾部, 更早的回库读):
   - 写: `appendViewMessage` 追加到窗口尾并入待写入磁盘队列; `viewWindowBase()` / `viewMessageCount()`
     给出窗口起点与历史总条数, 窗口内第 i 条的绝对下标恒为 `base + i`
@@ -344,10 +352,11 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   读取路径在目录不存在时直接返回空, 不创建目录/空文件 (避免 subagent 等
   只读访问产生垃圾目录)
 - 组成: `SessionStore` 是对外入口; 内部由 `SessionDb` (`session_db.h/.cpp`: 连接缓存、写租约、
-  schema 迁移、事务与读写操作的公共流程)、各表读写对象 (`session_tables.h/.cpp`:
-  `ViewMessageTable` / `LlmContextTable` / `SessionInputTable` / `UsageTable` /
-  `ShareStoreTable`) 与会话目录检索 (`session_catalog.h/.cpp`: `SessionCatalog`, 列举/检索/标题)
-  组成
+  schema 版本校验与恢复入口、事务与读写操作的公共流程)、会话日志与投影 (`session_journal.h/.cpp`:
+  日志帧与 CRC32; `session_journal_db.h/.cpp`: 日志验证/重放/恢复、投影应用、事件载荷)、
+  各表读写对象 (`session_tables.h/.cpp`: `ViewMessageTable` / `LlmContextTable` /
+  `SessionInputTable` / `UsageTable` / `ShareStoreTable`) 与会话目录检索
+  (`session_catalog.h/.cpp`: `SessionCatalog`, 列举/检索/标题) 组成
 - 连接缓存 (LRU): 写路径按 sessionId 缓存已打开的 `session.db` 连接 (由 `SessionDb` 管理),
   同时保持打开的连接数上限 `kMaxOpenSessionDbs` (32), 超出时关闭最久未使用的连接 ——
   每个连接占用 fd + WAL + page cache, 长期运行 (会话很多) 时不淘汰会持续占用文件描述符
@@ -2343,10 +2352,12 @@ agent/
 │   │   │   │                     #   AppendComponentNotification
 │   │   │   ├── model_registry.h  # ModelProviderRegistry (运行时模型切换)
 │   │   │   ├── session_store.h   # 会话 SQLite 持久化对外入口 (SessionStore; 内部由下层三组组成)
-│   │   │   │                     #   (view_message/llm_context/meta/store/usage/session_input 表),
+│   │   │   │                     #   (journal/view_message/llm_context/meta/store/usage/session_input 表),
 │   │   │   │                     #   按 sessionId 分目录, 读取路径不创建目录
-│   │   │   ├── session_db.h      # SessionDb (连接缓存 / 写租约 / schema 迁移 / 事务与读写公共流程)
-│   │   │   ├── session_tables.h  # 各表读写对象 (ViewMessageTable / LlmContextTable /
+│   │   │   ├── session_journal.h # 会话日志帧 (事件种类 / 载荷 / 帧长 / CRC32)
+│   │   │   ├── session_journal_db.h # 会话日志与投影 (追加事件、校验帧、重放、恢复、事件载荷构造)
+│   │   │   ├── session_db.h      # SessionDb (连接缓存 / 写租约 / schema 版本校验与恢复 / 事务与读写公共流程)
+│   │   │   ├── session_tables.h  # 各表读取与投影应用 (ViewMessageTable / LlmContextTable /
 │   │   │   │                     #   SessionInputTable / UsageTable / ShareStoreTable)
 │   │   │   ├── session_catalog.h # SessionCatalog (会话目录列举 / 分页 / 检索 / 标题与 meta)
 │   │   │   ├── prompt.h          # AgentPrompt / ToolPrompt 声明 (提示词文本在 src/agent/prompt.cpp,

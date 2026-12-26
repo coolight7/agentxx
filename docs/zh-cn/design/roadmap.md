@@ -51,7 +51,7 @@
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
 | STO-1 | 会话目录内核级写租约 | 已实施 | `agent/lib/{include/agentxx/agent,src/agent}/writer_lease.*`；模块 `writer_lease` |
-| STO-2 | schema 版本和相邻迁移链 | 已实施 | `session_store.cpp`（`kSchemaVersion` / `applyMigrationStep` / 备份）；模块 `session_schema`（v0/v2 → v3：msg_id 补齐、session_input 建表、usage 缓存写入量列） |
+| STO-2 | schema 版本校验与会话日志恢复 | 已实施 | `session_db.cpp`（`kSchemaVersion=5` 校验，旧库/高版本库拒绝打开）；`session_journal.h/.cpp` 与 `session_journal_db.h/.cpp`（`journal` 表帧校验 CRC32、尾部裁断、投影重放与重建、`writer_epoch`）；模块 `session_schema` |
 | STO-8 | 用量记录 | 已实施 | `session_store`（`usage` 表）+ `nodes/modelcall.cpp`；模块 `usage_ledger` |
 | STO-11 | settings_db 乐观版本 | 已实施 | `util/settings_db.*`；模块 `settings_db` |
 | STO-12 | 会话标题与检索（存储层） | 已实施 | `session_store`（`sessionTitle` / `setSessionTitle` / `searchSessions`）；模块 `session_schema` |
@@ -171,7 +171,7 @@
 |---|---|---|---|
 | TST-1 | 假 provider（固定流 / 错误 / 延迟 / tool call） | 已实施 | `agent/test/include/agentxx-test/fixtures/fake_provider.h` + 模块 `fake_provider`（经 `ModelProviderRegistry::setProvider` 注入） |
 | TST-2 | Wire 往返与 schema 一致性 | 已实施 | 模块 `wire_roundtrip`（往返 + 兼容）+ `wire_schema`（生成物与实现一致性、覆盖度） |
-| TST-3 | 持久化迁移/恢复测试 | 已实施 | 模块 `session_schema`（老库迁移、幂等、高版本拒绝、**迁移中断**：失败不推进版本/数据不丢/修复后续做）；"崩溃未闭合轮次"随 STO-7 不做 |
+| TST-3 | 持久化恢复测试 | 已实施 | 模块 `session_schema`（新库结构、旧库/高版本库拒绝、尾部不完整裁断、中间损坏拒绝、投影落后重放、投影超前重建、`writer_epoch`）；“崩溃未闭合轮次”随 STO-7 不做 |
 | TST-4 | 并发与竞态清单 | 已实施 | 模块 `race_guards`（取消 vs 结算 / 中断应答进行中 / 并行乱序提交 / 执行中注销 / 节流 vs 轮末）+ `toolcall_parallel`；插件卸载与 inflight 由 `plugin_runtime`·`plugin_multi_instance` 覆盖 |
 | TST-6 | 一致性测试框架 | 已实施 | 模块 `storage_consistency`（同一份键值语义跑 4 个后端：settings_db / SessionStore.store / share store 内存 / share store 回库） |
 | TST-7 | 边界/导出/清理检查 | 已实施 | 模块 `boundaries` 15 条规则（`kRuleTable` 单一编号：依赖方向 / 渲染层 include / 导出白名单配置 / 接口表数量与名称集合与四件套与成员顺序 / UI 组件名 / 文档路径 / 客户端模型层 / JSONL 模式 stdout 纪律 / 称呼与用词）+ `agent/script/check_plugin_exports.sh`（二进制导出白名单）；插件注册清理基线见 PLG-1 |

@@ -329,14 +329,45 @@ interrupt_ui permission summarization cancel race_guards message_supplement tool
 agent boundaries` 全过。每个接入点实际跑一遍日志确认没有意外的判定码告警
 （事件重开是模型与产品的已知差异，只记日志）。
 
+## 第十八步：会话事件日志与投影（阶段 2 第一步）
+
+按 `plan.md` §3.2 与阶段 2 的会话存储改写：
+
+1. `5aaa53f6` 会话: 会话库改为事件日志加投影（schema v5）
+   - 新增 `agent/lib/include/agentxx/agent/session_journal.h`、`src/agent/session_journal.cpp`：
+     事件种类 `SessionEventKind`、事件与帧结构、CRC32（查表 IEEE）、`makeSessionJournalFrame`
+     （dump 后修复非法 UTF-8）与 `sessionJournalFrameValid`。
+   - 新增 `session_journal_db.h/.cpp`：`journal` 表读写（`appendEvent` / `commitEvent` / `readFrames` /
+     `deleteFrom`）、进度计数与 `writer_epoch`（`committedSeq` / `projectionSeq` / `writeProgress` /
+     `claimWriterEpoch`）、`validate`（尾部不完整 / 中间损坏判定）、`recover`（裁断+重放+Recovery
+     事件；投影落后补播；投影超前重建；中间损坏抛异常拒绝打开）、`applyProjection`（按事件写投影表）、
+     `clearProjection` / `nextViewSeq`、`replay`（内存重放：展示历史、LLM 上下文、计数、标题、用量）。
+   - `session_db.h/.cpp`：`kSchemaVersion = 5`，新表 `journal` 与 `idx_view_message_msg_id`；
+     只接受当前版本（旧库/高版本库记日志拒绝）；`dbs()` 里 `recover` + `claimWriterEpoch`；
+     删掉迁移函数（`applyMigrationStep` / 备份）；`SessionConnection` 加 `writerEpoch`。
+   - `session_tables.h/.cpp`：写方法改为静态投影应用（`applyAppend` / `applyUpdate` /
+     `applyRewrite` / `applySave` / `applyAdd` / `applyPromoted` / `applyStatus` / `applyAdd`），
+     `SessionCatalog::applyTitle` 取代直接写方法；分页与增量补拉在投影落后时按日志重放。
+   - `session_store.cpp`：所有写入改为“一条日志事件 + 投影 + 进度同事务”；`loadSession` 先校验
+     日志（中间损坏返回空；尾部不完整/投影落后按日志在内存重放；否则读投影表）。
+   - 测试：重写 `test_session_schema.cpp`（新库结构、旧库/v4/高版本拒绝、尾部坏帧裁断与
+     Recovery 事件、缺帧裁断、中间损坏拒绝、投影落后重放、投影超前重建、`writer_epoch`、
+     各写入 API 的日志事件与重放一致性、`msg_id` 为空时的更新回退）；
+     `test_session_persistence.cpp` 的旧迁移用例改为“旧 schema 拒绝、老库原样保留、清目录后重建”。
+2. 文档: 会话库 schema 与恢复说明（`docs/zh-cn/design/index.md`（含文件树）、
+   `docs/en/design/index.md`、`docs/zh-cn/design/roadmap.md`）。
+
+验证：`lake build`（未改 Lean）无变化；`agentxx_test session_schema persist_semantics observability
+storage_consistency view_replica wire_roundtrip writer_lease session_persistence share_store input_delivery
+session_admin session_sync local_host_runtime event_bridge agent jsonl_mode summarization cancel race_guards
+toolcall_parallel message_supplement boundaries state_machine` 全过。
+
 ## 遗留事项
 
 - 阶段 2 的会话改写未做：`SessionModule` 的日志准备/提交、轮次与步骤、工具配对、
   压缩事务、流式定稿、收件箱认领还没接到 `Session` / `ViewHistory` / `LlmContext` /
-  `SummarizationMiddlewareHandle` / `SessionInbox`；会话库的新 schema（`journal` 表、
-  `committed_seq`、`writer_epoch`、帧 CRC）与投影也未做。
+  `SummarizationMiddlewareHandle` / `SessionInbox`；`EventBridge` 的 delta 派生也未改。
 - 阶段 4 的插件挂载未做：`PluginMount` / `PluginManager` 尚未接入 `ExtensionModule`，
   插件 ABI 未改，依赖环检查与分发计划未接。
 - ESBMC 本身未运行（当前机器未安装，`esbmc_check.ps1` 退出码 2 如实报告）。
-- 会话库旧数据丢弃、客户端提示版本不兼容的加载失败路径随阶段 2 一起做。
 - 英文文档（`docs/en`）没有对应的 `verification.md`，待补。
