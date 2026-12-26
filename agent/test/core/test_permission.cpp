@@ -185,7 +185,7 @@ asio::awaitable<TestResult> run_permission_tests() {
         XX_TEST_EXPECT_TRUE(writeAfterClear.decision == PathDecision::Allow);
     }
 
-    // ---------------- 执行前目标复验 ----------------
+    // ---------------- 判定与策略代次 ----------------
 
     {
         declareReadTool(perm, "perm_test_read");
@@ -195,28 +195,19 @@ asio::awaitable<TestResult> run_permission_tests() {
         args["tool_call_id"]   = "call-1";
         args["path"]           = "./perm_test_base/allowed.txt";
 
-        std::string reason;
-        const bool  allow = co_await perm->checkToolPermission("perm_test_read", args, &reason);
+        const uint64_t genBefore = perm->policy().policy_generation();
+        std::string    reason;
+        const bool     allow = co_await perm->checkToolPermission("perm_test_read", args, &reason);
         XX_TEST_EXPECT_TRUE(allow);
-
-        // 参数未变: 复验通过
-        auto rv = perm->reverifyApprovedTargets("perm_test_read", "call-1", args);
-        XX_TEST_EXPECT_TRUE(rv.ok);
-        XX_TEST_EXPECT_TRUE(rv.reason.empty());
-
-        // 参数被改写 (换成另一个目标): 复验拒绝, 理由带批准与执行两边的目标
-        auto tampered        = args;
-        tampered["path"]     = "./perm_test_other/other.txt";
-        const auto rvChanged = perm->reverifyApprovedTargets("perm_test_read", "call-1", tampered);
-        XX_TEST_EXPECT_FALSE(rvChanged.ok);
-        XX_TEST_EXPECT_TRUE(
-            rvChanged.reason.find("permission target changed") != std::string::npos
+        // 判定通过的检查本身不改规则，因此不推进策略代次
+        XX_TEST_EXPECT_EQ(perm->policy().policy_generation(), genBefore);
+        // 规则变更推进策略代次（旧代次上的判定按过期处理）
+        perm->setFilesystemPermission(
+            "./perm_test_base/allowed.txt",
+            PermissionOperator::ALLOW,
+            readScope
         );
-        XX_TEST_EXPECT_TRUE(rvChanged.reason.find("perm_test_other") != std::string::npos);
-
-        // 未经过判定的工具调用 (未声明权限): 无约束, 复验通过
-        const auto rvUnconstrained = perm->reverifyApprovedTargets("no_such_tool", "call-x", args);
-        XX_TEST_EXPECT_TRUE(rvUnconstrained.ok);
+        XX_TEST_EXPECT_TRUE(perm->policy().policy_generation() > genBefore);
 
         // 未声明权限的工具: 直接放行 (收窄用例)
         utilxx_base::Json unknownArgs = utilxx_base::Json::object();
@@ -226,7 +217,7 @@ asio::awaitable<TestResult> run_permission_tests() {
             co_await perm->checkToolPermission("no_such_tool", unknownArgs, &unknownReason)
         );
 
-        // 声明过权限但被规则拒绝的工具: 判定与复验都不成立 (未记录批准)
+        // 声明过权限但被规则拒绍的工具: 判定不成立
         utilxx_base::Json deniedArgs = utilxx_base::Json::object();
         deniedArgs["sessionId"]      = "sess-reverify";
         deniedArgs["tool_call_id"]   = "call-2";

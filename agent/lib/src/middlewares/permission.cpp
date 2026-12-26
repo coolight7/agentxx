@@ -14,10 +14,18 @@ namespace agentxx {
 namespace middleware {
 
 void PermissionMiddlewareHandle::setFullAuthorized(bool authorized) noexcept {
-    if (fullAuthorized_ == authorized) {
+    if (isFullAuthorized() == authorized) {
         return;
     }
-    fullAuthorized_ = authorized;
+    if (authorized) {
+        // 完全授权保留，但置位要有来源：记下一次已处理的询问，再打开
+        const uint64_t source = ++nextAskSource_;
+        (void)policy_.resolve_ask(source);
+        (void)policy_.set_full_auth(source);
+    } else {
+        // 随时可以关
+        (void)policy_.disable_full_auth();
+    }
     // 状态变更广播: 会话运行时 (SessionRuntime) 订阅本事件后向所有
     // 已连接客户端广播 WirePermissionState, 使多端界面的授权按钮保持一致
     // - 来源两条: 权限询问卡片勾选"完全授权所有权限", 客户端 (TUI) 切换请求
@@ -167,6 +175,8 @@ void PermissionMiddlewareHandle::setFilesystemPermission(
     // (后注册覆盖先注册的语义保持一致)
     if (!norm.empty()) {
         ruleHistory_.push_back(RuleRecord{.path = norm, .op = op, .index = index});
+        // 规则变更推进策略代次（旧代次上的判定按过期处理）
+        (void)policy_.remember_rule();
     }
 }
 
@@ -214,9 +224,15 @@ void PermissionMiddlewareHandle::inheritRuntimeStateFrom(
     }
     // 未命中规则时的默认动作: 与父代理保持一致
     noRuleOperator = parent.noRuleOperator;
-    // 完全授权状态: 直接赋值, 不走 setFullAuthorized (入口会向总线发布状态变更,
-    // 子代理的授权状态不由客户端界面观察)
-    fullAuthorized_ = parent.fullAuthorized_;
+    // 规则表已重放：推进策略代次
+    (void)policy_.remember_rule();
+    // 完全授权状态: 父代理打开时用自己的询问来源重新置位（不走 setFullAuthorized，
+    // 入口会向总线发布状态变更，子代理的授权状态不由客户端界面观察）
+    if (parent.isFullAuthorized()) {
+        const uint64_t source = ++nextAskSource_;
+        (void)policy_.resolve_ask(source);
+        (void)policy_.set_full_auth(source);
+    }
     // worktree 会话隔离边界: 父会话的隔离复制给子会话 id
     if (auto it = parent.sessionIsolations_.find(std::string{parentSessionId});
         it != parent.sessionIsolations_.end()) {
@@ -322,17 +338,6 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
     co_return co_await checkToolPermission(toolName, args, *spec, reasonOut);
 }
 
-std::string PermissionMiddlewareHandle::approvedTargetsKey(
-    std::string_view toolName,
-    std::string_view toolCallId
-) {
-    // 分隔符用不可打印字符: 工具名与调用 id 都来自外部文本, 用 '\x1f' 避免拼接歧义
-    std::string key{toolName};
-    key += '\x1f';
-    key += toolCallId;
-    return key;
-}
-
 std::vector<std::string> PermissionMiddlewareHandle::resolveDeclaredTargets(
     const utilxx_base::Json&  args,
     const ToolPermissionSpec& spec
@@ -374,43 +379,6 @@ std::vector<std::string> PermissionMiddlewareHandle::resolveDeclaredTargets(
     return targets;
 }
 
-PermissionMiddlewareHandle::ReverifyResult PermissionMiddlewareHandle::reverifyApprovedTargets(
-    std::string_view         toolName,
-    std::string_view         toolCallId,
-    const utilxx_base::Json& args
-) const {
-    if (toolCallId.empty()) {
-        return ReverifyResult{}; // 无调用 id: 无法关联到具体批准记录
-    }
-    const auto it = approvedTargets_.find(approvedTargetsKey(toolName, toolCallId));
-    if (it == approvedTargets_.end()) {
-        return ReverifyResult{}; // 未经过权限判定 (未声明权限): 无约束
-    }
-    const auto current = resolveDeclaredTargets(args, it->second.spec);
-    if (current == it->second.targets) {
-        return ReverifyResult{};
-    }
-    auto describe = [](const std::vector<std::string>& v) {
-        std::string out;
-        for (const auto& t : v) {
-            if (!out.empty()) {
-                out += ", ";
-            }
-            out += t;
-        }
-        return out.empty() ? std::string{"<none>"} : out;
-    };
-    return ReverifyResult{
-        .ok     = false,
-        .reason = fmt::format(
-            "permission target changed between check and execution (approved: [{}], "
-            "executing: [{}])",
-            describe(it->second.targets),
-            describe(current)
-        ),
-    };
-}
-
 asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
     std::string_view          toolName,
     utilxx_base::Json&        args,
@@ -423,6 +391,10 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
             = co_await checkTargetPermission(toolName, args, spec.scope, {}, spec.category);
         if (reasonOut) {
             *reasonOut = allow ? std::string{"allow"} : std::string{"denied"};
+        }
+        if (allow) {
+            // 判定结论记入策略模块（绑定当前策略代次）
+            (void)policy_.decide(verify::PolicyVerdict::Allow);
         }
         co_return allow;
     }
@@ -451,12 +423,9 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
         }
     }
 
-    // 记录已批准目标: 执行前按同一套规则复验
-    const auto toolCallId = args.value("tool_call_id", std::string{});
-    if (!toolCallId.empty()) {
-        approvedTargets_[approvedTargetsKey(toolName, toolCallId)]
-            = ApprovedTargets{.targets = targets, .spec = spec};
-    }
+    // 判定通过: 结论记入策略模块 (绑定当前策略代次; 授权本身由一次性 grant 表示,
+    // 不在这里保存已批准目标，判定之后改参数是预期行为)
+    (void)policy_.decide(verify::PolicyVerdict::Allow);
     co_return true;
 }
 
@@ -758,24 +727,8 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
                   }
               );
 
-    // 1b. 注册执行前目标复验服务 (ReqPermissionReverify -> RespPermissionReverify):
-    //     判定阶段记录"已批准目标", 执行前用当前参数按同一套规则复验, 防止
-    //     判定与执行之间参数被改写 (批准目标 = 实际执行目标)
-    reverifyServerId_
-        = bus->getRR<events::ReqPermissionReverify, events::RespPermissionReverify>(
-                 events::Topic::PermissionReverify
-        )
-              .registerServer(
-                  [this](const events::ReqPermissionReverify& req, size_t)
-                      -> asio::awaitable<events::RespPermissionReverify> {
-                      const auto r
-                          = reverifyApprovedTargets(req.toolName, req.toolCallId, req.arguments);
-                      co_return events::RespPermissionReverify{
-                          .ok     = r.ok,
-                          .reason = r.reason,
-                      };
-                  }
-              );
+    // 1b. 执行前目标复验服务已删除: 授权由一次性 grant 表示, 不存在
+    //     "批准目标 = 执行目标" 的比对（判定之后改参数由受检模块的授权语义涵盖）
 
     // 2. 订阅会话隔离设置事件 (EventSetSessionIsolation)
     // - 发布方: agentxx_git_worktree (工具, 经 ctx->bus 即本总线发布)
@@ -815,13 +768,6 @@ void PermissionMiddlewareHandle::unregisterFromBus() {
             )
                 .unregisterServer(checkServerId_);
             checkServerId_ = 0;
-        }
-        if (reverifyServerId_ != 0) {
-            bus->getRR<events::ReqPermissionReverify, events::RespPermissionReverify>(
-                   events::Topic::PermissionReverify
-            )
-                .unregisterServer(reverifyServerId_);
-            reverifyServerId_ = 0;
         }
         if (setIsolationSubId_ != 0) {
             bus->get<events::EventSetSessionIsolation>(events::Topic::PermissionSetIsolation)

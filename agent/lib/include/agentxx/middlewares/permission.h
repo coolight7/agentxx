@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/verify/policy_module.h"
 #include "asio/io_context.hpp"
 #include "utilxx/router.h"
 #include <functional>
@@ -175,8 +176,7 @@ public:
     /// 按声明判定工具调用是否允许 (目标按声明从 args 解析, 依次判定全部目标)
     /// - 声明无目标或目标参数缺省/为空: 退化为工具级判定 (见 [checkTargetPermission])
     /// - [reasonOut] 非空时写入拒绝/放行理由 (来自最后参与判定的目标)
-    /// - 判定通过时按 (toolName, toolCallId) 记录已判定目标, 供执行前复验
-    ///   (见 [reverifyApprovedTargets])
+    /// - 判定通过时把结论记入 PolicyModule（绑定当前策略代次）
     asio::awaitable<bool> checkToolPermission(
         std::string_view          toolName,
         utilxx_base::Json&        args,
@@ -218,26 +218,7 @@ public:
     PermissionDecision
         explainTarget(std::string_view path, size_t scope, std::string_view sessionId) const;
 
-    // ---------------- 执行前目标复验 ----------------
-
-    /// 复验结果: 批准时的目标与当前参数解析出的目标是否一致
-    struct ReverifyResult {
-        /// 是否一致 (通过复验)
-        bool ok = true;
-        /// 不一致/未批准时的说明 (供拒绝文本与日志使用)
-        std::string reason;
-    };
-
-    /// 执行前复验"批准目标 = 实际执行目标"
-    /// - 判定阶段 ([checkToolPermission]) 已按 (toolName, toolCallId) 记录已判定目标;
-    ///   执行前用**当前参数**按同一套规则重新解析并比对, 不一致即拒绝执行
-    /// - 未记录过批准 (未声明权限的工具/无 toolCallId): 视为通过 (无权限约束)
-    /// - 仅比对目标集合, 不重复询问用户 (询问只发生在判定阶段一次)
-    ReverifyResult reverifyApprovedTargets(
-        std::string_view         toolName,
-        std::string_view         toolCallId,
-        const utilxx_base::Json& args
-    ) const;
+    // ---------------- 批量路径判定 ----------------
 
     /// 批量判定路径 (相对路径按会话生效工作目录规范化; 空路径或规范化失败按
     /// [PathDecision::Ask] 返回: 无法判定时不按"已批准"处理)
@@ -255,7 +236,7 @@ public:
     ///   按原注册顺序重放)、配置拒绝路径、未命中规则时的默认动作、完全授权状态
     /// - 把 [parentSessionId] 的会话隔离边界复制给 [childSessionId]
     ///   (子代理用自己的会话 id)
-    /// - 不复制已批准工具目标 (按 toolCallId 记录, 只属于原会话的执行) 与工具权限
+    /// - 不复制已批准工具目标（授权由一次性 grant 表示）与工具权限
     ///   声明 (子代理自己挂载的插件会重新声明)
     void inheritRuntimeStateFrom(
         const PermissionMiddlewareHandle& parent,
@@ -274,7 +255,12 @@ public:
     /// 是否已完全授权所有权限 (用户在权限询问中勾选并确认 "完全授权所有权限",
     /// 或客户端 (TUI) 经 WireSetFullAuth 切换)
     bool isFullAuthorized() const noexcept {
-        return fullAuthorized_;
+        return policy_.full_auth();
+    }
+
+    /// 权限策略模块（模式表、判定代次、完全授权；诊断与测试用）
+    const verify::PolicyModule& policy() const noexcept {
+        return policy_;
     }
 
     /// 设置完全授权状态 (状态变化时经总线发布 EventPermissionFullAuthChanged,
@@ -361,38 +347,30 @@ private:
     /// 配置文件显式拒绝的路径路由 (优先判定, 无论是否完全授权均保持拒绝)
     XXRouter<PermissionOperator, 2> configDenyPermission_{};
 
-    /// 已批准的工具调用目标 (执行前复验用; 键 = toolName + '\x1f' + toolCallId)
-    /// - 判定阶段写入, 复验时读取; 仅 io 线程访问, 无需锁
-    /// - 条目按工具调用 id 隔离, 同一会话可同时存在多批并行工具调用的记录;
-    ///   条目数有界 (每次判定覆盖同键, 且随工具调用结束不再使用), 不做额外淘汰
-    struct ApprovedTargets {
-        std::vector<std::string> targets;
-        ToolPermissionSpec       spec;
-    };
-
-    std::map<std::string, ApprovedTargets, std::less<>> approvedTargets_{};
+    /// 已批准工具目标不再在这里保存：授权由一次性的 grant 表示（授权不绑定参数内容，
+    /// 判定之后改参数是预期行为），规则变更与模式切换由 PolicyModule 推进代次
 
     /// 按声明从参数解析受约束目标 (判定与执行前复验共用同一套规则)
     /// - 路径目标按会话生效工作目录规范化为绝对路径; 文本目标原样; 空目标跳过
     std::vector<std::string>
         resolveDeclaredTargets(const utilxx_base::Json& args, const ToolPermissionSpec& spec) const;
 
-    /// 生成"已批准目标"的存储键 (toolName + 分隔符 + toolCallId)
-    static std::string approvedTargetsKey(std::string_view toolName, std::string_view toolCallId);
+    /// 生成"已批准目标"的存储键（已不再使用）
 
     /// <工具名, 权限声明> (插件注册工具后声明; 仅 io 线程读写, 与中间件链同线程模型)
     std::map<std::string, ToolPermissionSpec, std::less<>> toolPermissions_{};
 
-    /// 是否完全授权所有权限 (经由权限询问勾选 fullAuth 且确认允许激活)
-    bool fullAuthorized_ = false;
+    /// 权限策略模块：模式表、判定代次与完全授权（仅 io 线程访问）
+    verify::PolicyModule policy_{};
+
+    /// 完全授权的询问来源编号（每次置位时生成一个新编号）
+    uint64_t nextAskSource_ = 0;
 
     /// <sessionId, 隔离边界> (仅 io 线程读写, 与中间件链同线程模型, 无需锁)
     std::map<std::string, SessionFsIsolation, std::less<>> sessionIsolations_;
 
     std::weak_ptr<agentxx::events::EventBus> registeredBus_;
     size_t                                   checkServerId_ = 0;
-    /// 执行前目标复验服务注册 id
-    size_t reverifyServerId_    = 0;
     size_t setIsolationSubId_   = 0;
     size_t clearIsolationSubId_ = 0;
 };

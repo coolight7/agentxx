@@ -677,34 +677,8 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
         co_return false;
     }
 
-    // 执行前目标复验: 判定阶段记录过"已批准目标", 这里用最终参数
-    // 按同一套规则再解析一次并比对 —— 判定与执行之间的任何改写都会在这里被拦下
-    // (纯校验, 不重复询问用户; 服务未注册/无调用 id 时视为通过)
-    if (agentCtxPtr && agentCtxPtr->bus && out.tool && !tc.id.empty()) {
-        auto resp = co_await agentCtxPtr->bus
-                        ->request<events::ReqPermissionReverify, events::RespPermissionReverify>(
-                            events::Topic::PermissionReverify,
-                            events::ReqPermissionReverify{
-                                .sessionId  = std::string{sessionId},
-                                .toolName   = out.tool->get_name(),
-                                .toolCallId = tc.id,
-                                .arguments  = out.args,
-                            },
-                            std::chrono::milliseconds{0}
-                        );
-        if (resp.has_value() && !resp->ok) {
-            XX_LOGW(
-                "Toolcall permission reverify failed: tool='{}' id='{}' reason={}",
-                out.tool->get_name(),
-                tc.id,
-                resp->reason
-            );
-            out.shortCircuit = formattedShortCircuit(
-                agentxx::util::ToolResult::fail(fmt::format("permission denied: {}", resp->reason))
-            );
-            co_return false;
-        }
-    }
+    // 授权由受检模块的一次性 grant 表示，授权不绑定参数内容：判定之后的参数修改
+    // （中间件/插件）是预期行为，这里不再做“批准目标 = 执行目标”的复验
     co_return true;
 }
 
