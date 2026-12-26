@@ -2,6 +2,7 @@
 
 #include "agentxx-test/core/token_replay.h"
 #include "agentxx/verify/event_module.h"
+#include "agentxx/verify/subscriber_module.h"
 #include "agentxx/verify/task_module.h"
 #include "agentxx/verify/tool_module.h"
 #include <charconv>
@@ -665,6 +666,73 @@ void testTaskModule() {
     XX_TEST_EXPECT_EQ(codeStr(mod.submit(5)), codeStr(Code::Full));
 }
 
+void testSubscriberModule() {
+    SubscriberModule mod(4);
+    // 没关注过的连接：断开与确认都返回 unknown
+    expectCode(mod.detach(1), Code::Unknown);
+    expectCode(mod.ack(1, 0), Code::Unknown);
+    expectCode(mod.publish(1, 1), Code::Unknown);
+
+    // 关注：重复关注被拒；关注时的序号作为确认进度的起点
+    expectCode(mod.attach(1, 2), Code::Ok);
+    expectCode(mod.attach(1, 0), Code::Duplicate);
+    const auto* rec = mod.find(1);
+    XX_TEST_EXPECT_TRUE(rec != nullptr && rec->attached && rec->watermark == 2);
+
+    // 发布：序号必须变大
+    expectCode(mod.publish(1, 2), Code::Ok);
+    expectCode(mod.publish(1, 2), Code::WrongPhase);
+    expectCode(mod.publish(1, 1), Code::WrongPhase);
+    expectCode(mod.publish(1, 5), Code::Ok);
+    // 没有新内容可补发
+    XX_TEST_EXPECT_TRUE(mod.replay_request(1, 5).kind == ReplayKind::Stale);
+    XX_TEST_EXPECT_TRUE(mod.replay_request(1, 99).kind == ReplayKind::Stale);
+
+    // 确认进度：不能倒退，也不能超过已发布序号
+    expectCode(mod.ack(1, 5), Code::Ok);
+    expectCode(mod.ack(1, 4), Code::WrongPhase);
+    expectCode(mod.ack(1, 6), Code::WrongPhase);
+    expectCode(mod.ack(1, 9), Code::WrongPhase);
+
+    // 重放：缓冲窗口内的增量补发；窗口外的要求全量同步
+    expectCode(mod.set_retained_from(1, 1), Code::Ok);
+    const auto r1 = mod.replay_request(1, 2);
+    XX_TEST_EXPECT_TRUE(r1.kind == ReplayKind::Range && r1.lo == 3 && r1.hi == 5);
+    expectCode(mod.set_retained_from(1, 4), Code::Ok);
+    const auto r2 = mod.replay_request(1, 2);
+    XX_TEST_EXPECT_TRUE(r2.kind == ReplayKind::FullSync);
+    // 恰好从窗口边缘开始：还是增量补发
+    const auto r3 = mod.replay_request(1, 3);
+    XX_TEST_EXPECT_TRUE(r3.kind == ReplayKind::Range && r3.lo == 4 && r3.hi == 5);
+
+    // 断开之后不再发布；重放请求返回 stale
+    expectCode(mod.detach(1), Code::Ok);
+    expectCode(mod.detach(1), Code::Unknown);
+    expectCode(mod.publish(1, 6), Code::WrongPhase);
+    XX_TEST_EXPECT_TRUE(mod.replay_request(1, 2).kind == ReplayKind::Stale);
+
+    // 断线宽限：还有连接连着时不取消；全部断开后只取消一次
+    XX_TEST_EXPECT_EQ(codeStr(mod.begin_grace(2)), codeStr(Code::Unknown));
+    expectCode(mod.attach(2, 0), Code::Ok);
+    expectCode(mod.publish(2, 3), Code::Ok);
+    expectCode(mod.begin_grace(2), Code::Ok);
+    expectCode(mod.expire_grace(2, false), Code::WrongPhase);
+    expectCode(mod.expire_grace(2, true), Code::Ok);
+    expectCode(mod.expire_grace(2, true), Code::Stale);
+
+    // 重连：宽限作废，不算取消；没有宽限时重连返回 stale
+    expectCode(mod.attach(3, 0), Code::Ok);
+    expectCode(mod.publish(3, 1), Code::Ok);
+    expectCode(mod.begin_grace(3), Code::Ok);
+    expectCode(mod.reconnected(3), Code::Ok);
+    expectCode(mod.expire_grace(3, true), Code::Stale);
+    expectCode(mod.reconnected(3), Code::Stale);
+
+    // 表满：不再接受新连接
+    expectCode(mod.attach(4, 0), Code::Ok);
+    expectCode(mod.attach(5, 0), Code::Full);
+}
+
 } // namespace
 
 TestResult testStateMachine() {
@@ -679,6 +747,7 @@ TestResult testStateMachine() {
     testInvalidToken();
     testEventModule();
     testTaskModule();
+    testSubscriberModule();
     return TestResult{g_sm_passed, g_sm_failed};
 }
 

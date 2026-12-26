@@ -8,3 +8,4 @@ import AgentxxVerify.Common
 import AgentxxVerify.M2Tool
 import AgentxxVerify.M4Event
 import AgentxxVerify.M3Task
+import AgentxxVerify.M6Subscriber
