@@ -38,6 +38,8 @@ enum class Code : uint8_t {
     Cycle,
     /// 还有未归还的租约（清理未完成）
     NotDrained,
+    /// 工具调用与结果的配对不完整（压缩切到了未配对的位置）
+    PairingBroken,
 };
 
 /// 判定码的短名（日志与测试用；与 Lean 侧的 `codeName` 一致）
@@ -73,6 +75,8 @@ enum class Code : uint8_t {
             return "cycle";
         case Code::NotDrained:
             return "notDrained";
+        case Code::PairingBroken:
+            return "pairingBroken";
     }
     return "unknown";
 }

@@ -39,6 +39,7 @@ inductive Code
   | canceled
   | cycle          -- 依赖图成环（找不到拓扑序）
   | notDrained     -- 还有未归还的租约（清理未完成）
+  | pairingBroken  -- 工具调用与结果的配对不完整（压缩切到了未配对的位置）
   deriving DecidableEq, Repr
 
 end AgentxxVerify

@@ -3,6 +3,7 @@
 #include "agentxx-test/core/token_replay.h"
 #include "agentxx/verify/event_module.h"
 #include "agentxx/verify/extension_module.h"
+#include "agentxx/verify/session_module.h"
 #include "agentxx/verify/subscriber_module.h"
 #include "agentxx/verify/task_module.h"
 #include "agentxx/verify/tool_module.h"
@@ -844,6 +845,140 @@ void testExtensionModule() {
     XX_TEST_EXPECT_TRUE(listener.has_value() && *listener == 104);
 }
 
+void testSessionModule() {
+    SessionModule mod;
+    // 没有准备过的追加不能提交或归还
+    expectCode(mod.commit(1), Code::StaleToken);
+    expectCode(mod.release(), Code::Stale);
+
+    // 准备与提交：条数必须大于零；只有准备过的区间能提交，而且只提交一次
+    expectCode(mod.prepare_append(0), Code::WrongPhase);
+    expectCode(mod.prepare_append(3), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().lastSeq, 3u);
+    expectCode(mod.prepare_append(1), Code::WrongPhase);
+    expectCode(mod.commit(2), Code::StaleToken);
+    expectCode(mod.commit(3), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().committedSeq, 3u);
+    expectCode(mod.commit(3), Code::StaleToken);
+
+    // 归还准备过但没有提交的追加：已提交序号不变
+    expectCode(mod.prepare_append(2), Code::Ok);
+    expectCode(mod.release(), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().committedSeq, 3u);
+    XX_TEST_EXPECT_EQ(mod.record().lastSeq, 5u);
+    expectCode(mod.release(), Code::Stale);
+
+    // 轮次与步骤：同一时刻只有一轮、一步
+    expectCode(mod.start_step(0), Code::WrongPhase);
+    expectCode(mod.begin_turn(7), Code::WrongEpoch);
+    expectCode(mod.begin_turn(0), Code::Ok);
+    expectCode(mod.begin_turn(0), Code::WrongPhase);
+    expectCode(mod.start_step(0), Code::Ok);
+    expectCode(mod.start_step(0), Code::WrongPhase);
+    expectCode(mod.end_turn(0), Code::WrongPhase);
+
+    // 工具配对：声明的调用都要有终态结果，步骤才能结束
+    expectCode(mod.declare_tool(0), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.record().hasOpenPair);
+    XX_TEST_EXPECT_EQ(mod.record().openPairAt, 5u);
+    expectCode(mod.declare_tool(0), Code::Ok);
+    expectCode(mod.settle_tool(0), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.record().hasOpenPair);
+    expectCode(mod.end_step(0), Code::MissingCalls);
+    expectCode(mod.settle_tool(0), Code::Ok);
+    XX_TEST_EXPECT_FALSE(mod.record().hasOpenPair);
+    expectCode(mod.settle_tool(0), Code::WrongPhase);
+    expectCode(mod.end_step(0), Code::Ok);
+    expectCode(mod.end_step(0), Code::WrongPhase);
+    expectCode(mod.end_turn(0), Code::Ok);
+    expectCode(mod.end_turn(0), Code::WrongPhase);
+
+    // 压缩事务：同一时刻只有一个；没有未配对的调用时提交成功并改写用量
+    expectCode(mod.compaction_commit(5, 9, 100), Code::Stale);
+    expectCode(mod.compaction_begin(5, 9), Code::Ok);
+    expectCode(mod.compaction_begin(6, 9), Code::WrongPhase);
+    expectCode(mod.compaction_commit(5, 9, 120), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().usage, 120u);
+    expectCode(mod.compaction_commit(5, 9, 130), Code::Stale);
+    // 放弃事务
+    expectCode(mod.compaction_begin(5, 9), Code::Ok);
+    expectCode(mod.compaction_abort(), Code::Ok);
+    expectCode(mod.compaction_abort(), Code::Stale);
+
+    // 压缩的 cut 切开未配对的调用时被拒（pairingBroken）
+    expectCode(mod.begin_turn(0), Code::Ok);
+    expectCode(mod.start_step(0), Code::Ok);
+    expectCode(mod.declare_tool(0), Code::Ok);
+    expectCode(mod.compaction_begin(6, 9), Code::Ok);
+    expectCode(mod.compaction_commit(6, 9, 130), Code::PairingBroken);
+    XX_TEST_EXPECT_EQ(mod.record().usage, 120u);
+    expectCode(mod.compaction_abort(), Code::Ok);
+    // cut 不晚于未配对的调用位置：安全
+    expectCode(mod.compaction_begin(5, 9), Code::Ok);
+    expectCode(mod.compaction_commit(5, 9, 130), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().usage, 130u);
+    expectCode(mod.settle_tool(0), Code::Ok);
+    expectCode(mod.end_step(0), Code::Ok);
+    expectCode(mod.end_turn(0), Code::Ok);
+
+    // 流式：分块不占日志序号，定稿只成功一次
+    expectCode(mod.stream_chunk(), Code::WrongPhase);
+    expectCode(mod.stream_finalize(), Code::Stale);
+    expectCode(mod.stream_begin(), Code::Ok);
+    expectCode(mod.stream_begin(), Code::Duplicate);
+    const uint64_t seqBefore = mod.record().lastSeq;
+    expectCode(mod.stream_chunk(), Code::Ok);
+    expectCode(mod.stream_chunk(), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().streamChunks, 2u);
+    expectCode(mod.stream_finalize(), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.record().lastSeq >= seqBefore);
+    XX_TEST_EXPECT_TRUE(mod.record().pending);
+    expectCode(mod.stream_finalize(), Code::Stale);
+    expectCode(mod.stream_abort(), Code::Stale);
+    // 还有没提交的追加时不能定稿
+    expectCode(mod.stream_begin(), Code::Ok);
+    expectCode(mod.stream_finalize(), Code::WrongPhase);
+    expectCode(mod.stream_abort(), Code::Ok);
+    expectCode(mod.release(), Code::Ok);
+
+    // 收件箱：认领一次、提交一次；认领不改已提交条数
+    expectCode(mod.claim_input(), Code::NoSuchItem);
+    expectCode(mod.enqueue_input(0), Code::WrongPhase);
+    expectCode(mod.enqueue_input(2), Code::Ok);
+    expectCode(mod.claim_input(), Code::Ok);
+    expectCode(mod.claim_input(), Code::WrongPhase);
+    XX_TEST_EXPECT_EQ(mod.record().inboxClaimed, 2u);
+    XX_TEST_EXPECT_EQ(mod.record().inboxPromoted, 0u);
+    expectCode(mod.commit_claim(), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().inboxPromoted, 2u);
+    expectCode(mod.commit_claim(), Code::Stale);
+    expectCode(mod.drop_claim(), Code::Stale);
+    // 放弃认领：条目被丢弃，不进终态
+    expectCode(mod.enqueue_input(1), Code::Ok);
+    expectCode(mod.claim_input(), Code::Ok);
+    expectCode(mod.drop_claim(), Code::Ok);
+    XX_TEST_EXPECT_EQ(mod.record().inboxPromoted, 2u);
+    expectCode(mod.drop_claim(), Code::Stale);
+
+    // 取消：推进写入代次，旧代次的授权全部拒绝
+    expectCode(mod.begin_turn(0), Code::Ok);
+    expectCode(mod.start_step(0), Code::Ok);
+    mod.cancel();
+    XX_TEST_EXPECT_EQ(mod.record().writerEpoch, 1u);
+    XX_TEST_EXPECT_FALSE(mod.record().turnActive);
+    expectCode(mod.begin_turn(0), Code::WrongEpoch);
+    expectCode(mod.start_step(0), Code::WrongEpoch);
+    expectCode(mod.declare_tool(0), Code::WrongEpoch);
+    expectCode(mod.settle_tool(0), Code::WrongEpoch);
+    expectCode(mod.end_step(0), Code::WrongEpoch);
+    expectCode(mod.end_turn(0), Code::WrongEpoch);
+    // 新代次照常工作
+    expectCode(mod.begin_turn(1), Code::Ok);
+    expectCode(mod.start_step(1), Code::Ok);
+    expectCode(mod.end_step(1), Code::Ok);
+    expectCode(mod.end_turn(1), Code::Ok);
+}
+
 } // namespace
 
 TestResult testStateMachine() {
@@ -860,6 +995,7 @@ TestResult testStateMachine() {
     testTaskModule();
     testSubscriberModule();
     testExtensionModule();
+    testSessionModule();
     return TestResult{g_sm_passed, g_sm_failed};
 }
 

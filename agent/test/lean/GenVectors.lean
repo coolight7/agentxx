@@ -39,6 +39,7 @@ def codeName : Code → String
   | .canceled => "canceled"
   | .cycle => "cycle"
   | .notDrained => "notDrained"
+  | .pairingBroken => "pairingBroken"
 
 def decisionName : Decision → String
   | .allow => "allow"
