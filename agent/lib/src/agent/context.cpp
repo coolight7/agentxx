@@ -86,6 +86,71 @@ void Session::setStoreHooks(SessionStoreHooks hooks) {
     viewHistory_.setStoreHooks(std::move(hooks));
 }
 
+namespace {
+
+/// 受检会话模块的判定码不是 Ok 时记一条警告 (只记日志, 不改变会话行为)
+void logSessionModelRefusal(std::string_view what, verify::Code code) {
+    if (code != verify::Code::Ok) {
+        XX_LOGW("Session: session model refused {}: {}", what, verify::codeName(code));
+    }
+}
+
+} // namespace
+
+std::string Session::beginStreamingView(ViewMessage skeleton) {
+    assertIoThread();
+    // 受检会话模块: 流式输出一次只能开一个, 开始后收到分块不占日志序号
+    // (只有启用持久化时才跟踪: 内存会话没有日志写入去提交定稿占下的位置)
+    if (viewHistory_.hasStoreHooks()) {
+        logSessionModelRefusal("stream_begin", sessionModule_.stream_begin());
+    }
+    return viewHistory_.beginStreaming(std::move(skeleton));
+}
+
+void Session::appendStreamingText(std::string_view text) {
+    assertIoThread();
+    // 只有直播槽开着且确实收到正文时才算一个分块
+    if (viewHistory_.streamingView.has_value() && !text.empty()
+        && sessionModule_.record().streamOpen) {
+        logSessionModelRefusal("stream_chunk", sessionModule_.stream_chunk());
+    }
+    viewHistory_.appendStreamingText(text);
+}
+
+void Session::mergeStreamingThink(const ViewMessage::ThinkData& data) {
+    assertIoThread();
+    if (viewHistory_.streamingView.has_value() && sessionModule_.record().streamOpen) {
+        logSessionModelRefusal("stream_chunk", sessionModule_.stream_chunk());
+    }
+    viewHistory_.mergeStreamingThink(data);
+}
+
+std::string Session::finalizeStreamingView(ViewMessage finalMsg) {
+    assertIoThread();
+    if (viewHistory_.streamingView.has_value() && sessionModule_.record().streamOpen) {
+        // 上一条定稿占下的日志位置可能还留在待写入队列里 (展示历史按窗口合并写入):
+        // 先写出去, 让那次定稿把位置提交掉; 队列已被清掉时把这个位置还回去
+        if (sessionModule_.record().pending) {
+            viewHistory_.flushPendingWrites();
+            if (sessionModule_.record().pending) {
+                logSessionModelRefusal("stream_release", sessionModule_.release());
+            }
+        }
+        // 定稿为整条消息占好一条日志序号 (pendingCount = 1), 这条消息写入日志时
+        // 直接提交这一条
+        logSessionModelRefusal("stream_finalize", sessionModule_.stream_finalize());
+    }
+    return viewHistory_.finalizeStreaming(std::move(finalMsg));
+}
+
+void Session::clearStreamingView() {
+    assertIoThread();
+    if (viewHistory_.streamingView.has_value() && sessionModule_.record().streamOpen) {
+        logSessionModelRefusal("stream_abort", sessionModule_.stream_abort());
+    }
+    viewHistory_.clearStreaming();
+}
+
 void Session::persistNow(std::string_view reason) {
     assertIoThread();
     if (!llmContext_.hasSaveHook() && !viewHistory_.hasStoreHooks()) {
@@ -172,7 +237,8 @@ void SessionsManager::restoreSessionFrom(
     uint64_t                             msgIdCounter,
     const utilxx_base::Json&             llmMessages,
     const SessionUsageTotals&            usage,
-    const std::string&                   title
+    const std::string&                   title,
+    uint64_t                             journalSeq
 ) const {
     // 恢复的工具行参数按当前工具 schema 修正 (库里存的是模型原文)
     normalizeToolViewArgs(viewMessages);
@@ -184,6 +250,21 @@ void SessionsManager::restoreSessionFrom(
         msgIdCounter
     );
     session->replaceMessagesFromJson(llmMessages);
+    // 受检会话模块: 按日志的已提交序号对齐进度 (已分配序号与已提交序号都从它起算)
+    if (const auto code = session->sessionModule().open(
+            session->sessionModule().record().writerEpoch,
+            journalSeq,
+            journalSeq
+        );
+        code != verify::Code::Ok) {
+        XX_LOGW(
+            "Session `{}` restore: session model refused to align the journal progress: seq={} "
+            "code={}",
+            sessionId,
+            journalSeq,
+            verify::codeName(code)
+        );
+    }
     session->setStoreHooks(
         makeSessionStoreHooks(store, std::string{sessionId}, session, toolArgsNormalizer)
     );
@@ -214,7 +295,8 @@ std::shared_ptr<Session> SessionsManager::getOrCreate(std::string_view sessionId
             loaded.msgIdCounter,
             loaded.llmMessages,
             usageTotalsOf(loaded.usage),
-            loaded.title
+            loaded.title,
+            loaded.journalSeq
         );
     }
     session->setMetrics(metrics);
@@ -263,7 +345,8 @@ asio::awaitable<std::shared_ptr<Session>>
             loaded.msgIdCounter,
             loaded.llmMessages,
             usageTotalsOf(loaded.usage),
-            loaded.title
+            loaded.title,
+            loaded.journalSeq
         );
     }
     session->setMetrics(metrics);

@@ -79,6 +79,14 @@ void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std
         }
     }
 
+    // 受检会话模块 (verify::SessionModule) 的判定码不是 Ok 时记一条警告
+    // - 判定码只做记录: 收件箱照常受理/认领/投递, 不因为模块拒绝而改变行为
+    void logSessionModelCode(const char* what, verify::Code code) {
+        if (code != verify::Code::Ok) {
+            XX_LOGW("[session] session model {} refused: code={}", what, verify::codeName(code));
+        }
+    }
+
 } // namespace
 
 SessionIOAdapter::SessionIOAdapter(asio::any_io_executor ex, std::weak_ptr<SessionRuntime> runtime) :
@@ -775,6 +783,10 @@ void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t
         reqId,
         sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0
     );
+    // 受检会话模块: 收件箱里多了一条等待认领的条目
+    if (sess && !item.id.empty()) {
+        logSessionModelCode("enqueue_input", sess->sessionModule().enqueue_input(1));
+    }
 }
 
 void SessionRuntime::persistInputDropped(std::string_view id) {
@@ -802,8 +814,15 @@ void SessionRuntime::recoverPendingInputs() {
     if (items.empty()) {
         return;
     }
+    const size_t recoveredCount = items.size();
     for (auto& item : items) {
         inbox_.appendRecovered(std::move(item));
+    }
+    // 受检会话模块: 恢复出来的条目同样算收件箱里等待认领的条目
+    if (auto sess = session(); sess) {
+        for (size_t i = 0; i < recoveredCount; ++i) {
+            logSessionModelCode("enqueue_input", sess->sessionModule().enqueue_input(1));
+        }
     }
     inbox_.setState(SessionQueueState::Paused, "recovered pending inputs");
     XX_LOGW(
@@ -2047,6 +2066,11 @@ asio::awaitable<void> SessionRuntime::run() {
         auto currentItem = inbox_.popFront();
         sendMessageQueueUpdate();
 
+        // 受检会话模块: 从收件箱认领一条输入, 认领之后才能开始这一轮
+        if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
+            logSessionModelCode("claim_input", claimedSession->sessionModule().claim_input());
+        }
+
         turnActive_.store(true, std::memory_order_release);
         inbox_.setState(
             inbox_.state() == SessionQueueState::Draining ? SessionQueueState::Draining
@@ -2058,6 +2082,10 @@ asio::awaitable<void> SessionRuntime::run() {
             SessionStore::SessionInputStatus::Promoted,
             session() ? session()->meta().deltaSeq : 0
         );
+        // 受检会话模块: 认领的条目已投递并进入终态
+        if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
+            logSessionModelCode("commit_claim", claimedSession->sessionModule().commit_claim());
+        }
 
         auto agent = this->agent();
         if (!agent) {

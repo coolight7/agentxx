@@ -963,6 +963,31 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
     }
     out.ran = true;
 
+    // 受检会话模块 (verify::SessionModule): 压缩事务
+    // - 同一时刻只有一个压缩事务; cut 是本次要替换掉的上下文条数, spanEnd 是压缩前的
+    //   用量估计; 提交时用压缩后的用量改写 (防止压完仍判超限)
+    // - 没提交就离开本函数 (取消/中断/异常): 归还位置, 不留下进行中的事务
+    auto&      sessionModel = session->sessionModule();
+    const auto compactCut   = static_cast<uint64_t>(session->messages().size());
+    const auto compactSpan  = static_cast<uint64_t>(oldTokens);
+    if (const auto code = sessionModel.compaction_begin(compactCut, compactSpan);
+        code != verify::Code::Ok) {
+        XX_LOGW(
+            "Summarization: session model refused compaction_begin: cut={} code={}",
+            compactCut,
+            verify::codeName(code)
+        );
+    }
+    struct CompactionGuard {
+        verify::SessionModule* model = nullptr;
+        bool                   done  = false;
+        ~CompactionGuard() {
+            if (model != nullptr && !done) {
+                (void)model->compaction_abort();
+            }
+        }
+    } compactionGuard{&sessionModel};
+
     // ---- 1. 触发压缩时先发一条提示消息 "正在压缩上下文" ----
     // - 自动压缩经 NodeInterrupt 中断父轮次派生压缩子代理, resume 后本函数
     //   从头重新执行 (压缩请求命中中断结果缓存, 不再派生): 第二次执行必须
@@ -1164,6 +1189,20 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
         agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage,
         newTokens
     );
+    // 受检会话模块: 压缩事务提交 (改写用量), 之后不再归还位置
+    if (const auto commitCode = sessionModel.compaction_commit(
+            compactCut,
+            compactSpan,
+            static_cast<uint64_t>(newTokens)
+        );
+        commitCode != verify::Code::Ok) {
+        XX_LOGW(
+            "Summarization: session model refused compaction_commit: cut={} code={}",
+            compactCut,
+            verify::codeName(commitCode)
+        );
+    }
+    compactionGuard.done = true;
 
     // 压缩完成: 后续请求的上下文已经改变, 这也是唯一值得改写提示词注入内容的
     // 时机 —— 只标记, 不读盘 (实际重取在下一个 model call 的 start 回调里)。

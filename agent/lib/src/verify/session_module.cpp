@@ -9,6 +9,16 @@ bool SessionModule::cutSafe(uint64_t cut) const noexcept {
     return !rec_.hasOpenPair || cut <= rec_.openPairAt;
 }
 
+Code SessionModule::open(uint64_t epoch, uint64_t lastSeq, uint64_t committedSeq) noexcept {
+    if (epoch < rec_.writerEpoch || lastSeq < committedSeq || committedSeq < rec_.committedSeq) {
+        return Code::WrongEpoch;
+    }
+    rec_.writerEpoch  = epoch;
+    rec_.lastSeq      = lastSeq;
+    rec_.committedSeq = committedSeq;
+    return Code::Ok;
+}
+
 Code SessionModule::prepare_append(uint32_t count) noexcept {
     if (rec_.pending) {
         return Code::WrongPhase;

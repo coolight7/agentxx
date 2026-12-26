@@ -3,6 +3,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/event/events.h"
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/verify/session_module.h"
 #include "neograph/graph/engine.h"
 #include <chrono>
 #include <expected>
@@ -102,6 +103,29 @@ public:
                          std::shared_ptr<neograph::graph::CancelToken> cancelToken,
                          Hooks                                         hooks,
                          std::optional<neograph::graph::RunResult>     initialResult = std::nullopt);
+};
+
+/// 受检会话模块（`verify::SessionModule`）的一轮一步：
+/// 构造时取当前写入代次开一轮、再开一步；`finish` 时先结束步骤（本步声明的工具
+/// 调用都要有终态结果）再结束轮次；析构时还没收尾（异常退出）就作废当前代次。
+///
+/// 只在会话所在的 io 线程上使用。判定码不是 Ok 只记日志，不改变轮次本身。
+class SessionTurnScope {
+public:
+    SessionTurnScope(Session& session, std::string_view sessionId);
+
+    SessionTurnScope(const SessionTurnScope&)            = delete;
+    SessionTurnScope& operator=(const SessionTurnScope&) = delete;
+
+    ~SessionTurnScope();
+
+    /// 正常收尾：任一步被拒就作废这一轮
+    void finish(std::string_view sessionId);
+
+private:
+    verify::SessionModule& model_;
+    uint64_t               epoch_ = 0;
+    bool                   open_  = false;
 };
 
 } // namespace agent

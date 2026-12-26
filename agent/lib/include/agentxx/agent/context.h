@@ -305,29 +305,20 @@ public:
     }
 
     /// 开始一段流式消息 (直播槽); 返回本段预留的消息 id
-    std::string beginStreamingView(ViewMessage skeleton) {
-        return viewHistory_.beginStreaming(std::move(skeleton));
-    }
+    /// - 受检会话模块同时记一段打开的流式输出 (stream_begin)
+    std::string beginStreamingView(ViewMessage skeleton);
 
-    /// 往直播槽追加正文/思考文本 (无槽时忽略)
-    void appendStreamingText(std::string_view text) {
-        viewHistory_.appendStreamingText(text);
-    }
+    /// 往直播槽追加正文/思考文本 (无槽时忽略); 收到内容时受检会话模块记一个分块
+    void appendStreamingText(std::string_view text);
 
-    /// 合并思考元数据 (加密标记取或, reasoning_tokens 取大)
-    void mergeStreamingThink(const ViewMessage::ThinkData& data) {
-        viewHistory_.mergeStreamingThink(data);
-    }
+    /// 合并思考元数据 (加密标记取或, reasoning_tokens 取大); 同样记一个分块
+    void mergeStreamingThink(const ViewMessage::ThinkData& data);
 
-    /// 定稿直播槽: 用预留 id 走正常追加
-    std::string finalizeStreamingView(ViewMessage finalMsg) {
-        return viewHistory_.finalizeStreaming(std::move(finalMsg));
-    }
+    /// 定稿直播槽: 用预留 id 走正常追加 (受检会话模块按 stream_finalize 占好一条日志)
+    std::string finalizeStreamingView(ViewMessage finalMsg);
 
-    /// 放弃直播槽 (整段视觉为空): 不写历史
-    void clearStreamingView() {
-        viewHistory_.clearStreaming();
-    }
+    /// 放弃直播槽 (整段视觉为空): 不写历史 (受检会话模块 stream_abort 归还位置)
+    void clearStreamingView();
 
     /// 绑定持久化回调 (由 SessionsManager 创建 Session 时注入; 测试可不绑定)
     /// - 展示历史回调交给 [ViewHistory], 上下文保存回调交给 [LlmContext]
@@ -649,7 +640,8 @@ private:
         uint64_t                             msgIdCounter,
         const utilxx_base::Json&             llmMessages,
         const SessionUsageTotals&            usage,
-        const std::string&                   title
+        const std::string&                   title,
+        uint64_t                             journalSeq
     ) const;
 
     /// 本次加载的展示历史尾窗条数 (0 = 全量)

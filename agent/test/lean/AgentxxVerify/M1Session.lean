@@ -9,6 +9,7 @@ M1 SessionModule：会话日志的序号与提交、写入代次、轮次/步骤
 | Lean               | C++                                      |
 |--------------------|------------------------------------------|
 | `State`            | `verify::SessionRecord`                  |
+| `openSession`      | `SessionModule::open`                    |
 | `prepare`          | `SessionModule::prepare_append`          |
 | `commit`           | `SessionModule::commit`                  |
 | `release`          | `SessionModule::release`                 |
@@ -118,6 +119,49 @@ structure State where
 
 /-- 加载完成后的初始状态 -/
 def State.init : State := {}
+
+/-! ### 打开：按库里的进度对齐 -/
+
+/-- 打开会话：按库里的进度对齐写入代次、已分配序号与已提交序号。
+    代次不能倒退、已提交序号不能回退、最后序号不能小于已提交序号。 -/
+def openSession (s : State) (epoch last committed : Nat) : State × Code :=
+  if epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq then (s, .wrongEpoch)
+  else ({ s with writerEpoch := epoch, lastSeq := last, committedSeq := committed }, .ok)
+
+/-- 打开成功后采用给定的代次与序号。 -/
+theorem open_adopts (s : State) (epoch last committed : Nat)
+    (h : (openSession s epoch last committed).2 = .ok) :
+    (openSession s epoch last committed).1.writerEpoch = epoch ∧
+      (openSession s epoch last committed).1.lastSeq = last ∧
+      (openSession s epoch last committed).1.committedSeq = committed := by
+  unfold openSession at h ⊢
+  by_cases hbad : epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq
+  · simp [hbad] at h
+  · simp [hbad]
+
+/-- 代次比当前旧时拒绝打开（wrongEpoch）。 -/
+theorem open_refuses_stale_epoch (s : State) (epoch last committed : Nat)
+    (h : epoch < s.writerEpoch) : (openSession s epoch last committed).2 = .wrongEpoch := by
+  unfold openSession
+  have hbad : epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq :=
+    Or.inl h
+  simp [hbad]
+
+/-- 最后序号小于已提交序号时拒绝打开（wrongEpoch）。 -/
+theorem open_refuses_bad_progress (s : State) (epoch last committed : Nat)
+    (h : last < committed) : (openSession s epoch last committed).2 = .wrongEpoch := by
+  unfold openSession
+  have hbad : epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq :=
+    Or.inr (Or.inl h)
+  simp [hbad]
+
+/-- 已提交序号回退时拒绝打开（wrongEpoch）。 -/
+theorem open_refuses_rewind (s : State) (epoch last committed : Nat)
+    (h : committed < s.committedSeq) : (openSession s epoch last committed).2 = .wrongEpoch := by
+  unfold openSession
+  have hbad : epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq :=
+    Or.inr (Or.inr h)
+  simp [hbad]
 
 /-! ### 日志：序号、准备与提交 -/
 

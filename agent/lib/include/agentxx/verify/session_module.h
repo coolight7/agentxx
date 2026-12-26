@@ -73,6 +73,9 @@ struct SessionRecord {
 /// **一个会话**的状态机，所以这里持有一份 `SessionRecord`，没有记录表。
 ///
 /// 主要保证（Lean 里机检）：
+/// - 打开时按库里的进度对齐（`open_adopts`）；代次倒退、已提交序号回退、最后序号小于
+///   已提交序号都被拒（`open_refuses_stale_epoch`、`open_refuses_rewind`、
+///   `open_refuses_bad_progress`）；
 /// - 日志序号只增（`prepare_last_seq_mono`）；只有准备过的追加能提交，而且只提交一次
 ///   （`commit_needs_pending`、`commit_once`），提交让已提交序号前进（`commit_advances`）；
 /// - 取消推进写入代次（`cancel_advances_epoch`），旧代次的轮次/步骤/工具调用授权全部
@@ -104,6 +107,10 @@ public:
     [[nodiscard]] const SessionRecord& record() const noexcept {
         return rec_;
     }
+
+    /// 打开会话：按库里的进度对齐写入代次、已分配序号与已提交序号
+    /// - 代次比当前旧、已提交序号回退、或最后序号小于已提交序号时拒绝（WrongEpoch）
+    [[nodiscard]] Code open(uint64_t epoch, uint64_t lastSeq, uint64_t committedSeq) noexcept;
 
     /// 准备一段连续追加（条数必须大于零，而且没有正在准备的追加）
     [[nodiscard]] Code prepare_append(uint32_t count) noexcept;

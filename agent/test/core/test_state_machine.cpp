@@ -873,6 +873,25 @@ void testExtensionModule() {
 
 void testSessionModule() {
     SessionModule mod;
+    // 打开会话：按库里的进度对齐代次与序号；代次与进度只能前进
+    {
+        SessionModule opened;
+        expectCode(opened.open(3, 10, 10), Code::Ok);
+        XX_TEST_EXPECT_EQ(opened.record().writerEpoch, 3u);
+        XX_TEST_EXPECT_EQ(opened.record().lastSeq, 10u);
+        XX_TEST_EXPECT_EQ(opened.record().committedSeq, 10u);
+        expectCode(opened.open(2, 10, 10), Code::WrongEpoch); // 代次倒退
+        expectCode(opened.open(3, 12, 13), Code::WrongEpoch); // 最后序号小于已提交序号
+        expectCode(opened.open(3, 10, 9), Code::WrongEpoch);  // 已提交序号回退
+        expectCode(opened.open(4, 12, 12), Code::Ok);         // 代次与进度一起前进
+        XX_TEST_EXPECT_EQ(opened.record().writerEpoch, 4u);
+        XX_TEST_EXPECT_EQ(opened.record().lastSeq, 12u);
+        XX_TEST_EXPECT_EQ(opened.record().committedSeq, 12u);
+        // 对齐之后接着准备与提交，序号从 12 往后排
+        expectCode(opened.prepare_append(1), Code::Ok);
+        expectCode(opened.commit(1), Code::Ok);
+        XX_TEST_EXPECT_EQ(opened.record().committedSeq, 13u);
+    }
     // 没有准备过的追加不能提交或归还
     expectCode(mod.commit(1), Code::StaleToken);
     expectCode(mod.release(), Code::Stale);

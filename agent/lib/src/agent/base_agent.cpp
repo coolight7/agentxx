@@ -1649,6 +1649,9 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     session->bindIoThread();
     session->assertIoThread();
 
+    // 受检会话模块（verify::SessionModule）：轮次与步骤由 AgentRunner::run 开与收，
+    // 这里只负责出错/取消的轮次作废写入代次
+
     // 插件轮次边界: 每轮开始先清理上一轮遗留的待移除中间件 (异常路径残留自愈),
     // 再登记本轮进行中 (供 disable 立即/延迟生效判定)
     if (agentContext->pluginMount) {
@@ -2213,6 +2216,12 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         agentContext->metrics->noteTurnEnd(outcome, durationMs);
     }
 
+    // 受检会话模块: 出错/取消的轮次作废当前写入代次
+    // (正常收尾的结束步骤与结束轮次在 AgentRunner::run 里)
+    if (turnResult.hasError) {
+        session->sessionModule().cancel();
+    }
+
     co_return turnResult;
 }
 
@@ -2380,6 +2389,9 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
 ) {
     selectModel(sessionId, modelName);
     auto session = agentContext->getSession(sessionId);
+    // 受检会话模块：这条路径也跑一整轮（A2A / ACP / 训练 / 一次性输入），
+    // 同样记一轮一步；异常退出时析构里作废写入代次
+    SessionTurnScope turnScope(*session, sessionId);
     // 上下文播种: 直接写入会话 (唯一权威), 图状态不再保存 messages 通道
     session->replaceMessages(std::move(messages), false);
     neograph::graph::RunConfig cfg{
@@ -2424,6 +2436,7 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
         = co_await engine->run_stream_async(cfg, neograph::graph::GraphStreamCallback{[&](auto& e) {
                                                 wrappedCb(e);
                                             }});
+    turnScope.finish(sessionId);
     if (cleanupAfter) {
         if (agentContext->middlewareHandleContext) {
             agentContext->middlewareHandleContext->cleanupSession(std::string{sessionId});

@@ -196,6 +196,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
                 out.lastViewSeq  = state.lastViewSeq;
                 out.usage        = state.usage;
                 out.title        = state.title;
+                out.journalSeq   = upToSeq;
                 return true;
             },
             [&](std::string errmsg) -> bool {
@@ -287,6 +288,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
             return false;
         }
     );
+    out.journalSeq = committed;
     return out;
 }
 
@@ -312,13 +314,13 @@ SessionStore::SessionListPage
     return impl_->catalog.listSessionsPage(beforeMs, beforeId, limit);
 }
 
-void SessionStore::appendViewMessage(
+bool SessionStore::appendViewMessage(
     std::string_view   sessionId,
     const ViewMessage& msg,
     uint64_t           msgIdCounter,
     uint64_t           seq
 ) {
-    impl_->db.writeOp(sessionId, "appendViewMessage", [&](agentxx::util::SqliteDb& db) {
+    return impl_->db.writeOp(sessionId, "appendViewMessage", [&](agentxx::util::SqliteDb& db) {
         // seq == 0 的老调用方: 序号接着投影表里最大的序号往后排
         const uint64_t viewSeq = seq > 0 ? seq : SessionJournalDb::nextViewSeq(db);
         SessionJournalDb::commitEvent(
@@ -329,12 +331,12 @@ void SessionStore::appendViewMessage(
     });
 }
 
-void SessionStore::updateViewMessage(std::string_view sessionId, const ViewMessage& msg) {
+bool SessionStore::updateViewMessage(std::string_view sessionId, const ViewMessage& msg) {
     if (msg.id.empty()) {
         XX_LOGD("SessionStore: updateViewMessage({}) skipped (empty msg id)", sessionId);
-        return;
+        return false;
     }
-    impl_->db.writeOp(sessionId, "updateViewMessage", [&](agentxx::util::SqliteDb& db) {
+    return impl_->db.writeOp(sessionId, "updateViewMessage", [&](agentxx::util::SqliteDb& db) {
         SessionJournalDb::commitEvent(
             db,
             sessionId,
@@ -347,13 +349,13 @@ bool SessionStore::viewMessageExists(std::string_view sessionId, std::string_vie
     return impl_->viewMessages.exists(sessionId, msgId);
 }
 
-void SessionStore::rewriteViewMessages(
+bool SessionStore::rewriteViewMessages(
     std::string_view                sessionId,
     const std::vector<ViewMessage>& msgs,
     uint64_t                        msgIdCounter,
     uint64_t                        viewSeqCounter
 ) {
-    impl_->db.writeOp(sessionId, "rewriteViewMessages", [&](agentxx::util::SqliteDb& db) {
+    return impl_->db.writeOp(sessionId, "rewriteViewMessages", [&](agentxx::util::SqliteDb& db) {
         SessionJournalDb::commitEvent(
             db,
             sessionId,
@@ -362,8 +364,8 @@ void SessionStore::rewriteViewMessages(
     });
 }
 
-void SessionStore::saveLlmMessages(std::string_view sessionId, std::string_view llmMessagesJson) {
-    impl_->db.writeOp(sessionId, "saveLlmMessages", [&](agentxx::util::SqliteDb& db) {
+bool SessionStore::saveLlmMessages(std::string_view sessionId, std::string_view llmMessagesJson) {
+    return impl_->db.writeOp(sessionId, "saveLlmMessages", [&](agentxx::util::SqliteDb& db) {
         SessionJournalDb::commitEvent(
             db,
             sessionId,
@@ -372,14 +374,14 @@ void SessionStore::saveLlmMessages(std::string_view sessionId, std::string_view 
     });
 }
 
-void SessionStore::addSessionInput(
+bool SessionStore::addSessionInput(
     std::string_view                        sessionId,
     const SessionStore::SessionInputRecord& record
 ) {
     if (record.id.empty()) {
-        return;
+        return false;
     }
-    impl_->db.writeOp(sessionId, "addSessionInput", [&](agentxx::util::SqliteDb& db) {
+    return impl_->db.writeOp(sessionId, "addSessionInput", [&](agentxx::util::SqliteDb& db) {
         SessionJournalDb::commitEvent(
             db,
             sessionId,
@@ -388,32 +390,36 @@ void SessionStore::addSessionInput(
     });
 }
 
-void SessionStore::markSessionInputPromoted(
+bool SessionStore::markSessionInputPromoted(
     std::string_view sessionId,
     std::string_view id,
     uint64_t         promotedSeq
 ) {
     if (id.empty()) {
-        return;
+        return false;
     }
-    impl_->db.writeOp(sessionId, "markSessionInputPromoted", [&](agentxx::util::SqliteDb& db) {
-        SessionJournalDb::commitEvent(
-            db,
-            sessionId,
-            SessionJournalDb::makeInputPromoteEvent(id, promotedSeq)
-        );
-    });
+    return impl_->db.writeOp(
+        sessionId,
+        "markSessionInputPromoted",
+        [&](agentxx::util::SqliteDb& db) {
+            SessionJournalDb::commitEvent(
+                db,
+                sessionId,
+                SessionJournalDb::makeInputPromoteEvent(id, promotedSeq)
+            );
+        }
+    );
 }
 
-void SessionStore::setSessionInputStatus(
+bool SessionStore::setSessionInputStatus(
     std::string_view sessionId,
     std::string_view id,
     std::string_view status
 ) {
     if (id.empty() || status.empty()) {
-        return;
+        return false;
     }
-    impl_->db.writeOp(sessionId, "setSessionInputStatus", [&](agentxx::util::SqliteDb& db) {
+    return impl_->db.writeOp(sessionId, "setSessionInputStatus", [&](agentxx::util::SqliteDb& db) {
         SessionJournalDb::commitEvent(
             db,
             sessionId,
@@ -427,8 +433,8 @@ std::vector<SessionStore::SessionInputRecord>
     return impl_->sessionInputs.list(sessionId, statusFilter);
 }
 
-void SessionStore::addUsage(std::string_view sessionId, const UsageRecord& record) {
-    impl_->db.writeOp(sessionId, "addUsage", [&](agentxx::util::SqliteDb& db) {
+bool SessionStore::addUsage(std::string_view sessionId, const UsageRecord& record) {
+    return impl_->db.writeOp(sessionId, "addUsage", [&](agentxx::util::SqliteDb& db) {
         SessionJournalDb::commitEvent(
             db,
             sessionId,

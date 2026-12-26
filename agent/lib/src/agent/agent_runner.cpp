@@ -38,6 +38,62 @@ AGENTXX_NOINLINE asio::awaitable<neograph::graph::RunResult> engineResumeAsync(
 
 } // namespace
 
+SessionTurnScope::SessionTurnScope(Session& session, std::string_view sessionId)
+    : model_(session.sessionModule()) {
+    // 受检会话模块（verify::SessionModule，对应 Lean 模型 M1Session）：
+    // 一轮 = 一个轮次；同一轮里的工具调用都算在一步里（步骤在轮末结束，
+    // 要求声明过的调用都已有终态结果）
+    epoch_ = model_.record().writerEpoch;
+    open_  = true;
+    if (const auto code = model_.begin_turn(epoch_); code != verify::Code::Ok) {
+        XX_LOGW(
+            "Session `{}` turn begin: session model refused: code={}",
+            sessionId,
+            verify::codeName(code)
+        );
+    }
+    if (const auto code = model_.start_step(epoch_); code != verify::Code::Ok) {
+        XX_LOGW(
+            "Session `{}` turn begin: session model refused to start a step: code={}",
+            sessionId,
+            verify::codeName(code)
+        );
+    }
+}
+
+SessionTurnScope::~SessionTurnScope() {
+    if (open_) {
+        // 异常退出（取消、协程被销毁）：推进写入代次，结束进行中的轮次与步骤
+        model_.cancel();
+    }
+}
+
+void SessionTurnScope::finish(std::string_view sessionId) {
+    if (!open_) {
+        return;
+    }
+    open_ = false;
+    // 步骤结束被拒（配对不完整，例如中断恢复后重新执行了工具批）或轮次结束被拒：
+    // 记日志并用 cancel 收尾
+    if (const auto code = model_.end_step(epoch_); code != verify::Code::Ok) {
+        XX_LOGW(
+            "Session `{}` turn end: session model refused end_step: code={}",
+            sessionId,
+            verify::codeName(code)
+        );
+        model_.cancel();
+        return;
+    }
+    if (const auto code = model_.end_turn(epoch_); code != verify::Code::Ok) {
+        XX_LOGW(
+            "Session `{}` turn end: session model refused end_turn: code={}",
+            sessionId,
+            verify::codeName(code)
+        );
+        model_.cancel();
+    }
+}
+
 asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
     std::shared_ptr<AgentContext>                 ctx,
     neograph::graph::GraphEngine*                 engine,
@@ -48,6 +104,13 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
     std::optional<neograph::graph::RunResult>     initialResult
 ) {
     auto session = ctx->getSession(sessionId);
+
+    // 受检会话模块：这一轮从开轮开始，到图执行（含中断处理与恢复）结束时收尾；
+    // 工具调用在 toolcall 节点里按当前代次声明与结算
+    std::optional<SessionTurnScope> turnScope;
+    if (session) {
+        turnScope.emplace(*session, sessionId);
+    }
 
     // 首跑 cfg 已被 move 进 engine, 提前保存 resume 需要沿用的运行参数
     // (resume 必须与首跑同 stream_mode/max_steps, 否则事件回调/步数预算变化)
@@ -336,6 +399,10 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
             sessionId,
             agentxx::middleware::MiddlewareContext::graphDataKey_interruptNode
         );
+    }
+
+    if (turnScope) {
+        turnScope->finish(sessionId);
     }
 
     co_return outcome;

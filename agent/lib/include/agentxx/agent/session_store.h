@@ -113,6 +113,9 @@ public:
         /// 会话标题 (meta.title): 自动标题 (首条用户消息预览) 或用户改名;
         /// 无记录/读取失败时为空串 (供界面显示当前会话标题)
         std::string title;
+        /// 会话日志已提交到哪一条 (journal 的 committed_seq; 尾部不完整/投影落后时
+        /// 为实际重放到的序号); 会话的受检模块按它对齐日志进度
+        uint64_t journalSeq = 0;
     };
 
     /// 加载指定 session 的会话消息状态; 无数据/打开失败时返回空结构 (仅记日志)
@@ -175,12 +178,12 @@ public:
 
     SessionListPage listSessionsPage(int64_t beforeMs, std::string_view beforeId, uint32_t limit);
 
-    /// 追加一条展示历史消息 (事务: 消息 + msgIdCounter + viewSeqCounter 一起提交)
+    /// 追加一条展示历史消息 (事务: 日志帧 + 消息 + 计数一起提交)
     /// - msgIdCounter 为追加后会话的计数 (新消息 id 序号), 供重启恢复
     /// - seq 为该消息的展示历史持久化序号 (见 `LoadedSession::lastViewSeq`);
-    ///   0 表示由库内自增 (老调用方)
-    /// - 失败仅记录日志, 不影响内存状态
-    void appendViewMessage(
+    ///   0 表示接着投影表里最大的序号往后排
+    /// - `return` 是否写入成功; 失败仅记录日志, 不影响内存状态
+    bool appendViewMessage(
         std::string_view   sessionId,
         const ViewMessage& msg,
         uint64_t           msgIdCounter,
@@ -191,7 +194,8 @@ public:
     /// - 用于追加后内容再变化的消息 (如 tool 结果写回: toolFinished/toolResult/collapsed),
     ///   保证重启恢复的历史与内存状态一致
     /// - msg.id 必须非空 (appendViewMessage 分配); 找不到匹配行仅记录日志, 不影响内存状态
-    void updateViewMessage(std::string_view sessionId, const ViewMessage& msg);
+    /// - `return` 是否写入成功 (msg.id 为空时不写, 返回 false)
+    bool updateViewMessage(std::string_view sessionId, const ViewMessage& msg);
 
     /// 查询一条展示历史是否还在会话库里 (按 msg_id 主键索引)
     /// - 插件接口表 `update_view_messages` 用它判断“已有内存窗口淘汰、但库里还在”的行
@@ -202,8 +206,8 @@ public:
     /// - 单事务: 删掉该会话全部旧行, 再按传入顺序以 seq = 1..N 写回, 并写回
     ///   `msgIdCounter` / `viewSeqCounter` 两项计数 (供重启后继续编号与增量补拉)
     /// - 标题与标题来源保持原值 (用户改名不被覆盖)
-    /// - 失败仅记录日志, 不影响内存状态
-    void rewriteViewMessages(
+    /// - `return` 是否写入成功; 失败仅记录日志, 不影响内存状态
+    bool rewriteViewMessages(
         std::string_view                sessionId,
         const std::vector<ViewMessage>& msgs,
         uint64_t                        msgIdCounter,
@@ -214,8 +218,8 @@ public:
     /// - [llmMessagesJson] 为上下文 JSON 数组的**文本** (会话侧已序列化, 见
     ///   Session::llmMessagesJsonText): 写入磁盘只需要文本, 直接写文本可省掉一份与
     ///   上下文等大的 DOM 和一次整段 dump
-    /// - 失败仅记录日志, 不影响内存状态
-    void saveLlmMessages(std::string_view sessionId, std::string_view llmMessagesJson);
+    /// - `return` 是否写入成功; 失败仅记录日志, 不影响内存状态
+    bool saveLlmMessages(std::string_view sessionId, std::string_view llmMessagesJson);
 
     // ---- 输入收件箱 (session.db session_input 表) ----
     //
@@ -244,17 +248,18 @@ public:
     };
 
     /// 写入一条收件箱条目 (同 id 覆盖; 失败仅记日志)
-    void addSessionInput(std::string_view sessionId, const SessionInputRecord& record);
+    /// - `return` 是否写入成功 (id 为空时不写, 返回 false)
+    bool addSessionInput(std::string_view sessionId, const SessionInputRecord& record);
 
-    /// 标记条目已投递 (status=promoted + promotedSeq); 失败仅记日志
-    void markSessionInputPromoted(
+    /// 标记条目已投递 (status=promoted + promotedSeq); `return` 是否写入成功
+    bool markSessionInputPromoted(
         std::string_view sessionId,
         std::string_view id,
         uint64_t         promotedSeq
     );
 
-    /// 标记条目终态 (dropped 等); 失败仅记日志
-    void setSessionInputStatus(
+    /// 标记条目终态 (dropped 等); `return` 是否写入成功
+    bool setSessionInputStatus(
         std::string_view sessionId,
         std::string_view id,
         std::string_view status
@@ -285,7 +290,8 @@ public:
     };
 
     /// 追加一条用量记录 (失败仅记日志; 用量记录是统计信息, 不影响对话流程)
-    void addUsage(std::string_view sessionId, const UsageRecord& record);
+    /// - `return` 是否写入成功
+    bool addUsage(std::string_view sessionId, const UsageRecord& record);
 
     /// 会话用量聚合; 无记录/读取失败返回全 0
     UsageSummary usageSummary(std::string_view sessionId);

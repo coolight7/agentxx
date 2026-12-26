@@ -1253,6 +1253,20 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             );
         }
     };
+    // 受检会话模块 (verify::SessionModule): 本批声明的调用记在会话当前步骤里，
+    // 有结果消息时结算；一个声明对应一次结算
+    const uint64_t sessionEpoch
+        = session ? session->sessionModule().record().writerEpoch : uint64_t{0};
+    auto logSessionCode = [&](std::string_view what, verify::Code code, size_t index) {
+        if (code != verify::Code::Ok) {
+            XX_LOGW(
+                "Toolcall verify: session model refused {}: index={} code={}",
+                what,
+                index,
+                verify::codeName(code)
+            );
+        }
+    };
     // 声明一次调用 (返回是否拿到凭据)
     auto declareCall = [&](size_t index) {
         const auto code = toolModule.declare(
@@ -1261,6 +1275,13 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             &callTokens[index]
         );
         logVerifyCode("declare", code, index);
+        if (session) {
+            logSessionCode(
+                "declare_tool",
+                session->sessionModule().declare_tool(sessionEpoch),
+                index
+            );
+        }
     };
     // 不需要执行的调用 (短路结果): 判定为拒绝, 不发授权
     auto denyCall = [&](size_t index) {
@@ -1298,6 +1319,14 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
     };
     // 结果发布: 结算一次, 发布一次
     auto publishCall = [&](size_t index) {
+        // 会话侧: 声明过的调用有结果了 (与工具模块各自记账)
+        if (session) {
+            logSessionCode(
+                "settle_tool",
+                session->sessionModule().settle_tool(sessionEpoch),
+                index
+            );
+        }
         if (!callDispatches[index]) {
             return;
         }
