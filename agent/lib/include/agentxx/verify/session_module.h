@@ -58,6 +58,12 @@ struct SessionRecord {
     bool     claimOpen = false;
     /// 认领代次（每认领一次加一）
     uint32_t claimGen = 0;
+    /// 是否有一个等着应答的中断询问
+    bool     interruptOpen = false;
+    /// 这条询问的请求编号
+    uint64_t interruptId = 0;
+    /// 这条询问所属的写入代次（取消之后代次变了，旧应答对不上）
+    uint64_t interruptEpoch = 0;
 };
 
 /// M1 会话模块：日志序号与提交、写入代次、轮次与步骤的单车道、工具配对、压缩事务、
@@ -80,7 +86,11 @@ struct SessionRecord {
 /// - 流式分块不占日志序号（`stream_chunk_keeps_seq`），定稿只成功一次
 ///   （`stream_finalize_once`）；
 /// - 收件箱认领一次、提交一次（`claim_once`、`commit_claim_once`）；认领不改已提交条数
-///   （`claim_keeps_promoted`），提交才记入终态（`commit_promotes`）。
+///   （`claim_keeps_promoted`），提交才记入终态（`commit_promotes`）；
+/// - 中断询问占当前代次的一个位置，同时只有一个（`open_interrupt_needs_epoch`、
+///   `open_interrupt_single`）；应答要带编号与代次而且只成功一次
+///   （`resolve_interrupt_once`）；取消清掉位置并推进代次，迟到的应答被判 `Stale`
+///   （`cancel_stales_interrupt`）。
 ///
 /// 只在会话所在的 io 线程上访问，不加锁；转移不做 I/O、不抛异常。
 class SessionModule {
@@ -142,6 +152,11 @@ public:
     [[nodiscard]] Code commit_claim() noexcept;
     /// 放弃认领：认领的条目被丢弃
     [[nodiscard]] Code drop_claim() noexcept;
+
+    /// 开一个中断询问位置：代次要是当前的，同一时刻只有一个
+    [[nodiscard]] Code open_interrupt(uint64_t requestId, uint64_t epoch) noexcept;
+    /// 应答一个中断询问：编号与代次都要对，而且只成功一次（取消之后迟到的应答返回 Stale）
+    [[nodiscard]] Code resolve_interrupt(uint64_t requestId, uint64_t epoch) noexcept;
 
 private:
     /// 压缩的 cut 是否安全：没有未配对调用，或者 cut 不晚于它的位置

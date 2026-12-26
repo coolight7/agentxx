@@ -8,6 +8,7 @@
 #include "agentxx/agent/session_meta.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/agent/view_history.h"
+#include "agentxx/verify/session_module.h"
 #include "agentxx/feature/points_media.h"
 #include "agentxx/plugin/session_cancel_snapshot.h"
 #include "asio/awaitable.hpp"
@@ -209,6 +210,20 @@ public:
     }
     const SessionMeta& meta() const noexcept {
         return meta_;
+    }
+
+    /// 受检会话模块 (verify::SessionModule, 对应 Lean 模型 M1Session)
+    /// - 只在会话所在的 io 线程访问, 不加锁; 中断询问占的位置与写入代次记在这里
+    verify::SessionModule& sessionModule() noexcept {
+        return sessionModule_;
+    }
+    const verify::SessionModule& sessionModule() const noexcept {
+        return sessionModule_;
+    }
+
+    /// 申请一个中断询问的请求编号 (每次询问取一个新的)
+    uint64_t nextInterruptRequestId() noexcept {
+        return ++interruptRequestSeq_;
     }
 
     // -------------------------------------------------------------------
@@ -558,6 +573,10 @@ private:
     LlmContext llmContext_;
     /// 会话元数据 (语言 / 模型名 / worktree / 取消令牌 / deltaSeq / 稳定前缀指纹)
     SessionMeta meta_;
+    /// 受检会话模块 (verify::SessionModule, 对应 Lean 模型 M1Session)
+    verify::SessionModule sessionModule_;
+    /// 下一条中断询问的请求编号
+    uint64_t interruptRequestSeq_ = 0;
 };
 
 /// 会话存储: 按 sessionId 取/建 Session

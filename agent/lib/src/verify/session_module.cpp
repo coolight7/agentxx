@@ -54,6 +54,7 @@ void SessionModule::cancel() noexcept {
     rec_.callsDeclared = 0;
     rec_.callsSettled  = 0;
     rec_.streamOpen    = false;
+    rec_.interruptOpen = false;
 }
 
 Code SessionModule::begin_turn(uint64_t epoch) noexcept {
@@ -252,6 +253,31 @@ Code SessionModule::drop_claim() noexcept {
     }
     rec_.claimOpen    = false;
     rec_.inboxClaimed = 0;
+    return Code::Ok;
+}
+
+Code SessionModule::open_interrupt(uint64_t requestId, uint64_t epoch) noexcept {
+    if (epoch != rec_.writerEpoch) {
+        return Code::WrongEpoch;
+    }
+    if (rec_.interruptOpen) {
+        return Code::WrongPhase;
+    }
+    rec_.interruptOpen  = true;
+    rec_.interruptId    = requestId;
+    rec_.interruptEpoch = epoch;
+    return Code::Ok;
+}
+
+Code SessionModule::resolve_interrupt(uint64_t requestId, uint64_t epoch) noexcept {
+    if (!rec_.interruptOpen) {
+        return Code::Stale;
+    }
+    if (requestId != rec_.interruptId || epoch != rec_.writerEpoch
+        || epoch != rec_.interruptEpoch) {
+        return Code::Stale;
+    }
+    rec_.interruptOpen = false;
     return Code::Ok;
 }
 

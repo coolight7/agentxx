@@ -279,6 +279,8 @@ asio::awaitable<void> test_interrupt_bus_custom_handler() {
             co_return agentxx::events::RespInterrupt{
                 .handled    = true,
                 .resultJson = fmt::format("\"custom_ok_{}\"", req.handleName),
+                .reqId      = req.reqId,
+                .epoch      = req.epoch,
             };
         }
     );

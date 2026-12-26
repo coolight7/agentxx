@@ -281,7 +281,12 @@ void AgentIOBase::registerOnBus(std::shared_ptr<agentxx::events::EventBus> sessi
             // 取消标记: handleInterrupt 被取消时返回 {"__Canceled__":true},
             // handled=false 使调用方不写回 resume 值 (见 AgentRunner)
             if (result.is_object() && result.value("__Canceled__", false)) {
-                co_return events::RespInterrupt{.handled = false, .resultJson = result.dump()};
+                co_return events::RespInterrupt{
+                    .handled    = false,
+                    .resultJson = result.dump(),
+                    .reqId      = req.reqId,
+                    .epoch      = req.epoch,
+                };
             }
             // 结果恒为对象形态 {"values": {控件 id: 值}} (见 makeInterruptResult):
             // 图状态 resume 只接收值对象, 故取 values 写回 (处理方按控件 id 取值)
@@ -292,11 +297,18 @@ void AgentIOBase::registerOnBus(std::shared_ptr<agentxx::events::EventBus> sessi
                     req.interruptNode,
                     result.dump()
                 );
-                co_return events::RespInterrupt{.handled = false, .resultJson = "{}"};
+                co_return events::RespInterrupt{
+                    .handled    = false,
+                    .resultJson = "{}",
+                    .reqId      = req.reqId,
+                    .epoch      = req.epoch,
+                };
             }
             co_return events::RespInterrupt{
                 .handled    = true,
                 .resultJson = result["values"].dump(),
+                .reqId      = req.reqId,
+                .epoch      = req.epoch,
             };
         }
     );

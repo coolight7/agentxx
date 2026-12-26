@@ -202,6 +202,23 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     hooks.onInterruptTip(interruptNode, interruptValue, interruptArg.name);
                 }
                 if (session && session->bus) {
+                    // 受检会话模块 (verify::SessionModule, 对应 Lean 模型 M1Session):
+                    // 一个中断询问占当前代次的一个位置。应答要带请求编号与代次;
+                    // 取消推进代次并清掉位置, 推迟到这里的应答被判失效 (Stale)
+                    auto&      sessionModel   = session->sessionModule();
+                    const auto interruptEpoch = sessionModel.record().writerEpoch;
+                    const auto interruptReqId = session->nextInterruptRequestId();
+                    if (const auto openCode
+                        = sessionModel.open_interrupt(interruptReqId, interruptEpoch);
+                        openCode != verify::Code::Ok) {
+                        XX_LOGW(
+                            "AgentRunner `{}` interrupt: session model refused the position: "
+                            "reqId={} code={}",
+                            sessionId,
+                            interruptReqId,
+                            verify::codeName(openCode)
+                        );
+                    }
                     // 显式传递中断等待超时: 与 IO 端点 interruptTimeout 配置一致,
                     // 避免被总线默认 30s 超时截断 (用户长时间未响应中断弹窗时丢失中断);
                     // <=0 表示不限制
@@ -217,6 +234,8 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                             .handleName        = interruptArg.name,
                             .interruptArgsJson = interruptArg.toJson().dump(),
                             .resultId          = interruptArg.resultId,
+                            .reqId             = interruptReqId,
+                            .epoch             = interruptEpoch,
                         };
                         co_return co_await session->bus
                             ->request<events::ReqInterrupt, events::RespInterrupt>(
@@ -225,10 +244,28 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                                 interruptTimeout
                             );
                     }();
+                    // 等待期间被取消: 推进代次并清掉位置, 应答自然失效
+                    if (cancelToken && cancelToken->is_cancelled()) {
+                        sessionModel.cancel();
+                    }
+                    const auto resolveCode
+                        = sessionModel.resolve_interrupt(interruptReqId, interruptEpoch);
+                    if (resolveCode != verify::Code::Ok) {
+                        XX_LOGW(
+                            "AgentRunner `{}` interrupt: answer refused (reqId={} code={})",
+                            sessionId,
+                            interruptReqId,
+                            verify::codeName(resolveCode)
+                        );
+                    }
+                    if (cancelToken && cancelToken->is_cancelled()) {
+                        // 取消之后不 resume: 否则表现为"打断后马上自动恢复"
+                        throw neograph::graph::CancelledException("HIL interrupted by cancel");
+                    }
                     // HIL 未响应 (无处理者/超时/过期): 不写回 resume 值,
                     // 由外层按"中断未完成"处理; 取消标记则直接抛取消,
                     // 不再 resume (否则"打断后马上自动恢复")
-                    if (resp.has_value() && resp->handled) {
+                    if (resolveCode == verify::Code::Ok && resp.has_value() && resp->handled) {
                         auto rid = interruptArg.resultId;
                         if (rid.empty()) {
                             rid = std::to_string(argIndex);

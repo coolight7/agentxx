@@ -29,6 +29,8 @@ M1 SessionModule：会话日志的序号与提交、写入代次、轮次/步骤
 | `claimInput`       | `SessionModule::claim_input`             |
 | `commitClaim`      | `SessionModule::commit_claim`            |
 | `dropClaim`        | `SessionModule::drop_claim`              |
+| `openInterrupt`    | `SessionModule::open_interrupt`          |
+| `resolveInterrupt` | `SessionModule::resolve_interrupt`       |
 
 证明的性质（`plan.md` §6.1 的 M1-a 到 M1-d）：
 
@@ -45,10 +47,13 @@ M1 SessionModule：会话日志的序号与提交、写入代次、轮次/步骤
 - `stream_chunk_keeps_seq` / `stream_finalize_once` / `stream_finalize_advances`：
   流式分块不占日志序号，定稿只成功一次，并且推进序号；
 - `claim_once` / `commit_claim_once` / `claim_keeps_promoted` / `commit_promotes`：
-  收件箱认领一次、提交一次；认领本身不改变已提交条数，提交才把认领的条目记入终态。
+  收件箱认领一次、提交一次；认领本身不改变已提交条数，提交才把认领的条目记入终态；
+- `open_interrupt_needs_epoch` / `open_interrupt_single` / `resolve_interrupt_once` /
+  `cancel_stales_interrupt`：中断询问占当前代次的一个位置，同时只有一个；应答要带编号
+  与代次而且只成功一次；取消清掉位置并推进代次，迟到的应答被判 `stale`。
 
-说明：中断登记、待确认输入跨轮次结转等转移不在本模型里（C++ 侧同样只在
-`SessionModule` 里放纯状态转移，其余留给调用方）。
+说明：待确认输入跨轮次结转等转移不在本模型里（C++ 侧同样只在 `SessionModule` 里放纯状态
+转移，其余留给调用方）。
 -/
 
 namespace AgentxxVerify.M1
@@ -103,6 +108,12 @@ structure State where
   claimOpen     : Bool := false
   /-- 认领代次（每认领一次加一） -/
   claimGen      : Nat := 0
+  /-- 是否有一个等着应答的中断询问 -/
+  interruptOpen : Bool := false
+  /-- 这条询问的请求编号 -/
+  interruptId   : Nat := 0
+  /-- 这条询问所属的写入代次 -/
+  interruptEpoch : Nat := 0
   deriving DecidableEq, Repr
 
 /-- 加载完成后的初始状态 -/
@@ -134,10 +145,11 @@ def release (s : State) : State × Code :=
   if s.pending then ({ s with pending := false, pendingCount := 0 }, .ok)
   else (s, .stale)
 
-/-- 取消：推进写入代次，结束进行中的轮次与流式输出 -/
+/-- 取消：推进写入代次，结束进行中的轮次与流式输出，清掉中断询问位置 -/
 def cancel (s : State) : State :=
   { s with writerEpoch := s.writerEpoch + 1, turnActive := false, stepOpen := false,
-           callsDeclared := 0, callsSettled := 0, streamOpen := false }
+           callsDeclared := 0, callsSettled := 0, streamOpen := false,
+           interruptOpen := false }
 
 /-! ### 轮次与步骤 -/
 
@@ -270,6 +282,22 @@ def commitClaim (s : State) : State × Code :=
 /-- 放弃认领：认领的条目被丢弃 -/
 def dropClaim (s : State) : State × Code :=
   if s.claimOpen then ({ s with claimOpen := false, inboxClaimed := 0 }, .ok)
+  else (s, .stale)
+
+/-! ### 中断询问 -/
+
+/-- 开一个中断询问位置：代次要是当前的，同一时刻只有一个 -/
+def openInterrupt (s : State) (id epoch : Nat) : State × Code :=
+  if epoch ≠ s.writerEpoch then (s, .wrongEpoch)
+  else if s.interruptOpen then (s, .wrongPhase)
+  else ({ s with interruptOpen := true, interruptId := id, interruptEpoch := epoch }, .ok)
+
+/-- 应答一个中断询问：编号与代次都要对，而且只成功一次（取消之后迟到的应答返回 stale） -/
+def resolveInterrupt (s : State) (id epoch : Nat) : State × Code :=
+  if s.interruptOpen = true then
+    if id = s.interruptId ∧ epoch = s.writerEpoch ∧ epoch = s.interruptEpoch then
+      ({ s with interruptOpen := false }, .ok)
+    else (s, .stale)
   else (s, .stale)
 
 /-! ### 安全性质：日志 -/
@@ -590,6 +618,60 @@ theorem commit_promotes (s : State) (h : (commitClaim s).2 = .ok) :
   by_cases ho : s.claimOpen = true
   · simp [ho]
   · simp [ho] at h
+
+/-! ### 安全性质：中断询问 -/
+
+/-- 中断询问占当前代次的位置：代次不对开不了（wrongEpoch）。 -/
+theorem open_interrupt_needs_epoch (s : State) (id epoch : Nat)
+    (h : (openInterrupt s id epoch).2 = .ok) : epoch = s.writerEpoch := by
+  unfold openInterrupt at h
+  by_cases he : epoch = s.writerEpoch
+  · exact he
+  · simp [he] at h
+
+/-- 同一时刻只有一个中断询问：开着时不能再开。 -/
+theorem open_interrupt_single (s : State) (id epoch : Nat)
+    (h : (openInterrupt s id epoch).2 = .ok) (id2 epoch2 : Nat) :
+    (openInterrupt (openInterrupt s id epoch).1 id2 epoch2).2 ≠ .ok := by
+  have hopen : (openInterrupt s id epoch).1.interruptOpen = true := by
+    unfold openInterrupt at h ⊢
+    by_cases he : epoch = s.writerEpoch
+    · by_cases ho : s.interruptOpen = true
+      · simp [he, ho] at h
+      · simp [he, ho]
+    · simp [he] at h
+  generalize hq : (openInterrupt s id epoch).1 = q at hopen ⊢
+  unfold openInterrupt
+  by_cases he2 : epoch2 = q.writerEpoch
+  · simp [he2, hopen]
+  · simp [he2]
+
+/-- 中断应答只成功一次：同一位置不能应答两次。 -/
+theorem resolve_interrupt_once (s : State) (id epoch : Nat)
+    (h : (resolveInterrupt s id epoch).2 = .ok) :
+    (resolveInterrupt (resolveInterrupt s id epoch).1 id epoch).2 ≠ .ok := by
+  have hclosed : (resolveInterrupt s id epoch).1.interruptOpen = false := by
+    unfold resolveInterrupt at h ⊢
+    split
+    · split
+      · simp
+      · simp_all
+    · simp_all
+  generalize hq : (resolveInterrupt s id epoch).1 = q at hclosed ⊢
+  unfold resolveInterrupt
+  simp [hclosed]
+
+/-- 取消之后，迟到的中断应答被判失效（stale）。 -/
+theorem cancel_stales_interrupt (s : State) (id epoch : Nat) :
+    (resolveInterrupt (cancel s) id epoch).2 = .stale := by
+  unfold resolveInterrupt cancel
+  simp
+
+/-- 取消之后，旧代次开中断询问被拒（wrongEpoch）。 -/
+theorem old_epoch_refused_open_interrupt (s : State) (id : Nat) :
+    (openInterrupt (cancel s) id s.writerEpoch).2 = .wrongEpoch := by
+  unfold openInterrupt cancel
+  simp
 
 end AgentxxVerify.M1
 

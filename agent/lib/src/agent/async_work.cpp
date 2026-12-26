@@ -62,14 +62,21 @@ void installAsyncInterruptResponders(
     bus->getRR<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
            agentxx::events::Topic::Interrupt
     )
-        .registerServer([allow](const agentxx::events::ReqInterrupt&, size_t)
+        .registerServer([allow](const agentxx::events::ReqInterrupt& req, size_t)
                             -> asio::awaitable<agentxx::events::RespInterrupt> {
             if (allow) {
-                co_return agentxx::events::RespInterrupt{.handled = true, .resultJson = "{}"};
+                co_return agentxx::events::RespInterrupt{
+                    .handled    = true,
+                    .resultJson = "{}",
+                    .reqId      = req.reqId,
+                    .epoch      = req.epoch,
+                };
             }
             co_return agentxx::events::RespInterrupt{
                 .handled    = false,
                 .resultJson = R"_({"__Canceled__":true})_",
+                .reqId      = req.reqId,
+                .epoch      = req.epoch,
             };
         });
 }

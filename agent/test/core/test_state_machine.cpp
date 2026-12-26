@@ -1003,6 +1003,23 @@ void testSessionModule() {
     expectCode(mod.start_step(1), Code::Ok);
     expectCode(mod.end_step(1), Code::Ok);
     expectCode(mod.end_turn(1), Code::Ok);
+
+    // 中断询问：占当前代次的一个位置，同时只有一个；应答要带编号与代次，只成功一次
+    expectCode(mod.open_interrupt(7, 0), Code::WrongEpoch);
+    expectCode(mod.open_interrupt(7, 1), Code::Ok);
+    expectCode(mod.open_interrupt(8, 1), Code::WrongPhase);
+    // 编号或代次不对的应答被判失效
+    expectCode(mod.resolve_interrupt(8, 1), Code::Stale);
+    expectCode(mod.resolve_interrupt(7, 0), Code::Stale);
+    expectCode(mod.resolve_interrupt(7, 1), Code::Ok);
+    expectCode(mod.resolve_interrupt(7, 1), Code::Stale);
+    // 取消之后，迟到的应答被判失效
+    expectCode(mod.open_interrupt(9, 1), Code::Ok);
+    mod.cancel();
+    XX_TEST_EXPECT_EQ(mod.record().writerEpoch, 2u);
+    XX_TEST_EXPECT_FALSE(mod.record().interruptOpen);
+    expectCode(mod.resolve_interrupt(9, 1), Code::Stale);
+    expectCode(mod.resolve_interrupt(9, 2), Code::Stale);
 }
 
 void testPolicyModule() {

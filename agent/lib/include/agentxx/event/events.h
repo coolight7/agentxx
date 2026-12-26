@@ -249,6 +249,10 @@ struct ReqInterrupt {
     std::string interruptArgsJson;
     /// 中断结果写回的 resultId (对应 InterruptHandleArg.resultId)
     std::string resultId;
+    /// 这次询问的请求编号 (同一会话里每开一个中断位置加一)
+    uint64_t reqId = 0;
+    /// 发起询问时的写入代次 (取消之后代次变了, 旧应答作废)
+    uint64_t epoch = 0;
 };
 
 struct RespInterrupt {
@@ -256,6 +260,9 @@ struct RespInterrupt {
     bool handled = false;
     /// 写回到 interruptResult channel 的值 (json 字符串)
     std::string resultJson;
+    /// 回显请求的编号与代次 (与请求不一致的应答由 AgentRunner 判为失效)
+    uint64_t reqId = 0;
+    uint64_t epoch = 0;
 };
 
 /// ===== 请求-响应: 权限询问 =====
