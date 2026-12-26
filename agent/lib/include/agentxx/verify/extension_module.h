@@ -129,7 +129,7 @@ private:
     std::vector<ExtensionRecord> records_;
 };
 
-/// 依赖检查：核对调用方给出的拓扑序。每条依赖 `(依赖方, 被依赖方)` 的两端都要在
+/// 依赖检查：核对调用方给出的先后顺序。每条依赖 `(依赖方, 被依赖方)` 的两端都要在
 /// 顺序里，而且被依赖的一方排在前面；有一条不满足返回 `Code::Cycle`。
 [[nodiscard]] Code check_dependencies(
     const std::vector<std::pair<uint32_t, uint32_t>>& edges,

@@ -34,7 +34,7 @@ enum class Code : uint8_t {
     NotAllowed,
     /// 已被取消
     Canceled,
-    /// 依赖图成环（找不到拓扑序）
+    /// 依赖图成环（排不出先后顺序）
     Cycle,
     /// 还有未归还的租约（清理未完成）
     NotDrained,
