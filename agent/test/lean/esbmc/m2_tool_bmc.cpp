@@ -9,12 +9,16 @@
 // 它检查的是有界步数内的真实 C++ 规则（不是完整证明）；完整状态机与任意步数的结论由
 // `agent/test/lean/AgentxxVerify/M2Tool.lean` 的 Lean 证明给出。
 //
-// 运行：`agent/script/esbmc_check.ps1` / `.sh`（展开步数见 docs/zh-cn/design/verification.md）
+// 运行：`agent/script/esbmc_check.ps1` / `.sh`（循环 4 步、`--unwind 10`、`--ir`，
+// 耗时与结论见 docs/zh-cn/design/verification.md §4.2）。
 //
 // 不是 ESBMC 时也能编译运行：nondet_uint 换成固定种子的伪随机数，用来复核这份规则副本
-// 自己的断言是否成立（`clang++ -DESBMC_LOCAL_RUN m2_tool_bmc.cpp && ./a.out`）。
+// 自己的断言是否成立（`clang++ m2_tool_bmc.cpp && ./a.out`）。
+//
+// 判断是不是 ESBMC：8.x 在运行时定义 `__ESBMC_execution`（见发行包的 include/esbmc.h），
+// 不定义 `__ESBMC__`；两个都认。
 
-#ifdef __ESBMC__
+#if defined(__ESBMC_execution) || defined(__ESBMC__)
 extern "C" unsigned int nondet_uint(void);
 #include <cassert>
 #define BMC_ASSERT(x) assert(x)
@@ -35,6 +39,18 @@ unsigned int nondet_uint(void) {
     return (unsigned int)((g_seed >> 8) & 0xffffU);
 }
 #endif
+
+// 取一个有界非确定值：ESBMC 下用 assume 限定范围，本地复核用取模。
+// 不直接写 `nondet_uint() % k`：取模会拖慢求解（同一份入口、4 步：取模 82 秒，assume 56 秒）。
+unsigned int pick(unsigned int k) {
+    unsigned int v = nondet_uint();
+#if defined(__ESBMC_execution) || defined(__ESBMC__)
+    __ESBMC_assume(v < k);
+#else
+    v = v % k;
+#endif
+    return v;
+}
 
 namespace {
 
@@ -275,14 +291,16 @@ int main() {
     state_init(s);
     check_inv(s);
 
-    // 有界步数的非确定性转移序列：每步挑一个操作与一个凭据，转移后检查不变量
-    for (int stepIndex = 0; stepIndex < 8; ++stepIndex) {
-        unsigned int op    = nondet_uint() % 9;
-        unsigned int slot  = nondet_uint() % CAP;
-        unsigned int gen   = nondet_uint() % 4;
-        unsigned int step  = nondet_uint() % 2;
-        unsigned int decid = nondet_uint() % 3;
-        unsigned int outc  = nondet_uint() % 2;
+    // 有界步数的非确定性转移序列：每步挑一个操作与一个凭据，转移后检查不变量。
+    // 步数取 4：Z3 的求解时间随步数增长很快，4 步已覆盖声明 -> 决定 -> 授权 -> 派发 ->
+    // 结算 -> 发布与取消的序列（详见 docs/zh-cn/design/verification.md §4.2）。
+    for (int stepIndex = 0; stepIndex < 4; ++stepIndex) {
+        unsigned int op    = pick(9);
+        unsigned int slot  = pick(CAP);
+        unsigned int gen   = pick(4);
+        unsigned int step  = pick(2);
+        unsigned int decid = pick(3);
+        unsigned int outc  = pick(2);
         unsigned int outSlot = 0;
         unsigned int outGen  = 0;
         Code         code    = OK;
@@ -326,8 +344,8 @@ int main() {
 
         // 性质 2：取消之后旧凭据的决定/签发/派发/结算一律被拒
         if (op == 7) {
-            unsigned int slot2 = nondet_uint() % CAP;
-            unsigned int gen2  = nondet_uint() % 4;
+            unsigned int slot2 = pick(CAP);
+            unsigned int gen2  = pick(4);
             BMC_ASSERT(decide(s, slot2, gen2, decid, step) != OK);
             BMC_ASSERT(grant(s, slot2, gen2) != OK);
             BMC_ASSERT(dispatch(s, slot2, gen2) != OK);

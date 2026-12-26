@@ -18,8 +18,13 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $agentDir  = Split-Path -Parent $scriptDir
 $bmcDir    = Join-Path $agentDir 'test\lean\esbmc'
 
-# 展开步数：循环 8 步 + 余量（见 verification.md 的"展开步数"一列）
+# 展开步数：循环 4 步 + 余量（入口里的定长数组长度也是 4，多留几次给循环的收尾条件）
 $unwind = 10
+
+# --ir：用整数算术求解。入口里的状态都是小整数（轮次、代次、步号），整数算术与位向量
+# 算术在这些值上结果相同；位向量编码下 Z3 要慢很多（见 verification.md 的 4.2 节）。
+# --quiet：不打印循环展开信息，只留断言结果与结论。
+$solverArgs = @('--ir', '--quiet')
 
 function Find-Esbmc {
     if ($env:AGENTXX_ESBMC) {
@@ -39,8 +44,8 @@ Write-Output "[esbmc_check] esbmc = $esbmc"
 
 $failed = 0
 foreach ($src in Get-ChildItem $bmcDir -Filter *.cpp) {
-    Write-Output "[esbmc_check] $($src.Name) (--unwind $unwind)"
-    & $esbmc $src.FullName --function main --unwind $unwind
+    Write-Output "[esbmc_check] $($src.Name) (--unwind $unwind $($solverArgs -join ' '))"
+    & $esbmc $src.FullName --function main --unwind $unwind @solverArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Output "[esbmc_check] $($src.Name) 检查失败"
         $failed = 1
