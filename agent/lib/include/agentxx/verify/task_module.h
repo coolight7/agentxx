@@ -86,7 +86,7 @@ public:
     [[nodiscard]] Code admit(uint64_t id) noexcept;
     /// 开始执行（只有排队中的任务可以）
     [[nodiscard]] Code start(uint64_t id) noexcept;
-    /// 结束：只有执行中的任务可以；`ok` 决定完成还是失败
+    /// 结束：执行中或排队中的任务可以（排队中是排队超时按失败收尾）；`ok` 决定完成还是失败
     [[nodiscard]] Code finish(uint64_t id, bool ok) noexcept;
     /// 取消：终态之后不能取消
     [[nodiscard]] Code cancel(uint64_t id) noexcept;
@@ -98,6 +98,9 @@ public:
     [[nodiscard]] Code claim_result(uint64_t id) noexcept;
     /// 回收：只回收终态任务，只成功一次
     [[nodiscard]] Code prune(uint64_t id) noexcept;
+    /// 丢弃已经回收的表项，让名额可以复用（表自己的记录管理，不是模型状态迁移）
+    /// - 只对已经 `prune` 过的记录生效；`return` 是否释放
+    [[nodiscard]] bool forget(uint64_t id) noexcept;
     /// 结果投递去向（纯查询）；任务不存在时返回 `TaskRoute::EventOnly`
     [[nodiscard]] TaskRoute deliver_route(uint64_t id) const noexcept;
 

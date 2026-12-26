@@ -5,6 +5,7 @@
 #include "agentxx/event/events.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/store/store_types.h"
+#include "agentxx/verify/task_module.h"
 #include "asio/awaitable.hpp"
 #include "asio/steady_timer.hpp"
 #include "utilxx_base/json.h"
@@ -263,6 +264,8 @@ struct AsyncWorkInternal {
     /// 结果已被调用方接管: 收尾时不自动投递到创建者会话
     /// - 工具侧主动取消时置位 (`cancel` 的 `claimResult`), 与"有等待登记"同一效果
     bool sessionDeliverySuppressed = false;
+    /// 受检任务模块 (`verify::TaskModule`) 里这条任务的记录编号 (与提交序号相同)
+    uint64_t taskId = 0;
 
     AsyncWorkSpec                                 spec;
     std::shared_ptr<neograph::graph::CancelToken> token;
@@ -441,6 +444,9 @@ private:
     /// 每队列的并发额度 (提交时按配置确定; 同队列已有额度时取较小值)
     std::map<std::string, size_t, std::less<>> queueQuota_;
     uint64_t                                   seq_ = 0;
+    /// 受检任务模块: 任务状态、结果投递与回收 (verify::TaskModule, 对应 Lean 模型 M3Task)
+    /// - 和任务表用同一把 mutex_ 保护; 容量大于终态任务表的保留上限, 表满后只记日志
+    verify::TaskModule taskModule_{512};
 
     /// ---- 以下两项只在容器 io 线程访问 (pump 的调用点都是 post 过来的) ----
 

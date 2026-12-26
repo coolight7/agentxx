@@ -272,12 +272,12 @@ constexpr LibModuleRule kLibModuleRules[] = {
     {"tools",       "agent event middlewares plugin store util"                            },
     {"nodes",       "agent base event middlewares protocol tools ui_desc util verify"          },
     {"protocol",    "agent tools util"                                                     },
-    {"middlewares", "agent event feature nodes tools ui_desc util"                         },
+    {"middlewares", "agent event feature nodes tools ui_desc util verify"                    },
     {"plugin",      "agent event feature middlewares store tools util"                     },
     {"control",     "agent base event plugin tools util"                                   },
     {"ffi",         "agent control plugin util"                                            },
     {"agent",       "base control event feature middlewares nodes plugin protocol store "
-                    "tools ui_desc util"                                                   },
+                    "tools ui_desc util verify"                                            },
 };
 
 /// 规则 18: lib 子模块之间的引用方向 —— 只允许 [kLibModuleRules] 表里的方向

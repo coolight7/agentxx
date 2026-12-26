@@ -82,7 +82,7 @@ Code TaskModule::finish(uint64_t id, bool ok) noexcept {
     if (rec == nullptr) {
         return Code::Unknown;
     }
-    if (rec->st != TaskState::Running) {
+    if (rec->st != TaskState::Running && rec->st != TaskState::Queued) {
         return Code::WrongPhase;
     }
     rec->st = ok ? TaskState::Finished : TaskState::Failed;
@@ -153,6 +153,15 @@ Code TaskModule::prune(uint64_t id) noexcept {
     }
     rec->pruned = true;
     return Code::Ok;
+}
+
+bool TaskModule::forget(uint64_t id) noexcept {
+    auto* rec = locate(id);
+    if (rec == nullptr || !rec->pruned) {
+        return false;
+    }
+    *rec = TaskRecord{};
+    return true;
 }
 
 TaskRoute TaskModule::deliver_route(uint64_t id) const noexcept {

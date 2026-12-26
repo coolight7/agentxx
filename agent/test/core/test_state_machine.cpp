@@ -667,6 +667,17 @@ void testTaskModule() {
     // 表满：不再接受新任务
     XX_TEST_EXPECT_EQ(codeStr(mod.submit(4)), codeStr(Code::Ok));
     XX_TEST_EXPECT_EQ(codeStr(mod.submit(5)), codeStr(Code::Full));
+
+    // 排队超时按失败收尾：排队中也能结束，结束后是终态
+    expectCode(mod.admit(4), Code::Ok);
+    expectCode(mod.finish(4, false), Code::Ok);
+    expectCode(mod.cancel(4), Code::WrongPhase);
+    // 没回收的表项不能释放；回收之后释放表项，名额可以再用
+    XX_TEST_EXPECT_TRUE(!mod.forget(4));
+    expectCode(mod.prune(4), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.forget(4));
+    XX_TEST_EXPECT_TRUE(mod.find(4) == nullptr);
+    XX_TEST_EXPECT_EQ(codeStr(mod.submit(5)), codeStr(Code::Ok));
 }
 
 void testSubscriberModule() {

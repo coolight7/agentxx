@@ -78,9 +78,9 @@ def start (s : State) : State × Code :=
   if s.st ≠ .queued then (s, .wrongPhase)
   else ({ s with st := .running }, .ok)
 
-/-- 结束：只有执行中的任务可以；`ok` 决定是完成还是失败 -/
+/-- 结束：执行中或排队中的任务可以（排队中是排队超时按失败收尾）；`ok` 决定是完成还是失败 -/
 def finish (s : State) (ok : Bool) : State × Code :=
-  if s.st ≠ .running then (s, .wrongPhase)
+  if s.st ≠ .running ∧ s.st ≠ .queued then (s, .wrongPhase)
   else ({ s with st := (if ok then .finished else .failed) }, .ok)
 
 /-- 取消：终态之后不能取消（取消与完成只有一个先生效） -/
@@ -121,12 +121,12 @@ def prune (s : State) : State × Code :=
 /-- 完成之后不能再完成，也不能取消。 -/
 theorem finish_once (s : State) (ok : Bool) (h : (finish s ok).2 = .ok) :
     (finish (finish s ok).1 ok).2 ≠ .ok ∧ (cancel (finish s ok).1).2 ≠ .ok := by
-  by_cases hr : s.st = .running
+  by_cases hr : s.st ≠ .running ∧ s.st ≠ .queued
+  · simp [finish, hr] at h
   · have hf : (finish s ok).1 = { s with st := (if ok then TaskState.finished else TaskState.failed) } := by
       simp [finish, hr]
     rw [hf]
     cases ok <;> simp [finish, cancel, TaskState.isTerminal]
-  · simp [finish, hr] at h
 
 /-- 取消之后不能完成、不能再取消。 -/
 theorem cancel_once (s : State) (h : (cancel s).2 = .ok) :
@@ -140,11 +140,16 @@ theorem cancel_once (s : State) (h : (cancel s).2 = .ok) :
 /-- 失败也是终态：失败之后不能再取消。 -/
 theorem failed_terminal (s : State) (h : (finish s false).2 = .ok) :
     (cancel (finish s false).1).2 ≠ .ok := by
-  by_cases hr : s.st = .running
+  by_cases hr : s.st ≠ .running ∧ s.st ≠ .queued
+  · simp [finish, hr] at h
   · have hf : (finish s false).1 = { s with st := .failed } := by simp [finish, hr]
     rw [hf]
     simp [cancel, TaskState.isTerminal]
-  · simp [finish, hr] at h
+
+/-- 排队中的任务也能结束（排队超时按失败收尾），结束后是终态。 -/
+theorem finish_queued_terminal (s : State) (h : s.st = .queued) :
+    (finish s false).1.st = .failed ∧ (finish s false).2 = .ok := by
+  simp [finish, h]
 
 /-- 结果只投递一次。 -/
 theorem deliver_once (s : State) (h : (deliver s).2 = .ok) :
