@@ -84,6 +84,10 @@ public:
         /// 本调用是否在 prepare 阶段触发了中断 (重复调用确认): 结果为
         /// `[Interrupt]` 占位并带 Interrupt 标记, 交给控制流处理
         bool interrupted = false;
+        /// 本调用在 assistant 消息的 tool_calls 里的下标
+        /// - 受检模块 verify::ToolModule 用它当调用标记: 取消与缺失列表返回的就是这个下标
+        /// - 凭据不放在这里 (PreparedToolCall 会被拷进并发批次), 留在 baseRun 的局部表里
+        size_t declaredIndex = 0;
 
         /// 本调用是否有可执行的执行体 (false = shortCircuit 直接给结果)
         bool needRun() const {

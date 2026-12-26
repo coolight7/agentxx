@@ -16,6 +16,7 @@
 #include "agentxx/nodes/session_context.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/tools/tool.h"
+#include "agentxx/verify/tool_module.h"
 #include "asio/as_tuple.hpp"
 #include "asio/bind_cancellation_slot.hpp"
 #include "asio/cancellation_signal.hpp"
@@ -1240,6 +1241,92 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
     // 声明内容先拷出: 兜底插入 (取消/异常) 会追加会话上下文, 使原引用失效
     const std::vector<neograph::ToolCall> declaredToolCalls = assistantMsg->tool_calls;
 
+    // ---- 受检模块: 本批工具调用的生命周期 (verify::ToolModule, 对应 Lean 模型 M2Tool) ----
+    //
+    // 每声明一次调用占一个位置 (代次加一), 之后的授权、派发、结算、发布都要出示凭据:
+    // - 不需要执行的调用 (短路结果) 直接判定为拒绝, 不发授权;
+    // - 要执行的调用: 允许 -> 签发一次性授权 -> 派发 (授权用掉) -> 结算 -> 发布结果;
+    // - 取消: 代次前进, 进行中的调用转终态, 返回需要写占位结果的调用;
+    // - 步骤结束: 确认本步声明的调用都已到终态 (否则记日志)。
+    //
+    // 凭据留在本函数的局部表里 (PreparedToolCall 会被拷进并发批次, 不能放只能移动的
+    // 凭据); PreparedToolCall 只带调用标记 declaredIndex。判定码非 Ok 时只记日志,
+    // 不改变现有行为: 模块给不出授权就当作这一条不跟踪。
+    verify::ToolModule toolModule(
+        static_cast<uint32_t>(std::max<size_t>(declaredToolCalls.size(), 1))
+    );
+    auto callTokens     = std::vector<std::optional<verify::CallToken>>(declaredToolCalls.size());
+    auto callGrants     = std::vector<std::optional<verify::ToolGrant>>(declaredToolCalls.size());
+    auto callDispatches = std::vector<std::optional<verify::DispatchToken>>(declaredToolCalls.size());
+    auto logVerifyCode  = [](std::string_view what, verify::Code code, size_t index) {
+        if (code != verify::Code::Ok) {
+            XX_LOGW(
+                "Toolcall verify: {} refused: index={} code={}",
+                what,
+                index,
+                verify::codeName(code)
+            );
+        }
+    };
+    // 声明一次调用 (返回是否拿到凭据)
+    auto declareCall = [&](size_t index) {
+        const auto code = toolModule.declare(
+            0,
+            static_cast<uint32_t>(index),
+            &callTokens[index]
+        );
+        logVerifyCode("declare", code, index);
+    };
+    // 不需要执行的调用 (短路结果): 判定为拒绝, 不发授权
+    auto denyCall = [&](size_t index) {
+        if (!callTokens[index]) {
+            return;
+        }
+        logVerifyCode(
+            "decide(deny)",
+            toolModule.decide(*callTokens[index], verify::ToolDecision::Deny, 0),
+            index
+        );
+    };
+    // 要执行的调用: 允许并签发一次性授权
+    auto grantCall = [&](size_t index) {
+        if (!callTokens[index]) {
+            return;
+        }
+        logVerifyCode(
+            "decide(allow)",
+            toolModule.decide(*callTokens[index], verify::ToolDecision::Allow, 0),
+            index
+        );
+        logVerifyCode("grant", toolModule.grant(*callTokens[index], &callGrants[index]), index);
+    };
+    // 执行前派发: 授权只能派发一次
+    auto dispatchCall = [&](size_t index) {
+        if (!callGrants[index]) {
+            return;
+        }
+        logVerifyCode(
+            "dispatch",
+            toolModule.dispatch(*callGrants[index], &callDispatches[index]),
+            index
+        );
+    };
+    // 结果发布: 结算一次, 发布一次
+    auto publishCall = [&](size_t index) {
+        if (!callDispatches[index]) {
+            return;
+        }
+        std::optional<verify::SettleToken> settleToken;
+        logVerifyCode(
+            "settle",
+            toolModule.settle(*callDispatches[index], &settleToken),
+            index
+        );
+        if (settleToken) {
+            logVerifyCode("publish", toolModule.publish(*settleToken), index);
+        }
+    };
+
 // debug 检查警告: 若该 assistant 声明的 tool_calls 在其之后已全部有 tool 结果消息,
 // 说明这些工具已执行过, 本节点被重复调度
 // - 正常流程不会发生 (工具执行后 llm 重新调用, 末尾变为新的 assistant 消息)
@@ -1306,10 +1393,13 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
     //   取消时已完成结果保留, 未完成补 [Canceled] 占位 (见下方取消分支)
     auto preparedCalls = std::vector<PreparedToolCall>{};
     preparedCalls.reserve(declaredToolCalls.size());
-    for (const auto& tc : declaredToolCalls) {
+    for (size_t declaredIndex = 0; declaredIndex < declaredToolCalls.size(); ++declaredIndex) {
+        const auto&        tc = declaredToolCalls[declaredIndex];
         PreparedToolCall   prepared;
         std::exception_ptr prepError;
         bool               prepInterrupted = false;
+        // 先声明: 即使 prepare 期间被取消打断, 这条调用也算已声明, 由 cancel() 报出
+        declareCall(declaredIndex);
         co_await agentxx::util::catchErrorAsync<bool>(
             [&]() -> asio::awaitable<bool> {
                 try {
@@ -1366,6 +1456,14 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             prepared.shortCircuit = formattedShortCircuit(agentxx::util::ToolResult::interrupted());
             isInterrupt           = true;
         }
+        // 受检模块: 有短路结果的调用不再执行, 直接判定为拒绝; 其余签发一次性授权
+        // prepareToolCall 入口会重置 out，调用下标在这里写回
+        prepared.declaredIndex = declaredIndex;
+        if (prepared.shortCircuit.has_value()) {
+            denyCall(declaredIndex);
+        } else {
+            grantCall(declaredIndex);
+        }
         preparedCalls.push_back(std::move(prepared));
     }
 
@@ -1399,13 +1497,22 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                     std::vector<std::optional<neograph::ChatMessage>> batchMsgs;
                     std::exception_ptr                                batchError;
                     bool                                              batchInterrupted = false;
+                    // 受检模块: 派发本批调用 (授权用掉), 然后才执行执行体
+                    for (const auto& item : batch) {
+                        dispatchCall(item.declaredIndex);
+                    }
                     co_await runToolBatch(batch, batchMsgs, batchError, batchInterrupted);
                     if (batchInterrupted) {
                         isInterrupt = true;
                     }
-                    for (auto& msg : batchMsgs) {
+                    for (size_t batchIndex = 0; batchIndex < batchMsgs.size(); ++batchIndex) {
+                        auto& msg = batchMsgs[batchIndex];
                         if (false == msg.has_value()) {
                             continue;
+                        }
+                        // 有结果消息 = 这次调用完成: 结算并发布 (各一次)
+                        if (batchIndex < batch.size()) {
+                            publishCall(batch[batchIndex].declaredIndex);
                         }
                         neograph::json neoJson;
                         neograph::to_json(neoJson, *msg);
@@ -1458,9 +1565,50 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             completedToolcallIds.size(),
             typedResults.size()
         );
-        for (const auto& tc : declaredToolCalls) {
+        // 受检模块: 取消当前轮次 (代次前进, 进行中的调用转终态), 拿到需要写占位结果的调用
+        // - 已发布结果的调用不在列表里; 还没轮到执行的短路调用 (判定为拒绝) 也不在
+        auto canceledCalls = std::vector<verify::CanceledCall>(toolModule.capacity());
+        bool cancelTruncated = false;
+        const auto canceledCount = toolModule.cancel(
+            canceledCalls.data(),
+            static_cast<uint32_t>(canceledCalls.size()),
+            &cancelTruncated
+        );
+        if (cancelTruncated) {
+            XX_LOGW(
+                "Toolcall verify: cancel report truncated: reported={} capacity={}",
+                canceledCount,
+                toolModule.capacity()
+            );
+        }
+        auto canceledTags = std::set<size_t>{};
+        for (uint32_t k = 0; k < canceledCount; ++k) {
+            canceledTags.insert(static_cast<size_t>(canceledCalls[k].tag));
+            XX_LOGD(
+                "Toolcall verify: cancel route: index={} slot={} gen={} route={}",
+                canceledCalls[k].tag,
+                canceledCalls[k].slot,
+                canceledCalls[k].generation,
+                canceledCalls[k].route == verify::CancelRoute::Keep
+                    ? "keep"
+                    : (canceledCalls[k].route == verify::CancelRoute::Aborted
+                           ? "aborted"
+                           : "abortedBefore")
+            );
+        }
+        for (size_t declaredIndex = 0; declaredIndex < declaredToolCalls.size(); ++declaredIndex) {
+            const auto& tc = declaredToolCalls[declaredIndex];
             if (completedToolcallIds.count(tc.id)) {
                 continue;
+            }
+            if (callTokens[declaredIndex] && !canceledTags.count(declaredIndex)) {
+                // 模块认为这条调用已到终态却没有结果消息 (短路拒绝但还没写出结果):
+                // 仍按原逻辑补占位, 上下文完整优先
+                XX_LOGD(
+                    "Toolcall verify: call without result is not in cancel report: index={} id={}",
+                    declaredIndex,
+                    tc.id
+                );
             }
             neograph::ChatMessage tool_msg;
             tool_msg.role         = "tool";
@@ -1486,6 +1634,26 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
         // 重新抛出异常 (中断恢复不靠上下文快照: 会话是唯一权威, 节点已写入
         // 的结果与消息都留在会话里)
         agentCtxPtr->middlewareHandleContext->throwNodeInterruptBase(in.ctx.thread_id);
+    }
+
+    {
+        // 受检模块: 步骤结束。本步声明的调用都应到终态 (已发布结果 / 判定拒绝),
+        // 通过后回收这些位置; 有未到终态的调用时记日志 (配对不完整会破坏下一步请求)
+        auto       missing      = std::vector<verify::MissingCall>(toolModule.capacity());
+        uint32_t   missingCount = 0;
+        const auto stepCode     = toolModule.step_end(
+            0,
+            missing.data(),
+            static_cast<uint32_t>(missing.size()),
+            &missingCount
+        );
+        if (stepCode != verify::Code::Ok) {
+            XX_LOGW(
+                "Toolcall verify: step_end found {} unsettled call(s) (code={})",
+                missingCount,
+                verify::codeName(stepCode)
+            );
+        }
     }
 
     // 收集本批工具调用的多模态附件 (若有工具产出图片/音频/视频):

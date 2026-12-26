@@ -24,7 +24,7 @@ libagentxx 的其余部分（模型调用、工具执行、插件加载、协程
 
 | 模块 | C++ 实现 | Lean 模型 | 证明状态 |
 |---|---|---|---|
-| M2 工具调用 `ToolModule` | `verify/tool_module.h`、`verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | 已建模并机检；测试已接（向量回放），工具调用路径尚未接入 |
+| M2 工具调用 `ToolModule` | `verify/tool_module.h`、`verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | 已建模并机检；测试已接（向量回放）；工具调用路径已接生命周期与取消（见 2.2） |
 | M2 权限策略 `PolicyModule` | `verify/policy_module.h` | 见 `plan.md` 的 M2-c | 待实施 |
 | M1 会话 `SessionModule` | 见 `plan.md` 的 M1 | 见 `plan.md` 的 M1-a 至 M1-d | 待实施 |
 | M3 任务 `TaskModule` | 见 `plan.md` 的 M3 | `plan.md` 的 M3-a | 待实施 |
@@ -63,6 +63,28 @@ Lean 里机检的性质（`M2Tool.lean`）：
 
 证明只依赖 Lean 核心库，不引入项目自加公理；`#print axioms` 的结果是 `propext`、
 `Quot.sound`（标准公理）或没有公理。
+
+### 2.2 接入点：工具调用（`ToolcallWrapNode::baseRun`）
+
+每轮 toolcall 节点在 `baseRun` 里建一个 `verify::ToolModule`（容量 = 本轮声明的调用数）：
+
+- prepare 循环里先 `declare(step=0, tag=调用下标)`，再把 `PreparedToolCall::declaredIndex`
+  写成这个下标；
+- prepare 结束：有短路结果（工具不存在 / 参数解析失败 / 权限拒绝 / 重复调用被拒 /
+  中断占位）的调用 `decide(Deny)`，不发授权；其余 `decide(Allow)` 并 `grant` 拿到一次性授权；
+- 每个并发批次执行前对批内调用 `dispatch`（授权用掉）；批内有结果消息的调用 `settle` →
+  `publish`（各一次）；
+- 取消分支：`cancel()` 使轮次代次前进、进行中的调用转终态，并返回需要写占位结果的调用
+  （用于日志与一致性核对；占位消息仍按调用列表补齐）；
+- 正常路径末尾：`step_end(0)` 确认本步声明的调用都已到终态并回收位置，有未到终态的调用时
+  记警告日志。
+
+判定码不是 `Ok` 时只记日志，不改现有行为（拿不到授权就当作这一条不跟踪）。凭据留在
+`baseRun` 的局部表里：`PreparedToolCall` 会被拷进并发批次，不能放只能移动的凭据。
+
+尚未接入的部分（计划里的 M2、M1 剩余项）：`PolicyModule`（权限模式、一次性授权替代
+`approvedTargets_`、`reverifyApprovedTargets` 的删除）、中间件的批准后改参数入口
+`onToolcallArgsAfterApproval`、`AgentRunner` 的中断位置槽位。
 
 ## 3. C++ 与 Lean 的对应
 
