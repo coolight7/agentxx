@@ -1,0 +1,389 @@
+# Checked modules and formal verification
+
+> Translation basis: `docs/zh-cn/design/verification.md` (the Chinese page is authoritative; if
+> the two differ, follow the Chinese page). Related: design notes and trade-offs are in
+> `resource/history/veridsh-verified-kernel/` (`plan.md`, `rationale.md`); wording rules are in
+> [writing-style.md](writing-style.md); the list of test modules is in the Chinese page's
+> `test-modules.md`.
+
+## 1. Scope
+
+Control decisions of the kind "which operation may continue" used to be spread across classes
+and coroutines (tool call preparation, permission re-check, interrupt loop, session pending
+write queue, async task flags, boolean plugin mount state, replay buffer, and so on). They are
+now collected into a few explicit state machines, called **checked modules**: the code lives in
+`agent/lib/include/agentxx/verify/` and `agent/lib/src/verify/`.
+
+Rules shared by all checked modules:
+
+- the state is only a handful of integers and fixed-size records; it never holds message text,
+  tool arguments, file contents or other large objects;
+- transition functions are pure decisions: no I/O, no exceptions, no memory allocation inside a
+  transition;
+- the state cannot be changed from outside; callers only get result codes and tokens;
+- a token can only be built inside the module and can only be moved; callers pass it along and
+  cannot make their own.
+
+The rest of libagentxx (model calls, tool execution, plugin loading, coroutine scheduling,
+network and disk I/O) is not formally verified and belongs to the trusted base.
+
+## 2. Modules, files and state
+
+| Module | C++ implementation | Lean model | Status |
+|---|---|---|---|
+| M2 tool call `ToolModule` | `verify/tool_module.h`, `verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | modelled and machine-checked; tests replay vectors; the tool call path tracks lifecycle and cancel (see 2.2) |
+| M2 permission policy `PolicyModule` | `verify/policy_module.h`, `verify/policy_module.cpp` | `agent/test/lean/AgentxxVerify/M2Policy.lean` | modelled and machine-checked; used by the permission middleware (see 2.2) |
+| M1 session `SessionModule` | `verify/session_module.h`, `verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | modelled and machine-checked; interrupt slot, log writes, turn and step, tool pairing, compaction, streaming output and inbox claim are connected (see 2.2.3, 2.3.1) |
+| M3 task `TaskModule` | `verify/task_module.h`, `verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | modelled and machine-checked; used by `AsyncWorkManager` (see 2.3) |
+| M4 event `EventModule` | `verify/event_module.h`, `verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | modelled and machine-checked; used by `EventHub` (see 2.3) |
+| M5 extension `ExtensionModule` | `verify/extension_module.h`, `verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | modelled and machine-checked; mount lifecycle, dependency check and event dispatch are connected (see 2.3.2) |
+| M6 subscriber `SubscriberModule` | `verify/subscriber_module.h`, `verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/M6Subscriber.lean` | modelled and machine-checked; used by `SessionRuntime` / `HostEndpoint` (see 2.3) |
+
+### 2.1 M2 `ToolModule`
+
+Lifecycle of one tool call, one-time grants, cancel fence and slot generations.
+
+- State: the current turn generation `epoch` (starts at 1) and a bounded table of call slots.
+  Each slot has exactly five fixed fields: generation, turn, step number, caller tag, phase.
+- Phases (`CallPhase`): `Free` -> `Declared` -> `Denied` / `AskPending` -> `AskRejected` /
+  `Granted` -> `GrantIssued` -> `Dispatched` -> `Settled` -> `Published`; a cancel moves a call
+  that has not finished into `CanceledBefore` / `CanceledAfter`. `Denied`, `AskRejected`,
+  `Published`, `CanceledBefore` and `CanceledAfter` are final.
+- Transitions: `declare`, `decide`, `resolve_ask`, `grant`, `dispatch`, `settle`, `publish`,
+  `cancel`, `step_end`.
+- Tokens: `CallToken`, `AskToken`, `ToolGrant`, `DispatchToken`, `SettleToken`; each is
+  "slot index + generation" and the compiler keeps their uses apart.
+- Result codes (`Code`): `Ok`, `Full`, `StaleToken`, `WrongPhase`, `WrongEpoch`,
+  `StepMismatch`, `MissingCalls`; the other checked modules share this table, plus `Duplicate`,
+  `Unknown`, `Stale`, `NoSuchItem`, `NotAllowed`, `Canceled`, `Cycle`, `NotDrained`,
+  `PairingBroken`.
+
+Properties machine-checked in Lean (`M2Tool.lean`):
+
+| Theorem | Meaning |
+|---|---|
+| `inv_init`, `inv_declare`, `inv_decide`, `inv_resolveAsk`, `inv_grant`, `inv_dispatch`, `inv_settle`, `inv_publish`, `inv_cancel`, `inv_stepEnd` | The invariant holds after every transition: a slot's turn never exceeds the current turn; a used slot is either in the current turn or in a final phase |
+| `declare_generation_grows` | Reusing a slot always uses a strictly larger generation, so an old token no longer matches and is refused |
+| `dispatch_once` | A grant can be dispatched only once: dispatching again with the same grant is refused |
+| `settle_once`, `publish_once` | Settle and publish each happen once |
+| `cancel_fence` | After a cancel, decide, ask, grant, dispatch and settle with old tokens are all refused; only a call settled before the cancel may still publish its kept result |
+| `declare_full` | Declaring into a full table is refused and changes nothing |
+| `stepEnd_ok_clears` | After `step_end` succeeds, all slots of that step are free again |
+
+The proofs use only the Lean core library and add no axioms; `#print axioms` reports `propext`,
+`Quot.sound` (standard axioms) or no axioms.
+
+### 2.2 Integration point: tool call (`ToolcallWrapNode::baseRun`)
+
+Each turn the toolcall node builds one `verify::ToolModule` inside `baseRun` (capacity = number
+of calls declared in this turn):
+
+- in the prepare loop it calls `declare(step=0, tag=call index)` and writes that index into
+  `PreparedToolCall::declaredIndex`;
+- when prepare ends: calls with a short-circuit result (unknown tool, argument parse failure,
+  permission denied, repeated call refused, interrupt placeholder) get `decide(Deny)` and no
+  grant; the rest get `decide(Allow)` and `grant`, which returns a one-time grant;
+- before each concurrent batch, every call in the batch gets `dispatch` (uses up the grant);
+  calls with a result message get `settle` then `publish` (once each);
+- cancel branch: `cancel()` advances the turn generation, moves running calls to a final phase
+  and returns the calls that still need a placeholder result (used for logs and consistency
+  checks; placeholder messages are still filled in from the call list);
+- end of the normal path: `step_end(0)` checks that every declared call of the step has a final
+  phase and frees the slots; a warning is logged if any call is not final yet.
+
+A result code other than `Ok` only logs and does not change behaviour (no grant means the call
+is simply not tracked). Tokens are kept in a local table inside `baseRun`: `PreparedToolCall` is
+copied into concurrent batches, so it cannot hold move-only tokens.
+
+### 2.2.1 Permission policy (`PolicyModule`)
+
+`PermissionMiddlewareHandle` (`agent/lib/include/agentxx/middlewares/permission.h`) holds one
+`verify::PolicyModule` (16 modes by default, at most 256):
+
+- the constructor registers built-in mode 0 (decides by the rule table); after
+  `setFilesystemPermission` records rules it calls `remember_rule`; `setFullAuthorized(true)`
+  first gets a source through `resolve_ask`, then calls `set_full_auth(source)`, and `false`
+  calls `disable_full_auth`; `inheritRuntimeStateFrom` replays rules and calls `remember_rule`,
+  and redoes the full-authorization with its own source when the parent context is fully
+  authorized;
+- `checkToolPermission` calls `decide(Allow)` when it allows (the decision is bound to the
+  policy generation); it no longer writes `approvedTargets_`;
+- removed: `approvedTargets_`, `ApprovedTargets`, `reverifyApprovedTargets`, `ReverifyResult`,
+  `approvedTargetsKey`, `reverifyServerId_`, and the event bus topics
+  `Topic::PermissionReverify` / `ReqPermissionReverify` / `RespPermissionReverify`.
+
+### 2.2.2 Entry point for argument changes after approval
+
+`middleware_handle.h` adds `onToolcallArgsAfterApprovalFunc(in, toolName, args)`: after `grant`
+and before `dispatch` it walks the middlewares; when the returned arguments differ from the
+digest taken at approval time it writes an audit log (`Toolcall audit: args changed after
+approval`, the digest is FNV-1a 64-bit). Ordinary exceptions turn into a failed result for this
+call; cancel and interrupt are rethrown as usual.
+
+### 2.2.3 Interrupt slot in `AgentRunner`
+
+`Session` (`context.h`) holds one `verify::SessionModule`; inside the interrupt loop of
+`AgentRunner::run`:
+
+- each HIL interrupt argument first calls `open_interrupt(requestId, writerEpoch)` (`requestId`
+  comes from `Session::nextInterruptRequestId`), and `ReqInterrupt` carries `reqId` / `epoch`;
+- when an answer comes back and the cancel token is set, `cancel()` runs first (advances the
+  generation and clears the interrupt slot), then `resolve_interrupt(reqId, epoch)`; a code
+  other than `Ok` (a late answer after cancel) only logs, the resume value is not written back;
+- `RespInterrupt` gains `reqId` / `epoch` (the responder echoes them back unchanged);
+  `AgentIOBase::registerOnBus` and `installAsyncInterruptResponders` echo them as well;
+- known difference: when `ReqInterrupt` is answered by a responder that is not an
+  `AgentSession` (tests register a server directly), the echoed id and epoch are 0 and the
+  answer is treated as stale.
+
+### 2.3 Other checked modules (M1, M3, M4, M5, M6)
+
+The C++ implementations of these five modules have the same names and meaning as the Lean
+models; a model is the state machine of one record, and the C++ side is either one such state
+(`SessionModule`) or a table indexed by number (`TaskModule`, `EventModule`, `ExtensionModule`,
+`SubscriberModule`; 64 entries by default, at most 4096; a missing entry returns `Code::Unknown`).
+Tests are the targeted cases in `agentxx_test state_machine`.
+
+Where they are connected:
+
+| Module | Integration point | Notes |
+|---|---|---|
+| M1 | `AgentRunner`, `BaseAgent::runInternalAsync`, `Session`, `session_store_hooks`, `toolcall`, `summarization`, `session_endpoint` | see 2.2.3 and 2.3.1 |
+| M3 | `AsyncWorkManager` (`async_work.h/.cpp`) | inside the same lock as the task table: submit/admit, start, finish/cancel, deliver, claim_result, register_waiter, prune + forget (reuse an entry). A queue timeout ends the task from the queue with `finish(id, false)` (the model allows finishing from the queue) |
+| M4 | `EventHub` (`event/hub.h/.cpp`) | each record has a numeric id in the module; define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer stay in sync. One record tracks one wait (the model has one wait state). The product allows publishing after end and reopening the event, which the model refuses; the log shows `event model publish refused ... wrongPhase` (log only, behaviour unchanged) |
+| M5 | `PluginManager`, `PluginMount`, `PluginTool`, `EventStream` (event bus) | see 2.3.2 |
+| M6 | `SessionRuntime`, `HostEndpoint` | attach / reconnected / retained_from / replay_request inside `sendFocusState` (reconciled with what is actually sent); publish in `publishFromSession`; detach from `unfocusSession` and `onDisconnect`; begin_grace in `startGraceTimer`; expire_grace then forget in `onGraceExpired` |
+
+The M5 integration is described in 2.3.2.
+
+### 2.3.1 Session log, turns and inbox (M1 integration)
+
+`Session` (`context.h`) holds one `verify::SessionModule`; a code other than `Ok` only logs and
+does not change behaviour.
+
+- Opening: `SessionStore::loadSession` returns `journalSeq` (the last committed log entry);
+  `SessionsManager::restoreSessionFrom` calls `open(writerEpoch, journalSeq, journalSeq)` so
+  the allocated and committed sequence numbers start there.
+- Log writes: the four write callbacks in `session_store_hooks.cpp` (append/update the view
+  history, save the LLM context, rewrite the view history) are wrapped in `writeJournalEvent`:
+  `prepare_append(1)` -> write to the database -> `commit(1)`; on a failed write `release()`;
+  when a streaming finalize already reserved one entry (`pendingCount = 1`) this write commits
+  that entry directly.
+- Turns and steps: `SessionTurnScope` (`agent_runner.h/.cpp`) opens a turn and a step at the
+  start of `AgentRunner::run`, and calls `end_step` -> `end_turn` when the graph run (including
+  interrupt handling and resume) ends; a refusal or an abnormal exit (cancel, coroutine
+  destroyed) calls `cancel()`. `BaseAgent::runInternalAsync` (A2A / ACP / training / one-shot
+  input) uses the same scope. `BaseAgent::runTurnAsync` calls `cancel()` once more when the
+  turn ends with an error or is cancelled.
+- Tool pairing: `declareCall` in `toolcall.cpp` calls `declare_tool` and `publishCall` calls
+  `settle_tool` (separate bookkeeping from `ToolModule`).
+- Compaction: `SummarizationMiddlewareHandle::runCompaction` starts with
+  `compaction_begin(cut, spanEnd)` and calls `compaction_commit` after writing the post-compaction
+  usage; leaving early (cancel, interrupt, exception) runs `compaction_abort` from a local guard.
+- Streaming output: `Session::beginStreamingView` / `appendStreamingText` / `mergeStreamingThink`
+  / `finalizeStreamingView` / `clearStreamingView` map to `stream_begin` / `stream_chunk` /
+  `stream_finalize` / `stream_abort`, tracked only on sessions that have write callbacks.
+- Inbox: `SessionRuntime::persistInputAdmitted` and `recoverPendingInputs` call
+  `enqueue_input(1)` per added entry; `run()` calls `claim_input()` after taking an item from
+  the queue and `commit_claim()` after writing the delivered status.
+
+Known differences:
+
+- One turn opens one step: the model calls and tool batches in a turn all belong to that step
+  (the plan had one step per model call); when an interrupt resume re-runs a tool batch the
+  pairing may be incomplete (`end_step` is refused and `cancel()` ends the turn).
+- Prepare/commit only wraps the four view history and context write callbacks; inbox, usage and
+  title writes go to the session log directly from `SessionStore`, so the committed sequence in
+  the database runs ahead of the module's `committedSeq`.
+- The entry reserved by a streaming finalize is committed by the next view history write; the
+  view history coalesces writes, so another finalize first flushes the pending queue, and when
+  the queue is already gone `release()` gives the slot back. The database owns the log sequence
+  numbers; the counters in the module follow along and may be off by one or two events.
+- `claim_input` takes one item at a time; `drop_claim` is not used on a product path (dropping
+  an input changes the record status directly).
+- View deltas from `EventBridge` are still published immediately, not derived from the committed
+  log.
+- The module's `writerEpoch` and the database's `writer_epoch` are recorded separately (the
+  database increments its value whenever a write connection opens); they are not kept in sync.
+- When `loadSession` sees an incomplete tail or a projection that is behind, it replays in
+  memory only and does not write; the real repair happens the next time a write connection
+  opens.
+
+### 2.3.2 Plugin mounts, dependencies and dispatch (M5 integration)
+
+`PluginManager` (`plugin_manager.h`) holds one `verify::ExtensionModule`; one module record is
+**one plugin mount** (one instance mounted on one agent), and its id is stored in
+`PluginMount::Entry::mount` as `extensionRecordId`. A code other than `Ok` only logs and does
+not change plugin behaviour.
+
+- Mount: `PluginMount::mountOneAsync` starts with `extensionBeginMount` ->
+  `extensionModule().load_instance` + `begin_mount(id, 1)`; registrations during the mount
+  (tools, tool permissions, prompts, graph node types, graph definition, skill/memory/mcp
+  resources) each count one `register_item`; `seal` runs when the mount callback succeeds (or
+  when the plugin has no mount entry); a failed mount rollback, or a mount record that
+  disappears while waiting, ends the same record with `unmount_begin` -> `cleanup_complete`.
+- Unmount: `unmountOneAsync` / `detachInstance` start with `unmount_begin`; after the plugin
+  unmount callback and the registration rollback, `cleanup_complete` (Released) ->
+  `stop_instance` -> `destroy_instance` -> `forget`, which frees the record.
+- Leases: one plugin tool call (`PluginTool::execute_async`) takes one lease while the record is
+  sealed (`acquire_lease`) and gives it back when the call ends, including cancel and
+  exceptions (`release_lease`).
+- Quarantine: when leases are still open at unmount cleanup, `cleanup_complete` returns
+  `NotDrained`, which is treated as a cleanup timeout (`cleanup_timeout` -> `Quarantined`); when
+  the last lease is returned, the cleanup receipt is recorded (`receive_receipt` -> `Released`)
+  and the record is destroyed.
+- Dependencies: after `topoSortPlugins`, `loadConfiguredPlugins` hands every dependency pair
+  (dependent, dependency) and the sorted order to `check_dependencies`; a cycle or a missing
+  entry returns `Cycle` (logged).
+- Dispatch: `EventStream::publish` (`event_bus.h`) hands the listener list to `plan_dispatch`,
+  then calls `next_listener` / `leave_listener` one by one and `close_plan` at the end.
+
+Known differences:
+
+- The load/stop/destroy state of a module record follows the mount (the record enters the
+  running state when created and is stopped and destroyed when cleanup completes); loading and
+  unloading of the instance in the process has no separate record.
+- The plugin ABI is unchanged: `PluginxxScopeRef.mount_seq` is still the mount sequence, and
+  vtable calls carry no module-issued token; the token for registration and leases is the
+  record's current generation, used inside `PluginMount` / `PluginTool`.
+- The product still accepts registrations after `seal` and after unmount has begun (the script
+  runner registers tools after the mount callback returns); the module refuses them
+  (`wrongPhase`), which is logged at debug level only; registrations during the mount count as
+  usual.
+- Leases are only recorded for plugin tool calls; graph node callbacks, broadcast handlers,
+  commands and other plugin code paths take no lease.
+- Unmount does not wait for leases to drain: it goes straight to quarantine as a cleanup
+  timeout and records the cleanup receipt when the last lease is returned.
+- The dispatch plan is only used for event bus listeners; middleware chains and broadcast
+  subscriptions (inside `agent/third_party/cxx_pluginxx`) are dispatched as before.
+
+| Module | Transitions handled by the module | Main theorems (machine-checked in Lean) |
+|---|---|---|
+| M1 `SessionModule` | open alignment, log prepare/commit/release, cancel advances the writer generation, turns and steps, tool declare and settle, compaction, streaming chunks and finalize, inbox claim/commit/drop | `open_adopts`, `open_refuses_stale_epoch`, `open_refuses_bad_progress`, `open_refuses_rewind`; `prepare_last_seq_mono`, `commit_needs_pending`, `commit_once`, `commit_advances`; `cancel_advances_epoch`, `old_epoch_refused_*` (six transitions); `begin_turn_single_lane`, `start_step_needs_open_turn`, `end_step_needs_pairing`, `end_turn_needs_closed_step`, `settle_needs_declared`; `compaction_commit_needs_safe_cut`, `compaction_commit_refuses_unsafe_cut`, `compaction_commit_rewrites_usage`, `compaction_commit_once`, `compaction_begin_single`; `stream_chunk_keeps_seq`, `stream_finalize_once`, `stream_finalize_advances`; `claim_once`, `commit_claim_once`, `claim_keeps_promoted`, `commit_promotes` |
+| M3 `TaskModule` | submit, queue, start, finish/fail, cancel, register waiter, deliver and claim result, prune | `finish_once`, `cancel_once`, `failed_terminal`, `deliver_once`, `deliver_only_terminal`, `prune_only_terminal`, `prune_once`, `claim_once`, `claim_only_finished`, `deliver_route_waiter`, `deliver_route_session` |
+| M4 `EventModule` | define, publish, end, remove, wait (fulfilled/expired/canceled), timers (arm/fire/cancel) | `publish_refused_after_end`, `only_owner_can_end`, `only_owner_can_remove`, `publish_refused_without_right`, `wait_fulfilled_once`, `wait_expired_once`, `wait_canceled_once`, `timer_stale_after_cancel`, `timer_fire_once`, `watch_refused_when_pending` |
+| M5 `ExtensionModule` | load/stop/destroy instance, mount generations, register/seal/unmount, leases and cleanup, quarantine and cleanup receipt; dependency check; dispatch plan | `register_refused_after_seal`, `register_refused_after_unmount`, `lease_needs_active`, `lease_refused_after_unmount`, `cleanup_needs_zero_leases`, `cleanup_timeout_once`, `quarantine_blocks_generation`, `receipt_allows_new_generation`, `begin_mount_generation`, `begin_mount_not_while_open`; `checkDependencies_acyclic`; `next_listener_once`, `plan_listeners_fixed`, `leave_only_active`, `closed_plan_no_dispatch`, `plan_dispatch_once` |
+| M6 `SubscriberModule` | attach/detach, publish, ack progress, replay request, buffer window start, disconnect grace and reconnect | `replay_range_bounds`, `publish_refused_after_detach`, `ack_no_backwards`, `ack_not_past_published`, `grace_once`, `grace_needs_all_detached`, `reconnected_clears_grace` |
+
+A few simplifications (the same in C++ and Lean, visible in the tests):
+
+- M1's interrupt slot only records "open or not, request id, generation"; carrying pending
+  inputs across turns is not in the model;
+- one M5 record is one mount (one instance mounted on one agent); an instance can be mounted on
+  several agents at the same time; `forget` frees an entry after its record is destroyed (the
+  same entry recycling as `TaskModule` / `SubscriberModule`);
+- M5's dependency check takes the order from the caller and checks every dependency (both ends
+  present, the dependency first); `checkDependencies_acyclic` proves that an accepted edge set
+  has no cycle; `ExtensionRecord` stores only the number of registered items, not their content;
+- M6's published sequence and buffer window start are told to the module by the caller
+  (`publish` and `set_retained_from`).
+
+## 3. C++ and Lean correspondence
+
+The types of `verify/tool_module.h` have the same names and meaning as the definitions in
+`M2Tool.lean`:
+
+| Lean | C++ |
+|---|---|
+| `Phase` | `verify::CallPhase` |
+| `State` | the call slot table and `epoch_` of `verify::ToolModule` |
+| `Token` (one struct; C++ uses separate types) | `verify::CallToken` / `AskToken` / `ToolGrant` / `DispatchToken` / `SettleToken` |
+| `declare`, `decide`, `resolveAsk`, `grant`, `dispatch`, `settle`, `publish`, `cancel`, `stepEnd` | the same functions of `ToolModule` (`resolveAsk` is `resolve_ask`) |
+| `Code` | `verify::Code` |
+
+Two known differences in spelling:
+
+- the model's capacity `Cap` is fixed at 4 (the proofs check each slot one by one); the C++
+  capacity comes from the constructor, 32 by default and at most 256. The conclusions about a
+  full table and growing generations do not depend on the exact capacity.
+- in the model all tokens are one `Token` struct and the phase check separates their uses; C++
+  uses separate types so the compiler checks the use.
+
+When changing the state or a transition of a checked module, change the Lean model and proofs
+too, and regenerate the test vectors with the script below.
+
+## 4. How to run the checks
+
+The checks are run by standalone scripts under `agent/script/`; they are not part of the
+normal build or of CI.
+
+```powershell
+# Windows: Lean proofs + regenerate the test vectors
+pwsh -NoProfile -File agent/script/lean_check.ps1
+# Only check that the vectors in the repo match the model (does not overwrite files)
+pwsh -NoProfile -File agent/script/lean_check.ps1 -Check
+# ESBMC bounded check (exit code 2 when ESBMC is not installed)
+pwsh -NoProfile -File agent/script/esbmc_check.ps1
+# Run both; when ESBMC is missing it only reports a skip
+pwsh -NoProfile -File agent/script/verify_check.ps1
+```
+
+```bash
+# Same script names on Linux / macOS (same arguments)
+agent/script/lean_check.sh [--check]
+agent/script/esbmc_check.sh
+agent/script/verify_check.sh [--check]
+```
+
+Toolchain lookup order: environment variable `AGENTXX_LEAN_BIN` (the directory holding `lake`)
+-> known local toolchain directories -> `PATH`. The Lean version is pinned in
+`agent/test/lean/lean-toolchain` (`leanprover/lean4:v4.36.0`); the project only depends on the
+core library, without Mathlib and without network access.
+
+### 4.1 Test vectors
+
+`agent/test/lean/GenVectors.lean` generates transition sequences with a fixed-seed pseudo
+random generator and writes "operation -> result code, newly issued tokens, missing list" as
+text into `agent/test/fixtures/state_machine/`:
+
+```
+declare 0 0 | ok 0:1
+decide 0 1 ask 0 | ok 0:1
+cancel | ok 0:0:1:abortedBefore
+```
+
+`agentxx_test state_machine` replays these vectors line by line (calling the C++
+`verify::ToolModule` in the same order) and compares result codes, tokens (slot:generation) and
+missing lists. Any line that differs means the C++ implementation has drifted from the Lean
+model.
+
+### 4.2 ESBMC bounded check
+
+`agent/test/lean/esbmc/m2_tool_bmc.cpp` is a copy of the M2 transition rules without the
+standard library (fixed-size arrays and integer state), with assertions for invariants and
+semantic properties; ESBMC unrolls it with `--unwind 10` (8 loop iterations). It checks the copy
+of the rules for a bounded number of steps and does not replace the Lean proof; the result and
+the unroll depth are recorded below.
+
+- Confirmed to compile and run: built and run with the local `clang++`, all assertions hold
+  (fixed-seed pseudo random numbers replace `nondet_uint`).
+- ESBMC itself has not been run: it is not installed on this machine, and `esbmc_check.ps1`
+  reports it missing with exit code 2. Once installed, running the script fills this line in;
+  the expected command and unroll depth are `--function main --unwind 10`.
+
+## 5. Proof coverage and trusted base
+
+- **Proved**: the state machines and invariants in the Lean models (machine-checked by
+  `lake build`).
+- **Not proved**: the C++ implementations themselves, the compiler and toolchain, the rest of
+  libagentxx, plugins, the operating system, the models. The C++ implementation is consistent
+  with the model through the correspondence in section 3, the vector replay tests in 4.1 and
+  code review; the C++ code is not called "proved".
+- **Not integrated yet**: tokens for the plugin ABI (`PluginxxScopeRef` and vtable calls carrying
+  a module-issued token); dispatch plans for middleware chains and broadcast subscriptions
+  (inside the third-party `cxx_pluginxx`). All six checked modules are connected to product
+  paths; their differences are listed in 2.3.1 and 2.3.2; the theorems at the integration points
+  only constrain the modules themselves and do not change the rest of the code.
+
+## 6. Identification and checks
+
+- Checked modules live in the `verify` sub-module of `agent/lib`; it does not include other
+  sub-modules of libagentxx (in the list of `boundaries` rule 18 it is registered as
+  `{"verify", ""}`).
+- Tokens can only be issued by the checked modules. The token factory needed by the test replay
+  is `agentxx::verify::TokenReplay` (defined in
+  `agent/test/include/agentxx-test/core/token_replay.h`); product code must not use it, and the
+  module boundary rule of `boundaries` checks this.
+- The state of a checked module is accessed only on the thread that owns it (tool call batches
+  run on the agent's io thread), without a lock; a call from another thread first hops back to
+  the owner thread.

@@ -15,6 +15,7 @@ C++23 实现的 AI Agent，编译器启用 C++26/C17。可编译为独立可执�
 - [docs/zh-cn/design/ffi.md](docs/zh-cn/design/ffi.md)：FFI 接口
 - [docs/zh-cn/design/configuration.md](docs/zh-cn/design/configuration.md)：配置与设置边界
 - [docs/zh-cn/design/implementation-notes.md](docs/zh-cn/design/implementation-notes.md)：实现注意事项
+- [docs/zh-cn/design/verification.md](docs/zh-cn/design/verification.md)：受检模块与形式化验证（状态机、不变量、怎样跑 Lean 与 ESBMC）
 - [docs/zh-cn/develop.md](docs/zh-cn/develop.md)：开发指南（测试、工具、中间件、编译排障）
 
 大幅修改代码时，更新对应设计文档；规则与文档冲突时以本文件为准，并修正文档。
@@ -191,6 +192,22 @@ ui / session / wire / self / timer / keybind）。增删接口表要同时改
 （`agentxx_ffi_free` 释放）。新增能力两件一起做（头文件声明 + `ffi_symbols.map` +
 同名 op）；改 FFI 接口时同步改 [ffi.md](docs/zh-cn/design/ffi.md)、
 `agent/ffi/dart/ffigen.yaml` 与示例。
+
+### 3.8 受检模块（verify）
+
+控制类的状态机集中在 `agent/lib/include/agentxx/verify/` 与 `agent/lib/src/verify/`，
+与 `agent/test/lean/AgentxxVerify/` 的 Lean 模型同名同义；说明见
+[verification.md](docs/zh-cn/design/verification.md)。
+
+- 改受检模块的状态或转移时，同时改 Lean 模型与证明，跑 `agent/script/lean_check.ps1`
+  重新生成测试向量（`agent/test/fixtures/state_machine/`），并让 `agentxx_test state_machine`
+  （定向用例与向量回放）通过；
+- `verify` 是 lib 的叶子子模块，不引用其它子模块；其它子模块引用它要在 `boundaries` 规则 18
+  的清单里登记；
+- 凭据只能由受检模块签发；测试回放用的凭据工厂 `agentxx::verify::TokenReplay` 不得进入
+  产品代码（`boundaries` 会检查）；
+- 接入点调用受检模块时，判定码不是 `Ok` 只记日志，不改现有行为；与模型的差异写到
+  `verification.md` 的 §2.3 各小节。
 
 ## 4. 构建与测试
 

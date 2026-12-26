@@ -172,3 +172,19 @@ agentxx tui
 - After changing a header under `agent/lib/include/`, building only the inner test/client build
   directories uses the previously installed headers; either build the top-level directory or run
   `cmake --install` first (see [build/FAQ.md](build/FAQ.md)).
+
+## 8. Checked Modules and Formal Checks
+
+The control state machines live in `agent/lib/include/agentxx/verify/` and
+`agent/lib/src/verify/`, with the same names and meaning as the Lean models in
+`agent/test/lean/AgentxxVerify/`; see [design/verification.md](design/verification.md).
+
+- Changing the state or a transition of a checked module: change the Lean model and proofs too,
+  then run `agent/script/lean_check.ps1` (Linux / macOS: `lean_check.sh`) to regenerate the
+  test vectors; add `-Check` to only verify them.
+- `agentxx_test state_machine` replays the test vectors and runs the targeted cases;
+  `agentxx_test boundaries` checks module boundaries and that the token factory stays out of
+  product code.
+- ESBMC bounded check: `agent/script/esbmc_check.ps1` (exit code 2 when ESBMC is not installed).
+- Integration points (`Session`, `PluginManager`, `EventHub`, ...) call a checked module and only
+  log when the result code is not `Ok`; existing behaviour does not change.

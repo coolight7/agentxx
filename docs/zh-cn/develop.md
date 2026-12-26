@@ -113,3 +113,17 @@ agentxx tui
   `agent/script/build_plugins.{ps1,sh}`）。
 - 改了 `agent/lib/include/` 的头之后，只编内层 test/client 构建目录会用到旧安装头；
   要么编顶层目录，要么先 `cmake --install`（见 [build/FAQ.md](build/FAQ.md)）。
+
+## 8. 受检模块与形式化检查
+
+控制类的状态机在 `agent/lib/include/agentxx/verify/` 与 `agent/lib/src/verify/`，与
+`agent/test/lean/AgentxxVerify/` 的 Lean 模型同名同义；说明见
+[design/verification.md](design/verification.md)。
+
+- 改受检模块的状态或转移：同时改 Lean 模型与证明，跑 `agent/script/lean_check.ps1`
+  （Linux / macOS 用 `lean_check.sh`）重新生成测试向量；只核对不加参数改为 `-Check`。
+- `agentxx_test state_machine` 回放测试向量并运行定向用例；`agentxx_test boundaries`
+  检查模块边界与凭据工厂不进产品代码。
+- ESBMC 有界检查：`agent/script/esbmc_check.ps1`（未安装时退出码 2）。
+- 接入点（`Session`、`PluginManager`、`EventHub` 等）调受检模块时，判定码不是 `Ok`
+  只记日志，不改现有行为。
