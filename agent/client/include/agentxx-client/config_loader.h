@@ -153,6 +153,18 @@ struct YamlEventConfig {
     std::string delivery = "next-step";
 };
 
+/// 受检模块运行时检查段 (`verify.*`): 检查等级与处理方式
+/// - 只在编译开关 AGENTXX_VERIFY_RUNTIME_CHECKS 打开的构建里有意义
+struct YamlVerifyConfig {
+    /// 检查等级 (yaml `verify.check_level`: low / medium / high, 默认 medium)
+    /// - 低: 只做一次转移的判定码检查; 中: 再加转移后的单条记录核对;
+    ///   高: 再加遍历全部记录的核对
+    std::string checkLevel = "medium";
+    /// 检查不通过时的处理方式 (yaml `verify.on_fail`: warn / assert, 默认 warn)
+    /// - warn: 记一条警告日志; assert: 记一条错误日志后断言失败 (进程中止)
+    std::string onFail = "warn";
+};
+
 /// 会话段 (`session.*`): 展示历史常驻条数上限
 struct YamlSessionConfig {
     /// 展示历史常驻条数上限 (yaml `session.view_window_messages`, 默认 400)
@@ -202,6 +214,7 @@ struct YamlAppConfig {
     YamlBasicConfig      basic;
     YamlPermissionConfig permission;
     YamlEventConfig      event;
+    YamlVerifyConfig     verify;
     YamlSessionConfig    session;
     YamlAsyncWorkConfig  asyncWork;
     YamlServerConfig     server;

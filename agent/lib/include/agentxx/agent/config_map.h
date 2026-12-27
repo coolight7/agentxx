@@ -76,6 +76,8 @@ inline constexpr ConfigKeyName kServerAgentPassword{"server.agentServer.password
 inline constexpr ConfigKeyName kEventWaitTimeoutMs{"event.wait_timeout_ms", ""};
 inline constexpr ConfigKeyName kEventAllowHeadlessTurn{"event.allow_headless_turn", ""};
 inline constexpr ConfigKeyName kEventDelivery{"event.delivery", ""};
+inline constexpr ConfigKeyName kVerifyCheckLevel{"verify.check_level", ""};
+inline constexpr ConfigKeyName kVerifyOnFail{"verify.on_fail", ""};
 inline constexpr ConfigKeyName kSessionViewWindowMessages{"session.view_window_messages", ""};
 inline constexpr ConfigKeyName kAsyncWorkEnable{"async_work.enable", ""};
 inline constexpr ConfigKeyName kAsyncWorkMaxConcurrent{"async_work.max_concurrent", ""};

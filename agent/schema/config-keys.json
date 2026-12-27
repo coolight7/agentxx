@@ -2,7 +2,7 @@
   "version": 1,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_CONFIG_KEYS=1 agentxx_test config_keys",
   "source": "agent/client/src/config_loader.cpp",
-  "count": 66,
+  "count": 68,
   "keys": [
     {
       "path": "data_dir",
@@ -59,6 +59,20 @@
       "type": "enum (next-step | inject | next-turn | none)",
       "default": "next-step",
       "sample": "event:\n  delivery: inject"
+    },
+    {
+      "path": "verify.check_level",
+      "owner": "server",
+      "type": "enum (low | medium | high)",
+      "default": "medium",
+      "sample": "verify:\n  check_level: high"
+    },
+    {
+      "path": "verify.on_fail",
+      "owner": "server",
+      "type": "enum (warn | assert)",
+      "default": "warn",
+      "sample": "verify:\n  on_fail: assert"
     },
     {
       "path": "async_work.enable",

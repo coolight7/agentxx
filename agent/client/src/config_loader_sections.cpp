@@ -3,6 +3,7 @@
 #include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/config_map.h"
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/verify/runtime.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>
 #include <cctype>
@@ -195,6 +196,50 @@ void parseEventSection(YamlAppConfig& cfg, const ConfigDoc& doc) {
                 "keeping default {}",
                 val,
                 cfg.event.delivery
+            );
+        }
+    }
+}
+
+/// 解析 verify 段: 受检模块运行时检查的等级与处理方式
+/// - 只在编译开关 AGENTXX_VERIFY_RUNTIME_CHECKS 打开的构建里有意义
+void parseVerifySection(YamlAppConfig& cfg, const ConfigDoc& doc) {
+    // 受检模块的运行时检查 (yaml `verify` 块)
+    // - check_level: 检查等级 (low / medium / high, 默认 medium)
+    // - on_fail:     检查不通过时的处理方式 (warn / assert, 默认 warn)
+    if (const auto level = agent::configString(
+            doc,
+            agent::config_keys::kVerifyCheckLevel,
+            agent::ConfigKeyStyle::Yaml
+        );
+        level.has_value()) {
+        const auto val = utilxx_base::toLower(*level);
+        if (verify::checkLevelFromText(val).has_value()) {
+            cfg.verify.checkLevel = val;
+        } else {
+            XX_LOGW(
+                "[Config] Warning: unknown verify.check_level '{}' (low|medium|high), "
+                "keeping default {}",
+                val,
+                cfg.verify.checkLevel
+            );
+        }
+    }
+    if (const auto onFail = agent::configString(
+            doc,
+            agent::config_keys::kVerifyOnFail,
+            agent::ConfigKeyStyle::Yaml
+        );
+        onFail.has_value()) {
+        const auto val = utilxx_base::toLower(*onFail);
+        if (verify::checkActionFromText(val).has_value()) {
+            cfg.verify.onFail = val;
+        } else {
+            XX_LOGW(
+                "[Config] Warning: unknown verify.on_fail '{}' (warn|assert), "
+                "keeping default {}",
+                val,
+                cfg.verify.onFail
             );
         }
     }

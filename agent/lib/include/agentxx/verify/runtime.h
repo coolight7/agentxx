@@ -1,0 +1,90 @@
+#pragma once
+
+#include "agentxx/verify/code.h"
+#include "fmt/format.h"
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <utility>
+
+/// 受检模块运行时检查的编译开关: 1 = 参与编译, 0 = 不参与编译 (release 默认)
+/// - 由 CMake 选项 AGENTXX_VERIFY_RUNTIME_CHECKS 给出 (Debug 默认开, Release 默认关);
+///   没有定义时按 0 处理
+#ifndef AGENTXX_VERIFY_RUNTIME
+#define AGENTXX_VERIFY_RUNTIME 0
+#endif
+
+namespace agentxx::verify {
+
+/// 编译期开关: 关闭时接入点的模块调用与上报整块不参与编译
+inline constexpr bool kRuntimeChecks = (AGENTXX_VERIFY_RUNTIME != 0);
+
+/// 检查等级: 按一次检查要花的功夫从小到大
+/// - Low:    一次转移的判定码 (O(1)、不分配、不遍历)
+/// - Medium: 转移之后核对这一条记录的产品字段与模块记录 (O(1) 的字段比对)
+/// - High:   遍历全部记录核对 (随记录数增长, 由周期任务执行)
+enum class CheckLevel : uint8_t {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+};
+
+/// 判定码不是 Ok (或核对不一致) 时的处理方式
+enum class CheckAction : uint8_t {
+    Warn = 0,   ///< 记一条警告日志, 行为不变
+    Assert = 1, ///< 记一条错误日志后断言失败 (进程中止; 测试可换回调)
+};
+
+/// 运行时检查选项 (进程级; 只在编译开关打开时有意义)
+struct RuntimeOptions {
+    CheckLevel  level  = CheckLevel::Medium;
+    CheckAction action = CheckAction::Warn;
+};
+
+/// 当前选项
+[[nodiscard]] RuntimeOptions runtimeOptions() noexcept;
+/// 设置选项 (启动时按配置调用一次; 读方不加锁)
+void setRuntimeOptions(RuntimeOptions options) noexcept;
+
+/// 断言失败时的处理函数 (默认空 = 记日志后 std::abort)
+/// - 只给测试换: 换进去的回调返回后, 调用方照常继续 (相当于一次软断言)
+using AssertHandler = void (*)();
+void setAssertHandler(AssertHandler handler) noexcept;
+
+/// 该等级的检查在当前选项下是否执行 (低 ≤ 中 ≤ 高)
+[[nodiscard]] bool levelEnabled(CheckLevel level) noexcept;
+
+/// 上报一次模块判定: 编译开关关闭、判定码是 Ok、等级被过滤时直接返回
+/// - 否则按当前处理方式记日志 (断言时再调断言失败处理)
+void check(CheckLevel level, std::string_view what, std::string_view subject, Code code);
+
+/// 带格式化主题的上报: 主题只在确实要报告时才格式化 (如 `id={}`)
+template <typename... Args>
+void checkf(
+    CheckLevel                  level,
+    std::string_view            what,
+    Code                        code,
+    fmt::format_string<Args...> subjectFmt,
+    Args&&... args
+) {
+    if constexpr (!kRuntimeChecks) {
+        return;
+    }
+    if (code == Code::Ok || !levelEnabled(level)) {
+        return;
+    }
+    check(level, what, ::fmt::format(subjectFmt, std::forward<Args>(args)...), code);
+}
+
+/// 上报产品状态与模块记录的不一致 (核对结果); 等级与处理方式同上
+void reportMismatch(CheckLevel level, std::string_view what, std::string_view subject,
+                    std::string_view detail);
+
+/// 配置文本 → 枚举 (大小写不敏感; 认不出返回 nullopt)
+[[nodiscard]] std::optional<CheckLevel> checkLevelFromText(std::string_view text) noexcept;
+[[nodiscard]] std::optional<CheckAction> checkActionFromText(std::string_view text) noexcept;
+/// 枚举 → 配置文本 (日志与文档用)
+[[nodiscard]] std::string_view checkLevelName(CheckLevel level) noexcept;
+[[nodiscard]] std::string_view checkActionName(CheckAction action) noexcept;
+
+} // namespace agentxx::verify

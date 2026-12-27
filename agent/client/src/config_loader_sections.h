@@ -33,6 +33,9 @@ void parseServerSection(YamlAppConfig& cfg, const ConfigDoc& doc);
 /// 解析 event 段: 事件中心默认值 (watch 超时 / 无驱动端自驱 / 投递模式)
 void parseEventSection(YamlAppConfig& cfg, const ConfigDoc& doc);
 
+/// 解析 verify 段: 受检模块运行时检查的等级与处理方式
+void parseVerifySection(YamlAppConfig& cfg, const ConfigDoc& doc);
+
 /// 解析 session 段: 展示历史常驻条数上限
 void parseSessionSection(YamlAppConfig& cfg, const ConfigDoc& doc);
 

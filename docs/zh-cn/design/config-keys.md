@@ -18,7 +18,7 @@
 
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-键数: 66
+键数: 68
 
 | 键路径 | 归属 | 类型 | 默认值 |
 |---|---|---|---|
@@ -30,6 +30,8 @@
 | `event.wait_timeout_ms` | 服务端 | int (毫秒, 0 = 不限) | 0 |
 | `event.allow_headless_turn` | 服务端 | bool | false |
 | `event.delivery` | 服务端 | enum (next-step | inject | next-turn | none) | next-step |
+| `verify.check_level` | 服务端 | enum (low | medium | high) | medium |
+| `verify.on_fail` | 服务端 | enum (warn | assert) | warn |
 | `async_work.enable` | 服务端 | bool | true |
 | `async_work.max_concurrent` | 服务端 | int | 3 |
 | `async_work.interrupt_policy` | 服务端 | enum (bubble | deny | allow) | bubble |
@@ -144,6 +146,20 @@ event:
 ```yaml
 event:
   delivery: inject
+```
+
+### `verify.check_level`
+
+```yaml
+verify:
+  check_level: high
+```
+
+### `verify.on_fail`
+
+```yaml
+verify:
+  on_fail: assert
 ```
 
 ### `async_work.enable`

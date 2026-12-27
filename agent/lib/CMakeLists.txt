@@ -25,6 +25,14 @@ if (NOT CXX_UTILXX_BASE_PLATFORM_MACROS OR NOT EXISTS "${CXX_UTILXX_BASE_PLATFOR
     " —— 传 -DCXX_UTILXX_BASE_PLATFORM_MACROS=<path> 指定")
 endif ()
 include("${CXX_UTILXX_BASE_PLATFORM_MACROS}")
+# 受检模块运行时检查: 顶层 (superbuild) 没有传入时按构建类型给默认 (Debug 开, Release 关)
+if (NOT DEFINED AGENTXX_VERIFY_RUNTIME_CHECKS)
+  if (XX_IS_RELEASE_D)
+    set(AGENTXX_VERIFY_RUNTIME_CHECKS OFF)
+  else ()
+    set(AGENTXX_VERIFY_RUNTIME_CHECKS ON)
+  endif ()
+endif ()
 # 全局版本宏注入
 add_compile_definitions(
   AGENTXX_VERSION_STRING="${AGENTXX_VERSION}"
@@ -199,6 +207,13 @@ foreach(_agentxx_target ${_AGENTXX_USAGE_TARGETS})
   if (AGENTXX_ENABLE_BOOST_PROCESS)
     target_compile_definitions(${_agentxx_target} PUBLIC AGENTXX_ENABLE_BOOST_PROCESS=1)
   endif()
+  # 受检模块运行时检查的编译开关 (0/1): 随本库的 PUBLIC 接口一起导出给消费方
+  # (测试与客户端与库本身用同一个取值, 免得不一致)
+  if (AGENTXX_VERIFY_RUNTIME_CHECKS)
+    target_compile_definitions(${_agentxx_target} PUBLIC AGENTXX_VERIFY_RUNTIME=1)
+  else ()
+    target_compile_definitions(${_agentxx_target} PUBLIC AGENTXX_VERIFY_RUNTIME=0)
+  endif ()
 endforeach()
 unset(_agentxx_target)
 

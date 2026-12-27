@@ -203,6 +203,20 @@ else()
   set(XX_IS_RELEASE_D  0)
 endif()
 
+# ===== 受检模块的运行时检查 (verify::) =====
+# 编译期开关: 打开后产品代码里的受检模块调用与状态核对才参与编译
+# (见 lib/include/agentxx/verify/runtime.h)。Debug 构建默认开、Release 默认关;
+# 可用 -DAGENTXX_VERIFY_RUNTIME_CHECKS=ON/OFF 覆盖。运行时的检查等级与处理方式
+# 由配置 verify.check_level / verify.on_fail 决定 (只在开关打开时有意义)。
+if (XX_IS_RELEASE_D)
+  set(_agentxx_verify_runtime_default OFF)
+else()
+  set(_agentxx_verify_runtime_default ON)
+endif()
+option(AGENTXX_VERIFY_RUNTIME_CHECKS
+  "Compile runtime checks of the verified modules (verify::)." ${_agentxx_verify_runtime_default})
+unset(_agentxx_verify_runtime_default)
+
 # 平台/编译器/架构判定 (XX_IS_*_D): 全项目只有一份, 在 cxx_utilxx_base 里
 # - 其他自研库 (cxx_utilxx / cxx_pluginxx / cxx_pluginxx_ui) 与插件目录 include 的
 #   是同一个文件; 本进程已在上面统一过 debug/release, 脚本只补未定义的变量
@@ -958,6 +972,8 @@ set(_AGENTXX_COMMON_CMAKE_ARGS
 
     -DAGENTXX_ENABLE_SANITIZER=${AGENTXX_ENABLE_SANITIZER}
     -DAGENTXX_ENABLE_PCH=${AGENTXX_ENABLE_PCH}
+    # 受检模块运行时检查的编译开关 (Debug 默认开, Release 默认关)
+    -DAGENTXX_VERIFY_RUNTIME_CHECKS=${AGENTXX_VERIFY_RUNTIME_CHECKS}
     
     -DXX_IS_DEBUG_D=${XX_IS_DEBUG_D}
     -DXX_IS_RELEASE_D=${XX_IS_RELEASE_D}

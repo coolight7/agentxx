@@ -22,6 +22,7 @@
 #include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/settings_db.h"
+#include "agentxx/verify/runtime.h"
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -414,6 +415,19 @@ static void applyServerRuntimeConfig(
     config->eventWaitTimeoutMs      = yamlCfg.event.waitTimeoutMs;
     config->eventAllowHeadlessTurn  = yamlCfg.event.allowHeadlessTurn;
     config->eventDelivery           = yamlCfg.event.delivery;
+    // 受检模块的运行时检查 (yaml `verify.*`): 只在编译开关打开的构建里有效
+    {
+        auto verifyOptions = agentxx::verify::runtimeOptions();
+        if (const auto level = agentxx::verify::checkLevelFromText(yamlCfg.verify.checkLevel);
+            level.has_value()) {
+            verifyOptions.level = *level;
+        }
+        if (const auto action = agentxx::verify::checkActionFromText(yamlCfg.verify.onFail);
+            action.has_value()) {
+            verifyOptions.action = *action;
+        }
+        agentxx::verify::setRuntimeOptions(verifyOptions);
+    }
     // 异步任务 (yaml `async_work.*`): 开关 / 并发额度 / 中断策略 / 会话写入磁盘
     config->enableAsyncWork = yamlCfg.asyncWork.enable;
     // 取值下限已在解析层校验 (见 parseAsyncWorkSection), 这里直接转成 size_t

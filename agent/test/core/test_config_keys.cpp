@@ -326,6 +326,33 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
              return cfg.event.delivery;
          }}
     );
+    // ---- 受检模块运行时检查 (yaml `verify` 块) ----
+    out.push_back(
+        {"verify.check_level",
+         "enum (low | medium | high)",
+         "medium",
+         "verify:\n  check_level: high\n",
+         "",
+         false,
+         "medium",
+         "high",
+         [](const YamlAppConfig& cfg) {
+             return cfg.verify.checkLevel;
+         }}
+    );
+    out.push_back(
+        {"verify.on_fail",
+         "enum (warn | assert)",
+         "warn",
+         "verify:\n  on_fail: assert\n",
+         "",
+         false,
+         "warn",
+         "assert",
+         [](const YamlAppConfig& cfg) {
+             return cfg.verify.onFail;
+         }}
+    );
     // ---- 异步任务 (yaml `async_work` 块) ----
     out.push_back(
         {"async_work.enable",

@@ -177,6 +177,7 @@ static YamlAppConfig parseYamlConfigNode(
     // 条目的 args): 主程序不解析其字段语义, 整体原样传递给插件
     cfg_sections::parseServerSection(cfg, doc);
     cfg_sections::parseEventSection(cfg, doc);
+    cfg_sections::parseVerifySection(cfg, doc);
     cfg_sections::parseSessionSection(cfg, doc);
     cfg_sections::parseAsyncWorkSection(cfg, doc);
     cfg_sections::parseDevModeOption(cfg, doc);
@@ -625,7 +626,7 @@ static bool isKnownTopLevelKey(std::string_view key) {
         "model",      "plugin", "mcp",        "skill",  "memory",
         "permission", "data_dir", "work_dir", "language", "subagent",
         "worktree",   "server", "event",      "session", "async_work",
-        "dev_mode",
+        "verify", "dev_mode",
     };
     for (const auto known : kKnown) {
         if (key == known) {
