@@ -9,10 +9,14 @@
 # 用法：
 #   pwsh -NoProfile -File agent/script/lean_check.ps1
 #   pwsh -NoProfile -File agent/script/lean_check.ps1 -Check
+#   pwsh -NoProfile -File agent/script/lean_check.ps1 -Seed 777 -Steps 2000   # 用别的种子/步数写一份向量
 #
 # Lean 工具链查找顺序：$env:AGENTXX_LEAN_BIN（含 lake 的目录）→ PATH → 本机已知位置
 param(
-    [switch]$Check
+    [switch]$Check,
+    [int[]]$Seed = @(),
+    [int]$Steps = 0,
+    [int]$M2Steps = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +55,16 @@ if (-not $lake) {
     exit 1
 }
 Write-Output "[lean_check] lake = $lake"
+
+# gen_vectors 的额外参数：种子与步数（-Check 只比对默认参数生成的结果）
+$genArgs = @()
+if ($Check -and ($Seed.Count -gt 0 -or $Steps -gt 0 -or $M2Steps -gt 0)) {
+    Write-Output '[lean_check] -Check 只比对默认参数生成的向量，不能同时给 -Seed / -Steps / -M2Steps'
+    exit 2
+}
+foreach ($s in $Seed) { $genArgs += @('--seed', "$s") }
+if ($Steps -gt 0) { $genArgs += @('--steps', "$Steps") }
+if ($M2Steps -gt 0) { $genArgs += @('--m2-steps', "$M2Steps") }
 
 Push-Location $leanDir
 try {
@@ -94,7 +108,7 @@ try {
         Write-Output '[lean_check] 测试向量与仓库一致'
     } else {
         Write-Output '[lean_check] 生成测试向量'
-        & $lake exe gen_vectors $fixtureDir
+        & $lake exe gen_vectors $fixtureDir @genArgs
         if ($LASTEXITCODE -ne 0) {
             Write-Output '[lean_check] gen_vectors 失败'
             exit 1

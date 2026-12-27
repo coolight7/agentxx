@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <regex>
 #include <memory>
@@ -124,59 +125,32 @@ const char* routeName(CancelRoute route) {
 /// 回放 `test/fixtures/state_machine/m2_tool_vectors.txt`：
 /// C++ 侧按同一顺序调用 verify::ToolModule，逐行比对判定码、新签发的凭据与缺失列表。
 /// 任何一行不一致都说明 C++ 转移函数与 Lean 模型出现了偏差。
-void replayM2Vectors() {
-    const auto    path = sourceFilePath("test/fixtures/state_machine/m2_tool_vectors.txt");
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) {
-        ++XX_TEST_FAILED;
-        TEST_FAIL << "缺少测试向量文件: " << path.string()
-                  << "（用 agent/script/lean_check 生成）" << std::endl;
-        return;
+/// 一个模块的操作行求值器：把一行（`op 参数...`）交给 verify 模块，写出实际结果文本
+struct LineEvaluator {
+    virtual ~LineEvaluator() = default;
+    /// 返回 false 表示该行格式不对或操作未知
+    virtual bool step(const std::vector<std::string_view>& parts, std::string* got) = 0;
+};
+
+/// 对 M2 模块（容量 4，与 Lean 侧 Cap 一致）执行一行操作，写出实际结果文本
+bool m2EvalStep(
+    std::unique_ptr<ToolModule>&         mod,
+    const std::vector<std::string_view>& parts,
+    std::string*                         got
+) {
+    const auto& op = parts[0];
+    if (op == "reset") {
+        // 向量段开头：重建模块，回到初始状态
+        mod = std::make_unique<ToolModule>(4);
+        *got = "ok";
+        return true;
     }
-    // 模型容量 Cap = 4，与 Lean 侧一致
-    auto        mod = std::make_unique<ToolModule>(4);
-    std::string line;
-    int         lineNo   = 0;
-    size_t      replayed = 0;
-    while (std::getline(ifs, line)) {
-        ++lineNo;
-        auto sv = trimSpaces(line);
-        if (sv.empty() || sv.front() == '#') {
-            continue;
-        }
-        const auto bar = sv.find('|');
-        if (bar == std::string_view::npos) {
-            ++XX_TEST_FAILED;
-            TEST_FAIL << "向量第 " << lineNo << " 行格式错误: " << line << std::endl;
-            continue;
-        }
-        const auto parts      = splitSpaces(trimSpaces(sv.substr(0, bar)));
-        const auto expectText = std::string{trimSpaces(sv.substr(bar + 1))};
-        if (parts.empty()) {
-            continue;
-        }
-        auto check = [&](const std::string& got) {
-            if (got == expectText) {
-                XX_TEST_PASSED++;
-            } else {
-                XX_TEST_FAILED++;
-                TEST_FAIL << "向量第 " << lineNo << " 行不一致: " << line << " / 实际: " << got
-                          << std::endl;
-            }
-        };
-        const auto& op = parts[0];
-        if (op == "reset") {
-            // 向量段开头：重建模块，回到初始状态
-            mod = std::make_unique<ToolModule>(4);
-            check("ok");
-            continue;
-        }
+    {
         if (op == "declare") {
             uint32_t step = 0;
             uint32_t tag  = 0;
             if (parts.size() != 3 || !parseU32(parts[1], &step) || !parseU32(parts[2], &tag)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             std::optional<CallToken> tok;
             const auto               code = mod->declare(step, tag, &tok);
@@ -184,15 +158,15 @@ void replayM2Vectors() {
             if (tok.has_value()) {
                 text += " " + tokenText(tok->slot(), tok->generation());
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "decide") {
             uint32_t slot = 0;
             uint32_t gen  = 0;
             uint32_t step = 0;
             if (parts.size() != 4 || !parsePair(parts[1], &slot, &gen)
                 || !parseU32(parts[3], &step)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             ToolDecision d = ToolDecision::Ask;
             if (parts[2] == "allow") {
@@ -206,13 +180,13 @@ void replayM2Vectors() {
             if (ask.has_value()) {
                 text += " " + tokenText(ask->slot(), ask->generation());
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "resolveAsk") {
             uint32_t slot = 0;
             uint32_t gen  = 0;
             if (parts.size() != 3 || !parsePair(parts[1], &slot, &gen)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             AskOutcome outcome = AskOutcome::AllowedOnce;
             if (parts[2] == "rejected") {
@@ -229,13 +203,13 @@ void replayM2Vectors() {
             if (grant.has_value()) {
                 text += " " + tokenText(grant->slot(), grant->generation());
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "grant") {
             uint32_t slot = 0;
             uint32_t gen  = 0;
             if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             std::optional<ToolGrant> out;
             const auto               code = mod->grant(TokenReplay::make<CallToken>(slot, gen), &out);
@@ -243,13 +217,13 @@ void replayM2Vectors() {
             if (out.has_value()) {
                 text += " " + tokenText(out->slot(), out->generation());
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "dispatch") {
             uint32_t slot = 0;
             uint32_t gen  = 0;
             if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             std::optional<DispatchToken> out;
             const auto                   code
@@ -258,13 +232,13 @@ void replayM2Vectors() {
             if (out.has_value()) {
                 text += " " + tokenText(out->slot(), out->generation());
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "settle") {
             uint32_t slot = 0;
             uint32_t gen  = 0;
             if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             std::optional<SettleToken> out;
             const auto                 code
@@ -273,17 +247,18 @@ void replayM2Vectors() {
             if (out.has_value()) {
                 text += " " + tokenText(out->slot(), out->generation());
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "publish") {
             uint32_t slot = 0;
             uint32_t gen  = 0;
             if (parts.size() != 2 || !parsePair(parts[1], &slot, &gen)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             const auto  code = mod->publish(TokenReplay::make<SettleToken>(slot, gen));
             std::string text = codeStr(code);
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "cancel") {
             std::vector<CanceledCall> buf(mod->capacity());
             bool                      truncated = false;
@@ -295,12 +270,12 @@ void replayM2Vectors() {
                         + tokenText(buf[i].slot, buf[i].generation) + ":"
                         + routeName(buf[i].route);
             }
-            check(text);
+            *got = text;
+            return true;
         } else if (op == "stepEnd") {
             uint32_t step = 0;
             if (parts.size() != 2 || !parseU32(parts[1], &step)) {
-                ++XX_TEST_FAILED;
-                continue;
+                return false;
             }
             std::vector<MissingCall> buf(mod->capacity());
             uint32_t                 count = 0;
@@ -310,16 +285,52 @@ void replayM2Vectors() {
             for (uint32_t i = 0; i < count && i < buf.size(); ++i) {
                 text += " " + tokenText(buf[i].slot, buf[i].generation);
             }
-            check(text);
-        } else {
-            ++XX_TEST_FAILED;
-            TEST_FAIL << "向量第 " << lineNo << " 行未知操作: " << op << std::endl;
-            continue;
+            *got = text;
+            return true;
         }
-        ++replayed;
     }
-    XX_TEST_EXPECT_GE(replayed, size_t{100});
+    return false;
 }
+
+/// 向量回放不一致时，把当前段的操作行写到临时目录，方便交给 verify_shrink 缩短
+/// - 模块标记取自向量文件名（`m3_task_vectors.txt` → `m3`）
+struct ReproFile {
+    std::string              moduleTag;
+    std::vector<std::string> segment;
+    bool                     written = false;
+
+    explicit ReproFile(std::string_view relativePath) {
+        const auto name = std::filesystem::path{std::string{relativePath}}.filename().string();
+        moduleTag       = name.substr(0, name.find('_'));
+    }
+    void clear() { segment.clear(); }
+    void add(std::string_view line) { segment.emplace_back(line); }
+    /// 写一次就够了；后面的行不是失败点（失败一次后状态已经分叉）
+    void write() {
+        if (written) {
+            return;
+        }
+        written = true;
+        std::error_code ec;
+        const auto      dir = std::filesystem::temp_directory_path(ec);
+        if (ec) {
+            return;
+        }
+        const auto    file = dir / ("agentxx_verify_repro_" + moduleTag + ".txt");
+        std::ofstream ofs(file, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            return;
+        }
+        ofs << "# 受检模块测试失败的操作序列（可直接交给 agent/script/verify_shrink）\n";
+        ofs << "module " << moduleTag << "\n";
+        for (const auto& s : segment) {
+            ofs << s << "\n";
+        }
+        ofs.close();
+        TEST_FAIL << "失败段已写到 " << file.string() << "（可用 agent/script/verify_shrink 缩短）"
+                  << std::endl;
+    }
+};
 
 /// 回放一份 Lean 生成的测试向量：每行交给 `step` 算出实际结果，再与预期文本比对
 /// - `step(parts, &got)` 返回 false 表示该行格式错或操作未知
@@ -336,6 +347,7 @@ template <typename Step> void replayVectorFile(std::string_view relativePath, St
     std::string line;
     int         lineNo   = 0;
     size_t      replayed = 0;
+    ReproFile   repro{relativePath};
     while (std::getline(ifs, line)) {
         ++lineNo;
         const auto sv = trimSpaces(line);
@@ -348,11 +360,16 @@ template <typename Step> void replayVectorFile(std::string_view relativePath, St
             TEST_FAIL << "向量第 " << lineNo << " 行格式错误: " << line << std::endl;
             continue;
         }
-        const auto parts      = splitSpaces(trimSpaces(sv.substr(0, bar)));
+        const auto opText     = trimSpaces(sv.substr(0, bar));
+        const auto parts      = splitSpaces(opText);
         const auto expectText = std::string{trimSpaces(sv.substr(bar + 1))};
         if (parts.empty()) {
             continue;
         }
+        if (parts[0] == "reset") {
+            repro.clear();
+        }
+        repro.add(opText);
         std::string got;
         if (!step(parts, &got)) {
             ++XX_TEST_FAILED;
@@ -365,10 +382,32 @@ template <typename Step> void replayVectorFile(std::string_view relativePath, St
             ++XX_TEST_FAILED;
             TEST_FAIL << "向量第 " << lineNo << " 行不一致: " << line << " / 实际: " << got
                       << std::endl;
+            repro.write();
         }
         ++replayed;
     }
     XX_TEST_EXPECT_GE(replayed, size_t{100});
+}
+
+/// M2 模块的行求值器（状态在实例里）
+struct M2Eval : LineEvaluator {
+    std::unique_ptr<ToolModule> mod = std::make_unique<ToolModule>(4);
+    bool                        step(
+        const std::vector<std::string_view>& parts, std::string* got
+    ) override {
+        return m2EvalStep(mod, parts, got);
+    }
+};
+
+/// 回放 m2_tool_vectors.txt：逐行调用 verify::ToolModule 并比对判定码、凭据与缺失列表
+void replayM2Vectors() {
+    M2Eval ev;
+    replayVectorFile(
+        "test/fixtures/state_machine/m2_tool_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) {
+            return ev.step(parts, got);
+        }
+    );
 }
 
 /// 取参数列表里第 `idx` 个无符号整数（取不到返回 false）
@@ -376,12 +415,10 @@ bool argU32(const std::vector<std::string_view>& parts, size_t idx, uint32_t* ou
     return idx < parts.size() && parseU32(parts[idx], out);
 }
 
-/// 回放 m1_session_vectors.txt：逐行调用 verify::SessionModule 并比对判定码
-void replayM1Vectors() {
-    auto mod = std::make_unique<SessionModule>();
-    replayVectorFile(
-        "test/fixtures/state_machine/m1_session_vectors.txt",
-        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+/// M1 操作行求值器
+struct M1Eval : LineEvaluator {
+    std::unique_ptr<SessionModule> mod = std::make_unique<SessionModule>();
+    bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
             uint32_t    a  = 0;
             uint32_t    b  = 0;
@@ -498,6 +535,16 @@ void replayM1Vectors() {
                 return true;
             }
             return false;
+    }
+};
+
+/// 回放 m1_session_vectors.txt：逐行调用 verify::SessionModule 并比对判定码
+void replayM1Vectors() {
+    M1Eval ev;
+    replayVectorFile(
+        "test/fixtures/state_machine/m1_session_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) {
+            return ev.step(parts, got);
         }
     );
 }
@@ -514,12 +561,10 @@ const char* taskRouteText(TaskRoute route) {
     }
 }
 
-/// 回放 m3_task_vectors.txt：逐行调用 verify::TaskModule（容量 4）
-void replayM3Vectors() {
-    auto mod = std::make_unique<TaskModule>(4);
-    replayVectorFile(
-        "test/fixtures/state_machine/m3_task_vectors.txt",
-        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+/// M3 操作行求值器（容量 4）
+struct M3Eval : LineEvaluator {
+    std::unique_ptr<TaskModule> mod = std::make_unique<TaskModule>(4);
+    bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
             if (op == "reset") {
                 mod   = std::make_unique<TaskModule>(4);
@@ -560,16 +605,24 @@ void replayM3Vectors() {
                 return false;
             }
             return true;
+    }
+};
+
+/// 回放 m3_task_vectors.txt：逐行调用 verify::TaskModule（容量 4）
+void replayM3Vectors() {
+    M3Eval ev;
+    replayVectorFile(
+        "test/fixtures/state_machine/m3_task_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) {
+            return ev.step(parts, got);
         }
     );
 }
 
-/// 回放 m4_event_vectors.txt：逐行调用 verify::EventModule（容量 4）
-void replayM4Vectors() {
-    auto mod = std::make_unique<EventModule>(4);
-    replayVectorFile(
-        "test/fixtures/state_machine/m4_event_vectors.txt",
-        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+/// M4 操作行求值器（容量 4）
+struct M4Eval : LineEvaluator {
+    std::unique_ptr<EventModule> mod = std::make_unique<EventModule>(4);
+    bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
             if (op == "reset") {
                 mod   = std::make_unique<EventModule>(4);
@@ -623,17 +676,25 @@ void replayM4Vectors() {
                 return false;
             }
             return true;
+    }
+};
+
+/// 回放 m4_event_vectors.txt：逐行调用 verify::EventModule（容量 4）
+void replayM4Vectors() {
+    M4Eval ev;
+    replayVectorFile(
+        "test/fixtures/state_machine/m4_event_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) {
+            return ev.step(parts, got);
         }
     );
 }
 
-/// 回放 m5_extension_vectors.txt：逐行调用 verify::ExtensionModule（容量 4）与分发计划
-void replayM5Vectors() {
-    auto mod  = std::make_unique<ExtensionModule>(4);
-    auto plan = DispatchPlan{};
-    replayVectorFile(
-        "test/fixtures/state_machine/m5_extension_vectors.txt",
-        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+/// M5 操作行求值器（容量 4，带分发计划）
+struct M5Eval : LineEvaluator {
+    std::unique_ptr<ExtensionModule> mod  = std::make_unique<ExtensionModule>(4);
+    DispatchPlan                     plan = DispatchPlan{};
+    bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
             if (op == "reset") {
                 mod      = std::make_unique<ExtensionModule>(4);
@@ -713,6 +774,16 @@ void replayM5Vectors() {
                 return false;
             }
             return true;
+    }
+};
+
+/// 回放 m5_extension_vectors.txt：逐行调用 verify::ExtensionModule（容量 4）与分发计划
+void replayM5Vectors() {
+    M5Eval ev;
+    replayVectorFile(
+        "test/fixtures/state_machine/m5_extension_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) {
+            return ev.step(parts, got);
         }
     );
 }
@@ -728,12 +799,10 @@ std::string replayText(const ReplayResult& r) {
     return "stale";
 }
 
-/// 回放 m6_subscriber_vectors.txt：逐行调用 verify::SubscriberModule（容量 4）
-void replayM6Vectors() {
-    auto mod = std::make_unique<SubscriberModule>(4);
-    replayVectorFile(
-        "test/fixtures/state_machine/m6_subscriber_vectors.txt",
-        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+/// M6 操作行求值器（容量 4）
+struct M6Eval : LineEvaluator {
+    std::unique_ptr<SubscriberModule> mod = std::make_unique<SubscriberModule>(4);
+    bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
             if (op == "reset") {
                 mod   = std::make_unique<SubscriberModule>(4);
@@ -780,8 +849,57 @@ void replayM6Vectors() {
                 return false;
             }
             return true;
+    }
+};
+
+/// 回放 m6_subscriber_vectors.txt：逐行调用 verify::SubscriberModule（容量 4）
+void replayM6Vectors() {
+    M6Eval ev;
+    replayVectorFile(
+        "test/fixtures/state_machine/m6_subscriber_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) {
+            return ev.step(parts, got);
         }
     );
+}
+
+// ---------------------------------------------------------------------------
+// 隐藏模式：按操作序列打印各模块的实际结果（给 verify_shrink 用）
+// ---------------------------------------------------------------------------
+
+/// 按模块名建求值器；未知名字返回空
+std::unique_ptr<LineEvaluator> makeEvaluator(std::string_view moduleName) {
+    if (moduleName == "m1") {
+        return std::make_unique<M1Eval>();
+    }
+    if (moduleName == "m2") {
+        return std::make_unique<M2Eval>();
+    }
+    if (moduleName == "m3") {
+        return std::make_unique<M3Eval>();
+    }
+    if (moduleName == "m4") {
+        return std::make_unique<M4Eval>();
+    }
+    if (moduleName == "m5") {
+        return std::make_unique<M5Eval>();
+    }
+    if (moduleName == "m6") {
+        return std::make_unique<M6Eval>();
+    }
+    return nullptr;
+}
+
+/// 把切开的操作行拼回文本（单空格分隔）
+std::string joinParts(const std::vector<std::string_view>& parts) {
+    std::string out;
+    for (const auto& p : parts) {
+        if (!out.empty()) {
+            out.push_back(' ');
+        }
+        out.append(p);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -2411,6 +2529,54 @@ void testVerifyCoverage() {
 }
 
 } // namespace
+
+/// 按操作文件逐行打印各模块的实际结果：`<op> <参数...> | <实际结果>`
+/// - 操作文件以 `module m1..m6` 开头（格式见 gen_vectors 的 `--expects`）
+/// - 返回 0 成功；2 文件/模块标记不对；3 某行无法求值
+int runVerifyEval(const std::string& opsPath) {
+    std::ifstream ifs(opsPath, std::ios::binary);
+    if (!ifs) {
+        std::cerr << "[verify-eval] 打不开操作文件: " << opsPath << std::endl;
+        return 2;
+    }
+    std::unique_ptr<LineEvaluator> ev;
+    std::string                    line;
+    int                            lineNo = 0;
+    while (std::getline(ifs, line)) {
+        ++lineNo;
+        const auto sv = trimSpaces(line);
+        if (sv.empty() || sv.front() == '#') {
+            continue;
+        }
+        const auto parts = splitSpaces(sv);
+        if (parts.empty()) {
+            continue;
+        }
+        if (parts.size() == 2 && parts[0] == "module") {
+            ev = makeEvaluator(parts[1]);
+            if (!ev) {
+                std::cerr << "[verify-eval] 第 " << lineNo << " 行: 未知模块 `"
+                          << std::string{parts[1]} << "`（可用 m1..m6）" << std::endl;
+                return 2;
+            }
+            continue;
+        }
+        if (!ev) {
+            std::cerr << "[verify-eval] 第 " << lineNo << " 行之前缺少 `module m1..m6`"
+                      << std::endl;
+            return 2;
+        }
+        std::string got;
+        if (!ev->step(parts, &got)) {
+            std::cerr << "[verify-eval] 第 " << lineNo << " 行无法求值: " << std::string{sv}
+                      << std::endl;
+            return 3;
+        }
+        std::cout << joinParts(parts) << " | " << got << "\n";
+    }
+    std::cout.flush();
+    return 0;
+}
 
 TestResult testStateMachine() {
     testVerifySchema();

@@ -10,20 +10,44 @@
 # 用法：
 #   agent/script/lean_check.sh
 #   agent/script/lean_check.sh --check
+#   agent/script/lean_check.sh --seed 777 --steps 2000   # 用别的种子/步数写一份向量
 #
 # Lean 工具链查找顺序：$AGENTXX_LEAN_BIN → PATH → $HOME/.elan/bin → /opt/lean/bin
 set -euo pipefail
 
 CHECK=0
-for arg in "$@"; do
-  case "$arg" in
-    -c|--check) CHECK=1 ;;
+gen_args=()
+need_value() {
+  if [ $# -lt 2 ]; then
+    echo "[lean_check] $1 后面缺少数值" >&2
+    exit 2
+  fi
+  case "$2" in
+    ''|*[!0-9]*) echo "[lean_check] $1 需要数字，得到 $2" >&2; exit 2 ;;
+  esac
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c|--check) CHECK=1; shift ;;
+    --seed)
+      need_value "$1" "${2:-}"
+      gen_args+=(--seed "$2"); shift 2 ;;
+    --steps)
+      need_value "$1" "${2:-}"
+      gen_args+=(--steps "$2"); shift 2 ;;
+    --m2-steps)
+      need_value "$1" "${2:-}"
+      gen_args+=(--m2-steps "$2"); shift 2 ;;
     *)
-      echo "[lean_check] 未知参数: $arg" >&2
+      echo "[lean_check] 未知参数: $1" >&2
       exit 2
       ;;
   esac
 done
+if [ "$CHECK" = "1" ] && [ ${#gen_args[@]} -gt 0 ]; then
+  echo "[lean_check] --check 只比对默认参数生成的向量，不能同时给 --seed / --steps / --m2-steps" >&2
+  exit 2
+fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 agent_dir="$(cd "$script_dir/.." && pwd)"
@@ -78,7 +102,7 @@ if [ "$CHECK" = "1" ]; then
   echo "[lean_check] 测试向量与仓库一致"
 else
   echo "[lean_check] 生成测试向量"
-  "$lake" exe gen_vectors "$fixture_dir"
+  "$lake" exe gen_vectors "$fixture_dir" ${gen_args[@]+"${gen_args[@]}"}
 fi
 
 echo "[lean_check] 通过"

@@ -64,8 +64,8 @@ def routeName : CancelRoute → String
 
 def tokStr (t : Token) : String := s!"{t.idx}:{t.gen}"
 
-/-- 结果里需要比对的部分：判定码 + 新签发的 token + 缺失列表 -/
-def report (op : String) (o : Outcome) : String :=
+/-- 一次转移的结果文本：判定码 + 新签发的 token + 缺失列表 -/
+def outcomeText (o : Outcome) : String :=
   let tokPart :=
     match o.token with
     | some t => " " ++ tokStr t
@@ -73,7 +73,11 @@ def report (op : String) (o : Outcome) : String :=
   let missPart :=
     if o.missing.isEmpty then ""
     else " " ++ String.intercalate " " (o.missing.map tokStr)
-  s!"{op} | {codeName o.code}{tokPart}{missPart}"
+  s!"{codeName o.code}{tokPart}{missPart}"
+
+/-- 结果里需要比对的部分：判定码 + 新签发的 token + 缺失列表 -/
+def report (op : String) (o : Outcome) : String :=
+  s!"{op} | {outcomeText o}"
 
 /-- 生成器状态：模型状态、随机数、已知凭据池、下一个调用标记 -/
 structure GenState where
@@ -771,13 +775,540 @@ def writeVectors (outDir fileName title note : String) (run : Nat → List Strin
   IO.println s!"wrote {outDir}/{fileName} ({total} steps)"
   return total
 
+-- ---------------------------------------------------------------------------
+-- 操作序列求值（`--expects`）：按给定的操作行跑模型，写出「操作 | 预期结果」
+-- 给 `agentxx_test --verify-eval` 与 `agent/script/verify_shrink` 用
+-- ---------------------------------------------------------------------------
+
+/-- 只认十进制数字（`String.toNat?` 对符号、空串太宽松） -/
+def parseNat (s : String) : Option Nat :=
+  if s.isEmpty || !s.all (fun c => '0' ≤ c && c ≤ '9') then none
+  else some (s.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0)
+
+private def dropHeadWs : List Char → List Char
+  | c :: rest => if c = ' ' || c = '\t' || c = '\r' then dropHeadWs rest else c :: rest
+  | [] => []
+
+/-- 去掉首尾空白（空格、制表符、回车） -/
+def trimWs (s : String) : String :=
+  String.ofList ((dropHeadWs s.toList).reverse |> dropHeadWs |> List.reverse)
+
+private def splitWsGo (acc : List String) (cur : List Char) : List Char → List String
+  | [] =>
+    if cur.isEmpty then acc.reverse else (String.ofList cur.reverse :: acc).reverse
+  | c :: rest =>
+    if c = ' ' || c = '\t' then
+      splitWsGo (if cur.isEmpty then acc else String.ofList cur.reverse :: acc) [] rest
+    else
+      splitWsGo acc (c :: cur) rest
+
+/-- 按空白切分一行（与 C++ 侧 `splitSpaces` 一致：连续的空白算一个分隔，不收空项） -/
+def splitWs (s : String) : List String :=
+  splitWsGo [] [] (s.toList ++ [' '])
+
+/-- 解析凭据文本 `位置:代次` -/
+def parseTok (s : String) : Option Token :=
+  match s.splitOn ":" with
+  | [a, b] =>
+    match parseNat a, parseNat b with
+    | some i, some g => some { idx := i, gen := g }
+    | _, _ => none
+  | _ => none
+
+private def parseNats : List String → Option (List Nat)
+  | [] => some []
+  | s :: rest =>
+    match parseNat s, parseNats rest with
+    | some n, some ns => some (n :: ns)
+    | _, _ => none
+
+/-- 表内一条记录的转移：记录不在表里时结果是 unknown -/
+private def tableStep {S : Type} (tbl : RecTable S) (id : Nat)
+    (f : S → S × Code) : RecTable S × String :=
+  match tableGet tbl id with
+  | none => (tbl, "unknown")
+  | some s =>
+    let (s2, code) := f s
+    (tablePut tbl id s2, codeName code)
+
+/-- M1 操作行求值 -/
+def m1Eval (st : M1.State) (parts : List String) : Option (M1.State × String) :=
+  let codeOut (r : M1.State × Code) : Option (M1.State × String) := some (r.1, codeName r.2)
+  match parts with
+  | ["reset"] => some (M1.State.init, "ok")
+  | ["cancel"] => some (M1.cancel st, "ok")
+  | ["release"] => codeOut (M1.release st)
+  | ["streamBegin"] => codeOut (M1.streamBegin st)
+  | ["streamChunk"] => codeOut (M1.streamChunk st)
+  | ["streamFinalize"] => codeOut (M1.streamFinalize st)
+  | ["streamAbort"] => codeOut (M1.streamAbort st)
+  | ["compactAbort"] => codeOut (M1.compactionAbort st)
+  | ["claimInput"] => codeOut (M1.claimInput st)
+  | ["commitClaim"] => codeOut (M1.commitClaim st)
+  | ["dropClaim"] => codeOut (M1.dropClaim st)
+  | ["open", a, b, c] => do
+    let ep ← parseNat a
+    let last ← parseNat b
+    let committed ← parseNat c
+    codeOut (M1.openSession st ep last committed)
+  | ["prepare", a] => do
+    let n ← parseNat a
+    codeOut (M1.prepare st n)
+  | ["commit", a] => do
+    let n ← parseNat a
+    codeOut (M1.commit st n)
+  | ["enqueue", a] => do
+    let n ← parseNat a
+    codeOut (M1.enqueueInput st n)
+  | ["beginTurn", a] => do
+    let ep ← parseNat a
+    codeOut (M1.beginTurn st ep)
+  | ["startStep", a] => do
+    let ep ← parseNat a
+    codeOut (M1.startStep st ep)
+  | ["endStep", a] => do
+    let ep ← parseNat a
+    codeOut (M1.endStep st ep)
+  | ["endTurn", a] => do
+    let ep ← parseNat a
+    codeOut (M1.endTurn st ep)
+  | ["declareTool", a] => do
+    let ep ← parseNat a
+    codeOut (M1.declareTool st ep)
+  | ["settleTool", a] => do
+    let ep ← parseNat a
+    codeOut (M1.settleTool st ep)
+  | ["compactBegin", a, b] => do
+    let cut ← parseNat a
+    let spanEnd ← parseNat b
+    codeOut (M1.compactionBegin st cut spanEnd)
+  | ["compactCommit", a, b, c] => do
+    let cut ← parseNat a
+    let spanEnd ← parseNat b
+    let usage ← parseNat c
+    codeOut (M1.compactionCommit st cut spanEnd usage)
+  | ["openInterrupt", a, b] => do
+    let id ← parseNat a
+    let ep ← parseNat b
+    codeOut (M1.openInterrupt st id ep)
+  | ["resolveInterrupt", a, b] => do
+    let id ← parseNat a
+    let ep ← parseNat b
+    codeOut (M1.resolveInterrupt st id ep)
+  | _ => none
+
+/-- M2 操作行求值 -/
+def m2Eval (st : State) (parts : List String) : Option (State × String) :=
+  match parts with
+  | ["reset"] => some (State.init, "ok")
+  | ["declare", a, b] => do
+    let step ← parseNat a
+    let tag ← parseNat b
+    let (s2, o) := declare st step tag
+    some (s2, outcomeText o)
+  | ["decide", t, d, a] => do
+    let tok ← parseTok t
+    let dec ← match d with
+      | "allow" => some Decision.allow
+      | "deny" => some Decision.deny
+      | "ask" => some Decision.ask
+      | _ => none
+    let step ← parseNat a
+    let (s2, o) := decide st tok dec step
+    some (s2, outcomeText o)
+  | ["resolveAsk", t, o] => do
+    let tok ← parseTok t
+    let oc ← match o with
+      | "allowedOnce" => some AskOutcome.allowedOnce
+      | "rejected" => some AskOutcome.rejected
+      | "canceled" => some AskOutcome.canceled
+      | "unavailable" => some AskOutcome.unavailable
+      | _ => none
+    let (s2, out) := resolveAsk st tok oc
+    some (s2, outcomeText out)
+  | ["grant", t] => do
+    let tok ← parseTok t
+    let (s2, o) := grant st tok
+    some (s2, outcomeText o)
+  | ["dispatch", t] => do
+    let tok ← parseTok t
+    let (s2, o) := dispatch st tok
+    some (s2, outcomeText o)
+  | ["settle", t] => do
+    let tok ← parseTok t
+    let (s2, o) := settle st tok
+    some (s2, outcomeText o)
+  | ["publish", t] => do
+    let tok ← parseTok t
+    let (s2, o) := publish st tok
+    some (s2, outcomeText o)
+  | ["cancel"] =>
+    let (s2, outs) := cancel st
+    let items := outs.map fun o =>
+      let tk :=
+        match o.token with
+        | some t => tokStr t
+        | none => "-"
+      s!"{o.tag}:{tk}:{routeName o.route}"
+    some (s2, items.foldl (fun acc it => acc ++ " " ++ it) "ok")
+  | ["stepEnd", a] => do
+    let step ← parseNat a
+    let (s2, o) := stepEnd st step
+    some (s2, outcomeText o)
+  | _ => none
+
+-- ---------------------------------------------------------------------------
+-- 各模块的操作行求值（M3 / M4 / M5 / M6）
+-- ---------------------------------------------------------------------------
+
+/-- M3 操作行求值（表按容量 4、键为任务号） -/
+def m3Eval (tbl : RecTable M3.State) (parts : List String) :
+    Option (RecTable M3.State × String) :=
+  match parts with
+  | ["reset"] => some ([], "ok")
+  | ["submit", a] => do
+    let id ← parseNat a
+    if tableHas tbl id then some (tbl, "duplicate")
+    else if tbl.length >= tableCapacity then some (tbl, "full")
+    else some (tablePut tbl id M3.State.init, "ok")
+  | ["admit", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.admit)
+  | ["start", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.start)
+  | ["finish", a, b] => do
+    let id ← parseNat a
+    let ok ← parseNat b
+    some (tableStep tbl id (fun s => M3.finish s (ok != 0)))
+  | ["cancel", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.cancel)
+  | ["waiter", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.registerWaiter)
+  | ["deliver", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.deliver)
+  | ["claim", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.claimResult)
+  | ["prune", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M3.prune)
+  | ["forget", a] => do
+    let id ← parseNat a
+    match tableGet tbl id with
+    | some s =>
+      if s.pruned then some (tableDel tbl id, "true") else some (tbl, "false")
+    | none => some (tbl, "false")
+  | ["route", a] => do
+    let id ← parseNat a
+    match tableGet tbl id with
+    | some s => some (tbl, m3RouteText s)
+    | none => some (tbl, "eventOnly")
+  | _ => none
+
+/-- M4 操作行求值（表按容量 4、键为事件号） -/
+def m4Eval (tbl : RecTable M4.State) (parts : List String) :
+    Option (RecTable M4.State × String) :=
+  match parts with
+  | ["reset"] => some ([], "ok")
+  | ["define", k, a, b] => do
+    let key ← parseNat k
+    let owner ← parseNat a
+    let mask ← parseNat b
+    if tableHas tbl key then some (tbl, "duplicate")
+    else if tbl.length >= tableCapacity then some (tbl, "full")
+    else
+      let (s2, code) := M4.define M4.State.init owner mask
+      some (tablePut tbl key s2, codeName code)
+  | ["publish", k, a] => do
+    let key ← parseNat k
+    let who ← parseNat a
+    some (tableStep tbl key (fun s => M4.publish s who))
+  | ["end", k, a] => do
+    let key ← parseNat k
+    let who ← parseNat a
+    some (tableStep tbl key (fun s => M4.endEvent s who))
+  | ["remove", k, a] => do
+    let key ← parseNat k
+    let who ← parseNat a
+    some (tableStep tbl key (fun s => M4.remove s who))
+  | ["forget", k] => do
+    let key ← parseNat k
+    match tableGet tbl key with
+    | some s =>
+      if s.ev == M4.EvState.removed then some (tableDel tbl key, "true")
+      else some (tbl, "false")
+    | none => some (tbl, "false")
+  | ["watch", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.watch)
+  | ["fulfill", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.fulfill)
+  | ["expire", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.expire)
+  | ["cancelWait", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.cancelWait)
+  | ["armTimer", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.armTimer)
+  | ["fireTimer", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.fireTimer)
+  | ["cancelTimer", k] => do
+    let key ← parseNat k
+    some (tableStep tbl key M4.cancelTimer)
+  | _ => none
+
+/-- M5 求值状态：记录表 + 分发计划 -/
+structure M5EvalState where
+  tbl  : RecTable M5.State
+  plan : M5.Plan
+
+/-- M5 表内记录的转移（带上分发计划不变） -/
+private def m5TableStep (st : M5EvalState) (id : Nat) (f : M5.State → M5.State × Code) :
+    M5EvalState × String :=
+  let (tbl2, out) := tableStep st.tbl id f
+  ({ st with tbl := tbl2 }, out)
+
+/-- M5 操作行求值 -/
+def m5Eval (st : M5EvalState) (parts : List String) : Option (M5EvalState × String) :=
+  match parts with
+  | ["reset"] => some ({ tbl := [], plan := {} }, "ok")
+  | ["load", a] => do
+    let id ← parseNat a
+    if tableHas st.tbl id then some (st, "duplicate")
+    else if st.tbl.length >= tableCapacity then some (st, "full")
+    else
+      let (s2, code) := M5.loadInstance ({} : M5.State)
+      some ({ st with tbl := tablePut st.tbl id s2 }, codeName code)
+  | ["stop", a] => do
+    let id ← parseNat a
+    some (m5TableStep st id M5.stopInstance)
+  | ["destroy", a] => do
+    let id ← parseNat a
+    some (m5TableStep st id M5.destroyInstance)
+  | ["forget", a] => do
+    let id ← parseNat a
+    match tableGet st.tbl id with
+    | some s =>
+      if s.inst == M5.InstState.destroyed then
+        some ({ st with tbl := tableDel st.tbl id }, "true")
+      else some (st, "false")
+    | none => some (st, "false")
+  | ["releaseLease", a] => do
+    let id ← parseNat a
+    some (m5TableStep st id M5.releaseLease)
+  | ["cleanupComplete", a] => do
+    let id ← parseNat a
+    some (m5TableStep st id M5.cleanupComplete)
+  | ["cleanupTimeout", a] => do
+    let id ← parseNat a
+    some (m5TableStep st id M5.cleanupTimeout)
+  | ["receiveReceipt", a] => do
+    let id ← parseNat a
+    some (m5TableStep st id M5.receiveReceipt)
+  | ["beginMount", a, g] => do
+    let id ← parseNat a
+    let gen ← parseNat g
+    some (m5TableStep st id (fun s => M5.beginMount s gen))
+  | ["register", a, g] => do
+    let id ← parseNat a
+    let gen ← parseNat g
+    some (m5TableStep st id (fun s => M5.registerItem s gen))
+  | ["seal", a, g] => do
+    let id ← parseNat a
+    let gen ← parseNat g
+    some (m5TableStep st id (fun s => M5.sealMount s gen))
+  | ["unmountBegin", a, g] => do
+    let id ← parseNat a
+    let gen ← parseNat g
+    some (m5TableStep st id (fun s => M5.unmountBegin s gen))
+  | ["acquireLease", a, g] => do
+    let id ← parseNat a
+    let gen ← parseNat g
+    some (m5TableStep st id (fun s => M5.acquireLease s gen))
+  | ["planNext"] =>
+    let (p2, l?, code) := M5.nextListener st.plan
+    let l := match l? with
+      | some x => toString x
+      | none => "-"
+    some ({ st with plan := p2 }, s!"{codeName code} {l}")
+  | ["planLeave", a] => do
+    let l ← parseNat a
+    let (p2, code) := M5.leaveListener st.plan l
+    some ({ st with plan := p2 }, codeName code)
+  | ["planClose"] =>
+    let (p2, code) := M5.closePlan st.plan
+    some ({ st with plan := p2 }, codeName code)
+  | "planOpen" :: rest => do
+    let ls ← parseNats rest
+    let (p2, code) := M5.planDispatch st.plan ls
+    some ({ st with plan := p2 }, codeName code)
+  | _ => none
+
+/-- M6 操作行求值（表按容量 4、键为订阅号） -/
+def m6Eval (tbl : RecTable M6.State) (parts : List String) :
+    Option (RecTable M6.State × String) :=
+  match parts with
+  | ["reset"] => some ([], "ok")
+  | ["attach", a, b] => do
+    let id ← parseNat a
+    let seq ← parseNat b
+    match tableGet tbl id with
+    | some s =>
+      let (s2, code) := M6.attach s seq
+      some (tablePut tbl id s2, codeName code)
+    | none =>
+      if tbl.length >= tableCapacity then some (tbl, "full")
+      else
+        let (s2, code) := M6.attach M6.State.init seq
+        some (tablePut tbl id s2, codeName code)
+  | ["detach", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M6.detach)
+  | ["forget", a] => do
+    let id ← parseNat a
+    match tableGet tbl id with
+    | some s =>
+      if !s.attached then some (tableDel tbl id, "true") else some (tbl, "false")
+    | none => some (tbl, "false")
+  | ["publish", a, b] => do
+    let id ← parseNat a
+    let seq ← parseNat b
+    some (tableStep tbl id (fun s => M6.publish s seq))
+  | ["ack", a, b] => do
+    let id ← parseNat a
+    let seq ← parseNat b
+    some (tableStep tbl id (fun s => M6.ack s seq))
+  | ["replay", a, b] => do
+    let id ← parseNat a
+    let after ← parseNat b
+    match tableGet tbl id with
+    | none => some (tbl, "stale")
+    | some s => some (tbl, m6ReplayText s after)
+  | ["retain", a, b] => do
+    let id ← parseNat a
+    let seq ← parseNat b
+    match tableGet tbl id with
+    | none => some (tbl, "unknown")
+    | some s => some (tablePut tbl id { s with retainedFrom := seq }, "ok")
+  | ["beginGrace", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M6.beginGrace)
+  | ["expireGrace", a, b] => do
+    let id ← parseNat a
+    let all ← parseNat b
+    some (tableStep tbl id (fun s => M6.expireGrace s (all != 0)))
+  | ["reconnected", a] => do
+    let id ← parseNat a
+    some (tableStep tbl id M6.reconnected)
+  | _ => none
+
+/-- 依次跑完操作行，返回「操作 | 预期结果」各行 -/
+private def runEval {S : Type} (init : S) (step : S → List String → Option (S × String))
+    (lines : List String) : Except String (List String) :=
+  let rec go (st : S) : List String → Except String (List String)
+    | [] => .ok []
+    | l :: rest =>
+      let parts := splitWs l
+      match step st parts with
+      | none => .error s!"无法求值的操作行: {l}"
+      | some (st2, out) =>
+        match go st2 rest with
+        | .error e => .error e
+        | .ok tail => .ok ((s!"{String.intercalate " " parts} | {out}") :: tail)
+  go init lines
+
+/-- 按模块名（m1..m6）求值整段操作序列 -/
+def evalOps (moduleName : String) (opLines : List String) : Except String (List String) :=
+  match moduleName with
+  | "m1" => runEval M1.State.init m1Eval opLines
+  | "m2" => runEval (State.init : State) m2Eval opLines
+  | "m3" => runEval ([] : RecTable M3.State) m3Eval opLines
+  | "m4" => runEval ([] : RecTable M4.State) m4Eval opLines
+  | "m5" => runEval ({ tbl := [], plan := {} } : M5EvalState) m5Eval opLines
+  | "m6" => runEval ([] : RecTable M6.State) m6Eval opLines
+  | _ => .error s!"未知模块 `{moduleName}`（可用 m1..m6）"
+
 end AgentxxVerify.Gen
 
-def main (args : List String) : IO UInt32 := do
-  let outDir : String := match args with
-    | d :: _ => d
-    | [] => "fixtures"
-  IO.FS.createDirAll (System.FilePath.mk outDir)
+/-- 命令行参数：输出目录、种子、步数与 `--expects` 模式 -/
+structure GenOptions where
+  outDir  : Option String := none
+  seeds   : List Nat := []
+  steps   : Nat := 600
+  m2Steps : Nat := 400
+  expects : Option String := none
+
+private def needNat (flag v : String) : Except String Nat :=
+  match AgentxxVerify.Gen.parseNat v with
+  | some n => .ok n
+  | none => .error s!"{flag} 需要数字，得到 `{v}`"
+
+private def parseGenOptions : List String → Except String GenOptions
+  | [] => .ok {}
+  | "--seed" :: v :: rest => do
+    let n ← needNat "--seed" v
+    let o ← parseGenOptions rest
+    -- 递归先走完后面的参数，这里往前插才能保持命令行上的顺序
+    return { o with seeds := n :: o.seeds }
+  | "--steps" :: v :: rest => do
+    let n ← needNat "--steps" v
+    let o ← parseGenOptions rest
+    return { o with steps := n }
+  | "--m2-steps" :: v :: rest => do
+    let n ← needNat "--m2-steps" v
+    let o ← parseGenOptions rest
+    return { o with m2Steps := n }
+  | "--expects" :: v :: rest => do
+    let o ← parseGenOptions rest
+    return { o with expects := some v }
+  | "--seed" :: [] | "--steps" :: [] | "--m2-steps" :: [] | "--expects" :: [] =>
+    .error "选项后面缺少参数"
+  | a :: rest =>
+    if a.toList.head? == some '-' then .error s!"未知选项 `{a}`"
+    else do
+      let o ← parseGenOptions rest
+      return { o with outDir := some a }
+
+/-- `--expects` 模式：按操作文件跑模型，写出 `expects.txt` -/
+private def runExpects (outDir opsPath : String) : IO UInt32 := do
+  let text ← IO.FS.readFile (System.FilePath.mk opsPath)
+  let lines := ((text.splitOn "\n").map AgentxxVerify.Gen.trimWs).filter
+    (fun l => !l.isEmpty && l.toList.head? != some '#')
+  let (modName?, body) :=
+    match lines with
+    | l :: rest =>
+      match AgentxxVerify.Gen.splitWs l with
+      | ["module", m] => (some m, rest)
+      | _ => (none, rest)
+    | [] => (none, [])
+  let m ← match modName? with
+    | some m => pure m
+    | none => do
+      IO.eprintln s!"[gen_vectors] {opsPath} 第一行应是 `module m1..m6`"
+      return 1
+  match AgentxxVerify.Gen.evalOps m body with
+  | .error e =>
+    IO.eprintln s!"[gen_vectors] {e}"
+    return 1
+  | .ok outs =>
+    let header :=
+      [ "# 操作序列的模型预期结果（gen_vectors --expects 生成，给 verify_shrink 用）"
+      , "# 每行: <op> <参数...> | <预期结果>" ]
+    IO.FS.writeFile (System.FilePath.mk (outDir ++ "/expects.txt"))
+      (String.intercalate "\n" (header ++ outs) ++ "\n")
+    IO.println s!"wrote {outDir}/expects.txt ({outs.length} ops)"
+    return 0
+
+/-- 默认模式：写模型清单与各模块的测试向量 -/
+private def runGenerate (outDir : String) (opts : GenOptions) : IO UInt32 := do
   -- 模型清单（判定码、枚举、结构字段、操作名）：读 AgentxxVerify 的 olean 环境导出
   Lean.initSearchPath (← Lean.findSysroot)
     (sp := [(← IO.currentDir) / ".lake" / "build" / "lib" / "lean"])
@@ -789,34 +1320,51 @@ def main (args : List String) : IO UInt32 := do
     return 1
   IO.FS.writeFile (System.FilePath.mk (outDir ++ "/schema.txt")) schemaText
   IO.println s!"wrote {outDir}/schema.txt"
+  let seeds := if opts.seeds.isEmpty then [12345, 987654321] else opts.seeds
   let header :=
     [ "# M2 ToolModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）"
     , "# 每行: <op> <参数...> | <判定码> [token] [缺失列表]"
     , "# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::ToolModule，逐行比对）"
     ]
-  let body1 := AgentxxVerify.Gen.runM2 12345 400
-  let body2 := AgentxxVerify.Gen.runM2 987654321 400
   -- 每段以 `reset` 开头：C++ 侧重建模块（初始状态）
-  let lines := header ++ ["# 向量段 1（种子 12345）", "reset | ok"] ++ body1
-    ++ ["# 向量段 2（种子 987654321）", "reset | ok"] ++ body2
-  let path := System.FilePath.mk (outDir ++ "/m2_tool_vectors.txt")
-  IO.FS.writeFile path (String.intercalate "\n" lines ++ "\n")
-  IO.println s!"wrote {outDir}/m2_tool_vectors.txt ({body1.length + body2.length} steps)"
-  -- 其它受检模块：每份文件两段固定种子的转移序列
-  let seeds := [12345, 987654321]
+  let mut seg := 0
+  let mut m2Lines := header
+  let mut m2Total := 0
+  for seed in seeds do
+    seg := seg + 1
+    let body := AgentxxVerify.Gen.runM2 seed opts.m2Steps
+    m2Lines := m2Lines ++ [ s!"# 向量段 {seg}（种子 {seed}）", "reset | ok" ] ++ body
+    m2Total := m2Total + body.length
+  IO.FS.writeFile (System.FilePath.mk (outDir ++ "/m2_tool_vectors.txt"))
+    (String.intercalate "\n" m2Lines ++ "\n")
+  IO.println s!"wrote {outDir}/m2_tool_vectors.txt ({m2Total} steps)"
+  -- 其它受检模块：每份文件按种子分段的转移序列
   let _ ← AgentxxVerify.Gen.writeVectors outDir "m1_session_vectors.txt"
     "M1 SessionModule 的测试向量" "verify::SessionModule"
-    (fun s => AgentxxVerify.Gen.runM1 s 600) seeds
+    (fun s => AgentxxVerify.Gen.runM1 s opts.steps) seeds
   let _ ← AgentxxVerify.Gen.writeVectors outDir "m3_task_vectors.txt"
     "M3 TaskModule 的测试向量" "verify::TaskModule"
-    (fun s => AgentxxVerify.Gen.runM3 s 600) seeds
+    (fun s => AgentxxVerify.Gen.runM3 s opts.steps) seeds
   let _ ← AgentxxVerify.Gen.writeVectors outDir "m4_event_vectors.txt"
     "M4 EventModule 的测试向量" "verify::EventModule"
-    (fun s => AgentxxVerify.Gen.runM4 s 600) seeds
+    (fun s => AgentxxVerify.Gen.runM4 s opts.steps) seeds
   let _ ← AgentxxVerify.Gen.writeVectors outDir "m5_extension_vectors.txt"
     "M5 ExtensionModule 的测试向量" "verify::ExtensionModule / verify::DispatchPlan"
-    (fun s => AgentxxVerify.Gen.runM5 s 600) seeds
+    (fun s => AgentxxVerify.Gen.runM5 s opts.steps) seeds
   let _ ← AgentxxVerify.Gen.writeVectors outDir "m6_subscriber_vectors.txt"
     "M6 SubscriberModule 的测试向量" "verify::SubscriberModule"
-    (fun s => AgentxxVerify.Gen.runM6 s 600) seeds
+    (fun s => AgentxxVerify.Gen.runM6 s opts.steps) seeds
   return 0
+
+def main (args : List String) : IO UInt32 := do
+  let opts ← match parseGenOptions args with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln s!"[gen_vectors] {e}"
+      IO.eprintln "用法: gen_vectors <输出目录> [--seed N]... [--steps N] [--m2-steps N] [--expects <操作文件>]"
+      return 1
+  let outDir : String := opts.outDir.getD "fixtures"
+  IO.FS.createDirAll (System.FilePath.mk outDir)
+  match opts.expects with
+  | some opsPath => runExpects outDir opsPath
+  | none => runGenerate outDir opts

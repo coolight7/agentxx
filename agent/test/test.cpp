@@ -273,6 +273,14 @@ int main(int argn, char** argv) {
             agentxx::test::runMcpStdioServerProcess();
             return 0;
         }
+        // 隐藏模式: 按操作文件求值受检模块状态机（给 verify_shrink 缩短失败序列用）
+        if (strcmp(argv[i], "--verify-eval") == 0) {
+            if (i + 1 >= argn) {
+                std::cerr << "[Error] --verify-eval 需要操作文件路径" << std::endl;
+                return 2;
+            }
+            return agentxx::test::runVerifyEval(argv[i + 1]);
+        }
     }
     // 子进程用例要启动本程序自身: 先取绝对路径 (相对路径在切换工作目录后会失效)
     if (argn > 0 && argv[0] != nullptr) {
