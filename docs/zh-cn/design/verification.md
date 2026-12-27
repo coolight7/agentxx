@@ -116,8 +116,8 @@ Lean 里机检的性质（`M2Tool.lean`）：
   不写回 resume 值；
 - `RespInterrupt` 新增 `reqId` / `epoch`（应答者原样回显）；`AgentIOBase::registerOnBus` 与
   `installAsyncInterruptResponders` 已同步回显；
-- 已知差异：`ReqInterrupt` 由不属于 `AgentSession` 的应答者（测试里直接 `registerServer`）
-  应答时，回显的编号与代次为 0，会被判为失效。
+- 请求方按自己的 `reqId` / `epoch` 调 `resolve_interrupt`，不要求应答者回显；
+  测试里直接 `registerServer` 的应答者回显为 0 也照常受理。
 
 ### 2.3 其余受检模块（M1、M3、M4、M5、M6）
 
@@ -172,7 +172,8 @@ M5 的接入见 2.3.2。
 - 流式定稿占下的那一条由下一次展示历史写入提交；展示历史按窗口合并写入，所以再次定稿前
   先刷出待写入队列，队列已被清掉时用 `release()` 归还位置。日志序号以数据库为准，模块里
   的计数只跟着走，可能差一两条事件。
-- `claim_input` 每次一条；`drop_claim` 没有接到产品路径（放弃输入是直接改记录状态）。
+- `claim_input` 每次一条；模型一次认领整个队列，所以队列里正好只剩一条时，放弃这条输入
+  记作「认领 + 放弃认领」（`drop_claim`）；队列里还有别的条目时只改数据库里的记录状态。
 - `EventBridge` 的展示增量仍是即时发布，没有改成由已提交日志派生。
 - 模块的 `writerEpoch` 与数据库的 `writer_epoch` 各自记录（数据库每次打开写连接自增），
   没有互相同步。

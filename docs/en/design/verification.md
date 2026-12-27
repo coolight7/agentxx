@@ -132,9 +132,8 @@ call; cancel and interrupt are rethrown as usual.
   other than `Ok` (a late answer after cancel) only logs, the resume value is not written back;
 - `RespInterrupt` gains `reqId` / `epoch` (the responder echoes them back unchanged);
   `AgentIOBase::registerOnBus` and `installAsyncInterruptResponders` echo them as well;
-- known difference: when `ReqInterrupt` is answered by a responder that is not an
-  `AgentSession` (tests register a server directly), the echoed id and epoch are 0 and the
-  answer is treated as stale.
+- the runner calls `resolve_interrupt` with the request's own id and epoch, so a responder
+  that leaves the echo at 0 (a server registered directly in tests) is accepted too.
 
 ### 2.3 Other checked modules (M1, M3, M4, M5, M6)
 
@@ -199,8 +198,9 @@ Known differences:
   view history coalesces writes, so another finalize first flushes the pending queue, and when
   the queue is already gone `release()` gives the slot back. The database owns the log sequence
   numbers; the counters in the module follow along and may be off by one or two events.
-- `claim_input` takes one item at a time; `drop_claim` is not used on a product path (dropping
-  an input changes the record status directly).
+- `claim_input` takes one item at a time; the model claims the whole queue at once, so when a
+  single item is left in the queue, dropping it is recorded as claim + `drop_claim`; when more
+  items are queued, dropping only changes the record status in the database.
 - View deltas from `EventBridge` are still published immediately, not derived from the committed
   log.
 - The module's `writerEpoch` and the database's `writer_epoch` are recorded separately (the
