@@ -1,4 +1,5 @@
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -78,7 +79,31 @@ AgentContext::~AgentContext() {
     }
 }
 
+Session::Session() {
+    // 展示增量由 ViewHistory 在写入生效后回调发出：持久化模式 = 日志写库成功之后，
+    // 内存模式 = 写入内存窗口后（见 [ViewHistory::append] / [ViewHistory::update]）
+    viewHistory_.setDeltaSink([this](const ViewMessage& msg, bool isAppend) {
+        emitViewDelta(msg, isAppend);
+    });
+}
+
 Session::~Session() = default;
+
+void Session::emitViewDelta(const ViewMessage& msg, bool isAppend) {
+    if (!io) {
+        return;
+    }
+    // 增量发的是日志里那一行：附件只留元数据（dataUrl 不入增量，与日志载荷同一规则）
+    ViewMessage out = msg;
+    for (auto& att : out.attachments) {
+        att.dataUrl.clear();
+    }
+    WireDelta delta;
+    delta.message = std::make_shared<ViewMessage>(std::move(out));
+    delta.type    = isAppend ? WireDelta::Type::InsertMessage : WireDelta::Type::UpdateMessage;
+    delta.seq     = nextDeltaSeq();
+    io->sendToPeer(std::move(delta));
+}
 
 void Session::setStoreHooks(SessionStoreHooks hooks) {
     assertIoThread();

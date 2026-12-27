@@ -164,7 +164,7 @@ enum class SessionActivity : uint8_t {
 class Session : public IoThreadBound {
 public:
 
-    Session() = default;
+    Session();
     ~Session();
 
     /// 本会话的 IO
@@ -295,8 +295,10 @@ public:
     }
 
     /// 更新一条已存在的历史消息 (按 msg.id 定位)
-    void updateViewMessage(ViewMessage msg) {
-        viewHistory_.update(std::move(msg));
+    /// - `announceDelta` false: 只更新内存与持久化，提交后不发 UpdateMessage 增量
+    ///   （流式文本追加这类已经有 token 增量的更新用）
+    void updateViewMessage(ViewMessage msg, bool announceDelta = true) {
+        viewHistory_.update(std::move(msg), announceDelta);
     }
 
     /// 整段替换展示历史 (插件接口表 `set_view_messages`)
@@ -554,6 +556,11 @@ public:
 private:
     /// 待注入输入 (next-step / inject; 仅 io 线程; 与消息队列同一种条目类型)
     std::vector<MessageQueueItem> pendingInputs_;
+
+    /// 发一条展示增量（追加 / 更新）
+    /// - 由 ViewHistory 在写入生效后回调（持久化模式 = 日志提交成功之后）
+    /// - 没有 io（headless）时丢弃
+    void emitViewDelta(const ViewMessage& msg, bool isAppend);
 
     /// 最近一次已提示的持久化失败原因 (去重)
     std::string lastPersistWarning_;

@@ -44,6 +44,8 @@ void reportPersistFailure(
     vm.tip->tipLevel = ViewMessage::TipLevel::Warning;
     vm.collapsed     = true;
     vm.id            = session->appendViewMessage(vm);
+    // 写库已失败: 这条提示行本身不会（在这一次）写进日志，不能等“提交后再发”，
+    // 这里直接发给对端
     auto delta = WireDelta{
         .message = std::make_shared<ViewMessage>(std::move(vm)),
         .type    = WireDelta::Type::InsertMessage,
@@ -120,11 +122,13 @@ SessionStoreHooks makeSessionStoreHooks(
     std::weak_ptr<Session> weakSession = session;
     return SessionStoreHooks{
         .onAppendViewMessage =
-            [store,
-             sessionId,
-             weakSession](const ViewMessage& msg, uint64_t counter, uint64_t seq) {
+            [store, sessionId, weakSession](
+                const ViewMessage& msg,
+                uint64_t           counter,
+                uint64_t           seq
+            ) -> bool {
                 const auto sessionPtr = weakSession.lock();
-                writeSessionJournalEvent(sessionPtr, [&]() {
+                const bool ok         = writeSessionJournalEvent(sessionPtr, [&]() {
                     return store->appendViewMessage(sessionId, msg, counter, seq);
                 });
                 // 自动标题 (首条用户消息预览) 上一步已随消息写入会话库: 同步到会话统计,
@@ -134,8 +138,7 @@ SessionStoreHooks makeSessionStoreHooks(
                 if ((msg.role == ViewMessage::Role::User
                      || msg.role == ViewMessage::Role::Event)
                     && !msg.text.empty()) {
-                    if (auto sessionPtr = weakSession.lock();
-                        sessionPtr && sessionPtr->contextStats
+                    if (sessionPtr && sessionPtr->contextStats
                         && sessionPtr->contextStats->title.empty()) {
                         auto title = sessionTitlePreview(msg.text);
                         if (!title.empty()) {
@@ -143,14 +146,17 @@ SessionStoreHooks makeSessionStoreHooks(
                         }
                     }
                 }
-                reportPersistFailure(weakSession.lock(), store, sessionId);
+                reportPersistFailure(sessionPtr, store, sessionId);
+                return ok;
             },
         .onUpdateViewMessage =
-            [store, sessionId, weakSession](const ViewMessage& msg) {
-                writeSessionJournalEvent(weakSession.lock(), [&]() {
+            [store, sessionId, weakSession](const ViewMessage& msg) -> bool {
+                const auto sessionPtr = weakSession.lock();
+                const bool ok         = writeSessionJournalEvent(sessionPtr, [&]() {
                     return store->updateViewMessage(sessionId, msg);
                 });
-                reportPersistFailure(weakSession.lock(), store, sessionId);
+                reportPersistFailure(sessionPtr, store, sessionId);
+                return ok;
             },
         .onLoadViewPage =
             [store, sessionId, toolArgsNormalizer = std::move(toolArgsNormalizer)](

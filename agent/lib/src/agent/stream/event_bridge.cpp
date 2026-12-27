@@ -253,11 +253,9 @@ void EventBridge::routeStreamThink(const ViewMessage::ThinkData& data) {
         return;
     }
     merged.think = think;
-    emitDelta(WireDelta{
-        .message = std::make_shared<ViewMessage>(merged),
-        .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
-    });
     session_->updateViewMessage(std::move(merged));
+    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 UpdateMessage
+    session_->flushViewMessages();
 }
 
 void EventBridge::appendToStepRow(
@@ -275,7 +273,8 @@ void EventBridge::appendToStepRow(
     if (updated.startTimeMs > 0) {
         updated.durationMs = std::max<int64_t>(0, nowMs() - updated.startTimeMs);
     }
-    session_->updateViewMessage(std::move(updated));
+    // 文本追加已经有下面的 token 增量，不再另发整条 UpdateMessage
+    session_->updateViewMessage(std::move(updated), /*announceDelta=*/false);
     emitDelta(WireDelta{
         .text  = std::string{text},
         .msgId = row.msgId,
@@ -336,15 +335,10 @@ void EventBridge::mergeStreamThink(const ViewMessage::ThinkData& data) {
 }
 
 std::string EventBridge::commitStreamRow(ViewMessage row, bool usedStreamingSlot) {
-    // 发出去的副本必须先带好 id (下面 move 进了会话)
-    ViewMessage out = row;
-    const auto  id  = usedStreamingSlot ? session_->finalizeStreamingView(std::move(row))
-                                        : session_->appendViewMessage(std::move(row));
-    out.id          = id;
-    emitDelta(agentxx::agent::WireDelta{
-        .message = std::make_shared<ViewMessage>(std::move(out)),
-        .type    = agentxx::agent::WireDelta::Type::InsertMessage,
-    });
+    const auto id = usedStreamingSlot ? session_->finalizeStreamingView(std::move(row))
+                                      : session_->appendViewMessage(std::move(row));
+    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
+    session_->flushViewMessages();
     return id;
 }
 
@@ -454,10 +448,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
         }
         vm.collapsed = true;
         vm.id        = session_->appendViewMessage(vm);
-        emitDelta(WireDelta{
-            .message = std::make_shared<ViewMessage>(std::move(vm)),
-            .type    = WireDelta::Type::InsertMessage,
-        });
+        // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
         session_->flushViewMessages();
         return;
     }
@@ -517,10 +508,8 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                 }
                 row.think = merged;
                 session_->updateViewMessage(row);
-                emitDelta(WireDelta{
-                    .message = std::make_shared<ViewMessage>(std::move(row)),
-                    .type    = WireDelta::Type::UpdateMessage,
-                });
+                // 展示增量由提交后的日志派生：写成功才会发 UpdateMessage
+                session_->flushViewMessages();
             };
             // 定稿对账 (只用本步骤内已定稿的段):
             // - 无段   → 最终文本可见则新建一行 (非流式/网关缓冲)
@@ -620,10 +609,8 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                     return;
                 }
                 session_->updateViewMessage(row);
-                emitDelta(WireDelta{
-                    .message = std::make_shared<ViewMessage>(std::move(row)),
-                    .type    = WireDelta::Type::UpdateMessage,
-                });
+                // 展示增量由提交后的日志派生：写成功才会发 UpdateMessage
+                session_->flushViewMessages();
             };
 
             reconcileSegment(ViewMessage::Role::Think, reasoning, thinkMeta);
@@ -652,11 +639,8 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                     // 登记 toolCallId → 工具行的 msgId, 供 tool 结果写回定位
                     // (按 id 而非下标: 展示历史窗口会淘汰, 下标会变)
                     toolCallMsgIds_.set(toolCallId, msgId);
-                    // 工具行就是普通历史行: 整条 insert_message (未完成状态)
-                    emitDelta(WireDelta{
-                        .message = std::make_shared<ViewMessage>(std::move(m)),
-                        .type    = WireDelta::Type::InsertMessage,
-                    });
+                    // 工具行就是普通历史行: 写库成功后由日志派生 InsertMessage (未完成状态)
+                    session_->flushViewMessages();
                 }
             }
         } else if (role == "tool") {
@@ -739,12 +723,10 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                 // 回调覆盖库内对应行 (按 msg.id 定位)。
                 if (!row.id.empty()) {
                     session_->updateViewMessage(row);
+                    // 工具结果就是普通历史行的整条覆盖 (成败/耗时看行字段):
+                    // 写库成功后由日志派生 UpdateMessage
+                    session_->flushViewMessages();
                 }
-                // 工具结果就是普通历史行的整条覆盖 (成败/耗时看行字段)
-                emitDelta(WireDelta{
-                    .message = std::make_shared<ViewMessage>(std::move(row)),
-                    .type    = WireDelta::Type::UpdateMessage,
-                });
                 // (edit 工具参数 unified diff: 渲染端自行计算, 无处理者, 不再生成;
                 //  ToolData::diff 字段保留供未来)
             } else {

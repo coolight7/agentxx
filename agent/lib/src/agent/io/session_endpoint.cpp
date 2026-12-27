@@ -1760,12 +1760,7 @@ void SessionRuntime::onInterruptAsked(int64_t id, std::string_view argJson) {
     vm.collapsed                  = false;
     vm.id                         = sess->appendViewMessage(vm);
     interruptRows_[id]            = InterruptRowRef{vm.id, vm.interrupt->ui};
-    auto d                        = WireDelta{
-                               .message = std::make_shared<ViewMessage>(vm),
-                               .type    = WireDelta::Type::InsertMessage,
-    };
-    d.seq = sess->nextDeltaSeq();
-    publishFromSession(WireMessage{std::move(d)});
+    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
     sess->flushViewMessages();
 }
 
@@ -1809,12 +1804,7 @@ void SessionRuntime::onInterruptSettled(
             break;
     }
     sess->updateViewMessage(vm);
-    auto d = WireDelta{
-        .message = std::make_shared<ViewMessage>(vm),
-        .type    = WireDelta::Type::UpdateMessage,
-    };
-    d.seq = sess->nextDeltaSeq();
-    publishFromSession(WireMessage{std::move(d)});
+    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 UpdateMessage
     sess->flushViewMessages();
 }
 
@@ -2126,12 +2116,7 @@ asio::awaitable<void> SessionRuntime::run() {
             vm.tip->tipLevel = ViewMessage::TipLevel::Error;
             vm.collapsed     = true;
             vm.id            = sess->appendViewMessage(vm);
-            auto d = WireDelta{
-                .message = std::make_shared<ViewMessage>(std::move(vm)),
-                .type    = WireDelta::Type::InsertMessage,
-            };
-            d.seq = sess->nextDeltaSeq();
-            publishFromSession(WireMessage{std::move(d)});
+            // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
             sess->flushViewMessages();
         };
 

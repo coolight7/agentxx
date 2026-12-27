@@ -139,12 +139,14 @@ struct HookCounters {
 agentxx::agent::SessionStoreHooks countingHooks(HookCounters* c) {
     return agentxx::agent::SessionStoreHooks{
         .onAppendViewMessage =
-            [c](const ViewMessage&, uint64_t, uint64_t) {
+            [c](const ViewMessage&, uint64_t, uint64_t) -> bool {
                 ++c->append;
+                return true;
             },
         .onUpdateViewMessage =
-            [c](const ViewMessage&) {
+            [c](const ViewMessage&) -> bool {
                 ++c->update;
+                return true;
             },
         .onSaveLlmMessages =
             [c](std::string_view) {

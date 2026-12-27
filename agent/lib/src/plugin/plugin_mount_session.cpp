@@ -235,19 +235,11 @@ std::string
             XX_LOGD("append_view_messages: drop a visually blank message (role={})", int(msg.role));
             continue;
         }
-        // 发出去的副本要先带好 id (下面 move 进了会话)
-        auto       out = msg;
-        const auto id  = session->appendViewMessage(std::move(msg));
-        out.id         = id;
+        const auto id = session->appendViewMessage(std::move(msg));
         ids.push_back(id);
-        if (session->io) {
-            agentxx::agent::WireDelta delta;
-            delta.type    = agentxx::agent::WireDelta::Type::InsertMessage;
-            delta.message = std::make_shared<agentxx::agent::ViewMessage>(std::move(out));
-            delta.seq     = session->nextDeltaSeq();
-            session->io->sendToPeer(std::move(delta));
-        }
     }
+    // 展示增量由提交后的日志派生：把写入的这几条都发出去，写成功才会发 InsertMessage
+    session->flushViewMessages();
     return idArrayJson(ids);
 }
 
@@ -283,17 +275,11 @@ std::string
             missing.push_back(msg.id);
             continue;
         }
-        auto out = msg;
         session->updateViewMessage(std::move(msg));
         ++updated;
-        if (inWindow && session->io) {
-            agentxx::agent::WireDelta delta;
-            delta.type    = agentxx::agent::WireDelta::Type::UpdateMessage;
-            delta.message = std::make_shared<agentxx::agent::ViewMessage>(std::move(out));
-            delta.seq     = session->nextDeltaSeq();
-            session->io->sendToPeer(std::move(delta));
-        }
     }
+    // 展示增量由提交后的日志派生：把写入的这几条都发出去，写成功才会发 UpdateMessage
+    session->flushViewMessages();
     return updateResultJson(updated, missing);
 }
 

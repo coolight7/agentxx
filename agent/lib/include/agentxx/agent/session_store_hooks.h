@@ -20,11 +20,13 @@ struct SessionStoreHooks {
     /// 追加展示历史消息后调用 (msg 已含分配 id; msgIdCounter 为追加后计数,
     /// 供重启恢复时延续 id 分配; seq 为该消息的持久化序号, 见
     /// [ViewHistory::lastViewSeq], 供重连增量补拉)
-    std::function<void(const ViewMessage&, uint64_t msgIdCounter, uint64_t seq)>
+    /// - `return` 是否写库成功（日志已提交）；展示增量只在提交成功后发出
+    std::function<bool(const ViewMessage&, uint64_t msgIdCounter, uint64_t seq)>
         onAppendViewMessage;
 
     /// 更新一条已持久化历史消息后调用 (msg 已含分配 id; 如 tool 结果写回)
-    std::function<void(const ViewMessage&)> onUpdateViewMessage;
+    /// - `return` 是否写库成功（日志已提交）
+    std::function<bool(const ViewMessage&)> onUpdateViewMessage;
 
     /// 读取展示历史页 `[start, start + count)` (绝对下标区间)
     /// - 由会话在"请求的范围超出内存窗口"时调用 (窗口化后更早的页只能回库取)

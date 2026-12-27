@@ -54,6 +54,9 @@ std::string ViewHistory::append(ViewMessage msg, std::string_view reuseId) {
             .counter  = msgIdCounter_,
             .seq      = viewSeq,
         });
+    } else {
+        // 内存模式 (没有会话库): 没有日志要写, 写入内存窗口即生效, 直接发增量
+        emitViewDelta(viewWindow_.back(), true);
     }
     // 窗口淘汰 (只在待写入磁盘队列为空时真正删除, 见 maybeEvictViewWindow)
     maybeEvictViewWindow();
@@ -102,7 +105,7 @@ std::string ViewHistory::finalizeStreaming(ViewMessage finalMsg) {
     return append(std::move(finalMsg), id);
 }
 
-void ViewHistory::update(ViewMessage msg) {
+void ViewHistory::update(ViewMessage msg, bool announceDelta) {
     assertIoThread();
 
     if (msg.id.empty()) {
@@ -113,14 +116,19 @@ void ViewHistory::update(ViewMessage msg) {
     // 则回退线性扫描并修复索引 (窗口/索引仅本类维护, 回退属防御)
     const auto absIndex = absoluteIndexOfId(msg.id);
     if (absIndex.has_value()) {
-        viewWindow_[*absIndex - viewWindowBase_] = std::move(msg);
+        const auto pos = static_cast<size_t>(*absIndex - viewWindowBase_);
+        viewWindow_[pos] = std::move(msg);
         // 持久化 (节流, 尽力而为): 覆盖库内对应行, 供重启恢复
         if (hooks_.onUpdateViewMessage) {
             enqueueViewPersist(PendingViewOp{
                 .isAppend = false,
                 .absIndex = *absIndex,
                 .counter  = 0,
+                .seq      = 0,
+                .announce = announceDelta,
             });
+        } else if (announceDelta) {
+            emitViewDelta(viewWindow_[pos], false);
         }
         return;
     }
@@ -129,7 +137,11 @@ void ViewHistory::update(ViewMessage msg) {
     //   客户端的显示以定稿的整条 upsert 为准
     XX_LOGD("ViewHistory::update: msg id {} is outside the window, write to store only", msg.id);
     if (hooks_.onUpdateViewMessage) {
-        hooks_.onUpdateViewMessage(msg);
+        if (hooks_.onUpdateViewMessage(msg) && announceDelta) {
+            emitViewDelta(msg, false);
+        }
+    } else if (announceDelta) {
+        emitViewDelta(msg, false);
     }
 }
 
@@ -171,6 +183,16 @@ std::vector<std::string> ViewHistory::replaceAll(std::vector<ViewMessage> msgs) 
 void ViewHistory::setStoreHooks(SessionStoreHooks hooks) {
     assertIoThread();
     hooks_ = std::move(hooks);
+}
+
+void ViewHistory::setDeltaSink(std::function<void(const ViewMessage& msg, bool isAppend)> sink) {
+    deltaSink_ = std::move(sink);
+}
+
+void ViewHistory::emitViewDelta(const ViewMessage& msg, bool isAppend) {
+    if (deltaSink_) {
+        deltaSink_(msg, isAppend);
+    }
 }
 
 void ViewHistory::restore(
@@ -359,8 +381,10 @@ void ViewHistory::enqueueViewPersist(PendingViewOp op) {
     // 同一条行的连续覆盖只留一条: PendingViewOp 只记绝对下标, 回放时读的是行
     // 当前内容, 中间状态没有写入数据库价值 (流式文本反复追加到同一条行时会调用很多次)
     if (false == op.isAppend) {
-        for (const auto& pending : pendingViewOps_) {
+        for (auto& pending : pendingViewOps_) {
             if (false == pending.isAppend && pending.absIndex == op.absIndex) {
+                // 同一行的多个更新合并成一条: 有一次要发增量就发
+                pending.announce = pending.announce || op.announce;
                 return;
             }
         }
@@ -403,13 +427,16 @@ void ViewHistory::flushPendingViewOps() {
                 continue;
             }
             const auto& msg = viewWindow_[static_cast<size_t>(op.absIndex - viewWindowBase_)];
+            // 展示增量由写库结果驱动: 写成功（日志已提交）才发
             if (op.isAppend) {
-                if (hooks_.onAppendViewMessage) {
-                    hooks_.onAppendViewMessage(msg, op.counter, op.seq);
+                if (hooks_.onAppendViewMessage
+                    && hooks_.onAppendViewMessage(msg, op.counter, op.seq)) {
+                    emitViewDelta(msg, true);
                 }
             } else {
-                if (hooks_.onUpdateViewMessage) {
-                    hooks_.onUpdateViewMessage(msg);
+                if (hooks_.onUpdateViewMessage && hooks_.onUpdateViewMessage(msg)
+                    && op.announce) {
+                    emitViewDelta(msg, false);
                 }
             }
         }

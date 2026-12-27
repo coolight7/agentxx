@@ -244,12 +244,8 @@ void appendUserViewMessage(
     if (!session->io) {
         return;
     }
-    auto delta = agentxx::agent::WireDelta{
-        .message = std::make_shared<agentxx::agent::ViewMessage>(std::move(vm)),
-        .type    = agentxx::agent::WireDelta::Type::InsertMessage,
-    };
-    delta.seq = session->nextDeltaSeq();
-    session->io->sendToPeer(std::move(delta));
+    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
+    session->flushViewMessages();
 }
 
 } // namespace

@@ -1420,8 +1420,9 @@ static void testSessionDestructorThreadSafety() {
 
             sess->setStoreHooks(agentxx::agent::SessionStoreHooks{
                 .onAppendViewMessage =
-                    [&](const agentxx::agent::ViewMessage&, uint64_t, uint64_t) {
+                    [&](const agentxx::agent::ViewMessage&, uint64_t, uint64_t) -> bool {
                         hookCalled = true;
+                        return true;
                     },
             });
 
@@ -1447,8 +1448,9 @@ static void testSessionDestructorThreadSafety() {
 
         sess->setStoreHooks(agentxx::agent::SessionStoreHooks{
             .onAppendViewMessage =
-                [&](const agentxx::agent::ViewMessage&, uint64_t, uint64_t) {
+                [&](const agentxx::agent::ViewMessage&, uint64_t, uint64_t) -> bool {
                     hookCalledOffThread = true;
+                    return true;
                 },
         });
 
@@ -1708,12 +1710,14 @@ static TestResult testPendingViewOpsIndexReplay() {
         std::vector<std::pair<bool, std::string>> replayed; // (isAppend, text)
         sess->setStoreHooks(agentxx::agent::SessionStoreHooks{
             .onAppendViewMessage =
-                [&](const V& m, uint64_t, uint64_t) {
+                [&](const V& m, uint64_t, uint64_t) -> bool {
                     replayed.emplace_back(true, m.text);
+                    return true;
                 },
             .onUpdateViewMessage =
-                [&](const V& m) {
+                [&](const V& m) -> bool {
                     replayed.emplace_back(false, m.text);
+                    return true;
                 },
         });
 
@@ -1762,8 +1766,12 @@ static TestResult testPendingViewOpsIndexReplay() {
 
         int updateCalls = 0;
         sess->setStoreHooks(agentxx::agent::SessionStoreHooks{
-            .onAppendViewMessage = [&](const V&, uint64_t, uint64_t) {},
-            .onUpdateViewMessage = [&](const V&) { ++updateCalls; },
+            .onAppendViewMessage = [&](const V&, uint64_t, uint64_t) -> bool { return true; },
+            .onUpdateViewMessage =
+                [&](const V&) -> bool {
+                    ++updateCalls;
+                    return true;
+                },
         });
         auto idA = sess->appendViewMessage(makeMsg(V::Role::Tool, "a"));
         auto idB = sess->appendViewMessage(makeMsg(V::Role::Tool, "b"));
@@ -1789,12 +1797,14 @@ static TestResult testPendingViewOpsIndexReplay() {
         int updateCalls = 0;
         sess->setStoreHooks(agentxx::agent::SessionStoreHooks{
             .onAppendViewMessage =
-                [&](const V&, uint64_t, uint64_t) {
+                [&](const V&, uint64_t, uint64_t) -> bool {
                     ++appendCalls;
+                    return true;
                 },
             .onUpdateViewMessage =
-                [&](const V&) {
+                [&](const V&) -> bool {
                     ++updateCalls;
+                    return true;
                 },
         });
 

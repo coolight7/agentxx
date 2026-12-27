@@ -1738,10 +1738,8 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
             vm.tip->tipLevel = level;
             vm.collapsed     = true;
             vm.id            = session->appendViewMessage(vm);
-            eventBridge->emitDelta(WireDelta{
-                .message = std::make_shared<ViewMessage>(std::move(vm)),
-                .type    = WireDelta::Type::InsertMessage,
-            });
+            // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
+            session->flushViewMessages();
         };
 
     selectModel(sessionId, modelName);
@@ -1954,21 +1952,10 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     // 记录轮次开始: 重置轮级 LLM API 平均生成速度 (token/s) 统计
     eventBridge->handleTurnStart();
 
-    // 用户行先整条下发 (insert_message), 再发轮次标记 (turn_start):
+    // 用户行的 InsertMessage 在展示历史写入生效时已经发出（见 ViewHistory 的增量回调，
+    // 附件只留元数据、dataUrl 不入增量）；紧接着发轮次标记 (turn_start):
     // - 顺序固定为"先整条, 后标记": 插件通道 (PluginChannelAgentIO) 需要从这条行里
     //   取 TURN_START.text / attachments
-    // - 下发的副本清空 attachments[].dataUrl (防大包): 完整 dataUrl 留在历史里,
-    //   需要时由 GetViewMessages 拉取
-    {
-        ViewMessage out = userViewMsg;
-        for (auto& a : out.attachments) {
-            a.dataUrl.clear();
-        }
-        eventBridge->emitDelta(WireDelta{
-            .message = std::make_shared<ViewMessage>(std::move(out)),
-            .type    = WireDelta::Type::InsertMessage,
-        });
-    }
     eventBridge->emitDelta(WireDelta{
         .startTimeMs = startTimeMs,
         .type        = WireDelta::Type::TurnStart,

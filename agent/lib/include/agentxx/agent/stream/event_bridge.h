@@ -29,8 +29,9 @@ namespace events {
 /// GraphEvent -> 会话增量 WireDelta + EventBus 适配器
 /// - 接替 [agentxx::agent::BaseAgent] 的 llm callback 职责: 把 neograph 的 GraphStreamCallback
 /// 翻译成:
-///   1. 会话增量 WireDelta (六个消息级 op + 界面状态标记), 经 emitDelta 发送到对端
-///      (TUI/stdio), 并写入会话历史 (appendViewMessage)
+///   1. 会话增量 WireDelta: 消息级 op (InsertMessage / UpdateMessage) 由已提交的日志派生
+///      (ViewHistory 写库成功后经 Session 的增量回调发出)；流式 token、节点起止等
+///      瞬时增量仍由这里即时经 emitDelta 发送到对端 (TUI/stdio)
 ///   2. 强类型总线事件发布 (EventBus: ModelToken/Error 等)
 ///   3. 可选转发到原始 callback (origCb)
 /// - **展示历史的唯一写者**: 消息边界与内容 (按步骤归组、耗时、可见性、
@@ -162,7 +163,9 @@ private:
     /// - [toolName] 仅 ToolCall 阶段使用 (已解析出的工具名, 可为空)
     void emitGenStatus(agentxx::agent::WireDelta::GenPhase phase, std::string_view toolName = {});
 
-    /// 把一个已定稿的段写成历史行并广播 InsertMessage
+    /// 把一个已定稿的段写成历史行并立即提交
+    /// - 写完调 `flushViewMessages`：写库成功（日志提交）后由 ViewHistory 的增量回调广播
+    ///   InsertMessage，写失败不发
     /// - `row` 的 id 必须是直播槽预留的 id (定稿路径复用)
     /// - `return` 写入数据库后的消息 id
     std::string commitStreamRow(agentxx::agent::ViewMessage row, bool usedStreamingSlot);

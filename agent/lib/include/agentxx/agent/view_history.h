@@ -108,9 +108,11 @@ public:
 
     /// 更新一条已存在的历史消息 (按 msg.id 定位)
     /// - 已绑定持久化回调时按节流规则更新库内对应行 (失败仅记日志)
+    /// - `announceDelta` false: 写入生效后不发 UpdateMessage 增量（流式文本追加这类
+    ///   已有 token 增量的更新用）
     /// - 已在窗口外 (被淘汰) 时**不改内存、直接写库**: 调用方持有的副本可能已过期,
     ///   不能据此重建整行; 客户端最终以定稿的整条 upsert 为准
-    void update(ViewMessage msg);
+    void update(ViewMessage msg, bool announceDelta = true);
 
     /// 整段替换展示历史 (插件接口表 `set_view_messages`)
     /// - 丢弃待写入磁盘队列与直播槽, 重置窗口/计数器/索引, 逐条重新分配 id 与序号,
@@ -153,6 +155,12 @@ public:
 
     /// 绑定持久化回调 (由 SessionsManager 创建 Session 时注入; 测试可不绑定)
     void setStoreHooks(SessionStoreHooks hooks);
+
+    /// 展示增量回调: 一条消息的写入生效后回调（追加 / 更新）
+    /// - 持久化模式: 写库成功（日志提交）之后回调；写失败不回调
+    /// - 内存模式（没有持久化回调）: 写入内存窗口后立即回调
+    /// - `isAppend` true = InsertMessage，false = UpdateMessage
+    void setDeltaSink(std::function<void(const ViewMessage& msg, bool isAppend)> sink);
 
     /// 从持久化状态恢复: 加载尾部窗口 + 总数 + msgIdCounter
     /// - 不触发持久化回调 (恢复本身不产生新的写入)
@@ -222,6 +230,8 @@ private:
         uint64_t absIndex = 0; ///< 该条消息的绝对下标 (= seq - 1)
         uint64_t counter  = 0; ///< isAppend 时的 msgIdCounter (与消息同事务提交)
         uint64_t seq      = 0; ///< isAppend 时的展示历史持久化序号 (见 [lastViewSeq])
+        /// 提交后是否发 UpdateMessage 增量（同一行的多个更新合并时取或）
+        bool     announce = true;
     };
 
     /// 窗口内某条消息的绝对下标; 不在窗口 (已淘汰) 时为空
@@ -234,6 +244,9 @@ private:
     /// 压入一条待写入磁盘 view 操作并按节流规则决定是否立即刷出
     void enqueueViewPersist(PendingViewOp op);
 
+    /// 发一条展示增量（未绑定回调时忽略）
+    void emitViewDelta(const ViewMessage& msg, bool isAppend);
+
     /// 回放并清空待写入磁盘队列 (更新节流时间戳)
     /// - 写库回调里可能追加新行 (如持久化降级提示写一条 Tip 行) 并再次请求刷出,
     ///   用 flushing_ / flushAgain_ 把重入的请求放到本轮结束后再刷
@@ -241,6 +254,9 @@ private:
 
     /// 持久化回调 (与会话共用同一份 SessionStoreHooks; 本类只用其中四个)
     SessionStoreHooks hooks_;
+
+    /// 展示增量回调（见 [setDeltaSink]）
+    std::function<void(const ViewMessage& msg, bool isAppend)> deltaSink_;
 
     /// 窗口内消息 id → 绝对下标索引 (仅 ioContext 线程读写)
     /// - 供 update 的 O(1) 定位: tool 结果写回按 msgId 更新消息,

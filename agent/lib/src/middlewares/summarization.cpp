@@ -1016,34 +1016,19 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
                 agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId,
                 vm.id
             );
-            if (session->io) {
-                session->io->sendToPeer(agentxx::agent::WireDelta{
-                    .seq     = session->nextDeltaSeq(),
-                    .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-                    .type    = agentxx::agent::WireDelta::Type::InsertMessage,
-                });
-            }
+            // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
+            session->flushViewMessages();
         } else {
             // 续跑 (中断恢复后重新执行): 复用首次的提示消息
             vm.id = pendingTipId;
             session->updateViewMessage(vm);
-            if (session->io) {
-                session->io->sendToPeer(agentxx::agent::WireDelta{
-                    .seq     = session->nextDeltaSeq(),
-                    .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-                    .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
-                });
-            }
+            // 展示增量由提交后的日志派生：写成功才会发 UpdateMessage
+            session->flushViewMessages();
         }
     } else {
         vm.id = session->appendViewMessage(vm);
-        if (session->io) {
-            session->io->sendToPeer(agentxx::agent::WireDelta{
-                .seq     = session->nextDeltaSeq(),
-                .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-                .type    = agentxx::agent::WireDelta::Type::InsertMessage,
-            });
-        }
+        // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
+        session->flushViewMessages();
     }
 
     // ---- 2. LLM 同上下文压缩 ----
@@ -1269,13 +1254,8 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
         session->contextStats->contextTokens    = newTokens;
         session->contextStats->maxContextTokens = modelContextMaxToken;
     }
-    if (session->io) {
-        session->io->sendToPeer(agentxx::agent::WireDelta{
-            .seq     = session->nextDeltaSeq(),
-            .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-            .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
-        });
-    }
+    // 展示增量由提交后的日志派生：写成功才会发 UpdateMessage
+    session->flushViewMessages();
     // 本次压缩结束: 清除挂起提示标记 (下次压缩重新追加提示消息)
     agentCtxPtr->middlewareHandleContext->removeGraphDataItem(
         sessionId,

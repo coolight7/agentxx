@@ -85,6 +85,10 @@ static std::shared_ptr<agentxx::events::EventBridge> makeTestBridge(
     std::shared_ptr<TestEbIO>                     io,
     neograph::graph::GraphStreamCallback          origCb = nullptr
 ) {
+    // 与产品一致: 会话的 io 与 EventBridge 的 io 是同一个（展示增量经 session->io 发出）
+    if (io) {
+        session->io = io;
+    }
     return std::make_shared<agentxx::events::EventBridge>(
         "testAgent",
         "thread_42",
