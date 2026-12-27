@@ -1885,6 +1885,10 @@ neograph GraphEngine (run_stream_async)
   `stream/event_bridge_rows.h`)、tps 统计 (`EventBridgeTps`,
   `stream/event_bridge_tps.h`)、总线事件发布器 (`EventBridgePublisher`,
   `stream/event_bridge_publisher.h`); `EventBridge` 只做事件分派与增量下发
+- 消息级增量（`InsertMessage` / `UpdateMessage`）不由这里直接发: 展示历史写入生效后
+  由 `ViewHistory` 经 `Session` 的增量回调发出（持久化模式下写库成功才发）；需要客户端
+  立即看到的写入随后调 `flushViewMessages()` 提交。流式 token、节点起止等瞬时增量仍由
+  `EventBridge::emitDelta` 即时发出
 
 **tps (token/s) 生成速度统计** (EventBridge 持有一个 `EventBridgeTps`, 双级统计):
 - 流级 (窗口推送): 每次 ModelCall 流开始 (节点开始后首个 token) 计时, 每

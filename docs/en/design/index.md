@@ -1241,6 +1241,7 @@ NeoGraph GraphEngine (run_stream_async)
 - Lifetime: `makeCallback()` captures `shared_from_this()`; `AgentContext` holds a `weak_ptr`, locking prior to bus publishing.
 - New GraphEvent types can be supported purely by extending `EventBridge` without modifying `BaseAgent`.
 - State is split into three small objects: step row table (`StepRowTable` / `ToolRowMap`, `stream/event_bridge_rows.h`), TPS statistics (`EventBridgeTps`, `stream/event_bridge_tps.h`) and the bus publisher (`EventBridgePublisher`, `stream/event_bridge_publisher.h`); `EventBridge` only dispatches events and sends deltas.
+- Message-level deltas (`InsertMessage` / `UpdateMessage`) are not sent from here directly: once a view history write takes effect, `ViewHistory` emits the delta through the delta callback of `Session` (with a session store, only after the store write succeeds); writes the client should see at once call `flushViewMessages()` right after writing. Transient deltas such as streaming tokens and node start/end are still sent immediately by `EventBridge::emitDelta`.
 
 **TPS (Token/s) Generation Rate Tracking** (`EventBridge` owns an `EventBridgeTps`; dual-level statistics):
 - Stream Level (Windowed Pushing): Timed from the start of each ModelCall stream (first token after node start), pushing the average rate of the **most recent window** every `tpsPushIntervalSec_` (default 1s) (tokens in window / window duration, reflecting real-time speed rather than cumulative average).

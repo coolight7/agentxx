@@ -178,7 +178,15 @@ M5 的接入见 2.3.2。
   的计数只跟着走，可能差一两条事件。
 - `claim_input` 每次一条；模型一次认领整个队列，所以队列里正好只剩一条时，放弃这条输入
   记作「认领 + 放弃认领」（`drop_claim`）；队列里还有别的条目时只改数据库里的记录状态。
-- `EventBridge` 的展示增量仍是即时发布，没有改成由已提交日志派生。
+- 展示增量（`InsertMessage` / `UpdateMessage`）由 `ViewHistory` 在写入生效后经 `Session`
+  的增量回调发出：持久化模式下写库成功（日志已提交）才发，写失败不发；内存模式（没有
+  会话库）在写入内存窗口后立即发。增量取自提交的那一行（附件只留元数据，`dataUrl`
+  不入增量，与日志载荷同一规则）。流式 token、节点起止等瞬时增量仍由 `EventBridge`
+  即时发出。
+  - 需要客户端立即看到的消息写入（`EventBridge`、插件写历史、中断提示等）写完马上调
+    `flushViewMessages()` 提交；只有“文本追加到已定稿行”（`appendToStepRow`）这类已有
+    token 增量的更新不发 `UpdateMessage`，照常按节流窗口合并写入。
+  - 写库失败时那条降级提示行（`role: Tip`）本身没有提交，它仍直接发给对端。
 - 模块的 `writerEpoch` 从库的 `writer_epoch` 起算，模块作废代次（`cancel()`）后把新代次
   写回库 meta（`noteWriterEpoch`，只增不减）；数据库每次打开写连接仍会把 `writer_epoch`
   加一，两边可能相差写连接的次数。

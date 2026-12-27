@@ -206,8 +206,19 @@ Known differences:
 - `claim_input` takes one item at a time; the model claims the whole queue at once, so when a
   single item is left in the queue, dropping it is recorded as claim + `drop_claim`; when more
   items are queued, dropping only changes the record status in the database.
-- View deltas from `EventBridge` are still published immediately, not derived from the committed
-  log.
+- View deltas (`InsertMessage` / `UpdateMessage`) are emitted by `ViewHistory` through the
+  delta callback of `Session` after a write takes effect: with a session store the delta is
+  sent only when the store write succeeds (the log is committed) and is skipped when the
+  write fails; in memory mode (no store) it is sent right after the in-memory write. The
+  delta carries the committed row (attachments keep metadata only; `dataUrl` is not sent, the
+  same rule as the log payload). Transient deltas (streaming tokens, node start/end) are
+  still sent immediately by `EventBridge`.
+  - Message writes the client should see at once (`EventBridge`, plugin view writes, interrupt
+    hints and so on) call `flushViewMessages()` right after writing; text appended to an
+    already finalized row (`appendToStepRow`) already has token deltas, so no `UpdateMessage`
+    is sent for it and its log write is still coalesced by the throttle window.
+  - When persistence fails, the degraded-persistence hint row (`role: Tip`) itself is not
+    committed, so it is still sent to the peer directly.
 - The module's `writerEpoch` starts from the database's `writer_epoch`, and after the module
   voids the epoch (`cancel()`) the new epoch is written back to the database meta
   (`noteWriterEpoch`, only ever grows); the database still increments `writer_epoch`
