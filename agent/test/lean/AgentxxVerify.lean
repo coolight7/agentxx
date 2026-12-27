@@ -16,4 +16,5 @@ import AgentxxVerify.M1Session
 import AgentxxVerify.Table
 import AgentxxVerify.TableOps
 import AgentxxVerify.Spec
+import AgentxxVerify.Reach
 import AgentxxVerify.Schema
