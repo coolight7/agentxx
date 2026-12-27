@@ -124,6 +124,10 @@ Lean 里机检的性质（`M2Tool.lean`）：
 这五个模块的 C++ 实现与 Lean 模型同名同义，模型是「一个记录」的状态机，C++ 侧是对应的
 单份状态（`SessionModule`）或按编号索引的记录表（`TaskModule`、`EventModule`、
 `ExtensionModule`、`SubscriberModule`，默认 64 条、上限 4096，找不到返回 `Code::Unknown`）。
+记录表的语义（容量、重复键、表满、按键回收、记录级不变式）在 Lean 侧由
+`AgentxxVerify/Table.lean`（`Table`、`insert`、`put`、`del`、`forgetIf`、`step` 与定理）
+和 `AgentxxVerify/TableOps.lean`（`M3Table` / `M4Table` / `M5Table` / `M6Table` 的
+`submit` / `define` / `load` / `attach` / `forget`）建模并证明，生成器与 C++ 共用这套语义；
 测试在 `agentxx_test state_machine` 的定向用例里。
 
 已接入的位置：
@@ -265,6 +269,41 @@ M4 两处产品与模型的差别（接入点照下面的方式上报）：
   只记已登记条目数；
 - M6 的已发布序号与缓冲窗口起点由调用方告知模块（`publish` 与 `set_retained_from`）。
 
+### 2.4 Lean 侧的文件与检查
+
+`agent/test/lean/AgentxxVerify/` 下除各模块模型外的文件：
+
+| 文件 | 内容 |
+|---|---|
+| `Common.lean` | 判定码 `Code` |
+| `Table.lean` | 参数化记录表 `Table R`：容量、键、记录；`get` / `has` / `put` / `del` / `insert` / `keys` / `KeysUnique` / `RecordsInv` / `forgetIf` / `step`；证明插入成功后记录数不超过容量、键不重复、每条记录满足记录级不变式，删除只在条件成立时删掉目标那一条且不影响别的键，表内转移保持这些性质 |
+| `TableOps.lean` | M3 / M4 / M5 / M6 的表级操作与记录级不变式（`M3Table.submit` / `forget`、`M4Table.define` / `forget`、`M5Table.load` / `forget`、`M6Table.attach` / `forget`），以及每个单记录操作保持记录级不变式的引理（`*_recordOk`） |
+| `Spec.lean` | 判定码规范：每个模型操作一条 `<操作>_code` 定理，右边照抄模型的条件分支（共 86 条）；`M3.deliverRoute`、`M6.replayRequest`、`M2Policy.checkPath` 的取值规范；`M1.cancel` 与 `M2.cancel` 没有单一判定码 |
+| `Reach.lean` | 每个模块的 `Reachable`（从初始状态经操作能到达的状态）与 `Inv`，证明 `reachable_inv : Reachable s → Inv s`；M1 `writerEpoch`、M5 `gen`、M6 `publishedSeq` 的单调性 |
+| `Schema.lean` | 从 Lean 环境导出判定码、枚举构造子、结构字段名与模型操作名，`gen_vectors` 写成 `agent/test/fixtures/state_machine/schema.txt` |
+
+不变量与单调性（`Reach.lean`）：
+
+| 模块 | `Inv` | 备注 |
+|---|---|---|
+| M1 | `stepOpen` 开着时轮次一定在进行；`inboxClaimed > 0` 时认领一定开着 | 另证 `openSession` 成功后 `writerEpoch` 不小于原来、`cancel` 使 `writerEpoch` 不减 |
+| M2 | 复用 `M2Tool.lean` 的 `Inv`（位置轮次不超过当前轮次、在用的位置满足 `SlotInv`） | `reachable_inv` 逐操作使用 `inv_*` |
+| M2Policy | `fullAuth = true` 时 `resolvedAsk` 一定记着某个询问编号 | |
+| M3 | 已回收的任务一定在终态（`M3Table.RecordOk`） | 复用 `TableOps.lean` 的 `*_recordOk` |
+| M4 | 有等待记录的事件一定登记过（`wait = .none ∨ defined = true`） | |
+| M5 | 收到清理应答之后挂载一定处于已释放（`cleanupReceipt = true → mnt = .released`） | 另证 `beginMount_gen_mono`：`gen` 只增 |
+| M6 | `True`（关注序号与缓冲起点可由调用方任意设置，没有字段关系在所有操作下成立） | `publish_publishedSeq_mono` 只增，其余操作保持 `publishedSeq` 不变（`*_publishedSeq`） |
+
+模型清单与调用点覆盖的测试（`agentxx_test state_machine`）：
+
+- `testVerifySchema`：读 `schema.txt`，与 C++ 声明表双向对照判定码、枚举项、结构字段与
+  操作名（字段用 `offsetof` 编译期校验存在，操作用成员指针校验存在）；
+- `testVerifyCoverage`：扫描 `agent/lib/{src,include}`（跳过 `verify/`）找每个模型操作的
+  调用点；找不到的必须列在 `kNotWired` 显式清单里（8 项：`PolicyModule` 的
+  `register_mode` / `unregister_mode` / `set_mode` / `check_decision_gen` / `check_path`，
+  `ToolModule::resolve_ask`，`TaskModule::deliver_route`，`SubscriberModule::ack`），
+  清单与扫描结果必须一致。
+
 ## 3. 运行时检查
 
 Lean 证明约束的是模型；实现在运行时拿同一份模型再核一遍，偏差当场报出来。这一层可以
@@ -294,6 +333,9 @@ verify:
 - `agent/client/main.cpp` 的 `applyServerRuntimeConfig` 读到两个值后调
   `verify::setRuntimeOptions`，进程启动时生效一次；非法取值在解析层记警告并保留默认值。
 - 只在编译开关打开的构建里有效：关掉时这两个键不改变任何行为。
+- 诊断包（`buildDiagnosticsText`）加一段 `## verify checks`：`compiled_in=1/0`、当前等级
+  与处理方式，以及 `refused`（判定码不是 `Ok` 的次数）与 `mismatches`（核对不一致次数）
+  两个计数（`verify::runtimeStats()` / `resetRuntimeStats()`，编译开关关闭时恒为 0）。
 
 ### 3.3 检查等级
 
@@ -302,8 +344,8 @@ verify:
 | 等级 | 查什么 | 开销 |
 |---|---|---|
 | `low` | 一次转移的判定码（模块调用本身） | 一次模块调用，不分配、不遍历 |
-| `medium` | 转移之后核对这一条记录：EventHub 的状态与等待、订阅模块的重放区间 | 几次字段比较 |
-| `high` | 遍历全部记录：EventHub 的 `sweepExpired` 核对每条记录的状态与等待、定时源与模块里的定时器标志、模块里缺了哪条记录 | 随记录数增长，由周期任务跑 |
+| `medium` | 转移之后核对这一条记录：EventHub 的状态与等待、订阅模块的重放区间与发布/关注字段、任务记录的 `st` / `delivery` / `claimed` / `pruned`、扩展记录的挂载状态与登记数、会话的流式槽 | 几次字段比较 |
+| `high` | 遍历全部记录：EventHub 的 `sweepExpired` 核对每条记录的状态与等待、定时源与模块里的定时器标志、模块里缺了哪条记录；任务表在收尾处核对全部任务记录与模块里缺的记录；宽限到点时核对全部订阅者记录与产品的关注集合 | 随记录数增长，由周期任务或收尾路径执行 |
 
 `low` 在所有等级下都执行，`medium` 在 medium 与 high 下执行，`high` 只在 high 下执行。
 
@@ -324,7 +366,9 @@ verify:
   `task model deliver`、`session model open`、`subscriber model attach`、
   `extension model begin_mount`、`toolcall verify declare`。
 - 核对不一致：`what` 写成 `"<模块> model <字段或比对名>"`，例如 `event model state`、
-  `event model wait`、`event model timer`、`event model records`、`subscriber model replay`。
+  `event model wait`、`event model timer`、`event model records`、`subscriber model replay`、
+  `subscriber model record`、`subscriber model retainedFrom`、`task model record`、
+  `extension model record`、`session model record`。
 - 预期就是拒绝的操作不算不一致，按预期值比较（如取消之后迟到的中断应答应返回 `Stale`）。
 
 ## 4. C++ 与 Lean 的对应
@@ -356,6 +400,8 @@ verify:
 pwsh -NoProfile -File agent/script/lean_check.ps1
 # 只核对仓库里的向量是否与模型一致（不覆盖文件）
 pwsh -NoProfile -File agent/script/lean_check.ps1 -Check
+# 换种子与步数重新生成（-Seed 可重复）
+pwsh -NoProfile -File agent/script/lean_check.ps1 -Seed 7 -Seed 99 -Steps 400 -M2Steps 300
 # ESBMC 有界检查（未安装时退出码 2）
 pwsh -NoProfile -File agent/script/esbmc_check.ps1
 # 以上两件一起跑；ESBMC 未安装时只报告跳过
@@ -364,7 +410,7 @@ pwsh -NoProfile -File agent/script/verify_check.ps1
 
 ```bash
 # Linux / macOS 上同名脚本（参数一致）
-agent/script/lean_check.sh [--check]
+agent/script/lean_check.sh [--check] [--seed N]... [--steps N] [--m2-steps N]
 agent/script/esbmc_check.sh
 agent/script/verify_check.sh [--check]
 ```
@@ -395,10 +441,16 @@ cancel | ok 0:0:1:abortedBefore
 | `m5_extension_vectors.txt` | `verify::ExtensionModule` 与分发计划 | 判定码、`forget` 的返回值、取到的监听者 |
 | `m6_subscriber_vectors.txt` | `verify::SubscriberModule` | 判定码、`forget` 的返回值、重放结果（`range lo hi` / `fullSync` / `stale`） |
 
-M3 / M4 / M5 / M6 的模型是单个记录，C++ 侧是一张容量 4 的表：生成器自己按表的规则选键、
-判重复与表满，模型函数只负责记录内部的状态转移（表自带的 `forget` 回收也由生成器模拟）。
-每份文件两段固定种子（12345、987654321），每段 600 步（M2 是 400 步）；每段开头是
-`reset | ok`，C++ 侧据此重建模块。
+M3 / M4 / M5 / M6 的模型是单个记录，C++ 侧是一张容量 4 的表：表语义与表级操作由 Lean 的
+`Table.lean` 与 `TableOps.lean` 定义并证明，生成器只负责选键与写出结果。每份文件两段固定
+种子（12345、987654321），每段 600 步（M2 是 400 步）；种子与步数可由脚本参数或
+`gen_vectors` 的 `--seed` / `--steps` / `--m2-steps` 改。每段开头是 `reset | ok`，
+C++ 侧据此重建模块。
+
+`gen_vectors <输出目录> --expects <操作文件>` 按给定的操作序列跑 Lean 模型，写出
+`expects.txt`；`agentxx_test --verify-eval <操作文件>`（隐藏模式）按同一序列跑 C++ 模块并
+打印实际结果；`agent/script/verify_shrink.ps1`（与 `.sh`）反复删操作、两边重算，
+只要还出现不一致就保留更短的序列。用法见脚本头部。
 
 `agentxx_test state_machine` 逐行回放这些向量（同一顺序调用 C++ 侧对应模块），比对每行
 「|」右边的预期结果。任何一行不一致都说明 C++ 实现与 Lean 模型出现了偏差。
@@ -427,7 +479,12 @@ M3 / M4 / M5 / M6 的模型是单个记录，C++ 侧是一张容量 4 的表：�
 
 ## 6. 证明覆盖与可信基
 
-- **被证明的**：Lean 模型里的状态机与不变量（由 `lake build` 机检）。
+- **被证明的**：Lean 模型里的状态机与不变量（由 `lake build` 机检），包括记录表语义
+  （`Table.lean` / `TableOps.lean`）、每个操作的判定码规范（`Spec.lean`）、每个模块的
+  可达状态不变量与单调性（`Reach.lean`）。
+- **模型与 C++ 的对照**：`schema.txt` 与 C++ 声明表的双向检查（`testVerifySchema`）、
+  模型操作在 C++ 里的调用点覆盖检查（`testVerifyCoverage`，未接入项进 `kNotWired` 清单），
+  加上第 5.1 节的向量回放。
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、模型。
   C++ 与模型的一致性靠第 4 节的对应约定、第 5.1 节的向量回放测试、第 3 节的运行时检查
   与代码评审保证，
