@@ -1287,6 +1287,20 @@ void testVerifyRuntime() {
     XX_TEST_EXPECT_EQ(std::string{checkLevelName(CheckLevel::High)}, std::string{"high"});
     XX_TEST_EXPECT_EQ(std::string{checkActionName(CheckAction::Warn)}, std::string{"warn"});
 
+    // 计数: 只有确实上报的判定码与不一致才累加
+    setRuntimeOptions(RuntimeOptions{CheckLevel::Medium, CheckAction::Warn});
+    resetRuntimeStats();
+    check(CheckLevel::Low, "test", "subject", Code::WrongPhase);
+    check(CheckLevel::Low, "test", "subject", Code::Ok);
+    reportMismatch(CheckLevel::Medium, "test", "subject", "detail");
+    if constexpr (kRuntimeChecks) {
+        XX_TEST_EXPECT_EQ(runtimeStats().refused, uint64_t{1});
+        XX_TEST_EXPECT_EQ(runtimeStats().mismatches, uint64_t{1});
+        resetRuntimeStats();
+        XX_TEST_EXPECT_EQ(runtimeStats().refused, uint64_t{0});
+        XX_TEST_EXPECT_EQ(runtimeStats().mismatches, uint64_t{0});
+    }
+
     setRuntimeOptions(saved);
 }
 

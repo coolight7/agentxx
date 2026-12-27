@@ -32,6 +32,28 @@ void appendPromptSegment(std::string& combined, const std::string& segment) {
     combined += segment;
 }
 
+/// 受检会话模块与展示历史核对（中等）: 直播槽占着 ↔ 模型 `streamOpen`
+/// - 只有接入会话库（日志写入）时才跟踪流式状态, 内存会话不比
+void verifySessionStream(
+    const verify::SessionModule& mod, bool hasStoreHooks, bool productStreaming
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (!hasStoreHooks) {
+            return;
+        }
+        const bool modelOpen = mod.record().streamOpen;
+        if (modelOpen == productStreaming) {
+            return;
+        }
+        verify::reportMismatch(
+            verify::CheckLevel::Medium,
+            "session model record",
+            "session",
+            fmt::format("streamOpen model={} product={}", modelOpen, productStreaming)
+        );
+    }
+}
+
 } // namespace
 
 AgentContext::AgentContext() = default;
@@ -126,7 +148,13 @@ std::string Session::beginStreamingView(ViewMessage skeleton) {
             );
         }
     }
-    return viewHistory_.beginStreaming(std::move(skeleton));
+    const auto id = viewHistory_.beginStreaming(std::move(skeleton));
+    verifySessionStream(
+        sessionModule_,
+        viewHistory_.hasStoreHooks(),
+        viewHistory_.streamingView.has_value()
+    );
+    return id;
 }
 
 void Session::appendStreamingText(std::string_view text) {
@@ -188,7 +216,13 @@ std::string Session::finalizeStreamingView(ViewMessage finalMsg) {
             );
         }
     }
-    return viewHistory_.finalizeStreaming(std::move(finalMsg));
+    const auto id = viewHistory_.finalizeStreaming(std::move(finalMsg));
+    verifySessionStream(
+        sessionModule_,
+        viewHistory_.hasStoreHooks(),
+        viewHistory_.streamingView.has_value()
+    );
+    return id;
 }
 
 void Session::clearStreamingView() {
@@ -204,6 +238,11 @@ void Session::clearStreamingView() {
         }
     }
     viewHistory_.clearStreaming();
+    verifySessionStream(
+        sessionModule_,
+        viewHistory_.hasStoreHooks(),
+        viewHistory_.streamingView.has_value()
+    );
 }
 
 void Session::persistNow(std::string_view reason) {

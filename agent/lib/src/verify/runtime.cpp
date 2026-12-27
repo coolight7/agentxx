@@ -11,6 +11,9 @@ namespace {
 std::atomic<uint8_t>       gCheckLevel{static_cast<uint8_t>(CheckLevel::Medium)};
 std::atomic<uint8_t>       gCheckAction{static_cast<uint8_t>(CheckAction::Warn)};
 std::atomic<AssertHandler> gAssertHandler{nullptr};
+/// 上报计数（诊断包用）
+std::atomic<uint64_t>      gRefused{0};
+std::atomic<uint64_t>      gMismatches{0};
 
 /// ASCII 大小写不敏感比较 (配置文本只有小写字母, 这里不引第三方字符串工具)
 bool equalsIgnoreCase(std::string_view a, std::string_view b) noexcept {
@@ -78,6 +81,7 @@ void check(CheckLevel level, std::string_view what, std::string_view subject, Co
     if (code == Code::Ok || !levelEnabled(level)) {
         return;
     }
+    gRefused.fetch_add(1, std::memory_order_relaxed);
     if (currentAction() == CheckAction::Assert) {
         XX_LOGE(
             "[verify] {} refused: {} code={} (assert)",
@@ -103,12 +107,25 @@ void reportMismatch(
     if (!levelEnabled(level)) {
         return;
     }
+    gMismatches.fetch_add(1, std::memory_order_relaxed);
     if (currentAction() == CheckAction::Assert) {
         XX_LOGE("[verify] {} mismatch: {} ({}) (assert)", what, subject, detail);
         failAssertion();
         return;
     }
     XX_LOGW("[verify] {} mismatch: {} ({})", what, subject, detail);
+}
+
+RuntimeStats runtimeStats() noexcept {
+    return RuntimeStats{
+        gRefused.load(std::memory_order_relaxed),
+        gMismatches.load(std::memory_order_relaxed),
+    };
+}
+
+void resetRuntimeStats() noexcept {
+    gRefused.store(0, std::memory_order_relaxed);
+    gMismatches.store(0, std::memory_order_relaxed);
 }
 
 std::optional<CheckLevel> checkLevelFromText(std::string_view text) noexcept {

@@ -94,6 +94,96 @@ bool isTerminalState(AsyncWorkState state) {
     return state == AsyncWorkState::Finished || state == AsyncWorkState::Failed
            || state == AsyncWorkState::Canceled;
 }
+
+/// 受检任务模块的状态名（核对不一致时写进日志）
+const char* taskModelStateName(verify::TaskState st) {
+    switch (st) {
+        case verify::TaskState::Submitted:
+            return "submitted";
+        case verify::TaskState::Queued:
+            return "queued";
+        case verify::TaskState::Running:
+            return "running";
+        case verify::TaskState::Finished:
+            return "finished";
+        case verify::TaskState::Canceled:
+            return "canceled";
+        case verify::TaskState::Failed:
+            return "failed";
+    }
+    return "?";
+}
+
+/// 产品任务状态对应的模型状态（提交后立即入队，所以不会走到 `submitted`）
+verify::TaskState taskModelStateOf(AsyncWorkState state) {
+    switch (state) {
+        case AsyncWorkState::Queued:
+            return verify::TaskState::Queued;
+        case AsyncWorkState::Running:
+            return verify::TaskState::Running;
+        case AsyncWorkState::Finished:
+            return verify::TaskState::Finished;
+        case AsyncWorkState::Failed:
+            return verify::TaskState::Failed;
+        case AsyncWorkState::Canceled:
+            return verify::TaskState::Canceled;
+    }
+    return verify::TaskState::Queued;
+}
+
+/// 受检任务模块与任务条目核对（中等）: 状态与结果投递标记要一致
+/// - 只在编译开关打开时比对，不一致只上报，不改产品行为
+void verifyTaskRecord(const verify::TaskModule& mod, uint64_t taskId, const AsyncWorkEntry& entry) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto* rec = mod.find(taskId);
+        if (rec == nullptr) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "task model record",
+                fmt::format("id={}", taskId),
+                "missing in model"
+            );
+            return;
+        }
+        if (rec->st != taskModelStateOf(entry.state)) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "task model record",
+                fmt::format("id={}", taskId),
+                fmt::format(
+                    "state model={} product={}",
+                    taskModelStateName(rec->st),
+                    toString(entry.state)
+                )
+            );
+        }
+        const bool modelDelivered = rec->delivery == verify::TaskDelivery::Delivered;
+        if (modelDelivered != entry.delivered) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "task model record",
+                fmt::format("id={}", taskId),
+                fmt::format("delivered model={} product={}", modelDelivered, entry.delivered)
+            );
+        }
+    }
+}
+
+/// 全表核对（高等级）: 任务表里每条任务都要与模型记录对上
+void verifyTaskAll(
+    const verify::TaskModule&                                mod,
+    const std::map<std::string, AsyncWorkEntry, std::less<>>& entries
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (!verify::levelEnabled(verify::CheckLevel::High)) {
+            return;
+        }
+        for (const auto& [_, entry] : entries) {
+            (void)_;
+            verifyTaskRecord(mod, entry.internal.taskId, entry);
+        }
+    }
+}
 int64_t systemNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch()
@@ -686,6 +776,10 @@ AsyncWorkSubmitResult
                 "id={}",
                 seq_
             );
+            // 中等核对: 条目已经在表里，状态应为排队中、未投递
+            if (const auto it = entries_.find(out.asyncId); it != entries_.end()) {
+                verifyTaskRecord(taskModule_, seq_, it->second);
+            }
         }
 
         // 指标: 受理 + 当前排队数峰值
@@ -821,6 +915,7 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
                     "id={}",
                     entry.internal.taskId
                 );
+                verifyTaskRecord(taskModule_, entry.internal.taskId, entry);
             }
             queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(index));
         }
@@ -1239,6 +1334,7 @@ void AsyncWorkManager::finishEntry(
                 "id={}",
                 entry.internal.taskId
             );
+            verifyTaskRecord(taskModule_, entry.internal.taskId, entry);
         }
     }
 
@@ -1363,8 +1459,12 @@ void AsyncWorkManager::finishEntry(
                     );
                 }
             }
+            // 中等核对: 这一条的状态与投递标记要和模型记录一致
+            verifyTaskRecord(taskModule_, taskId, it->second);
         }
         pruneFinishedEntriesLocked();
+        // 高等级核对: 任务表整表过一遍
+        verifyTaskAll(taskModule_, entries_);
     }
 }
 

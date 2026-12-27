@@ -80,6 +80,18 @@ void checkf(
 void reportMismatch(CheckLevel level, std::string_view what, std::string_view subject,
                     std::string_view detail);
 
+/// 运行时检查的累计计数 (进程内累加; 编译开关关闭时恒为 0)
+/// - 诊断包里输出, 用来判断“最近有没有被拒绝、有没有不一致”
+struct RuntimeStats {
+    uint64_t refused    = 0; ///< 判定码不是 Ok 的次数 (含断言)
+    uint64_t mismatches = 0; ///< 产品状态与模块记录不一致的次数
+};
+
+/// 当前计数
+[[nodiscard]] RuntimeStats runtimeStats() noexcept;
+/// 计数清零 (测试用)
+void resetRuntimeStats() noexcept;
+
 /// 配置文本 → 枚举 (大小写不敏感; 认不出返回 nullopt)
 [[nodiscard]] std::optional<CheckLevel> checkLevelFromText(std::string_view text) noexcept;
 [[nodiscard]] std::optional<CheckAction> checkActionFromText(std::string_view text) noexcept;

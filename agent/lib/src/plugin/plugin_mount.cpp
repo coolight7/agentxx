@@ -18,6 +18,7 @@
 #include "agentxx/plugin/plugin_command_port.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/verify/runtime.h"
 #include "asio/this_coro.hpp"
 #include "fmt/format.h"
 #include "pluginxx/runtime/op_driver.h"
@@ -199,6 +200,72 @@ utilxx_base::Json PluginMount::infoJson() {
 // 受检扩展模块（verify::ExtensionModule）
 // =====================================================================
 
+namespace {
+
+/// 模型里的挂载状态名（核对不一致时写进日志）
+const char* mountStateName(verify::MountState st) {
+    switch (st) {
+        case verify::MountState::Idle:
+            return "idle";
+        case verify::MountState::Mounting:
+            return "mounting";
+        case verify::MountState::Active:
+            return "active";
+        case verify::MountState::Unmounting:
+            return "unmounting";
+        case verify::MountState::Released:
+            return "released";
+        case verify::MountState::Quarantined:
+            return "quarantined";
+    }
+    return "?";
+}
+
+/// 受检扩展模块与挂载状态核对（中等）
+/// - 挂载进行中（`mountInFlight`）↔ 模型 `mounting`
+/// - 已冻结（`pluginMounted && resourcesFrozen`）↔ 模型 `active`
+/// - 记录编号已回收（清理完成）时不比
+void verifyExtensionMountState(
+    PluginManager&            host,
+    const PluginMount::Entry& entry,
+    std::string_view          when
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (entry.mount.extensionRecordId == 0 || !entry.inst) {
+            return;
+        }
+        const auto* rec = host.extensionModule().find(entry.mount.extensionRecordId);
+        if (rec == nullptr) {
+            return;
+        }
+        const bool productMounting = entry.mount.mountInFlight;
+        const bool productActive   = entry.mount.pluginMounted && entry.mount.resourcesFrozen;
+        const bool modelMounting   = rec->mnt == verify::MountState::Mounting;
+        const bool modelActive     = rec->mnt == verify::MountState::Active;
+        if (modelMounting == productMounting && modelActive == productActive) {
+            return;
+        }
+        verify::reportMismatch(
+            verify::CheckLevel::Medium,
+            "extension model record",
+            fmt::format(
+                "plugin=`{}` id={} at {}",
+                entry.inst->name,
+                entry.mount.extensionRecordId,
+                when
+            ),
+            fmt::format(
+                "model mnt={} product mounting={} active={}",
+                mountStateName(rec->mnt),
+                productMounting,
+                productActive
+            )
+        );
+    }
+}
+
+} // namespace
+
 void PluginMount::extensionBeginMount(PluginInstance& inst) {
     auto host = host_.lock();
     if (!host) {
@@ -322,6 +389,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
 
     // 受检扩展模块: 这一代挂载开始 (登记凭据是这一代的代次)
     extensionBeginMount(*inst);
+    verifyExtensionMountState(*host, *entry, "beginMount");
     // 记录编号提到局部: 等待挂载回调期间条目可能被其它协程摘掉
     const uint64_t extensionRecordId
         = findEntry(inst.get()) != nullptr ? findEntry(inst.get())->mount.extensionRecordId : 0;
@@ -336,6 +404,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         entry->mount.mountInFlight   = false;
         entry->mount.resourcesFrozen = true;
         extensionSealMount(*inst);
+        verifyExtensionMountState(*host, *entry, "seal");
         co_return true;
     }
 
@@ -428,6 +497,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
     live->mount.resourcesFrozen = true; // 挂载收尾: 资源声明固定 (运行时注册会被拒)
     // 受检扩展模块: 登记冻结, 之后不再接受登记, 可以取租约
     extensionSealMount(*inst);
+    verifyExtensionMountState(*host, *live, "seal");
     // 挂载期间实例被请求关闭: 立刻拆掉, 否则注册会在关闭流程之后残留
     if (inst->lifetime && inst->lifetime->closeRequested()) {
         co_await unmountOneAsync(inst);
@@ -458,6 +528,7 @@ asio::awaitable<void> PluginMount::unmountOneAsync(std::shared_ptr<PluginInstanc
     entry->mount.resourcesFrozen = false;
     entry->mount.unmountPending  = false;
     entry->mount.pluginMounted   = false;
+    verifyExtensionMountState(*host, *entry, "unmount");
     if (callUnmount) {
         std::string unmountError;
         auto        instPtr = inst;

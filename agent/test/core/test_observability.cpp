@@ -15,6 +15,7 @@
 #include "agentxx/feature/registry.h"
 #include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/observability.h"
+#include "agentxx/verify/runtime.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include <chrono>
@@ -326,6 +327,12 @@ void testDiagnosticsPackage() {
     // 指标段
     XX_TEST_EXPECT_TRUE(text.find("## metrics (this process)") != std::string::npos);
     XX_TEST_EXPECT_TRUE(text.find("turns=1") != std::string::npos);
+
+    // 受检模块运行时检查段 (编译开关 / 等级 / 处理方式 / 累计计数)
+    XX_TEST_EXPECT_TRUE(text.find("## verify checks") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("- compiled_in=") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("action=") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("refused=") != std::string::npos);
 
     // 加载段 (与 --dump-config 同源): 含模型/工具/插件/持久化小节
     XX_TEST_EXPECT_TRUE(text.find("## assembly") != std::string::npos);

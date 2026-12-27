@@ -261,6 +261,66 @@ bool SessionRuntime::publish(WireMessage msg) {
 // 受检订阅模块 (verify::SubscriberModule, 对应 Lean 模型 M6Subscriber)
 // ---------------------------------------------------------------------------
 
+namespace {
+
+/// 受检订阅模块与连接核对（中等）: 刚发布的序号要写进模型记录
+void verifySubscriberPublished(
+    const verify::SubscriberModule& mod, uint64_t subId, uint64_t seq
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto* rec = mod.find(subId);
+        if (rec == nullptr) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "subscriber model record",
+                fmt::format("conn={} seq={}", subId, seq),
+                "missing in model"
+            );
+            return;
+        }
+        if (rec->publishedSeq != seq) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "subscriber model record",
+                fmt::format("conn={} seq={}", subId, seq),
+                fmt::format("model publishedSeq={}", rec->publishedSeq)
+            );
+        }
+    }
+}
+
+/// 受检订阅模块与连接核对（中等）: 关注之后模型记录要在关注状态、确认起点为对方序号
+void verifySubscriberAttached(
+    const verify::SubscriberModule& mod, uint64_t subId, uint64_t lastSeq
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto* rec = mod.find(subId);
+        if (rec == nullptr) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "subscriber model record",
+                fmt::format("conn={} lastSeq={}", subId, lastSeq),
+                "missing in model"
+            );
+            return;
+        }
+        if (!rec->attached || rec->watermark != lastSeq) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "subscriber model record",
+                fmt::format("conn={} lastSeq={}", subId, lastSeq),
+                fmt::format(
+                    "model attached={} watermark={}",
+                    rec->attached,
+                    rec->watermark
+                )
+            );
+        }
+    }
+}
+
+} // namespace
+
 uint64_t SessionRuntime::subscriberIdFor(const std::shared_ptr<AgentIOTransportBase>& transport) {
     auto it = subscriberIds_.find(transport);
     if (it != subscriberIds_.end()) {
@@ -348,6 +408,7 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
                     subId,
                     d->seq
                 );
+                verifySubscriberPublished(subscriberModule_, subId, d->seq);
             }
         }
     }
@@ -516,6 +577,7 @@ void SessionRuntime::sendFocusState(
                     );
                 }
                 syncSubscriberRetainedFrom(subId);
+                verifySubscriberAttached(subscriberModule_, subId, focus.lastSeq);
             }
         }
     }
@@ -608,6 +670,7 @@ void SessionRuntime::sendFocusState(
                         subId,
                         replayDeltas.back().seq
                     );
+                    verifySubscriberPublished(subscriberModule_, subId, replayDeltas.back().seq);
                 }
             }
         }
@@ -2030,6 +2093,28 @@ void SessionRuntime::onGraceExpired() {
             );
             if (modelCode == verify::Code::Ok) {
                 (void)subscriberModule_.forget(subId);
+            }
+        }
+        // 高等级核对: 关注状态与关注集合过一遍 (宽限到点时全部连接都已断开)
+        if (verify::levelEnabled(verify::CheckLevel::High) && host) {
+            for (const auto& [transport, subId] : subscriberIds_) {
+                const auto* rec = subscriberModule_.find(subId);
+                if (rec == nullptr) {
+                    continue;
+                }
+                const bool productAttached = host->isFocused(transport, agentId_, sessionId_);
+                if (rec->attached != productAttached) {
+                    verify::reportMismatch(
+                        verify::CheckLevel::High,
+                        "subscriber model record",
+                        fmt::format("conn={}", subId),
+                        fmt::format(
+                            "model attached={} product focused={}",
+                            rec->attached,
+                            productAttached
+                        )
+                    );
+                }
             }
         }
     }

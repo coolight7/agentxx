@@ -8,6 +8,7 @@
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/observability.h"
 #include "agentxx/util/task_scope.h"
+#include "agentxx/verify/runtime.h"
 #include "agentxx/version.h"
 #include "fmt/format.h"
 #include "utilxx/http_client.h"
@@ -338,6 +339,21 @@ std::string buildDiagnosticsText(
         lines.push_back("");
         lines.push_back("## event hub");
         lines.push_back(fmt::format("- {}", ctx.eventHub->statsJson().dump()));
+    }
+
+    // ---- 受检模块运行时检查 (编译开关/等级/处理方式/累计计数) ----
+    {
+        const auto checkOptions = agentxx::verify::runtimeOptions();
+        const auto stats        = agentxx::verify::runtimeStats();
+        lines.push_back("");
+        lines.push_back("## verify checks");
+        lines.push_back(fmt::format(
+            "- compiled_in={} level={} action={}",
+            agentxx::verify::kRuntimeChecks ? "yes" : "no",
+            agentxx::verify::checkLevelName(checkOptions.level),
+            agentxx::verify::checkActionName(checkOptions.action)
+        ));
+        lines.push_back(fmt::format("- refused={} mismatches={}", stats.refused, stats.mismatches));
     }
 
     // ---- HTTP 连接池 (确认 LLM 的连接是否真的在复用; 空载时计数全 0) ----
