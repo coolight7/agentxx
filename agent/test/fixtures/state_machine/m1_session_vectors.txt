@@ -1,0 +1,1207 @@
+# M1 SessionModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# 每行: <op> <参数...> | <预期结果>
+# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::SessionModule，逐行比对）
+# 向量段 1（种子 12345）
+reset | ok
+beginTurn 0 | ok
+resolveInterrupt 0 0 | stale
+startStep 0 | ok
+declareTool 0 | ok
+cancel | ok
+commit 0 | staleToken
+compactBegin 1 2 | ok
+streamBegin | ok
+streamChunk | ok
+streamChunk | ok
+beginTurn 2 | wrongEpoch
+beginTurn 1 | ok
+open 2 4 2 | ok
+claimInput | noSuchItem
+streamFinalize | ok
+claimInput | noSuchItem
+endTurn 2 | ok
+beginTurn 2 | ok
+enqueue 1 | ok
+endTurn 2 | ok
+beginTurn 2 | ok
+declareTool 2 | wrongPhase
+claimInput | ok
+endTurn 2 | ok
+dropClaim | ok
+compactCommit 1 2 807 | ok
+commit 1 | ok
+prepare 2 | ok
+prepare 3 | wrongPhase
+prepare 3 | wrongPhase
+beginTurn 2 | ok
+endTurn 2 | ok
+beginTurn 2 | ok
+settleTool 2 | wrongPhase
+declareTool 2 | wrongPhase
+resolveInterrupt 1 2 | stale
+startStep 2 | ok
+declareTool 2 | ok
+endStep 3 | wrongEpoch
+settleTool 2 | ok
+declareTool 2 | ok
+endStep 2 | missingCalls
+claimInput | noSuchItem
+settleTool 2 | ok
+declareTool 2 | ok
+settleTool 2 | ok
+declareTool 2 | ok
+settleTool 2 | ok
+endStep 2 | ok
+startStep 2 | ok
+declareTool 2 | ok
+endStep 2 | missingCalls
+compactBegin 6 7 | ok
+compactCommit 6 7 227 | pairingBroken
+dropClaim | stale
+compactCommit 6 8 705 | stale
+prepare 1 | wrongPhase
+compactCommit 6 7 623 | pairingBroken
+compactCommit 7 7 28 | stale
+endStep 2 | missingCalls
+resolveInterrupt 1 3 | stale
+claimInput | noSuchItem
+compactCommit 7 7 32 | stale
+streamBegin | ok
+streamChunk | ok
+resolveInterrupt 1 2 | stale
+streamFinalize | wrongPhase
+compactAbort | ok
+resolveInterrupt 1 3 | stale
+compactBegin 6 7 | ok
+streamFinalize | wrongPhase
+endStep 2 | missingCalls
+streamFinalize | wrongPhase
+open 3 4 1 | wrongEpoch
+settleTool 2 | ok
+streamFinalize | wrongPhase
+streamBegin | duplicate
+streamChunk | ok
+streamFinalize | wrongPhase
+settleTool 2 | wrongPhase
+endStep 2 | ok
+endStep 2 | wrongPhase
+streamChunk | ok
+streamChunk | ok
+endTurn 2 | ok
+openInterrupt 3 2 | ok
+beginTurn 2 | ok
+streamChunk | ok
+streamFinalize | wrongPhase
+startStep 2 | ok
+streamFinalize | wrongPhase
+streamAbort | ok
+openInterrupt 2 2 | wrongPhase
+streamBegin | ok
+beginTurn 2 | wrongPhase
+prepare 3 | wrongPhase
+settleTool 3 | wrongEpoch
+streamFinalize | wrongPhase
+streamChunk | ok
+enqueue 2 | ok
+streamChunk | ok
+endStep 2 | ok
+cancel | ok
+open 1 2 1 | wrongEpoch
+claimInput | ok
+openInterrupt 2 3 | ok
+dropClaim | ok
+compactCommit 6 7 701 | ok
+beginTurn 4 | wrongEpoch
+settleTool 3 | wrongPhase
+beginTurn 3 | ok
+claimInput | noSuchItem
+endTurn 3 | ok
+compactBegin 4 5 | ok
+commit 2 | ok
+prepare 1 | ok
+compactCommit 4 6 610 | stale
+streamBegin | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+compactCommit 4 5 982 | ok
+prepare 3 | wrongPhase
+streamChunk | ok
+beginTurn 3 | ok
+resolveInterrupt 3 4 | stale
+startStep 3 | ok
+streamChunk | ok
+settleTool 3 | wrongPhase
+streamAbort | ok
+streamBegin | ok
+streamChunk | ok
+declareTool 3 | ok
+streamFinalize | wrongPhase
+streamAbort | ok
+settleTool 3 | ok
+endStep 3 | ok
+startStep 4 | wrongEpoch
+streamBegin | ok
+streamBegin | duplicate
+endTurn 3 | ok
+streamChunk | ok
+beginTurn 3 | ok
+streamFinalize | wrongPhase
+endTurn 3 | ok
+endStep 3 | wrongPhase
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+endTurn 4 | wrongEpoch
+commit 1 | ok
+beginTurn 3 | ok
+compactAbort | stale
+streamChunk | ok
+streamChunk | ok
+beginTurn 4 | wrongEpoch
+open 1 1 0 | wrongEpoch
+endTurn 3 | ok
+beginTurn 3 | ok
+dropClaim | stale
+startStep 3 | ok
+release | stale
+resolveInterrupt 2 3 | ok
+streamChunk | ok
+endStep 3 | ok
+release | stale
+startStep 3 | ok
+endStep 3 | ok
+compactBegin 2 3 | ok
+streamFinalize | ok
+startStep 3 | ok
+compactBegin 1 2 | wrongPhase
+compactCommit 2 3 613 | ok
+endTurn 4 | wrongEpoch
+endStep 3 | ok
+startStep 3 | ok
+startStep 3 | wrongPhase
+declareTool 4 | wrongEpoch
+open 3 7 4 | wrongEpoch
+endStep 3 | ok
+release | ok
+endTurn 3 | ok
+compactBegin 4 5 | ok
+streamAbort | stale
+prepare 1 | ok
+endStep 3 | wrongPhase
+streamBegin | ok
+commit 1 | ok
+streamChunk | ok
+declareTool 3 | wrongPhase
+prepare 3 | ok
+streamChunk | ok
+open 1 5 4 | wrongEpoch
+streamFinalize | wrongPhase
+compactBegin 4 5 | wrongPhase
+streamFinalize | wrongPhase
+prepare 3 | wrongPhase
+beginTurn 4 | wrongEpoch
+commit 3 | ok
+commit 1 | staleToken
+streamChunk | ok
+streamBegin | duplicate
+beginTurn 3 | ok
+endTurn 3 | ok
+streamChunk | ok
+prepare 1 | ok
+beginTurn 3 | ok
+commitClaim | stale
+prepare 1 | wrongPhase
+streamChunk | ok
+streamBegin | duplicate
+resolveInterrupt 2 3 | stale
+declareTool 3 | wrongPhase
+open 2 3 1 | wrongEpoch
+streamAbort | ok
+endTurn 3 | ok
+open 1 1 0 | wrongEpoch
+enqueue 1 | ok
+beginTurn 3 | ok
+commitClaim | stale
+startStep 3 | ok
+claimInput | ok
+enqueue 2 | ok
+compactCommit 5 5 288 | stale
+dropClaim | ok
+cancel | ok
+streamBegin | ok
+prepare 3 | wrongPhase
+resolveInterrupt 3 4 | stale
+startStep 4 | wrongPhase
+commit 2 | staleToken
+streamFinalize | wrongPhase
+streamChunk | ok
+beginTurn 4 | ok
+compactBegin 4 5 | wrongPhase
+streamFinalize | wrongPhase
+endTurn 4 | ok
+beginTurn 4 | ok
+startStep 4 | ok
+startStep 5 | wrongEpoch
+streamFinalize | wrongPhase
+settleTool 4 | wrongPhase
+resolveInterrupt 2 4 | stale
+settleTool 5 | wrongEpoch
+endStep 4 | ok
+declareTool 4 | wrongPhase
+startStep 4 | ok
+commit 1 | ok
+streamChunk | ok
+streamFinalize | ok
+streamBegin | ok
+settleTool 4 | wrongPhase
+commitClaim | stale
+streamChunk | ok
+commit 2 | staleToken
+streamFinalize | wrongPhase
+commit 1 | ok
+cancel | ok
+streamBegin | ok
+compactAbort | ok
+streamFinalize | ok
+commit 2 | staleToken
+startStep 5 | wrongPhase
+streamFinalize | stale
+beginTurn 5 | ok
+startStep 6 | wrongEpoch
+settleTool 5 | wrongPhase
+declareTool 6 | wrongEpoch
+prepare 2 | wrongPhase
+claimInput | ok
+compactBegin 4 5 | ok
+startStep 5 | ok
+commitClaim | ok
+endStep 6 | wrongEpoch
+endStep 5 | ok
+startStep 6 | wrongEpoch
+endTurn 5 | ok
+beginTurn 5 | ok
+streamAbort | stale
+startStep 6 | wrongEpoch
+beginTurn 5 | wrongPhase
+streamChunk | wrongPhase
+endTurn 5 | ok
+beginTurn 5 | ok
+resolveInterrupt 2 5 | stale
+declareTool 5 | wrongPhase
+declareTool 5 | wrongPhase
+enqueue 3 | ok
+streamBegin | ok
+startStep 5 | ok
+enqueue 1 | ok
+streamBegin | duplicate
+endTurn 5 | wrongPhase
+settleTool 6 | wrongEpoch
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+endStep 5 | ok
+prepare 2 | wrongPhase
+endTurn 5 | ok
+beginTurn 5 | ok
+streamFinalize | wrongPhase
+streamAbort | ok
+endTurn 5 | ok
+streamFinalize | stale
+commit 1 | ok
+beginTurn 5 | ok
+endTurn 6 | wrongEpoch
+claimInput | ok
+streamBegin | ok
+endTurn 5 | ok
+streamChunk | ok
+commit 0 | staleToken
+prepare 1 | ok
+streamChunk | ok
+declareTool 6 | wrongEpoch
+beginTurn 5 | ok
+endTurn 5 | ok
+streamChunk | ok
+commit 1 | ok
+open 1 3 2 | wrongEpoch
+commit 1 | staleToken
+commit 0 | staleToken
+streamFinalize | ok
+endStep 5 | wrongPhase
+beginTurn 5 | ok
+commitClaim | ok
+startStep 5 | ok
+compactCommit 4 5 801 | ok
+declareTool 5 | ok
+settleTool 5 | ok
+endStep 5 | ok
+startStep 5 | ok
+settleTool 6 | wrongEpoch
+compactBegin 4 5 | ok
+streamBegin | ok
+resolveInterrupt 2 5 | stale
+cancel | ok
+beginTurn 6 | ok
+startStep 6 | ok
+release | ok
+endStep 6 | ok
+startStep 6 | ok
+compactCommit 5 6 200 | stale
+compactCommit 4 5 1 | ok
+claimInput | noSuchItem
+endStep 6 | ok
+streamBegin | ok
+endStep 6 | wrongPhase
+settleTool 7 | wrongEpoch
+streamFinalize | ok
+commit 2 | staleToken
+startStep 6 | ok
+endStep 7 | wrongEpoch
+dropClaim | stale
+endStep 7 | wrongEpoch
+dropClaim | stale
+streamBegin | ok
+endStep 6 | ok
+streamFinalize | wrongPhase
+compactAbort | stale
+startStep 6 | ok
+endStep 6 | ok
+beginTurn 7 | wrongEpoch
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+startStep 7 | wrongEpoch
+openInterrupt 1 6 | ok
+endTurn 6 | ok
+streamFinalize | wrongPhase
+claimInput | noSuchItem
+streamChunk | ok
+streamChunk | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+prepare 2 | wrongPhase
+streamChunk | ok
+prepare 3 | wrongPhase
+streamChunk | ok
+streamChunk | ok
+beginTurn 7 | wrongEpoch
+streamFinalize | wrongPhase
+enqueue 3 | ok
+compactBegin 2 3 | ok
+streamChunk | ok
+beginTurn 6 | ok
+startStep 7 | wrongEpoch
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+declareTool 7 | wrongEpoch
+streamChunk | ok
+endStep 7 | wrongEpoch
+streamFinalize | wrongPhase
+streamBegin | duplicate
+commitClaim | stale
+endTurn 7 | wrongEpoch
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+streamChunk | ok
+streamFinalize | wrongPhase
+startStep 6 | ok
+compactCommit 2 3 877 | ok
+claimInput | ok
+streamFinalize | wrongPhase
+settleTool 7 | wrongEpoch
+endStep 6 | ok
+startStep 7 | wrongEpoch
+dropClaim | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+endTurn 6 | ok
+streamFinalize | wrongPhase
+beginTurn 7 | wrongEpoch
+streamChunk | ok
+claimInput | noSuchItem
+beginTurn 6 | ok
+streamChunk | ok
+streamChunk | ok
+resolveInterrupt 1 6 | ok
+streamChunk | ok
+compactBegin 3 4 | ok
+streamChunk | ok
+compactCommit 4 4 988 | stale
+streamFinalize | wrongPhase
+dropClaim | stale
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+endTurn 6 | ok
+streamBegin | duplicate
+streamChunk | ok
+prepare 2 | wrongPhase
+openInterrupt 3 6 | ok
+prepare 1 | wrongPhase
+prepare 2 | wrongPhase
+beginTurn 7 | wrongEpoch
+streamFinalize | wrongPhase
+streamChunk | ok
+streamFinalize | wrongPhase
+streamAbort | ok
+prepare 1 | wrongPhase
+beginTurn 6 | ok
+streamBegin | ok
+streamAbort | ok
+declareTool 6 | wrongPhase
+streamBegin | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamChunk | ok
+settleTool 7 | wrongEpoch
+open 3 5 2 | wrongEpoch
+declareTool 6 | wrongPhase
+release | ok
+streamChunk | ok
+endTurn 6 | ok
+prepare 1 | ok
+resolveInterrupt 3 6 | ok
+compactBegin 3 4 | wrongPhase
+beginTurn 6 | ok
+streamChunk | ok
+declareTool 6 | wrongPhase
+declareTool 6 | wrongPhase
+startStep 6 | ok
+prepare 3 | wrongPhase
+claimInput | noSuchItem
+settleTool 6 | wrongPhase
+streamBegin | duplicate
+compactBegin 1 2 | wrongPhase
+streamFinalize | wrongPhase
+endStep 7 | wrongEpoch
+endStep 6 | ok
+streamChunk | ok
+prepare 1 | wrongPhase
+commitClaim | stale
+declareTool 6 | wrongPhase
+startStep 6 | ok
+endStep 6 | ok
+endTurn 7 | wrongEpoch
+startStep 6 | ok
+endStep 6 | ok
+compactCommit 3 4 277 | ok
+resolveInterrupt 4 7 | stale
+streamFinalize | wrongPhase
+startStep 6 | ok
+dropClaim | stale
+prepare 1 | wrongPhase
+endStep 6 | ok
+streamChunk | ok
+declareTool 6 | wrongPhase
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+compactBegin 1 2 | ok
+endTurn 6 | ok
+streamFinalize | wrongPhase
+dropClaim | stale
+openInterrupt 2 6 | ok
+prepare 3 | wrongPhase
+cancel | ok
+compactCommit 1 2 203 | ok
+beginTurn 8 | wrongEpoch
+prepare 2 | wrongPhase
+compactAbort | stale
+streamBegin | ok
+beginTurn 7 | ok
+streamFinalize | wrongPhase
+compactBegin 3 4 | ok
+startStep 7 | ok
+settleTool 7 | wrongPhase
+streamChunk | ok
+streamFinalize | wrongPhase
+endStep 7 | ok
+release | ok
+endTurn 7 | ok
+compactAbort | ok
+compactBegin 4 5 | ok
+open 0 4 4 | wrongEpoch
+prepare 1 | ok
+streamChunk | ok
+commit 1 | ok
+streamFinalize | ok
+compactCommit 4 5 101 | ok
+commit 2 | staleToken
+endStep 7 | wrongPhase
+beginTurn 7 | ok
+startStep 7 | ok
+resolveInterrupt 2 7 | stale
+declareTool 7 | ok
+settleTool 7 | ok
+endStep 7 | ok
+commitClaim | stale
+startStep 7 | ok
+endStep 7 | ok
+streamBegin | ok
+streamFinalize | wrongPhase
+declareTool 7 | wrongPhase
+streamBegin | duplicate
+release | ok
+streamFinalize | ok
+startStep 7 | ok
+endStep 7 | ok
+startStep 7 | ok
+settleTool 7 | wrongPhase
+settleTool 7 | wrongPhase
+streamBegin | ok
+endStep 7 | ok
+endTurn 7 | ok
+streamChunk | ok
+open 0 4 4 | wrongEpoch
+compactBegin 2 3 | ok
+beginTurn 7 | ok
+endTurn 7 | ok
+streamAbort | ok
+declareTool 7 | wrongPhase
+prepare 2 | wrongPhase
+compactAbort | ok
+streamAbort | stale
+dropClaim | stale
+compactAbort | stale
+dropClaim | stale
+compactBegin 1 2 | ok
+beginTurn 7 | ok
+startStep 8 | wrongEpoch
+compactCommit 1 2 403 | ok
+compactBegin 1 2 | ok
+streamBegin | ok
+startStep 7 | ok
+enqueue 1 | ok
+settleTool 7 | wrongPhase
+endStep 7 | ok
+startStep 7 | ok
+streamChunk | ok
+release | ok
+streamBegin | duplicate
+endStep 7 | ok
+enqueue 2 | ok
+streamFinalize | ok
+declareTool 7 | wrongPhase
+endTurn 7 | ok
+claimInput | ok
+commitClaim | ok
+commit 2 | staleToken
+streamBegin | ok
+commit 1 | ok
+open 0 4 4 | wrongEpoch
+streamChunk | ok
+release | stale
+streamChunk | ok
+commitClaim | stale
+endStep 7 | wrongPhase
+resolveInterrupt 2 7 | stale
+streamChunk | ok
+endStep 8 | wrongEpoch
+commit 0 | staleToken
+streamFinalize | ok
+declareTool 7 | wrongPhase
+beginTurn 7 | ok
+compactBegin 2 3 | wrongPhase
+# 向量段 2（种子 987654321）
+reset | ok
+compactBegin 3 4 | ok
+streamBegin | ok
+streamChunk | ok
+streamChunk | ok
+streamChunk | ok
+compactAbort | ok
+streamChunk | ok
+compactAbort | stale
+beginTurn 0 | ok
+streamChunk | ok
+streamFinalize | ok
+streamBegin | ok
+streamChunk | ok
+enqueue 3 | ok
+startStep 1 | wrongEpoch
+streamChunk | ok
+endTurn 0 | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+commit 2 | staleToken
+streamChunk | ok
+resolveInterrupt 0 0 | stale
+compactAbort | stale
+prepare 3 | wrongPhase
+compactBegin 3 4 | ok
+streamBegin | duplicate
+prepare 1 | wrongPhase
+resolveInterrupt 0 0 | stale
+streamBegin | duplicate
+commit 1 | ok
+beginTurn 0 | ok
+streamFinalize | ok
+compactBegin 3 4 | wrongPhase
+commit 1 | ok
+endTurn 0 | ok
+beginTurn 0 | ok
+endTurn 1 | wrongEpoch
+enqueue 2 | ok
+dropClaim | stale
+claimInput | ok
+startStep 1 | wrongEpoch
+startStep 0 | ok
+commitClaim | ok
+endStep 0 | ok
+open 2 2 0 | wrongEpoch
+streamChunk | wrongPhase
+endTurn 0 | ok
+streamBegin | ok
+commitClaim | stale
+prepare 3 | ok
+streamFinalize | wrongPhase
+open 1 4 3 | ok
+streamChunk | ok
+prepare 1 | wrongPhase
+streamChunk | ok
+cancel | ok
+streamFinalize | stale
+commit 3 | ok
+beginTurn 3 | wrongEpoch
+commitClaim | stale
+open 2 2 0 | wrongEpoch
+beginTurn 2 | ok
+declareTool 2 | wrongPhase
+beginTurn 2 | wrongPhase
+endTurn 2 | ok
+beginTurn 2 | ok
+endTurn 2 | ok
+prepare 2 | ok
+release | ok
+beginTurn 2 | ok
+commitClaim | stale
+streamBegin | ok
+settleTool 2 | wrongPhase
+streamChunk | ok
+startStep 2 | ok
+prepare 1 | ok
+streamFinalize | wrongPhase
+endTurn 2 | wrongPhase
+endStep 2 | ok
+endTurn 2 | ok
+beginTurn 2 | ok
+endTurn 2 | ok
+release | ok
+commit 1 | staleToken
+streamChunk | ok
+prepare 2 | ok
+beginTurn 3 | wrongEpoch
+dropClaim | stale
+openInterrupt 1 3 | wrongEpoch
+commit 2 | ok
+streamFinalize | ok
+compactAbort | ok
+streamAbort | stale
+beginTurn 2 | ok
+declareTool 2 | wrongPhase
+startStep 2 | ok
+endStep 2 | ok
+startStep 2 | ok
+endStep 2 | ok
+streamAbort | stale
+openInterrupt 3 2 | ok
+endTurn 2 | ok
+beginTurn 3 | wrongEpoch
+commit 1 | ok
+beginTurn 3 | wrongEpoch
+commit 1 | staleToken
+beginTurn 2 | ok
+endTurn 2 | ok
+streamAbort | stale
+beginTurn 2 | ok
+startStep 2 | ok
+streamAbort | stale
+streamBegin | ok
+dropClaim | stale
+streamFinalize | ok
+declareTool 2 | ok
+claimInput | noSuchItem
+settleTool 2 | ok
+streamBegin | ok
+endStep 2 | ok
+startStep 3 | wrongEpoch
+enqueue 1 | ok
+declareTool 2 | wrongPhase
+endTurn 2 | ok
+resolveInterrupt 4 3 | stale
+streamFinalize | wrongPhase
+streamChunk | ok
+beginTurn 2 | ok
+dropClaim | stale
+endTurn 2 | ok
+streamChunk | ok
+resolveInterrupt 4 2 | stale
+openInterrupt 3 2 | wrongPhase
+compactBegin 4 5 | ok
+streamFinalize | wrongPhase
+claimInput | ok
+open 2 3 1 | wrongEpoch
+streamFinalize | wrongPhase
+streamChunk | ok
+commit 1 | ok
+dropClaim | ok
+prepare 1 | ok
+streamChunk | ok
+beginTurn 2 | ok
+streamChunk | ok
+streamChunk | ok
+streamChunk | ok
+compactCommit 4 5 789 | ok
+endTurn 2 | ok
+streamChunk | ok
+compactAbort | stale
+compactBegin 2 3 | ok
+streamChunk | ok
+prepare 1 | wrongPhase
+streamAbort | ok
+compactCommit 2 3 309 | ok
+beginTurn 2 | ok
+startStep 2 | ok
+settleTool 3 | wrongEpoch
+declareTool 2 | ok
+compactBegin 11 12 | ok
+streamBegin | ok
+settleTool 3 | wrongEpoch
+compactCommit 11 12 733 | ok
+resolveInterrupt 4 3 | stale
+streamChunk | ok
+streamChunk | ok
+streamFinalize | wrongPhase
+resolveInterrupt 3 2 | ok
+endStep 2 | missingCalls
+commitClaim | stale
+settleTool 2 | ok
+settleTool 2 | wrongPhase
+endStep 2 | ok
+startStep 3 | wrongEpoch
+dropClaim | stale
+compactBegin 3 4 | ok
+streamAbort | ok
+compactCommit 4 4 804 | stale
+open 1 5 4 | wrongEpoch
+compactCommit 3 4 714 | ok
+claimInput | noSuchItem
+startStep 2 | ok
+declareTool 2 | ok
+compactBegin 12 13 | ok
+compactCommit 12 13 431 | pairingBroken
+settleTool 2 | ok
+settleTool 2 | wrongPhase
+endStep 2 | ok
+release | ok
+declareTool 2 | wrongPhase
+endTurn 2 | ok
+beginTurn 3 | wrongEpoch
+prepare 2 | ok
+startStep 2 | wrongPhase
+release | ok
+prepare 1 | ok
+streamAbort | stale
+compactCommit 13 14 80 | stale
+streamFinalize | stale
+beginTurn 2 | ok
+streamChunk | wrongPhase
+beginTurn 3 | wrongEpoch
+compactCommit 12 13 309 | ok
+endTurn 3 | wrongEpoch
+startStep 2 | ok
+declareTool 3 | wrongEpoch
+compactAbort | stale
+declareTool 2 | ok
+settleTool 2 | ok
+declareTool 3 | wrongEpoch
+endStep 2 | ok
+endTurn 2 | ok
+prepare 1 | wrongPhase
+beginTurn 2 | ok
+endTurn 2 | ok
+streamBegin | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+prepare 1 | wrongPhase
+claimInput | noSuchItem
+cancel | ok
+streamBegin | ok
+streamFinalize | wrongPhase
+prepare 3 | wrongPhase
+streamChunk | ok
+prepare 3 | wrongPhase
+prepare 3 | wrongPhase
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamChunk | ok
+beginTurn 3 | ok
+resolveInterrupt 3 3 | stale
+streamFinalize | wrongPhase
+commitClaim | stale
+streamChunk | ok
+streamFinalize | wrongPhase
+dropClaim | stale
+startStep 4 | wrongEpoch
+streamFinalize | wrongPhase
+startStep 3 | ok
+streamChunk | ok
+streamChunk | ok
+streamChunk | ok
+release | ok
+settleTool 3 | wrongPhase
+endStep 4 | wrongEpoch
+streamChunk | ok
+streamChunk | ok
+streamFinalize | ok
+openInterrupt 1 4 | wrongEpoch
+declareTool 3 | ok
+streamAbort | stale
+compactBegin 13 14 | ok
+commitClaim | stale
+compactCommit 13 14 713 | pairingBroken
+compactCommit 13 14 302 | pairingBroken
+endTurn 3 | wrongPhase
+settleTool 3 | ok
+endStep 3 | ok
+streamBegin | ok
+endTurn 3 | ok
+streamFinalize | wrongPhase
+open 1 3 2 | wrongEpoch
+prepare 2 | wrongPhase
+prepare 3 | wrongPhase
+startStep 3 | wrongPhase
+streamChunk | ok
+streamFinalize | wrongPhase
+prepare 2 | wrongPhase
+streamFinalize | wrongPhase
+compactAbort | ok
+streamChunk | ok
+prepare 3 | wrongPhase
+commit 1 | ok
+streamChunk | ok
+compactBegin 3 4 | ok
+prepare 2 | ok
+streamAbort | ok
+endTurn 3 | wrongPhase
+beginTurn 4 | wrongEpoch
+declareTool 3 | wrongPhase
+compactCommit 4 5 300 | stale
+compactCommit 3 5 5 | stale
+prepare 1 | wrongPhase
+beginTurn 3 | ok
+claimInput | noSuchItem
+openInterrupt 1 3 | ok
+startStep 3 | ok
+declareTool 3 | ok
+settleTool 3 | ok
+compactCommit 3 4 309 | ok
+claimInput | noSuchItem
+beginTurn 3 | wrongPhase
+endStep 3 | ok
+claimInput | noSuchItem
+startStep 3 | ok
+release | ok
+endTurn 3 | wrongPhase
+declareTool 3 | ok
+settleTool 3 | ok
+declareTool 3 | ok
+settleTool 3 | ok
+declareTool 3 | ok
+compactBegin 13 14 | ok
+endStep 3 | missingCalls
+declareTool 4 | wrongEpoch
+streamBegin | ok
+compactCommit 13 14 738 | ok
+settleTool 3 | ok
+openInterrupt 3 3 | wrongPhase
+streamChunk | ok
+streamChunk | ok
+endStep 3 | ok
+streamFinalize | ok
+startStep 3 | ok
+endStep 3 | ok
+commitClaim | stale
+startStep 3 | ok
+compactBegin 2 3 | ok
+streamChunk | wrongPhase
+streamBegin | ok
+endStep 3 | ok
+streamFinalize | wrongPhase
+startStep 4 | wrongEpoch
+declareTool 3 | wrongPhase
+streamFinalize | wrongPhase
+beginTurn 3 | wrongPhase
+streamChunk | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+endTurn 3 | ok
+streamChunk | ok
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+streamChunk | ok
+resolveInterrupt 2 3 | stale
+streamBegin | duplicate
+endStep 3 | wrongPhase
+streamChunk | ok
+beginTurn 3 | ok
+settleTool 3 | wrongPhase
+streamFinalize | wrongPhase
+enqueue 2 | ok
+streamChunk | ok
+streamAbort | ok
+endTurn 3 | ok
+compactBegin 3 4 | wrongPhase
+beginTurn 3 | ok
+release | ok
+compactAbort | ok
+cancel | ok
+streamChunk | wrongPhase
+commit 0 | staleToken
+claimInput | ok
+compactBegin 3 4 | ok
+streamFinalize | stale
+beginTurn 4 | ok
+startStep 4 | ok
+endStep 4 | ok
+startStep 4 | ok
+endStep 5 | wrongEpoch
+streamAbort | stale
+openInterrupt 3 4 | ok
+release | stale
+settleTool 4 | wrongPhase
+declareTool 4 | ok
+streamChunk | wrongPhase
+endStep 4 | missingCalls
+dropClaim | ok
+endStep 4 | missingCalls
+endStep 4 | missingCalls
+compactCommit 3 4 227 | ok
+settleTool 4 | ok
+endStep 4 | ok
+startStep 4 | ok
+endStep 4 | ok
+startStep 5 | wrongEpoch
+cancel | ok
+beginTurn 6 | wrongEpoch
+streamBegin | ok
+beginTurn 5 | ok
+startStep 5 | ok
+streamChunk | ok
+compactCommit 3 4 271 | stale
+settleTool 6 | wrongEpoch
+settleTool 5 | wrongPhase
+claimInput | noSuchItem
+streamChunk | ok
+streamFinalize | ok
+declareTool 5 | ok
+cancel | ok
+commit 2 | staleToken
+beginTurn 7 | wrongEpoch
+declareTool 6 | wrongPhase
+streamBegin | ok
+streamAbort | ok
+prepare 3 | wrongPhase
+beginTurn 6 | ok
+streamBegin | ok
+startStep 6 | ok
+streamFinalize | wrongPhase
+resolveInterrupt 4 6 | stale
+settleTool 6 | wrongPhase
+openInterrupt 1 6 | ok
+beginTurn 6 | wrongPhase
+streamChunk | ok
+streamChunk | ok
+settleTool 6 | wrongPhase
+endStep 6 | ok
+commit 1 | ok
+streamAbort | ok
+endTurn 6 | ok
+beginTurn 6 | ok
+beginTurn 6 | wrongPhase
+endTurn 6 | ok
+streamBegin | ok
+streamFinalize | ok
+beginTurn 6 | ok
+startStep 6 | ok
+declareTool 6 | ok
+compactBegin 14 15 | ok
+compactCommit 14 15 1 | pairingBroken
+settleTool 6 | ok
+declareTool 6 | ok
+compactCommit 15 15 508 | stale
+commitClaim | stale
+compactCommit 14 15 802 | pairingBroken
+dropClaim | stale
+settleTool 6 | ok
+endStep 6 | ok
+startStep 6 | ok
+prepare 3 | wrongPhase
+compactCommit 15 15 212 | stale
+declareTool 6 | ok
+compactCommit 14 15 514 | pairingBroken
+compactCommit 14 15 603 | pairingBroken
+dropClaim | stale
+compactCommit 14 15 729 | pairingBroken
+streamBegin | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+settleTool 7 | wrongEpoch
+streamFinalize | wrongPhase
+settleTool 7 | wrongEpoch
+streamChunk | ok
+streamChunk | ok
+compactCommit 14 15 39 | pairingBroken
+prepare 1 | wrongPhase
+compactCommit 14 16 285 | stale
+compactCommit 14 15 338 | pairingBroken
+release | ok
+endStep 6 | missingCalls
+streamFinalize | ok
+compactCommit 14 15 14 | pairingBroken
+compactCommit 14 15 207 | pairingBroken
+settleTool 7 | wrongEpoch
+cancel | ok
+prepare 2 | wrongPhase
+compactBegin 14 15 | wrongPhase
+compactCommit 15 15 832 | stale
+streamBegin | ok
+prepare 1 | wrongPhase
+beginTurn 7 | ok
+startStep 8 | wrongEpoch
+endTurn 7 | ok
+streamChunk | ok
+release | ok
+compactAbort | ok
+streamChunk | ok
+startStep 7 | wrongPhase
+beginTurn 7 | ok
+compactBegin 1 2 | ok
+prepare 1 | ok
+endStep 7 | wrongPhase
+endTurn 7 | ok
+enqueue 3 | ok
+prepare 3 | wrongPhase
+beginTurn 8 | wrongEpoch
+streamChunk | ok
+enqueue 3 | ok
+commit 1 | ok
+endTurn 7 | wrongPhase
+streamChunk | ok
+beginTurn 8 | wrongEpoch
+commit 0 | staleToken
+cancel | ok
+cancel | ok
+openInterrupt 2 9 | ok
+commit 0 | staleToken
+commit 0 | staleToken
+beginTurn 9 | ok
+compactBegin 1 2 | wrongPhase
+startStep 9 | ok
+release | stale
+claimInput | ok
+dropClaim | ok
+endTurn 9 | wrongPhase
+streamBegin | ok
+compactBegin 4 5 | wrongPhase
+endStep 9 | ok
+openInterrupt 1 9 | wrongPhase
+streamFinalize | ok
+endTurn 9 | ok
+endTurn 9 | wrongPhase
+compactCommit 1 2 701 | ok
+streamFinalize | stale
+resolveInterrupt 2 9 | ok
+beginTurn 10 | wrongEpoch
+beginTurn 9 | ok
+streamBegin | ok
+endTurn 9 | ok
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+beginTurn 10 | wrongEpoch
+streamFinalize | wrongPhase
+streamChunk | ok
+dropClaim | stale
+beginTurn 10 | wrongEpoch
+streamChunk | ok
+beginTurn 9 | ok
+streamBegin | duplicate
+startStep 10 | wrongEpoch
+declareTool 9 | wrongPhase
+startStep 10 | wrongEpoch
+endTurn 9 | ok
+commit 2 | staleToken
+streamFinalize | wrongPhase
+streamChunk | ok
+prepare 2 | wrongPhase
+prepare 3 | wrongPhase
+release | ok
+commit 1 | staleToken
+compactAbort | stale
+streamFinalize | ok
+commit 2 | staleToken
+beginTurn 9 | ok
+startStep 9 | ok
+streamBegin | ok
+settleTool 9 | wrongPhase
+streamFinalize | wrongPhase
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+startStep 9 | wrongPhase
+declareTool 9 | ok
+endStep 9 | missingCalls
+streamFinalize | wrongPhase
+streamChunk | ok
+streamChunk | ok
+settleTool 9 | ok
+resolveInterrupt 3 9 | stale
+streamChunk | ok
+claimInput | noSuchItem
+cancel | ok
+commit 1 | ok
+beginTurn 10 | ok
+startStep 10 | ok
+commitClaim | stale
+settleTool 10 | wrongPhase
+declareTool 10 | ok
+compactBegin 14 15 | ok
+compactAbort | ok
+settleTool 10 | ok
+compactBegin 1 2 | ok
+declareTool 10 | ok
+compactCommit 1 2 918 | ok
+open 3 7 4 | wrongEpoch
+settleTool 11 | wrongEpoch
+settleTool 10 | ok
+declareTool 10 | ok
+settleTool 10 | ok
+cancel | ok
+beginTurn 11 | ok
+startStep 11 | ok
+endStep 11 | ok
+startStep 12 | wrongEpoch
+declareTool 11 | wrongPhase
+endTurn 11 | ok
+beginTurn 11 | ok
+startStep 11 | ok
+streamBegin | ok
+streamChunk | ok
+streamChunk | ok
+settleTool 12 | wrongEpoch
+streamChunk | ok
+compactBegin 3 4 | ok
+endStep 11 | ok
+endTurn 11 | ok
+streamChunk | ok
+prepare 1 | ok
+endStep 11 | wrongPhase
+compactCommit 4 4 868 | stale
+beginTurn 11 | ok
+beginTurn 11 | wrongPhase
+compactCommit 3 4 763 | ok
+endTurn 11 | ok
+prepare 1 | wrongPhase

@@ -4,6 +4,7 @@
 #include "agentxx/verify/event_module.h"
 #include "agentxx/verify/extension_module.h"
 #include "agentxx/verify/policy_module.h"
+#include "agentxx/verify/runtime.h"
 #include "agentxx/verify/session_module.h"
 #include "agentxx/verify/subscriber_module.h"
 #include "agentxx/verify/task_module.h"
@@ -312,6 +313,469 @@ void replayM2Vectors() {
         ++replayed;
     }
     XX_TEST_EXPECT_GE(replayed, size_t{100});
+}
+
+/// 回放一份 Lean 生成的测试向量：每行交给 `step` 算出实际结果，再与预期文本比对
+/// - `step(parts, &got)` 返回 false 表示该行格式错或操作未知
+/// - 行开头的 `reset` 由 `step` 自己处理，返回 "ok"
+template <typename Step> void replayVectorFile(std::string_view relativePath, Step&& step) {
+    const auto    path = sourceFilePath(relativePath);
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        ++XX_TEST_FAILED;
+        TEST_FAIL << "缺少测试向量文件: " << path.string()
+                  << "（用 agent/script/lean_check 生成）" << std::endl;
+        return;
+    }
+    std::string line;
+    int         lineNo   = 0;
+    size_t      replayed = 0;
+    while (std::getline(ifs, line)) {
+        ++lineNo;
+        const auto sv = trimSpaces(line);
+        if (sv.empty() || sv.front() == '#') {
+            continue;
+        }
+        const auto bar = sv.find('|');
+        if (bar == std::string_view::npos) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "向量第 " << lineNo << " 行格式错误: " << line << std::endl;
+            continue;
+        }
+        const auto parts      = splitSpaces(trimSpaces(sv.substr(0, bar)));
+        const auto expectText = std::string{trimSpaces(sv.substr(bar + 1))};
+        if (parts.empty()) {
+            continue;
+        }
+        std::string got;
+        if (!step(parts, &got)) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "向量第 " << lineNo << " 行格式错误或未知操作: " << line << std::endl;
+            continue;
+        }
+        if (got == expectText) {
+            ++XX_TEST_PASSED;
+        } else {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "向量第 " << lineNo << " 行不一致: " << line << " / 实际: " << got
+                      << std::endl;
+        }
+        ++replayed;
+    }
+    XX_TEST_EXPECT_GE(replayed, size_t{100});
+}
+
+/// 取参数列表里第 `idx` 个无符号整数（取不到返回 false）
+bool argU32(const std::vector<std::string_view>& parts, size_t idx, uint32_t* out) {
+    return idx < parts.size() && parseU32(parts[idx], out);
+}
+
+/// 回放 m1_session_vectors.txt：逐行调用 verify::SessionModule 并比对判定码
+void replayM1Vectors() {
+    auto mod = std::make_unique<SessionModule>();
+    replayVectorFile(
+        "test/fixtures/state_machine/m1_session_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+            const auto& op = parts[0];
+            uint32_t    a  = 0;
+            uint32_t    b  = 0;
+            uint32_t    c  = 0;
+            if (op == "reset") {
+                mod   = std::make_unique<SessionModule>();
+                *got = "ok";
+                return true;
+            }
+            if (op == "cancel") {
+                mod->cancel();
+                *got = "ok";
+                return true;
+            }
+            if (op == "release") {
+                *got = codeStr(mod->release());
+                return true;
+            }
+            if (op == "streamBegin") {
+                *got = codeStr(mod->stream_begin());
+                return true;
+            }
+            if (op == "streamChunk") {
+                *got = codeStr(mod->stream_chunk());
+                return true;
+            }
+            if (op == "streamFinalize") {
+                *got = codeStr(mod->stream_finalize());
+                return true;
+            }
+            if (op == "streamAbort") {
+                *got = codeStr(mod->stream_abort());
+                return true;
+            }
+            if (op == "compactAbort") {
+                *got = codeStr(mod->compaction_abort());
+                return true;
+            }
+            if (op == "claimInput") {
+                *got = codeStr(mod->claim_input());
+                return true;
+            }
+            if (op == "commitClaim") {
+                *got = codeStr(mod->commit_claim());
+                return true;
+            }
+            if (op == "dropClaim") {
+                *got = codeStr(mod->drop_claim());
+                return true;
+            }
+            if (op == "open") {
+                if (!argU32(parts, 1, &a) || !argU32(parts, 2, &b) || !argU32(parts, 3, &c)) {
+                    return false;
+                }
+                *got = codeStr(mod->open(a, b, c));
+                return true;
+            }
+            if (op == "prepare" || op == "commit" || op == "enqueue") {
+                if (!argU32(parts, 1, &a)) {
+                    return false;
+                }
+                if (op == "prepare") {
+                    *got = codeStr(mod->prepare_append(a));
+                } else if (op == "commit") {
+                    *got = codeStr(mod->commit(a));
+                } else {
+                    *got = codeStr(mod->enqueue_input(a));
+                }
+                return true;
+            }
+            if (op == "beginTurn" || op == "startStep" || op == "endStep" || op == "endTurn"
+                || op == "declareTool" || op == "settleTool") {
+                if (!argU32(parts, 1, &a)) {
+                    return false;
+                }
+                if (op == "beginTurn") {
+                    *got = codeStr(mod->begin_turn(a));
+                } else if (op == "startStep") {
+                    *got = codeStr(mod->start_step(a));
+                } else if (op == "endStep") {
+                    *got = codeStr(mod->end_step(a));
+                } else if (op == "endTurn") {
+                    *got = codeStr(mod->end_turn(a));
+                } else if (op == "declareTool") {
+                    *got = codeStr(mod->declare_tool(a));
+                } else {
+                    *got = codeStr(mod->settle_tool(a));
+                }
+                return true;
+            }
+            if (op == "compactBegin") {
+                if (!argU32(parts, 1, &a) || !argU32(parts, 2, &b)) {
+                    return false;
+                }
+                *got = codeStr(mod->compaction_begin(a, b));
+                return true;
+            }
+            if (op == "compactCommit") {
+                if (!argU32(parts, 1, &a) || !argU32(parts, 2, &b) || !argU32(parts, 3, &c)) {
+                    return false;
+                }
+                *got = codeStr(mod->compaction_commit(a, b, c));
+                return true;
+            }
+            if (op == "openInterrupt" || op == "resolveInterrupt") {
+                if (!argU32(parts, 1, &a) || !argU32(parts, 2, &b)) {
+                    return false;
+                }
+                if (op == "openInterrupt") {
+                    *got = codeStr(mod->open_interrupt(a, b));
+                } else {
+                    *got = codeStr(mod->resolve_interrupt(a, b));
+                }
+                return true;
+            }
+            return false;
+        }
+    );
+}
+
+/// 任务投递去向的文本（与 Lean 侧 m3RouteText 一致）
+const char* taskRouteText(TaskRoute route) {
+    switch (route) {
+        case TaskRoute::ToWaiter:
+            return "toWaiter";
+        case TaskRoute::ToSession:
+            return "toSession";
+        default:
+            return "eventOnly";
+    }
+}
+
+/// 回放 m3_task_vectors.txt：逐行调用 verify::TaskModule（容量 4）
+void replayM3Vectors() {
+    auto mod = std::make_unique<TaskModule>(4);
+    replayVectorFile(
+        "test/fixtures/state_machine/m3_task_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+            const auto& op = parts[0];
+            if (op == "reset") {
+                mod   = std::make_unique<TaskModule>(4);
+                *got = "ok";
+                return true;
+            }
+            uint32_t id = 0;
+            if (!argU32(parts, 1, &id)) {
+                return false;
+            }
+            if (op == "submit") {
+                *got = codeStr(mod->submit(id));
+            } else if (op == "admit") {
+                *got = codeStr(mod->admit(id));
+            } else if (op == "start") {
+                *got = codeStr(mod->start(id));
+            } else if (op == "finish") {
+                uint32_t ok = 0;
+                if (!argU32(parts, 2, &ok)) {
+                    return false;
+                }
+                *got = codeStr(mod->finish(id, ok != 0));
+            } else if (op == "cancel") {
+                *got = codeStr(mod->cancel(id));
+            } else if (op == "waiter") {
+                *got = codeStr(mod->register_waiter(id));
+            } else if (op == "deliver") {
+                *got = codeStr(mod->deliver(id));
+            } else if (op == "claim") {
+                *got = codeStr(mod->claim_result(id));
+            } else if (op == "prune") {
+                *got = codeStr(mod->prune(id));
+            } else if (op == "forget") {
+                *got = mod->forget(id) ? "true" : "false";
+            } else if (op == "route") {
+                *got = taskRouteText(mod->deliver_route(id));
+            } else {
+                return false;
+            }
+            return true;
+        }
+    );
+}
+
+/// 回放 m4_event_vectors.txt：逐行调用 verify::EventModule（容量 4）
+void replayM4Vectors() {
+    auto mod = std::make_unique<EventModule>(4);
+    replayVectorFile(
+        "test/fixtures/state_machine/m4_event_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+            const auto& op = parts[0];
+            if (op == "reset") {
+                mod   = std::make_unique<EventModule>(4);
+                *got = "ok";
+                return true;
+            }
+            uint32_t key = 0;
+            if (!argU32(parts, 1, &key)) {
+                return false;
+            }
+            if (op == "define") {
+                uint32_t owner = 0;
+                uint32_t mask  = 0;
+                if (!argU32(parts, 2, &owner) || !argU32(parts, 3, &mask)) {
+                    return false;
+                }
+                *got = codeStr(mod->define(key, owner, mask));
+                return true;
+            }
+            uint32_t arg = 0;
+            if (op == "publish" || op == "end" || op == "remove") {
+                if (!argU32(parts, 2, &arg)) {
+                    return false;
+                }
+                if (op == "publish") {
+                    *got = codeStr(mod->publish(key, arg));
+                } else if (op == "end") {
+                    *got = codeStr(mod->end(key, arg));
+                } else {
+                    *got = codeStr(mod->remove(key, arg));
+                }
+                return true;
+            }
+            if (op == "forget") {
+                *got = mod->forget(key) ? "true" : "false";
+            } else if (op == "watch") {
+                *got = codeStr(mod->watch(key));
+            } else if (op == "fulfill") {
+                *got = codeStr(mod->fulfill(key));
+            } else if (op == "expire") {
+                *got = codeStr(mod->expire(key));
+            } else if (op == "cancelWait") {
+                *got = codeStr(mod->cancel_wait(key));
+            } else if (op == "armTimer") {
+                *got = codeStr(mod->arm_timer(key));
+            } else if (op == "fireTimer") {
+                *got = codeStr(mod->fire_timer(key));
+            } else if (op == "cancelTimer") {
+                *got = codeStr(mod->cancel_timer(key));
+            } else {
+                return false;
+            }
+            return true;
+        }
+    );
+}
+
+/// 回放 m5_extension_vectors.txt：逐行调用 verify::ExtensionModule（容量 4）与分发计划
+void replayM5Vectors() {
+    auto mod  = std::make_unique<ExtensionModule>(4);
+    auto plan = DispatchPlan{};
+    replayVectorFile(
+        "test/fixtures/state_machine/m5_extension_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+            const auto& op = parts[0];
+            if (op == "reset") {
+                mod      = std::make_unique<ExtensionModule>(4);
+                plan     = DispatchPlan{};
+                *got     = "ok";
+                return true;
+            }
+            if (op == "planOpen") {
+                std::vector<uint32_t> listeners;
+                for (size_t i = 1; i < parts.size(); ++i) {
+                    uint32_t l = 0;
+                    if (!parseU32(parts[i], &l)) {
+                        return false;
+                    }
+                    listeners.push_back(l);
+                }
+                *got = codeStr(plan_dispatch(plan, std::move(listeners)));
+                return true;
+            }
+            if (op == "planNext") {
+                std::optional<uint32_t> listener;
+                *got = codeStr(next_listener(plan, listener));
+                *got += " ";
+                *got += listener.has_value() ? std::to_string(*listener) : std::string{"-"};
+                return true;
+            }
+            if (op == "planLeave") {
+                uint32_t l = 0;
+                if (!argU32(parts, 1, &l)) {
+                    return false;
+                }
+                *got = codeStr(leave_listener(plan, l));
+                return true;
+            }
+            if (op == "planClose") {
+                *got = codeStr(close_plan(plan));
+                return true;
+            }
+            uint32_t id = 0;
+            if (!argU32(parts, 1, &id)) {
+                return false;
+            }
+            if (op == "load") {
+                *got = codeStr(mod->load_instance(id));
+            } else if (op == "stop") {
+                *got = codeStr(mod->stop_instance(id));
+            } else if (op == "destroy") {
+                *got = codeStr(mod->destroy_instance(id));
+            } else if (op == "forget") {
+                *got = mod->forget(id) ? "true" : "false";
+            } else if (op == "releaseLease") {
+                *got = codeStr(mod->release_lease(id));
+            } else if (op == "cleanupComplete") {
+                *got = codeStr(mod->cleanup_complete(id));
+            } else if (op == "cleanupTimeout") {
+                *got = codeStr(mod->cleanup_timeout(id));
+            } else if (op == "receiveReceipt") {
+                *got = codeStr(mod->receive_receipt(id));
+            } else if (op == "beginMount" || op == "register" || op == "seal"
+                       || op == "unmountBegin" || op == "acquireLease") {
+                uint32_t gen = 0;
+                if (!argU32(parts, 2, &gen)) {
+                    return false;
+                }
+                if (op == "beginMount") {
+                    *got = codeStr(mod->begin_mount(id, gen));
+                } else if (op == "register") {
+                    *got = codeStr(mod->register_item(id, gen));
+                } else if (op == "seal") {
+                    *got = codeStr(mod->seal(id, gen));
+                } else if (op == "unmountBegin") {
+                    *got = codeStr(mod->unmount_begin(id, gen));
+                } else {
+                    *got = codeStr(mod->acquire_lease(id, gen));
+                }
+            } else {
+                return false;
+            }
+            return true;
+        }
+    );
+}
+
+/// 重放请求结果的文本（与 Lean 侧的 m6ReplayText 一致）
+std::string replayText(const ReplayResult& r) {
+    if (r.kind == ReplayKind::Range) {
+        return "range " + std::to_string(r.lo) + " " + std::to_string(r.hi);
+    }
+    if (r.kind == ReplayKind::FullSync) {
+        return "fullSync";
+    }
+    return "stale";
+}
+
+/// 回放 m6_subscriber_vectors.txt：逐行调用 verify::SubscriberModule（容量 4）
+void replayM6Vectors() {
+    auto mod = std::make_unique<SubscriberModule>(4);
+    replayVectorFile(
+        "test/fixtures/state_machine/m6_subscriber_vectors.txt",
+        [&](const std::vector<std::string_view>& parts, std::string* got) -> bool {
+            const auto& op = parts[0];
+            if (op == "reset") {
+                mod   = std::make_unique<SubscriberModule>(4);
+                *got = "ok";
+                return true;
+            }
+            uint32_t id = 0;
+            if (!argU32(parts, 1, &id)) {
+                return false;
+            }
+            if (op == "detach") {
+                *got = codeStr(mod->detach(id));
+                return true;
+            }
+            if (op == "forget") {
+                *got = mod->forget(id) ? "true" : "false";
+                return true;
+            }
+            if (op == "beginGrace") {
+                *got = codeStr(mod->begin_grace(id));
+                return true;
+            }
+            if (op == "reconnected") {
+                *got = codeStr(mod->reconnected(id));
+                return true;
+            }
+            uint32_t arg = 0;
+            if (!argU32(parts, 2, &arg)) {
+                return false;
+            }
+            if (op == "attach") {
+                *got = codeStr(mod->attach(id, arg));
+            } else if (op == "publish") {
+                *got = codeStr(mod->publish(id, arg));
+            } else if (op == "ack") {
+                *got = codeStr(mod->ack(id, arg));
+            } else if (op == "retain") {
+                *got = codeStr(mod->set_retained_from(id, arg));
+            } else if (op == "expireGrace") {
+                *got = codeStr(mod->expire_grace(id, arg != 0));
+            } else if (op == "replay") {
+                *got = replayText(mod->replay_request(id, arg));
+            } else {
+                return false;
+            }
+            return true;
+        }
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -634,6 +1098,72 @@ void testEventModule() {
     XX_TEST_EXPECT_TRUE(mod.forget(4));
     XX_TEST_EXPECT_TRUE(mod.find(4) == nullptr);
     XX_TEST_EXPECT_EQ(codeStr(mod.define(5, 20, 0)), codeStr(Code::Ok));
+}
+
+/// verify::runtime 断言失败处理的测试回调 (只记次数, 不让进程中止)
+int g_assertFailures = 0;
+
+void countAssertFailure() {
+    ++g_assertFailures;
+}
+
+/// verify::runtime: 默认选项、等级过滤、处理方式 (断言用测试回调观察)
+void testVerifyRuntime() {
+    const auto saved = runtimeOptions();
+    setAssertHandler(nullptr);
+
+    // 默认: 中 + 警告
+    setRuntimeOptions(RuntimeOptions{});
+    XX_TEST_EXPECT_TRUE(runtimeOptions().level == CheckLevel::Medium);
+    XX_TEST_EXPECT_TRUE(runtimeOptions().action == CheckAction::Warn);
+    XX_TEST_EXPECT_TRUE(levelEnabled(CheckLevel::Low));
+    XX_TEST_EXPECT_TRUE(levelEnabled(CheckLevel::Medium));
+    XX_TEST_EXPECT_TRUE(!levelEnabled(CheckLevel::High));
+
+    // 等级过滤与处理方式 (断言失败走回调; 编译开关关闭时什么都不会发生)
+    g_assertFailures = 0;
+    setAssertHandler(&countAssertFailure);
+    setRuntimeOptions(RuntimeOptions{CheckLevel::Medium, CheckAction::Assert});
+    check(CheckLevel::High, "test", "subject", Code::WrongPhase);   // 高: 被过滤
+    check(CheckLevel::Low, "test", "subject", Code::Ok);            // Ok: 不报
+    reportMismatch(CheckLevel::High, "test", "subject", "detail");  // 高: 被过滤
+    XX_TEST_EXPECT_EQ(g_assertFailures, 0);
+    check(CheckLevel::Low, "test", "subject", Code::WrongPhase);
+    reportMismatch(CheckLevel::Medium, "test", "subject", "detail");
+    if constexpr (kRuntimeChecks) {
+        XX_TEST_EXPECT_EQ(g_assertFailures, 2);
+    } else {
+        XX_TEST_EXPECT_EQ(g_assertFailures, 0);
+    }
+    setAssertHandler(nullptr);
+
+    // 等级为低时中等检查也被过滤
+    setRuntimeOptions(RuntimeOptions{CheckLevel::Low, CheckAction::Assert});
+    g_assertFailures = 0;
+    setAssertHandler(&countAssertFailure);
+    check(CheckLevel::Medium, "test", "subject", Code::WrongPhase);
+    XX_TEST_EXPECT_EQ(g_assertFailures, 0);
+    check(CheckLevel::Low, "test", "subject", Code::WrongPhase);
+    if constexpr (kRuntimeChecks) {
+        XX_TEST_EXPECT_EQ(g_assertFailures, 1);
+    }
+    setAssertHandler(nullptr);
+
+    // 配置文本与枚举互转
+    XX_TEST_EXPECT_TRUE(checkLevelFromText("low").has_value()
+                        && *checkLevelFromText("low") == CheckLevel::Low);
+    XX_TEST_EXPECT_TRUE(checkLevelFromText("HIGH").has_value()
+                        && *checkLevelFromText("HIGH") == CheckLevel::High);
+    XX_TEST_EXPECT_TRUE(!checkLevelFromText("extreme").has_value());
+    XX_TEST_EXPECT_TRUE(checkActionFromText("warn").has_value()
+                        && *checkActionFromText("warn") == CheckAction::Warn);
+    XX_TEST_EXPECT_TRUE(checkActionFromText("Assert").has_value()
+                        && *checkActionFromText("Assert") == CheckAction::Assert);
+    XX_TEST_EXPECT_TRUE(!checkActionFromText("abort").has_value());
+    XX_TEST_EXPECT_EQ(std::string{checkLevelName(CheckLevel::High)}, std::string{"high"});
+    XX_TEST_EXPECT_EQ(std::string{checkActionName(CheckAction::Warn)}, std::string{"warn"});
+
+    setRuntimeOptions(saved);
 }
 
 void testTaskModule() {
@@ -1140,6 +1670,11 @@ void testPolicyModule() {
 
 TestResult testStateMachine() {
     replayM2Vectors();
+    replayM1Vectors();
+    replayM3Vectors();
+    replayM4Vectors();
+    replayM5Vectors();
+    replayM6Vectors();
     testHappyPathAndOnce();
     testAskFlow();
     testStepMismatch();
@@ -1149,6 +1684,7 @@ TestResult testStateMachine() {
     testStepEndMissing();
     testInvalidToken();
     testEventModule();
+    testVerifyRuntime();
     testTaskModule();
     testSubscriberModule();
     testExtensionModule();

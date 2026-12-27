@@ -1,0 +1,1207 @@
+# M4 EventModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# 每行: <op> <参数...> | <预期结果>
+# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::EventModule，逐行比对）
+# 向量段 1（种子 12345）
+reset | ok
+armTimer 1 | unknown
+fireTimer 2 | unknown
+define 2 10 2 | ok
+watch 2 | ok
+expire 2 | ok
+define 2 11 0 | duplicate
+armTimer 2 | ok
+fireTimer 2 | ok
+forget 2 | false
+expire 2 | wrongPhase
+end 2 10 | ok
+cancelWait 2 | wrongPhase
+publish 2 10 | ok
+watch 2 | wrongPhase
+watch 2 | wrongPhase
+cancelTimer 2 | ok
+publish 2 10 | ok
+armTimer 2 | ok
+define 1 10 2 | ok
+end 1 10 | ok
+remove 1 10 | ok
+publish 2 10 | ok
+forget 1 | true
+fireTimer 2 | ok
+expire 4 | unknown
+forget 2 | false
+publish 2 11 | notAllowed
+define 1 11 0 | ok
+cancelTimer 2 | ok
+define 4 11 0 | ok
+watch 2 | wrongPhase
+define 2 11 0 | duplicate
+fireTimer 4 | stale
+publish 1 11 | ok
+watch 1 | ok
+expire 2 | wrongPhase
+end 4 11 | ok
+fulfill 1 | ok
+publish 1 10 | notAllowed
+end 2 10 | ok
+watch 1 | wrongPhase
+watch 1 | wrongPhase
+fireTimer 2 | stale
+publish 4 11 | ok
+publish 2 10 | ok
+remove 1 11 | ok
+end 4 11 | ok
+publish 2 10 | ok
+publish 4 11 | ok
+expire 2 | wrongPhase
+armTimer 4 | ok
+fireTimer 4 | ok
+forget 2 | false
+watch 2 | wrongPhase
+publish 2 10 | ok
+forget 1 | true
+fireTimer 2 | stale
+publish 2 10 | ok
+forget 2 | false
+end 2 10 | ok
+fulfill 1 | unknown
+fulfill 4 | wrongPhase
+end 2 11 | notAllowed
+fireTimer 2 | stale
+watch 2 | wrongPhase
+end 4 11 | ok
+end 2 1 | notAllowed
+define 2 11 0 | duplicate
+define 1 10 0 | ok
+end 4 11 | wrongPhase
+fireTimer 4 | stale
+remove 4 11 | ok
+remove 4 11 | wrongPhase
+publish 4 11 | wrongPhase
+forget 4 | true
+end 2 10 | wrongPhase
+armTimer 1 | ok
+watch 2 | wrongPhase
+cancelTimer 1 | ok
+publish 1 10 | ok
+armTimer 2 | ok
+armTimer 4 | unknown
+fulfill 1 | wrongPhase
+publish 4 10 | unknown
+publish 1 10 | ok
+fireTimer 1 | stale
+armTimer 2 | ok
+fireTimer 2 | ok
+fireTimer 2 | stale
+publish 2 10 | ok
+publish 1 11 | notAllowed
+remove 2 10 | ok
+fireTimer 1 | stale
+fulfill 2 | wrongPhase
+forget 2 | true
+fireTimer 2 | unknown
+publish 1 10 | ok
+end 1 10 | ok
+armTimer 1 | ok
+fireTimer 1 | ok
+end 1 10 | wrongPhase
+publish 1 10 | ok
+armTimer 1 | ok
+expire 1 | wrongPhase
+fireTimer 1 | ok
+publish 1 10 | ok
+armTimer 1 | ok
+cancelTimer 1 | ok
+remove 1 10 | ok
+define 4 11 0 | ok
+publish 1 1 | wrongPhase
+end 4 11 | ok
+forget 1 | true
+cancelWait 4 | wrongPhase
+remove 4 11 | ok
+forget 4 | true
+define 4 10 0 | ok
+cancelTimer 2 | unknown
+define 4 10 2 | duplicate
+armTimer 4 | ok
+fulfill 4 | wrongPhase
+fireTimer 4 | ok
+armTimer 4 | ok
+armTimer 4 | ok
+fireTimer 4 | ok
+define 2 11 0 | ok
+publish 2 11 | ok
+publish 2 11 | ok
+remove 4 10 | ok
+expire 4 | wrongPhase
+forget 4 | true
+watch 2 | ok
+fireTimer 2 | stale
+fulfill 2 | ok
+publish 2 1 | notAllowed
+expire 4 | unknown
+define 1 10 0 | ok
+fireTimer 4 | unknown
+publish 2 1 | notAllowed
+watch 2 | wrongPhase
+publish 1 10 | ok
+fulfill 1 | wrongPhase
+watch 2 | wrongPhase
+expire 1 | wrongPhase
+armTimer 1 | ok
+end 2 11 | ok
+cancelWait 1 | wrongPhase
+publish 2 11 | ok
+fireTimer 1 | ok
+define 4 11 0 | ok
+publish 4 11 | ok
+end 1 10 | ok
+watch 1 | ok
+watch 2 | wrongPhase
+end 4 10 | notAllowed
+watch 2 | wrongPhase
+remove 4 11 | ok
+fulfill 1 | ok
+forget 1 | false
+watch 1 | wrongPhase
+publish 2 11 | ok
+cancelWait 2 | wrongPhase
+watch 2 | wrongPhase
+watch 1 | wrongPhase
+forget 4 | true
+watch 2 | wrongPhase
+publish 1 1 | notAllowed
+forget 2 | false
+end 1 10 | wrongPhase
+cancelWait 2 | wrongPhase
+end 2 11 | ok
+expire 2 | wrongPhase
+end 2 11 | wrongPhase
+watch 1 | wrongPhase
+watch 1 | wrongPhase
+publish 1 10 | ok
+watch 1 | wrongPhase
+end 2 11 | wrongPhase
+watch 1 | wrongPhase
+publish 2 11 | ok
+publish 1 10 | ok
+expire 1 | wrongPhase
+publish 1 10 | ok
+cancelTimer 2 | ok
+publish 2 11 | ok
+remove 1 10 | ok
+forget 2 | false
+watch 2 | wrongPhase
+forget 4 | false
+forget 1 | true
+fireTimer 1 | unknown
+publish 2 11 | ok
+watch 2 | wrongPhase
+cancelTimer 4 | unknown
+publish 2 10 | notAllowed
+publish 2 11 | ok
+fulfill 2 | wrongPhase
+publish 2 11 | ok
+armTimer 2 | ok
+fireTimer 2 | ok
+armTimer 2 | ok
+cancelWait 2 | wrongPhase
+fulfill 2 | wrongPhase
+remove 1 2 | unknown
+remove 2 11 | ok
+forget 2 | true
+watch 1 | unknown
+define 2 11 0 | ok
+define 4 10 0 | ok
+end 2 11 | ok
+watch 4 | ok
+define 2 11 0 | duplicate
+remove 2 11 | ok
+forget 2 | true
+cancelWait 4 | ok
+define 1 11 0 | ok
+publish 4 10 | ok
+define 2 11 0 | ok
+publish 2 10 | notAllowed
+cancelTimer 2 | ok
+publish 1 11 | ok
+remove 1 11 | ok
+end 2 11 | ok
+remove 4 10 | ok
+define 2 10 0 | duplicate
+forget 4 | true
+fulfill 2 | wrongPhase
+watch 2 | ok
+fulfill 2 | ok
+forget 1 | true
+armTimer 2 | ok
+define 2 11 0 | duplicate
+publish 4 2 | unknown
+cancelTimer 2 | ok
+fulfill 2 | wrongPhase
+publish 2 11 | ok
+publish 4 2 | unknown
+define 4 11 0 | ok
+define 1 10 2 | ok
+publish 4 11 | ok
+end 4 11 | ok
+watch 2 | wrongPhase
+end 1 10 | ok
+publish 2 11 | ok
+watch 2 | wrongPhase
+end 4 11 | wrongPhase
+expire 2 | wrongPhase
+publish 2 11 | ok
+watch 1 | ok
+publish 4 11 | ok
+end 2 1 | notAllowed
+fulfill 1 | ok
+publish 2 11 | ok
+publish 1 10 | ok
+watch 4 | ok
+forget 1 | false
+fulfill 4 | ok
+publish 2 11 | ok
+end 4 11 | ok
+watch 4 | wrongPhase
+end 2 11 | ok
+end 2 11 | wrongPhase
+publish 4 11 | ok
+remove 4 11 | ok
+publish 2 11 | ok
+expire 4 | wrongPhase
+remove 2 10 | notAllowed
+end 2 11 | ok
+watch 1 | wrongPhase
+publish 1 10 | ok
+forget 4 | true
+define 4 11 0 | ok
+forget 1 | false
+remove 4 11 | ok
+publish 2 10 | notAllowed
+end 1 10 | ok
+forget 1 | false
+armTimer 2 | ok
+remove 4 10 | notAllowed
+publish 1 10 | ok
+fulfill 1 | wrongPhase
+remove 4 11 | wrongPhase
+forget 4 | true
+watch 1 | wrongPhase
+fireTimer 2 | ok
+remove 2 11 | ok
+cancelWait 2 | wrongPhase
+forget 2 | true
+watch 1 | wrongPhase
+watch 1 | wrongPhase
+publish 1 10 | ok
+cancelTimer 1 | ok
+remove 1 10 | ok
+publish 1 10 | wrongPhase
+fireTimer 1 | stale
+forget 1 | true
+cancelWait 1 | unknown
+cancelWait 1 | unknown
+define 1 10 2 | ok
+publish 1 10 | ok
+watch 1 | ok
+expire 1 | ok
+publish 1 11 | notAllowed
+watch 1 | wrongPhase
+end 1 10 | ok
+remove 1 10 | ok
+armTimer 1 | ok
+define 2 11 0 | ok
+cancelTimer 1 | ok
+armTimer 4 | unknown
+forget 2 | false
+watch 2 | ok
+publish 1 10 | wrongPhase
+expire 2 | ok
+forget 1 | true
+watch 2 | wrongPhase
+end 2 11 | ok
+publish 2 11 | ok
+cancelWait 2 | wrongPhase
+end 2 11 | ok
+watch 2 | wrongPhase
+watch 2 | wrongPhase
+end 2 1 | notAllowed
+publish 2 11 | ok
+watch 2 | wrongPhase
+armTimer 2 | ok
+fireTimer 2 | ok
+armTimer 2 | ok
+fulfill 2 | wrongPhase
+remove 2 11 | ok
+forget 2 | true
+define 2 11 0 | ok
+define 1 10 0 | ok
+end 2 11 | ok
+end 1 11 | notAllowed
+watch 1 | ok
+publish 2 11 | ok
+fulfill 1 | ok
+watch 1 | wrongPhase
+remove 4 10 | unknown
+remove 2 11 | ok
+watch 1 | wrongPhase
+define 4 10 2 | ok
+watch 1 | wrongPhase
+end 1 10 | ok
+remove 4 10 | ok
+expire 2 | wrongPhase
+forget 2 | true
+fireTimer 1 | stale
+publish 1 10 | ok
+armTimer 4 | ok
+forget 4 | true
+end 1 10 | ok
+end 1 10 | wrongPhase
+end 1 10 | wrongPhase
+watch 1 | wrongPhase
+publish 1 10 | ok
+publish 1 10 | ok
+define 2 10 2 | ok
+armTimer 1 | ok
+fireTimer 2 | stale
+armTimer 1 | ok
+remove 1 10 | ok
+define 2 11 0 | duplicate
+watch 2 | ok
+forget 1 | true
+expire 2 | ok
+watch 2 | wrongPhase
+publish 2 10 | ok
+forget 2 | false
+fulfill 2 | wrongPhase
+cancelWait 2 | wrongPhase
+armTimer 2 | ok
+fireTimer 2 | ok
+cancelTimer 2 | ok
+publish 2 10 | ok
+publish 2 10 | ok
+publish 2 10 | ok
+watch 2 | wrongPhase
+end 2 10 | ok
+remove 2 10 | ok
+forget 2 | true
+watch 5 | unknown
+watch 3 | unknown
+define 4 10 0 | ok
+remove 4 10 | ok
+forget 4 | true
+define 2 11 0 | ok
+publish 2 11 | ok
+armTimer 2 | ok
+fulfill 2 | wrongPhase
+publish 2 11 | ok
+watch 2 | ok
+expire 2 | ok
+define 1 10 2 | ok
+cancelTimer 2 | ok
+publish 1 10 | ok
+cancelTimer 2 | ok
+publish 2 1 | notAllowed
+cancelTimer 2 | ok
+armTimer 2 | ok
+expire 2 | wrongPhase
+cancelTimer 2 | ok
+expire 1 | wrongPhase
+publish 2 11 | ok
+remove 2 11 | ok
+publish 1 10 | ok
+end 1 10 | ok
+publish 1 10 | ok
+publish 1 10 | ok
+forget 2 | true
+end 1 10 | ok
+fireTimer 1 | stale
+end 1 10 | wrongPhase
+remove 1 1 | notAllowed
+watch 1 | ok
+remove 1 10 | ok
+forget 1 | true
+define 2 10 2 | ok
+armTimer 2 | ok
+watch 2 | ok
+fulfill 2 | ok
+fireTimer 2 | ok
+armTimer 2 | ok
+watch 1 | unknown
+expire 2 | wrongPhase
+end 2 10 | ok
+expire 2 | wrongPhase
+end 1 1 | unknown
+remove 2 10 | ok
+expire 2 | wrongPhase
+fireTimer 2 | ok
+end 2 10 | wrongPhase
+define 2 11 0 | duplicate
+forget 2 | true
+define 1 11 0 | ok
+publish 1 11 | ok
+end 1 11 | ok
+end 1 10 | notAllowed
+armTimer 1 | ok
+fireTimer 1 | ok
+publish 1 11 | ok
+end 1 1 | notAllowed
+watch 1 | ok
+fulfill 1 | ok
+fireTimer 1 | stale
+define 1 10 2 | duplicate
+watch 1 | wrongPhase
+publish 1 11 | ok
+fireTimer 1 | stale
+watch 1 | wrongPhase
+end 1 11 | ok
+fulfill 1 | wrongPhase
+armTimer 1 | ok
+cancelTimer 1 | ok
+publish 1 11 | ok
+end 1 11 | ok
+end 1 11 | wrongPhase
+watch 1 | wrongPhase
+cancelTimer 4 | unknown
+remove 1 11 | ok
+define 4 11 0 | ok
+armTimer 4 | ok
+forget 4 | false
+fireTimer 4 | ok
+cancelTimer 2 | unknown
+publish 1 10 | wrongPhase
+forget 1 | true
+end 2 10 | unknown
+forget 4 | false
+watch 2 | unknown
+armTimer 4 | ok
+publish 4 11 | ok
+publish 4 11 | ok
+fireTimer 4 | ok
+publish 4 11 | ok
+publish 4 11 | ok
+define 2 11 0 | ok
+cancelWait 2 | wrongPhase
+watch 4 | ok
+publish 2 11 | ok
+cancelWait 4 | ok
+watch 2 | ok
+watch 4 | wrongPhase
+armTimer 2 | ok
+define 2 11 0 | duplicate
+fireTimer 2 | ok
+expire 2 | ok
+remove 2 11 | ok
+cancelTimer 2 | ok
+armTimer 2 | ok
+forget 2 | true
+armTimer 4 | ok
+expire 4 | wrongPhase
+fireTimer 4 | ok
+define 2 11 0 | ok
+armTimer 2 | ok
+publish 2 11 | ok
+watch 2 | ok
+publish 4 11 | ok
+cancelWait 2 | ok
+fireTimer 2 | ok
+cancelTimer 4 | ok
+armTimer 1 | unknown
+end 4 11 | ok
+publish 2 11 | ok
+remove 4 11 | ok
+forget 4 | true
+fulfill 2 | wrongPhase
+end 2 11 | ok
+publish 2 1 | notAllowed
+watch 2 | wrongPhase
+watch 2 | wrongPhase
+end 2 11 | wrongPhase
+remove 2 10 | notAllowed
+publish 2 11 | ok
+end 2 11 | ok
+watch 2 | wrongPhase
+remove 2 1 | notAllowed
+end 2 11 | wrongPhase
+end 2 11 | wrongPhase
+end 2 11 | wrongPhase
+watch 2 | wrongPhase
+end 2 11 | wrongPhase
+remove 2 11 | ok
+watch 2 | wrongPhase
+cancelWait 2 | wrongPhase
+publish 2 11 | wrongPhase
+forget 2 | true
+cancelWait 3 | unknown
+define 5 10 2 | ok
+watch 4 | unknown
+remove 5 10 | ok
+remove 5 10 | wrongPhase
+forget 5 | true
+define 3 11 0 | ok
+watch 3 | ok
+fireTimer 2 | unknown
+end 3 1 | notAllowed
+cancelWait 3 | ok
+end 3 11 | ok
+define 2 11 0 | ok
+end 2 11 | ok
+publish 3 11 | ok
+define 4 10 0 | ok
+fireTimer 1 | unknown
+fireTimer 4 | stale
+publish 2 11 | ok
+end 2 11 | ok
+publish 4 10 | ok
+define 2 10 2 | duplicate
+armTimer 3 | ok
+end 2 11 | wrongPhase
+remove 2 11 | ok
+cancelWait 2 | wrongPhase
+watch 4 | ok
+end 4 10 | ok
+cancelTimer 2 | ok
+fireTimer 3 | ok
+cancelTimer 3 | ok
+publish 1 1 | unknown
+publish 3 11 | ok
+forget 2 | true
+publish 3 11 | ok
+watch 3 | wrongPhase
+armTimer 3 | ok
+fireTimer 3 | ok
+expire 4 | ok
+fulfill 2 | unknown
+fireTimer 4 | stale
+publish 3 1 | notAllowed
+forget 3 | false
+remove 4 10 | ok
+publish 4 10 | wrongPhase
+fireTimer 4 | stale
+armTimer 3 | ok
+end 4 10 | wrongPhase
+cancelTimer 3 | ok
+armTimer 3 | ok
+armTimer 3 | ok
+define 4 10 0 | duplicate
+forget 3 | false
+fireTimer 2 | unknown
+remove 3 11 | ok
+forget 3 | true
+forget 4 | true
+define 2 10 2 | ok
+fireTimer 2 | stale
+watch 2 | ok
+fulfill 2 | ok
+armTimer 2 | ok
+define 2 11 0 | duplicate
+forget 2 | false
+fireTimer 2 | ok
+armTimer 2 | ok
+cancelTimer 2 | ok
+end 2 10 | ok
+watch 2 | wrongPhase
+publish 2 11 | notAllowed
+publish 2 10 | ok
+# 向量段 2（种子 987654321）
+reset | ok
+define 2 10 0 | ok
+remove 2 10 | ok
+forget 2 | true
+define 2 11 0 | ok
+publish 2 11 | ok
+publish 2 11 | ok
+publish 2 10 | notAllowed
+cancelWait 2 | wrongPhase
+define 4 10 0 | ok
+watch 4 | ok
+fulfill 4 | ok
+armTimer 4 | ok
+armTimer 2 | ok
+armTimer 4 | ok
+armTimer 4 | ok
+publish 2 11 | ok
+publish 4 10 | ok
+fulfill 2 | wrongPhase
+remove 2 1 | notAllowed
+define 2 11 0 | duplicate
+cancelTimer 4 | ok
+watch 4 | wrongPhase
+fireTimer 2 | ok
+watch 4 | wrongPhase
+watch 1 | unknown
+publish 1 11 | unknown
+publish 2 11 | ok
+remove 2 11 | ok
+watch 4 | wrongPhase
+publish 4 10 | ok
+remove 4 11 | notAllowed
+forget 2 | true
+watch 4 | wrongPhase
+publish 4 10 | ok
+remove 4 11 | notAllowed
+armTimer 4 | ok
+define 4 10 0 | duplicate
+end 4 10 | ok
+cancelTimer 4 | ok
+publish 4 10 | ok
+end 4 10 | ok
+fireTimer 4 | stale
+publish 4 1 | notAllowed
+publish 4 10 | ok
+watch 4 | wrongPhase
+define 4 11 0 | duplicate
+publish 4 1 | notAllowed
+end 4 10 | ok
+forget 4 | false
+end 4 10 | wrongPhase
+publish 4 11 | notAllowed
+define 4 11 0 | duplicate
+cancelWait 4 | wrongPhase
+end 4 10 | wrongPhase
+watch 4 | wrongPhase
+end 4 10 | wrongPhase
+publish 4 10 | ok
+remove 4 10 | ok
+forget 4 | true
+define 2 11 0 | ok
+remove 4 2 | unknown
+end 2 11 | ok
+forget 2 | false
+watch 2 | ok
+publish 2 11 | ok
+define 1 11 0 | ok
+remove 1 11 | ok
+armTimer 4 | unknown
+forget 1 | true
+expire 2 | ok
+cancelTimer 2 | ok
+watch 2 | wrongPhase
+publish 2 11 | ok
+end 2 11 | ok
+remove 2 1 | notAllowed
+remove 2 11 | ok
+forget 2 | true
+define 4 11 0 | ok
+cancelWait 4 | wrongPhase
+publish 4 11 | ok
+fireTimer 4 | stale
+publish 4 11 | ok
+fulfill 4 | wrongPhase
+publish 4 11 | ok
+end 4 11 | ok
+remove 4 11 | ok
+define 4 10 2 | duplicate
+forget 4 | true
+define 3 10 0 | ok
+remove 4 1 | unknown
+armTimer 3 | ok
+define 2 11 0 | ok
+fulfill 2 | wrongPhase
+publish 3 10 | ok
+cancelTimer 3 | ok
+watch 3 | ok
+publish 2 11 | ok
+fulfill 3 | ok
+watch 2 | ok
+armTimer 3 | ok
+define 2 10 0 | duplicate
+fireTimer 3 | ok
+end 3 10 | ok
+remove 3 10 | ok
+define 1 10 0 | ok
+fireTimer 3 | stale
+armTimer 1 | ok
+armTimer 2 | ok
+end 3 10 | wrongPhase
+cancelWait 3 | wrongPhase
+fireTimer 1 | ok
+forget 3 | true
+remove 1 10 | ok
+expire 2 | ok
+cancelWait 2 | wrongPhase
+fireTimer 2 | ok
+expire 1 | wrongPhase
+forget 1 | true
+end 2 11 | ok
+cancelWait 2 | wrongPhase
+publish 2 11 | ok
+watch 2 | wrongPhase
+expire 2 | wrongPhase
+publish 2 11 | ok
+publish 2 11 | ok
+expire 2 | wrongPhase
+armTimer 2 | ok
+expire 2 | wrongPhase
+cancelTimer 2 | ok
+remove 2 11 | ok
+expire 2 | wrongPhase
+define 1 11 0 | ok
+expire 2 | wrongPhase
+forget 2 | true
+define 1 10 2 | duplicate
+watch 4 | unknown
+cancelWait 1 | wrongPhase
+publish 1 11 | ok
+watch 1 | ok
+define 2 11 0 | ok
+forget 1 | false
+expire 1 | ok
+watch 2 | ok
+watch 1 | wrongPhase
+expire 2 | ok
+remove 2 11 | ok
+define 1 10 2 | duplicate
+watch 1 | wrongPhase
+publish 1 11 | ok
+armTimer 1 | ok
+fulfill 2 | wrongPhase
+fireTimer 1 | ok
+end 1 11 | ok
+publish 1 11 | ok
+watch 2 | wrongPhase
+remove 1 11 | ok
+armTimer 2 | ok
+forget 2 | true
+forget 1 | true
+define 4 11 0 | ok
+fulfill 1 | unknown
+armTimer 4 | ok
+fireTimer 4 | ok
+publish 4 11 | ok
+publish 4 11 | ok
+watch 4 | ok
+fulfill 4 | ok
+define 1 11 0 | ok
+watch 4 | wrongPhase
+fulfill 4 | wrongPhase
+publish 1 11 | ok
+publish 1 11 | ok
+watch 4 | wrongPhase
+cancelTimer 2 | unknown
+fulfill 1 | wrongPhase
+armTimer 2 | unknown
+armTimer 1 | ok
+expire 2 | unknown
+fireTimer 1 | ok
+publish 4 11 | ok
+armTimer 4 | ok
+cancelTimer 4 | ok
+define 2 10 2 | ok
+remove 2 10 | ok
+watch 1 | ok
+fulfill 1 | ok
+watch 1 | wrongPhase
+forget 2 | true
+publish 1 11 | ok
+define 2 11 0 | ok
+cancelTimer 4 | ok
+publish 1 11 | ok
+armTimer 1 | ok
+fireTimer 1 | ok
+watch 4 | wrongPhase
+armTimer 4 | ok
+watch 2 | ok
+expire 4 | wrongPhase
+remove 4 11 | ok
+fulfill 2 | ok
+armTimer 2 | ok
+fireTimer 2 | ok
+armTimer 2 | ok
+fireTimer 2 | ok
+publish 1 11 | ok
+end 1 11 | ok
+publish 2 10 | notAllowed
+fulfill 1 | wrongPhase
+publish 2 11 | ok
+remove 2 11 | ok
+watch 1 | wrongPhase
+expire 4 | wrongPhase
+fulfill 4 | wrongPhase
+forget 2 | true
+watch 4 | wrongPhase
+fulfill 4 | wrongPhase
+armTimer 1 | ok
+fulfill 1 | wrongPhase
+fireTimer 1 | ok
+remove 4 11 | wrongPhase
+define 2 10 0 | ok
+fulfill 2 | wrongPhase
+cancelTimer 2 | ok
+forget 4 | true
+watch 2 | ok
+remove 1 11 | ok
+cancelWait 2 | ok
+watch 2 | wrongPhase
+forget 1 | true
+end 2 10 | ok
+cancelWait 2 | wrongPhase
+remove 2 10 | ok
+forget 2 | true
+define 5 11 0 | ok
+end 5 10 | notAllowed
+watch 5 | ok
+fulfill 5 | ok
+define 5 11 0 | duplicate
+armTimer 5 | ok
+fireTimer 5 | ok
+cancelWait 4 | unknown
+cancelTimer 5 | ok
+armTimer 5 | ok
+watch 5 | wrongPhase
+fireTimer 5 | ok
+remove 1 11 | unknown
+define 1 10 2 | ok
+end 5 11 | ok
+watch 5 | wrongPhase
+define 4 11 0 | ok
+watch 5 | wrongPhase
+armTimer 5 | ok
+fireTimer 2 | unknown
+publish 1 10 | ok
+cancelWait 5 | wrongPhase
+armTimer 4 | ok
+fireTimer 5 | ok
+end 1 10 | ok
+remove 1 1 | notAllowed
+expire 1 | wrongPhase
+end 5 11 | wrongPhase
+remove 1 10 | ok
+end 5 11 | wrongPhase
+define 5 11 0 | duplicate
+forget 1 | true
+cancelTimer 4 | ok
+watch 5 | wrongPhase
+watch 5 | wrongPhase
+watch 4 | ok
+publish 5 11 | ok
+watch 5 | wrongPhase
+watch 5 | wrongPhase
+end 5 11 | ok
+publish 5 11 | ok
+forget 4 | false
+define 1 11 0 | ok
+publish 1 11 | ok
+end 1 11 | ok
+armTimer 5 | ok
+fulfill 1 | wrongPhase
+end 1 11 | wrongPhase
+fulfill 4 | ok
+watch 1 | ok
+fulfill 1 | ok
+define 2 10 0 | ok
+end 2 10 | ok
+publish 4 10 | notAllowed
+define 3 11 0 | full
+armTimer 4 | ok
+cancelTimer 5 | ok
+forget 4 | false
+forget 5 | false
+end 5 11 | ok
+cancelTimer 4 | ok
+publish 4 1 | notAllowed
+remove 4 11 | ok
+armTimer 5 | ok
+expire 4 | wrongPhase
+publish 5 1 | notAllowed
+end 5 11 | wrongPhase
+forget 4 | true
+expire 2 | wrongPhase
+expire 2 | wrongPhase
+watch 1 | wrongPhase
+fireTimer 2 | stale
+cancelTimer 5 | ok
+publish 2 10 | ok
+end 2 10 | ok
+watch 2 | ok
+fireTimer 5 | stale
+expire 5 | wrongPhase
+watch 5 | wrongPhase
+watch 5 | wrongPhase
+publish 5 11 | ok
+armTimer 1 | ok
+cancelWait 2 | ok
+publish 1 11 | ok
+watch 5 | wrongPhase
+cancelTimer 1 | ok
+watch 2 | wrongPhase
+cancelWait 1 | wrongPhase
+armTimer 2 | ok
+armTimer 1 | ok
+define 4 11 0 | ok
+cancelTimer 1 | ok
+fireTimer 1 | stale
+watch 2 | wrongPhase
+expire 5 | wrongPhase
+fireTimer 1 | stale
+armTimer 4 | ok
+publish 2 10 | ok
+define 3 11 0 | full
+fulfill 5 | wrongPhase
+publish 1 11 | ok
+define 3 10 2 | full
+cancelTimer 4 | ok
+armTimer 5 | ok
+define 3 11 0 | full
+end 4 1 | notAllowed
+define 4 11 0 | duplicate
+publish 1 11 | ok
+define 3 11 0 | full
+end 1 11 | ok
+end 4 11 | ok
+fireTimer 1 | stale
+fireTimer 2 | ok
+forget 1 | false
+end 4 11 | wrongPhase
+publish 4 11 | ok
+cancelTimer 5 | ok
+forget 1 | false
+publish 5 11 | ok
+define 3 10 0 | full
+watch 2 | wrongPhase
+publish 4 1 | notAllowed
+end 5 11 | ok
+publish 1 11 | ok
+publish 5 11 | ok
+fulfill 2 | wrongPhase
+remove 4 11 | ok
+remove 1 11 | ok
+forget 1 | true
+forget 4 | true
+expire 2 | wrongPhase
+end 5 11 | ok
+define 5 11 0 | duplicate
+publish 5 11 | ok
+forget 1 | false
+end 2 10 | ok
+define 1 11 0 | ok
+forget 1 | false
+cancelWait 2 | wrongPhase
+publish 5 11 | ok
+watch 1 | ok
+publish 2 11 | notAllowed
+publish 2 10 | ok
+end 1 11 | ok
+remove 2 10 | ok
+end 5 10 | notAllowed
+forget 2 | true
+cancelWait 5 | wrongPhase
+armTimer 5 | ok
+forget 1 | false
+define 1 11 0 | duplicate
+fireTimer 5 | ok
+expire 1 | ok
+end 1 10 | notAllowed
+fireTimer 5 | stale
+end 5 11 | ok
+end 5 11 | wrongPhase
+publish 4 11 | unknown
+armTimer 1 | ok
+fireTimer 1 | ok
+watch 1 | wrongPhase
+publish 5 10 | notAllowed
+end 5 11 | wrongPhase
+define 5 10 0 | duplicate
+publish 5 11 | ok
+watch 1 | wrongPhase
+end 5 11 | ok
+watch 1 | wrongPhase
+watch 5 | wrongPhase
+end 1 11 | wrongPhase
+publish 5 11 | ok
+fireTimer 4 | unknown
+publish 5 11 | ok
+forget 5 | false
+fulfill 4 | unknown
+armTimer 1 | ok
+cancelTimer 1 | ok
+watch 1 | wrongPhase
+define 2 11 0 | ok
+watch 2 | ok
+armTimer 2 | ok
+watch 1 | wrongPhase
+remove 5 11 | ok
+forget 5 | true
+cancelTimer 1 | ok
+watch 1 | wrongPhase
+publish 1 11 | ok
+watch 1 | wrongPhase
+expire 2 | ok
+publish 2 1 | notAllowed
+fireTimer 2 | ok
+end 2 11 | ok
+publish 2 11 | ok
+armTimer 2 | ok
+fireTimer 2 | ok
+cancelWait 1 | wrongPhase
+armTimer 1 | ok
+publish 2 11 | ok
+define 4 11 0 | ok
+expire 1 | wrongPhase
+end 1 11 | ok
+cancelWait 4 | wrongPhase
+watch 1 | wrongPhase
+expire 2 | wrongPhase
+watch 4 | ok
+publish 1 10 | notAllowed
+fulfill 1 | wrongPhase
+publish 2 11 | ok
+expire 4 | ok
+watch 4 | wrongPhase
+define 2 11 0 | duplicate
+publish 4 11 | ok
+fireTimer 1 | ok
+end 2 10 | notAllowed
+armTimer 1 | ok
+fireTimer 1 | ok
+watch 2 | wrongPhase
+watch 2 | wrongPhase
+cancelWait 1 | wrongPhase
+watch 4 | wrongPhase
+end 2 11 | ok
+remove 2 1 | notAllowed
+armTimer 1 | ok
+publish 2 11 | ok
+fireTimer 1 | ok
+publish 1 10 | notAllowed
+remove 2 11 | ok
+publish 1 11 | ok
+end 4 11 | ok
+forget 2 | true
+watch 1 | wrongPhase
+remove 4 11 | ok
+end 1 11 | ok
+fireTimer 4 | stale
+watch 1 | wrongPhase
+armTimer 1 | ok
+armTimer 4 | ok
+forget 4 | true
+define 4 11 0 | ok
+cancelTimer 4 | ok
+end 4 11 | ok
+armTimer 4 | ok
+fireTimer 1 | ok
+fireTimer 4 | ok
+remove 4 11 | ok
+publish 4 1 | wrongPhase
+fulfill 4 | wrongPhase
+watch 1 | wrongPhase
+forget 1 | false
+define 4 10 2 | duplicate
+forget 4 | true
+publish 2 10 | unknown
+publish 1 11 | ok
+publish 1 10 | notAllowed
+watch 1 | wrongPhase
+end 1 11 | ok
+fulfill 1 | wrongPhase
+define 1 10 2 | duplicate
+publish 1 11 | ok
+cancelWait 1 | wrongPhase
+define 2 11 0 | ok
+cancelWait 1 | wrongPhase
+publish 1 11 | ok
+armTimer 2 | ok
+end 1 11 | ok
+fulfill 1 | wrongPhase
+cancelTimer 1 | ok
+cancelTimer 2 | ok
+armTimer 1 | ok
+cancelTimer 1 | ok
+remove 2 11 | ok
+forget 2 | true
+watch 1 | wrongPhase
+end 1 1 | notAllowed
+end 1 11 | wrongPhase
+end 1 11 | wrongPhase
+define 4 11 0 | ok
+watch 4 | ok
+define 2 11 0 | ok
+watch 1 | wrongPhase
+cancelWait 4 | ok
+end 1 10 | notAllowed
+end 2 11 | ok
+watch 1 | wrongPhase
+end 4 11 | ok
+watch 2 | ok
+fulfill 2 | ok
+end 4 11 | wrongPhase
+cancelTimer 4 | ok
+end 2 1 | notAllowed
+end 4 11 | wrongPhase
+watch 1 | wrongPhase
+expire 1 | wrongPhase
+define 2 10 2 | duplicate
+publish 1 11 | ok
+publish 4 11 | ok
+watch 2 | wrongPhase
+end 1 1 | notAllowed
+publish 4 11 | ok
+end 2 11 | wrongPhase
+end 1 11 | ok
+watch 1 | wrongPhase
+publish 4 11 | ok
+watch 4 | wrongPhase
+publish 1 11 | ok
+remove 1 1 | notAllowed
+forget 1 | false
+watch 2 | wrongPhase
+cancelWait 4 | wrongPhase
+armTimer 2 | ok
+cancelTimer 2 | ok
+watch 4 | wrongPhase
+expire 4 | wrongPhase
+end 4 11 | ok
+end 4 11 | wrongPhase
+watch 2 | wrongPhase
+fulfill 2 | wrongPhase
+end 2 10 | notAllowed
+end 2 11 | wrongPhase
+end 1 11 | ok
+publish 4 11 | ok
+publish 1 11 | ok
+armTimer 1 | ok
+publish 2 11 | ok
+end 4 11 | ok
+armTimer 4 | ok
+forget 4 | false
+remove 4 11 | ok
+watch 2 | wrongPhase
+watch 2 | wrongPhase
+armTimer 2 | ok
+armTimer 2 | ok
+end 2 11 | ok
+remove 2 10 | notAllowed
+forget 4 | true
+cancelTimer 1 | ok
+publish 2 11 | ok
+end 1 10 | notAllowed
+cancelWait 4 | unknown
+remove 4 2 | unknown
+end 2 11 | ok
+publish 1 10 | notAllowed
+fireTimer 2 | ok
+watch 2 | wrongPhase
+armTimer 4 | unknown
+armTimer 2 | ok
+fireTimer 2 | ok
+end 4 2 | unknown
+end 2 11 | wrongPhase
+define 4 10 2 | ok
+armTimer 1 | ok
+end 4 10 | ok
+fireTimer 1 | ok
+publish 2 10 | notAllowed
+publish 1 11 | ok
+end 4 10 | wrongPhase
+remove 2 11 | ok
+end 4 1 | notAllowed
+publish 1 11 | ok
+define 1 10 0 | duplicate
+watch 4 | ok
+expire 4 | ok
+fulfill 4 | wrongPhase
+forget 2 | true
+remove 4 10 | ok
+cancelWait 4 | wrongPhase
+define 4 11 0 | duplicate

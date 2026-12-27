@@ -1,0 +1,1207 @@
+# M5 ExtensionModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# 每行: <op> <参数...> | <预期结果>
+# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::ExtensionModule / verify::DispatchPlan，逐行比对）
+# 向量段 1（种子 12345）
+reset | ok
+planLeave 101 | unknown
+releaseLease 2 | unknown
+load 2 | ok
+planNext | wrongPhase -
+stop 2 | ok
+planNext | wrongPhase -
+planClose | stale
+planClose | stale
+receiveReceipt 2 | wrongPhase
+cleanupComplete 2 | wrongPhase
+destroy 2 | ok
+planClose | stale
+forget 2 | true
+load 1 | ok
+cleanupComplete 1 | wrongPhase
+seal 2 0 | unknown
+beginMount 1 1 | ok
+unmountBegin 1 1 | ok
+cleanupComplete 1 | ok
+stop 1 | ok
+cleanupComplete 1 | wrongPhase
+load 2 | ok
+beginMount 2 0 | staleToken
+destroy 1 | ok
+acquireLease 4 0 | unknown
+receiveReceipt 2 | wrongPhase
+beginMount 2 1 | ok
+unmountBegin 1 1 | wrongPhase
+releaseLease 1 | unknown
+load 4 | ok
+register 2 2 | staleToken
+planClose | stale
+cleanupComplete 4 | wrongPhase
+register 2 1 | ok
+register 2 2 | staleToken
+load 1 | duplicate
+planOpen 101 102 | ok
+register 2 1 | ok
+register 2 2 | staleToken
+forget 1 | true
+register 2 1 | ok
+register 2 1 | ok
+planLeave 101 | unknown
+register 2 1 | ok
+beginMount 4 1 | ok
+forget 4 | false
+seal 4 2 | staleToken
+seal 4 1 | ok
+unmountBegin 4 1 | ok
+planOpen | duplicate
+releaseLease 4 | unknown
+cleanupComplete 4 | ok
+planLeave 101 | unknown
+register 2 1 | ok
+beginMount 4 1 | staleToken
+load 1 | ok
+load 1 | duplicate
+beginMount 4 2 | ok
+register 4 3 | staleToken
+planNext | ok 101
+stop 1 | ok
+planOpen 101 102 103 | duplicate
+seal 4 3 | staleToken
+cleanupTimeout 2 | wrongPhase
+forget 2 | false
+beginMount 4 2 | staleToken
+seal 4 3 | staleToken
+planClose | ok
+destroy 1 | ok
+cleanupTimeout 4 | wrongPhase
+unmountBegin 4 3 | staleToken
+planNext | wrongPhase -
+unmountBegin 4 2 | ok
+releaseLease 4 | unknown
+cleanupComplete 4 | ok
+stop 4 | ok
+cleanupComplete 1 | wrongPhase
+forget 1 | true
+destroy 4 | ok
+forget 4 | true
+unmountBegin 2 1 | ok
+receiveReceipt 4 | unknown
+acquireLease 2 2 | staleToken
+register 4 0 | unknown
+cleanupComplete 2 | ok
+seal 2 1 | wrongPhase
+planLeave 101 | unknown
+cleanupComplete 2 | wrongPhase
+forget 2 | false
+beginMount 2 2 | ok
+seal 2 3 | staleToken
+unmountBegin 2 2 | ok
+stop 2 | wrongPhase
+planClose | stale
+cleanupTimeout 2 | ok
+planClose | stale
+load 1 | ok
+stop 1 | ok
+planOpen 101 102 | ok
+receiveReceipt 2 | ok
+stop 2 | ok
+destroy 1 | ok
+register 1 1 | staleToken
+planClose | ok
+releaseLease 1 | unknown
+forget 1 | true
+stop 2 | wrongPhase
+destroy 2 | ok
+cleanupTimeout 2 | wrongPhase
+load 4 | ok
+forget 2 | true
+stop 4 | ok
+destroy 4 | ok
+stop 4 | wrongPhase
+cleanupComplete 4 | wrongPhase
+forget 4 | true
+load 4 | ok
+cleanupComplete 2 | unknown
+seal 4 1 | staleToken
+stop 4 | ok
+load 4 | duplicate
+destroy 4 | ok
+planLeave 101 | unknown
+beginMount 4 1 | wrongPhase
+receiveReceipt 4 | wrongPhase
+load 2 | ok
+beginMount 2 1 | ok
+seal 2 1 | ok
+releaseLease 4 | unknown
+planLeave 102 | unknown
+forget 4 | true
+acquireLease 2 1 | ok
+planOpen 101 102 | ok
+acquireLease 2 1 | ok
+unmountBegin 2 2 | staleToken
+planClose | ok
+load 1 | ok
+planNext | wrongPhase -
+forget 2 | false
+acquireLease 2 1 | ok
+beginMount 1 0 | staleToken
+receiveReceipt 1 | wrongPhase
+acquireLease 2 2 | staleToken
+planClose | stale
+stop 1 | ok
+unmountBegin 2 1 | ok
+planClose | stale
+cleanupTimeout 2 | ok
+destroy 1 | ok
+load 4 | ok
+beginMount 4 1 | ok
+cleanupTimeout 1 | wrongPhase
+forget 1 | true
+register 4 1 | ok
+receiveReceipt 2 | ok
+beginMount 2 2 | ok
+unmountBegin 4 1 | ok
+register 2 2 | ok
+unmountBegin 4 2 | staleToken
+register 2 2 | ok
+register 2 2 | ok
+planNext | wrongPhase -
+cleanupComplete 4 | ok
+register 2 2 | ok
+beginMount 4 2 | ok
+register 2 2 | ok
+seal 4 3 | staleToken
+planLeave 102 | unknown
+seal 4 2 | ok
+destroy 2 | wrongPhase
+seal 2 3 | staleToken
+seal 2 2 | ok
+unmountBegin 2 2 | ok
+acquireLease 4 2 | ok
+acquireLease 4 3 | staleToken
+acquireLease 4 2 | ok
+load 1 | ok
+unmountBegin 4 2 | ok
+cleanupComplete 2 | notDrained
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+planNext | wrongPhase -
+beginMount 1 0 | staleToken
+planLeave 102 | unknown
+cleanupComplete 2 | notDrained
+acquireLease 2 2 | wrongPhase
+planLeave 101 | unknown
+beginMount 1 1 | ok
+receiveReceipt 4 | wrongPhase
+seal 1 1 | ok
+releaseLease 1 | unknown
+unmountBegin 1 1 | ok
+cleanupComplete 2 | notDrained
+planLeave 102 | unknown
+cleanupComplete 2 | notDrained
+cleanupComplete 2 | notDrained
+register 4 2 | wrongPhase
+cleanupComplete 1 | ok
+stop 1 | ok
+cleanupComplete 4 | notDrained
+planClose | stale
+destroy 1 | ok
+releaseLease 2 | ok
+load 1 | duplicate
+planLeave 101 | unknown
+forget 1 | true
+planLeave 101 | unknown
+cleanupTimeout 2 | ok
+cleanupComplete 4 | notDrained
+planClose | stale
+cleanupComplete 4 | notDrained
+planNext | wrongPhase -
+planClose | stale
+receiveReceipt 2 | ok
+releaseLease 4 | ok
+load 1 | ok
+beginMount 1 0 | staleToken
+beginMount 2 3 | ok
+beginMount 1 0 | staleToken
+load 1 | duplicate
+beginMount 1 0 | staleToken
+cleanupComplete 4 | notDrained
+stop 1 | ok
+stop 2 | wrongPhase
+planClose | stale
+seal 2 3 | ok
+cleanupTimeout 4 | ok
+receiveReceipt 4 | ok
+unmountBegin 2 3 | ok
+destroy 1 | ok
+releaseLease 2 | ok
+planOpen 101 102 103 | ok
+receiveReceipt 4 | wrongPhase
+forget 1 | true
+forget 2 | false
+cleanupComplete 2 | notDrained
+unmountBegin 4 2 | wrongPhase
+beginMount 4 3 | ok
+planClose | ok
+cleanupComplete 2 | notDrained
+cleanupTimeout 2 | ok
+receiveReceipt 2 | ok
+load 4 | duplicate
+beginMount 2 4 | ok
+receiveReceipt 2 | wrongPhase
+seal 2 4 | ok
+receiveReceipt 4 | wrongPhase
+unmountBegin 2 4 | ok
+register 4 3 | ok
+register 4 3 | ok
+cleanupTimeout 2 | ok
+planClose | stale
+receiveReceipt 2 | ok
+beginMount 2 4 | staleToken
+register 4 4 | staleToken
+load 4 | duplicate
+beginMount 2 4 | staleToken
+register 4 3 | ok
+unmountBegin 4 4 | staleToken
+cleanupComplete 2 | wrongPhase
+stop 2 | ok
+seal 4 3 | ok
+unmountBegin 4 4 | staleToken
+cleanupTimeout 2 | wrongPhase
+destroy 2 | ok
+planLeave 102 | unknown
+forget 2 | true
+unmountBegin 4 3 | ok
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+planClose | stale
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+cleanupTimeout 4 | ok
+load 4 | duplicate
+register 4 3 | wrongPhase
+planClose | stale
+receiveReceipt 4 | ok
+planOpen | ok
+cleanupTimeout 4 | wrongPhase
+beginMount 4 4 | ok
+register 4 4 | ok
+unmountBegin 4 4 | ok
+stop 2 | unknown
+cleanupTimeout 4 | ok
+receiveReceipt 4 | ok
+beginMount 4 5 | ok
+register 4 5 | ok
+register 4 6 | staleToken
+load 4 | duplicate
+unmountBegin 4 5 | ok
+stop 4 | wrongPhase
+stop 4 | wrongPhase
+cleanupComplete 4 | notDrained
+planLeave 101 | unknown
+cleanupComplete 1 | unknown
+cleanupTimeout 4 | ok
+receiveReceipt 4 | ok
+beginMount 4 6 | ok
+register 4 6 | ok
+seal 4 7 | staleToken
+register 4 6 | ok
+seal 4 6 | ok
+load 4 | duplicate
+forget 1 | false
+load 2 | ok
+planLeave 101 | unknown
+cleanupComplete 4 | wrongPhase
+planLeave 101 | unknown
+beginMount 2 1 | ok
+load 4 | duplicate
+seal 2 1 | ok
+load 1 | ok
+stop 1 | ok
+unmountBegin 2 1 | ok
+destroy 1 | ok
+planOpen 101 102 | duplicate
+unmountBegin 4 6 | ok
+cleanupComplete 2 | ok
+planLeave 102 | unknown
+cleanupTimeout 4 | ok
+beginMount 2 2 | ok
+register 2 2 | ok
+planClose | ok
+register 2 3 | staleToken
+cleanupTimeout 4 | wrongPhase
+unmountBegin 2 2 | ok
+planOpen | ok
+cleanupComplete 2 | ok
+stop 2 | ok
+forget 1 | true
+receiveReceipt 4 | ok
+destroy 2 | ok
+planLeave 102 | unknown
+beginMount 4 6 | staleToken
+forget 2 | true
+beginMount 4 7 | ok
+planNext | ok -
+unmountBegin 4 7 | ok
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+cleanupComplete 4 | notDrained
+planClose | ok
+releaseLease 4 | ok
+planLeave 101 | unknown
+cleanupComplete 4 | ok
+cleanupTimeout 4 | wrongPhase
+destroy 4 | wrongPhase
+seal 4 8 | staleToken
+beginMount 4 8 | ok
+seal 4 8 | ok
+releaseLease 4 | unknown
+unmountBegin 4 9 | staleToken
+load 1 | ok
+unmountBegin 4 8 | ok
+cleanupComplete 4 | ok
+load 2 | ok
+stop 1 | ok
+planClose | stale
+planNext | wrongPhase -
+planLeave 101 | unknown
+planLeave 102 | unknown
+beginMount 2 0 | staleToken
+destroy 1 | ok
+stop 2 | ok
+forget 1 | true
+beginMount 4 9 | ok
+cleanupComplete 2 | wrongPhase
+seal 2 1 | staleToken
+unmountBegin 2 0 | wrongPhase
+releaseLease 2 | unknown
+planClose | stale
+destroy 4 | wrongPhase
+planLeave 102 | unknown
+register 4 9 | ok
+seal 4 9 | ok
+receiveReceipt 4 | wrongPhase
+destroy 2 | ok
+unmountBegin 2 0 | wrongPhase
+register 4 9 | wrongPhase
+planLeave 101 | unknown
+unmountBegin 2 0 | wrongPhase
+unmountBegin 4 9 | ok
+releaseLease 4 | unknown
+cleanupComplete 4 | ok
+forget 2 | true
+planOpen | ok
+receiveReceipt 4 | wrongPhase
+planNext | ok -
+planClose | ok
+planNext | wrongPhase -
+cleanupComplete 4 | wrongPhase
+load 1 | ok
+stop 4 | ok
+beginMount 1 0 | staleToken
+planLeave 102 | unknown
+load 2 | ok
+planClose | stale
+stop 2 | ok
+planNext | wrongPhase -
+destroy 2 | ok
+receiveReceipt 1 | wrongPhase
+forget 2 | true
+destroy 4 | ok
+beginMount 1 0 | staleToken
+stop 1 | ok
+releaseLease 1 | unknown
+destroy 1 | ok
+forget 4 | true
+forget 1 | true
+load 1 | ok
+stop 1 | ok
+planLeave 101 | unknown
+destroy 1 | ok
+planNext | wrongPhase -
+forget 1 | true
+load 2 | ok
+planNext | wrongPhase -
+seal 2 0 | wrongPhase
+beginMount 2 1 | ok
+register 2 2 | staleToken
+unmountBegin 2 1 | ok
+receiveReceipt 1 | unknown
+planNext | wrongPhase -
+register 2 2 | staleToken
+planOpen 101 102 103 | ok
+seal 1 0 | unknown
+stop 2 | wrongPhase
+releaseLease 2 | unknown
+releaseLease 2 | unknown
+planLeave 101 | unknown
+releaseLease 2 | unknown
+cleanupComplete 2 | ok
+stop 2 | ok
+destroy 2 | ok
+forget 2 | true
+load 5 | ok
+stop 5 | ok
+destroy 5 | ok
+load 1 | ok
+stop 1 | ok
+forget 5 | true
+destroy 1 | ok
+planNext | ok 101
+planOpen | duplicate
+forget 1 | true
+load 5 | ok
+register 5 0 | wrongPhase
+beginMount 5 1 | ok
+seal 5 1 | ok
+beginMount 1 0 | unknown
+releaseLease 5 | unknown
+unmountBegin 5 2 | staleToken
+unmountBegin 5 1 | ok
+cleanupTimeout 5 | ok
+receiveReceipt 5 | ok
+beginMount 5 1 | staleToken
+forget 4 | false
+releaseLease 5 | unknown
+load 4 | ok
+stop 4 | ok
+planNext | wrongPhase -
+destroy 4 | ok
+planLeave 102 | unknown
+forget 5 | false
+load 1 | ok
+register 2 0 | unknown
+stop 5 | ok
+seal 2 0 | unknown
+stop 1 | ok
+load 1 | duplicate
+load 5 | duplicate
+acquireLease 1 1 | staleToken
+forget 4 | true
+destroy 5 | ok
+load 2 | ok
+releaseLease 5 | unknown
+forget 5 | true
+beginMount 2 0 | staleToken
+cleanupComplete 1 | wrongPhase
+beginMount 2 1 | ok
+destroy 1 | ok
+planOpen | duplicate
+load 2 | duplicate
+stop 2 | wrongPhase
+seal 2 1 | ok
+stop 2 | wrongPhase
+acquireLease 2 1 | ok
+planOpen 101 102 | duplicate
+releaseLease 2 | ok
+beginMount 2 2 | wrongPhase
+receiveReceipt 1 | wrongPhase
+forget 1 | true
+acquireLease 2 1 | ok
+releaseLease 2 | ok
+planNext | wrongPhase -
+planNext | wrongPhase -
+load 4 | ok
+stop 4 | ok
+destroy 4 | ok
+forget 2 | false
+cleanupComplete 1 | unknown
+releaseLease 2 | unknown
+forget 4 | true
+unmountBegin 2 2 | staleToken
+unmountBegin 2 1 | ok
+planClose | ok
+cleanupTimeout 2 | ok
+receiveReceipt 2 | ok
+forget 2 | false
+cleanupTimeout 2 | wrongPhase
+planLeave 102 | unknown
+cleanupTimeout 2 | wrongPhase
+beginMount 2 1 | staleToken
+stop 2 | ok
+planOpen 101 102 103 | ok
+planClose | ok
+destroy 2 | ok
+forget 2 | true
+load 2 | ok
+beginMount 2 1 | ok
+seal 2 1 | ok
+planClose | stale
+releaseLease 2 | unknown
+stop 2 | wrongPhase
+releaseLease 2 | unknown
+unmountBegin 2 1 | ok
+planClose | stale
+cleanupComplete 2 | ok
+planOpen 101 102 103 | ok
+beginMount 2 2 | ok
+unmountBegin 2 2 | ok
+cleanupTimeout 2 | ok
+receiveReceipt 2 | ok
+beginMount 2 3 | ok
+unmountBegin 2 3 | ok
+load 2 | duplicate
+releaseLease 2 | unknown
+planNext | ok 101
+cleanupComplete 2 | ok
+stop 2 | ok
+destroy 2 | ok
+load 4 | ok
+planOpen | duplicate
+planOpen | duplicate
+forget 2 | true
+stop 4 | ok
+destroy 4 | ok
+planOpen | duplicate
+register 4 0 | wrongPhase
+load 2 | ok
+acquireLease 2 0 | wrongPhase
+planNext | wrongPhase -
+forget 4 | true
+planClose | ok
+register 2 0 | wrongPhase
+beginMount 2 0 | staleToken
+planNext | wrongPhase -
+planNext | wrongPhase -
+beginMount 2 1 | ok
+register 2 2 | staleToken
+seal 2 1 | ok
+acquireLease 2 1 | ok
+releaseLease 2 | ok
+acquireLease 2 2 | staleToken
+unmountBegin 2 1 | ok
+planNext | wrongPhase -
+releaseLease 2 | unknown
+cleanupComplete 2 | ok
+planNext | wrongPhase -
+register 2 1 | wrongPhase
+planNext | wrongPhase -
+planLeave 101 | unknown
+planClose | stale
+cleanupTimeout 2 | wrongPhase
+stop 2 | ok
+unmountBegin 2 2 | staleToken
+planOpen 101 102 103 | ok
+beginMount 2 2 | wrongPhase
+cleanupComplete 2 | wrongPhase
+register 2 2 | staleToken
+planLeave 102 | unknown
+destroy 2 | ok
+forget 2 | true
+load 2 | ok
+seal 2 0 | wrongPhase
+beginMount 2 1 | ok
+register 2 1 | ok
+unmountBegin 2 2 | staleToken
+load 2 | duplicate
+planClose | ok
+unmountBegin 2 1 | ok
+releaseLease 2 | unknown
+cleanupTimeout 2 | ok
+receiveReceipt 2 | ok
+beginMount 2 2 | ok
+seal 2 3 | staleToken
+seal 2 2 | ok
+# 向量段 2（种子 987654321）
+reset | ok
+load 2 | ok
+planOpen | ok
+beginMount 2 0 | staleToken
+beginMount 2 1 | ok
+seal 2 1 | ok
+unmountBegin 2 1 | ok
+destroy 2 | wrongPhase
+unmountBegin 2 1 | wrongPhase
+load 4 | ok
+beginMount 4 0 | staleToken
+beginMount 4 1 | ok
+unmountBegin 4 1 | ok
+releaseLease 2 | unknown
+planOpen 101 102 103 | duplicate
+acquireLease 4 2 | staleToken
+releaseLease 2 | unknown
+planOpen 101 102 | duplicate
+destroy 2 | wrongPhase
+destroy 2 | wrongPhase
+cleanupComplete 2 | ok
+cleanupTimeout 4 | ok
+receiveReceipt 4 | ok
+beginMount 2 1 | staleToken
+planLeave 102 | unknown
+planClose | ok
+acquireLease 1 0 | unknown
+beginMount 2 2 | ok
+unmountBegin 2 2 | ok
+beginMount 4 1 | staleToken
+beginMount 4 2 | ok
+planLeave 101 | unknown
+cleanupTimeout 2 | ok
+register 4 2 | ok
+register 4 2 | ok
+unmountBegin 4 3 | staleToken
+acquireLease 2 2 | wrongPhase
+unmountBegin 4 2 | ok
+beginMount 4 3 | wrongPhase
+planOpen | ok
+planOpen 101 102 103 | duplicate
+cleanupTimeout 4 | ok
+forget 2 | false
+receiveReceipt 2 | ok
+receiveReceipt 4 | ok
+beginMount 4 3 | ok
+planOpen | duplicate
+register 4 4 | staleToken
+seal 4 3 | ok
+planLeave 101 | unknown
+stop 2 | ok
+unmountBegin 4 4 | staleToken
+planClose | ok
+destroy 2 | ok
+releaseLease 4 | unknown
+acquireLease 4 4 | staleToken
+unmountBegin 4 3 | ok
+cleanupComplete 4 | ok
+cleanupComplete 2 | wrongPhase
+stop 4 | ok
+forget 2 | true
+planOpen 101 102 | ok
+destroy 4 | ok
+beginMount 4 4 | wrongPhase
+forget 4 | true
+planNext | ok 101
+load 1 | ok
+beginMount 1 1 | ok
+planOpen 101 102 103 | duplicate
+seal 1 1 | ok
+receiveReceipt 1 | wrongPhase
+planClose | ok
+releaseLease 1 | unknown
+acquireLease 1 1 | ok
+unmountBegin 1 1 | ok
+releaseLease 1 | ok
+stop 1 | wrongPhase
+planOpen 101 102 | ok
+load 4 | ok
+planLeave 101 | unknown
+beginMount 4 1 | ok
+forget 1 | false
+cleanupComplete 1 | ok
+unmountBegin 1 2 | staleToken
+seal 4 1 | ok
+acquireLease 1 1 | wrongPhase
+forget 1 | false
+load 4 | duplicate
+stop 1 | ok
+acquireLease 4 1 | ok
+releaseLease 4 | ok
+planClose | ok
+load 2 | ok
+acquireLease 2 0 | wrongPhase
+releaseLease 2 | unknown
+beginMount 2 1 | ok
+destroy 1 | ok
+forget 1 | true
+unmountBegin 4 1 | ok
+register 2 2 | staleToken
+unmountBegin 4 1 | wrongPhase
+register 2 1 | ok
+cleanupComplete 4 | ok
+stop 4 | ok
+destroy 4 | ok
+load 1 | ok
+planOpen | ok
+acquireLease 1 1 | staleToken
+planOpen | duplicate
+planOpen 101 102 | duplicate
+cleanupComplete 4 | wrongPhase
+cleanupComplete 1 | wrongPhase
+forget 4 | true
+unmountBegin 1 0 | wrongPhase
+seal 2 1 | ok
+beginMount 2 1 | staleToken
+planOpen 101 102 103 | duplicate
+planClose | ok
+beginMount 1 1 | ok
+seal 1 2 | staleToken
+planOpen 101 102 103 | ok
+register 1 1 | ok
+register 1 1 | ok
+unmountBegin 1 2 | staleToken
+unmountBegin 2 1 | ok
+cleanupComplete 2 | ok
+cleanupComplete 1 | wrongPhase
+unmountBegin 1 2 | staleToken
+acquireLease 1 1 | wrongPhase
+seal 1 1 | ok
+planClose | ok
+stop 2 | ok
+unmountBegin 1 1 | ok
+planLeave 101 | unknown
+planOpen 101 102 103 | ok
+register 1 2 | staleToken
+releaseLease 4 | unknown
+planOpen | duplicate
+destroy 2 | ok
+cleanupComplete 1 | ok
+forget 2 | true
+unmountBegin 1 1 | wrongPhase
+beginMount 1 2 | ok
+register 1 3 | staleToken
+register 1 2 | ok
+seal 1 2 | ok
+planLeave 102 | unknown
+beginMount 1 3 | wrongPhase
+stop 1 | wrongPhase
+planOpen 101 102 | duplicate
+releaseLease 1 | unknown
+beginMount 2 0 | unknown
+unmountBegin 1 2 | ok
+cleanupTimeout 1 | ok
+receiveReceipt 1 | ok
+planNext | ok 101
+planClose | ok
+beginMount 1 3 | ok
+seal 1 3 | ok
+releaseLease 1 | unknown
+acquireLease 1 3 | ok
+planLeave 101 | unknown
+load 4 | ok
+beginMount 4 0 | staleToken
+unmountBegin 1 3 | ok
+beginMount 4 0 | staleToken
+cleanupComplete 1 | notDrained
+cleanupComplete 1 | notDrained
+cleanupComplete 1 | notDrained
+cleanupComplete 1 | notDrained
+acquireLease 4 0 | wrongPhase
+beginMount 4 1 | ok
+seal 4 1 | ok
+cleanupComplete 1 | notDrained
+stop 2 | unknown
+planClose | stale
+cleanupTimeout 2 | unknown
+releaseLease 1 | ok
+load 2 | ok
+beginMount 2 0 | staleToken
+cleanupComplete 1 | ok
+seal 1 3 | wrongPhase
+stop 2 | ok
+destroy 2 | ok
+cleanupTimeout 2 | wrongPhase
+acquireLease 4 1 | ok
+acquireLease 4 1 | ok
+acquireLease 4 2 | staleToken
+forget 2 | true
+acquireLease 4 1 | ok
+planNext | wrongPhase -
+planClose | stale
+unmountBegin 4 1 | ok
+releaseLease 4 | ok
+beginMount 1 4 | ok
+cleanupComplete 4 | notDrained
+planNext | wrongPhase -
+releaseLease 2 | unknown
+register 4 1 | wrongPhase
+beginMount 4 2 | wrongPhase
+cleanupComplete 4 | notDrained
+cleanupTimeout 2 | unknown
+register 1 4 | ok
+releaseLease 4 | ok
+register 1 4 | ok
+cleanupTimeout 4 | ok
+seal 1 4 | ok
+receiveReceipt 4 | ok
+cleanupComplete 1 | wrongPhase
+unmountBegin 1 4 | ok
+releaseLease 1 | unknown
+beginMount 4 1 | staleToken
+receiveReceipt 4 | wrongPhase
+planNext | wrongPhase -
+cleanupComplete 1 | ok
+acquireLease 1 5 | staleToken
+planNext | wrongPhase -
+stop 4 | ok
+destroy 4 | ok
+forget 4 | true
+beginMount 4 0 | unknown
+load 2 | ok
+planLeave 102 | unknown
+planOpen | ok
+load 4 | ok
+planLeave 101 | unknown
+stop 1 | ok
+seal 4 1 | staleToken
+beginMount 2 1 | ok
+beginMount 4 1 | ok
+beginMount 4 2 | wrongPhase
+register 2 2 | staleToken
+stop 4 | wrongPhase
+seal 2 1 | ok
+seal 4 1 | ok
+destroy 1 | ok
+acquireLease 2 1 | ok
+acquireLease 2 1 | ok
+cleanupComplete 1 | wrongPhase
+planNext | ok -
+acquireLease 2 1 | ok
+forget 4 | false
+receiveReceipt 2 | wrongPhase
+releaseLease 2 | ok
+planClose | ok
+acquireLease 2 1 | ok
+planLeave 102 | unknown
+forget 1 | true
+unmountBegin 2 1 | ok
+cleanupComplete 2 | notDrained
+acquireLease 4 1 | ok
+planOpen | ok
+releaseLease 2 | ok
+planOpen 101 102 | duplicate
+unmountBegin 4 1 | ok
+planClose | ok
+releaseLease 2 | ok
+cleanupComplete 4 | notDrained
+cleanupTimeout 4 | ok
+planLeave 101 | unknown
+beginMount 4 2 | wrongPhase
+receiveReceipt 4 | ok
+stop 4 | ok
+destroy 4 | ok
+stop 4 | wrongPhase
+forget 4 | true
+cleanupTimeout 2 | ok
+receiveReceipt 2 | ok
+beginMount 2 2 | ok
+register 2 2 | ok
+register 2 2 | ok
+register 2 3 | staleToken
+register 2 2 | ok
+seal 2 2 | ok
+acquireLease 2 2 | ok
+stop 2 | wrongPhase
+load 1 | ok
+beginMount 1 0 | staleToken
+stop 1 | ok
+planOpen | ok
+acquireLease 2 2 | ok
+destroy 1 | ok
+forget 1 | true
+load 1 | ok
+beginMount 1 0 | staleToken
+acquireLease 2 2 | ok
+unmountBegin 2 2 | ok
+planNext | ok -
+cleanupComplete 2 | notDrained
+releaseLease 1 | unknown
+cleanupComplete 2 | notDrained
+load 4 | ok
+destroy 2 | wrongPhase
+stop 1 | ok
+destroy 1 | ok
+beginMount 4 1 | ok
+seal 1 0 | wrongPhase
+unmountBegin 4 1 | ok
+planNext | ok -
+planLeave 101 | unknown
+register 4 1 | wrongPhase
+cleanupComplete 4 | ok
+register 4 1 | wrongPhase
+releaseLease 4 | unknown
+forget 1 | true
+planOpen 101 102 | duplicate
+planOpen | duplicate
+cleanupComplete 2 | notDrained
+stop 4 | ok
+cleanupComplete 2 | notDrained
+receiveReceipt 2 | wrongPhase
+unmountBegin 2 3 | staleToken
+destroy 4 | ok
+cleanupComplete 2 | notDrained
+stop 2 | wrongPhase
+releaseLease 2 | ok
+planNext | ok -
+releaseLease 2 | ok
+cleanupComplete 2 | notDrained
+forget 4 | true
+acquireLease 2 2 | wrongPhase
+planNext | ok -
+releaseLease 2 | ok
+unmountBegin 2 3 | staleToken
+load 4 | ok
+load 1 | ok
+planLeave 102 | unknown
+beginMount 4 0 | staleToken
+acquireLease 2 2 | wrongPhase
+planLeave 101 | unknown
+stop 4 | ok
+planClose | ok
+beginMount 1 0 | staleToken
+beginMount 4 0 | wrongPhase
+beginMount 1 0 | staleToken
+beginMount 1 0 | staleToken
+destroy 4 | ok
+releaseLease 2 | ok
+cleanupComplete 2 | ok
+forget 4 | true
+planLeave 102 | unknown
+beginMount 1 1 | ok
+register 1 1 | ok
+seal 1 2 | staleToken
+seal 1 1 | ok
+planNext | wrongPhase -
+beginMount 2 3 | ok
+planOpen 101 102 | ok
+unmountBegin 1 1 | ok
+cleanupComplete 1 | ok
+seal 2 3 | ok
+planClose | ok
+unmountBegin 2 3 | ok
+beginMount 1 2 | ok
+planLeave 102 | unknown
+seal 1 3 | staleToken
+cleanupTimeout 2 | ok
+register 1 2 | ok
+receiveReceipt 2 | ok
+seal 2 4 | staleToken
+cleanupComplete 1 | wrongPhase
+unmountBegin 1 2 | ok
+load 1 | duplicate
+cleanupTimeout 1 | ok
+stop 1 | wrongPhase
+stop 2 | ok
+planClose | stale
+destroy 2 | ok
+planLeave 102 | unknown
+receiveReceipt 1 | ok
+beginMount 1 2 | staleToken
+register 2 4 | staleToken
+releaseLease 2 | unknown
+beginMount 1 3 | ok
+register 1 3 | ok
+seal 1 4 | staleToken
+forget 2 | true
+cleanupComplete 1 | wrongPhase
+unmountBegin 1 3 | ok
+cleanupTimeout 1 | ok
+unmountBegin 1 3 | wrongPhase
+beginMount 1 3 | staleToken
+forget 1 | false
+planNext | wrongPhase -
+planLeave 102 | unknown
+receiveReceipt 1 | ok
+beginMount 1 3 | staleToken
+stop 1 | ok
+planLeave 102 | unknown
+destroy 1 | ok
+forget 1 | true
+seal 4 0 | unknown
+planNext | wrongPhase -
+load 2 | ok
+beginMount 2 0 | staleToken
+beginMount 2 0 | staleToken
+stop 2 | ok
+unmountBegin 2 0 | wrongPhase
+destroy 2 | ok
+forget 2 | true
+load 5 | ok
+beginMount 5 0 | staleToken
+beginMount 5 1 | ok
+seal 5 2 | staleToken
+register 5 1 | ok
+forget 4 | false
+register 5 1 | ok
+unmountBegin 5 2 | staleToken
+planClose | stale
+planLeave 101 | unknown
+seal 5 1 | ok
+acquireLease 5 2 | staleToken
+load 2 | ok
+beginMount 2 1 | ok
+planNext | wrongPhase -
+register 2 2 | staleToken
+beginMount 2 2 | wrongPhase
+destroy 5 | wrongPhase
+planLeave 102 | unknown
+acquireLease 5 2 | staleToken
+unmountBegin 5 1 | ok
+cleanupComplete 5 | ok
+seal 2 1 | ok
+planOpen 101 102 | ok
+acquireLease 2 1 | ok
+unmountBegin 2 1 | ok
+register 2 1 | wrongPhase
+forget 2 | false
+cleanupComplete 2 | notDrained
+beginMount 5 2 | ok
+unmountBegin 5 2 | ok
+cleanupComplete 2 | notDrained
+load 4 | ok
+releaseLease 5 | unknown
+planNext | ok 101
+acquireLease 4 1 | staleToken
+cleanupTimeout 1 | unknown
+load 2 | duplicate
+beginMount 4 0 | staleToken
+cleanupTimeout 5 | ok
+destroy 5 | wrongPhase
+cleanupComplete 2 | notDrained
+stop 4 | ok
+destroy 4 | ok
+forget 2 | false
+forget 4 | true
+receiveReceipt 5 | ok
+stop 5 | ok
+load 1 | ok
+beginMount 1 0 | staleToken
+cleanupComplete 2 | notDrained
+planNext | wrongPhase -
+cleanupComplete 1 | wrongPhase
+beginMount 1 0 | staleToken
+cleanupTimeout 2 | ok
+register 2 2 | staleToken
+register 5 2 | wrongPhase
+forget 2 | false
+destroy 5 | ok
+forget 5 | true
+planNext | wrongPhase -
+register 1 0 | wrongPhase
+stop 1 | ok
+destroy 1 | ok
+receiveReceipt 2 | ok
+acquireLease 1 0 | wrongPhase
+stop 2 | ok
+planClose | ok
+destroy 2 | ok
+cleanupTimeout 2 | wrongPhase
+receiveReceipt 1 | wrongPhase
+forget 1 | true
+load 4 | ok
+planLeave 101 | unknown
+beginMount 4 0 | staleToken
+stop 4 | ok
+stop 2 | wrongPhase
+destroy 4 | ok
+load 4 | duplicate
+planOpen 101 102 | ok
+planClose | ok
+forget 2 | true
+destroy 4 | wrongPhase
+seal 4 1 | staleToken
+forget 4 | true
+load 2 | ok
+beginMount 2 1 | ok
+seal 2 2 | staleToken
+register 2 1 | ok
+seal 2 1 | ok
+planNext | wrongPhase -
+planLeave 101 | unknown
+acquireLease 2 1 | ok
+planLeave 101 | unknown
+unmountBegin 2 1 | ok
+planOpen 101 102 | ok
+cleanupComplete 2 | notDrained
+planLeave 101 | unknown
+cleanupTimeout 2 | ok
+forget 2 | false
+planClose | ok
+receiveReceipt 2 | ok
+stop 2 | ok
+destroy 2 | ok
+planClose | stale
+forget 2 | true
+load 5 | ok
+stop 5 | ok
+cleanupComplete 5 | wrongPhase
+destroy 5 | ok
+load 4 | ok
+beginMount 4 0 | staleToken
+load 2 | ok
+forget 5 | true
+planOpen 101 102 103 | ok
+stop 4 | ok
+unmountBegin 2 0 | wrongPhase
+load 1 | ok
+stop 2 | ok
+destroy 2 | ok
+forget 2 | true
+destroy 4 | ok
+planOpen 101 102 103 | duplicate
+unmountBegin 4 1 | staleToken
+planNext | ok 101
+beginMount 1 0 | staleToken
+cleanupTimeout 1 | wrongPhase
+planOpen | duplicate
+planNext | wrongPhase -
+forget 4 | true
+planNext | wrongPhase -
+stop 1 | ok
+destroy 1 | ok
+forget 1 | true
+load 5 | ok
+load 1 | ok
+planLeave 102 | unknown
+beginMount 5 1 | ok
+beginMount 1 0 | staleToken
+unmountBegin 5 2 | staleToken
+cleanupTimeout 1 | wrongPhase
+beginMount 1 0 | staleToken
+cleanupComplete 1 | wrongPhase
+planOpen 101 102 | duplicate
+load 2 | ok
+beginMount 1 1 | ok
+planNext | wrongPhase -
+load 4 | ok
+seal 1 1 | ok
+load 3 | full
+cleanupTimeout 1 | wrongPhase
+seal 5 2 | staleToken
+seal 5 1 | ok
+seal 4 0 | wrongPhase
+unmountBegin 1 1 | ok
+cleanupComplete 1 | ok
+stop 1 | ok
+beginMount 2 1 | ok
+stop 4 | ok
+releaseLease 5 | unknown
+stop 1 | wrongPhase
+planNext | wrongPhase -
+load 3 | full
+load 3 | full
+unmountBegin 2 1 | ok
+load 2 | duplicate
+beginMount 2 2 | wrongPhase
+planClose | ok
+unmountBegin 5 1 | ok
+cleanupComplete 5 | ok
+planOpen 101 102 103 | ok
+stop 5 | ok
+unmountBegin 4 0 | wrongPhase
+planClose | ok
+planOpen 101 102 103 | ok
+destroy 5 | ok
+destroy 4 | ok
+load 3 | full
+register 4 0 | wrongPhase
+acquireLease 1 2 | staleToken
+destroy 1 | ok
+planClose | ok
+forget 4 | true
+load 4 | ok
+stop 4 | ok
+destroy 4 | ok
+forget 1 | true
+cleanupComplete 2 | ok
+forget 5 | true
+planClose | stale
+destroy 2 | wrongPhase
+forget 4 | true
+acquireLease 2 1 | wrongPhase
+load 2 | duplicate
+load 4 | ok
+beginMount 4 1 | ok
+unmountBegin 2 1 | wrongPhase
+beginMount 2 2 | ok
+unmountBegin 4 1 | ok
+releaseLease 4 | unknown
+releaseLease 4 | unknown

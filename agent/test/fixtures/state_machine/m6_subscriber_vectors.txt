@@ -1,0 +1,1207 @@
+# M6 SubscriberModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# 每行: <op> <参数...> | <预期结果>
+# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::SubscriberModule，逐行比对）
+# 向量段 1（种子 12345）
+reset | ok
+replay 1 2 | stale
+expireGrace 2 0 | unknown
+attach 2 0 | ok
+beginGrace 2 | ok
+replay 2 0 | stale
+retain 2 2 | ok
+replay 2 0 | stale
+beginGrace 2 | ok
+expireGrace 2 1 | ok
+expireGrace 2 0 | stale
+replay 2 0 | stale
+ack 2 0 | ok
+ack 2 0 | ok
+publish 2 2 | ok
+expireGrace 2 1 | stale
+expireGrace 2 0 | stale
+ack 2 2 | ok
+retain 2 2 | ok
+attach 1 0 | ok
+replay 1 1 | stale
+retain 1 1 | ok
+replay 2 3 | stale
+publish 1 1 | ok
+publish 2 4 | ok
+reconnected 4 | unknown
+beginGrace 1 | ok
+ack 1 0 | ok
+beginGrace 1 | ok
+beginGrace 2 | ok
+attach 4 3 | ok
+publish 2 4 | wrongPhase
+ack 2 3 | ok
+expireGrace 4 1 | stale
+ack 1 1 | ok
+publish 1 2 | ok
+expireGrace 2 0 | stale
+expireGrace 4 1 | stale
+ack 1 2 | ok
+ack 1 2 | ok
+replay 2 5 | stale
+publish 1 3 | ok
+publish 1 5 | ok
+retain 2 2 | ok
+ack 4 3 | wrongPhase
+ack 2 3 | ok
+expireGrace 1 0 | wrongPhase
+replay 4 0 | stale
+ack 2 4 | ok
+ack 4 2 | wrongPhase
+expireGrace 2 0 | stale
+retain 4 2 | ok
+ack 4 3 | wrongPhase
+ack 2 4 | ok
+publish 2 6 | ok
+ack 2 4 | ok
+publish 1 5 | wrongPhase
+expireGrace 4 1 | stale
+ack 1 5 | ok
+beginGrace 1 | ok
+expireGrace 2 0 | stale
+replay 1 5 | stale
+expireGrace 4 0 | stale
+replay 1 3 | range 4 5
+beginGrace 2 | ok
+beginGrace 2 | ok
+expireGrace 1 0 | wrongPhase
+replay 1 1 | range 2 5
+beginGrace 2 | ok
+publish 1 5 | wrongPhase
+expireGrace 1 0 | wrongPhase
+retain 4 1 | ok
+beginGrace 1 | ok
+retain 1 2 | ok
+expireGrace 1 0 | wrongPhase
+ack 4 2 | wrongPhase
+replay 1 2 | range 3 5
+expireGrace 1 1 | ok
+publish 4 2 | ok
+ack 2 6 | ok
+ack 2 6 | ok
+retain 2 2 | ok
+retain 4 1 | ok
+expireGrace 4 1 | stale
+beginGrace 4 | ok
+ack 2 6 | ok
+expireGrace 2 0 | stale
+retain 2 1 | ok
+beginGrace 1 | ok
+retain 2 2 | ok
+ack 2 5 | wrongPhase
+ack 1 5 | ok
+retain 2 2 | ok
+expireGrace 2 1 | stale
+attach 2 3 | duplicate
+replay 2 0 | fullSync
+retain 2 2 | ok
+ack 1 4 | wrongPhase
+replay 1 1 | range 2 5
+retain 1 1 | ok
+publish 1 7 | ok
+replay 1 3 | range 4 7
+ack 2 6 | ok
+retain 4 0 | ok
+replay 2 1 | range 2 6
+retain 1 0 | ok
+ack 4 3 | wrongPhase
+replay 2 4 | range 5 6
+replay 4 1 | range 2 2
+beginGrace 4 | ok
+ack 4 2 | wrongPhase
+beginGrace 4 | ok
+replay 1 5 | range 6 7
+replay 2 6 | stale
+beginGrace 4 | ok
+beginGrace 1 | ok
+publish 4 2 | wrongPhase
+replay 4 2 | stale
+retain 2 2 | ok
+expireGrace 2 1 | stale
+retain 1 2 | ok
+retain 1 1 | ok
+publish 4 4 | ok
+replay 2 4 | range 5 6
+detach 1 | ok
+beginGrace 2 | ok
+publish 2 6 | wrongPhase
+ack 2 6 | ok
+attach 1 1 | ok
+retain 1 1 | ok
+replay 2 7 | stale
+publish 4 5 | ok
+publish 1 9 | ok
+beginGrace 4 | ok
+ack 2 6 | ok
+ack 2 5 | wrongPhase
+publish 4 5 | wrongPhase
+publish 1 9 | wrongPhase
+forget 4 | false
+retain 2 2 | ok
+publish 1 11 | ok
+ack 1 0 | wrongPhase
+forget 1 | false
+publish 2 6 | wrongPhase
+detach 1 | ok
+replay 4 2 | range 3 5
+forget 1 | true
+beginGrace 4 | ok
+expireGrace 2 0 | stale
+ack 1 0 | unknown
+ack 4 2 | wrongPhase
+ack 2 6 | ok
+retain 1 0 | unknown
+publish 4 6 | ok
+publish 4 8 | ok
+ack 2 6 | ok
+expireGrace 2 0 | stale
+retain 4 1 | ok
+publish 2 8 | ok
+retain 4 1 | ok
+publish 2 10 | ok
+ack 2 5 | wrongPhase
+expireGrace 4 0 | wrongPhase
+publish 4 9 | ok
+publish 2 12 | ok
+publish 4 10 | ok
+publish 2 14 | ok
+ack 4 3 | ok
+ack 2 7 | ok
+replay 4 2 | range 3 10
+expireGrace 2 0 | stale
+replay 2 4 | range 5 14
+beginGrace 2 | ok
+ack 2 9 | ok
+publish 4 12 | ok
+publish 4 13 | ok
+ack 4 10 | ok
+attach 1 2 | ok
+ack 4 13 | ok
+publish 2 15 | ok
+ack 4 13 | ok
+ack 4 13 | ok
+beginGrace 2 | ok
+ack 1 2 | wrongPhase
+beginGrace 2 | ok
+ack 2 8 | wrongPhase
+retain 2 0 | ok
+expireGrace 2 1 | stale
+publish 1 2 | ok
+expireGrace 4 1 | ok
+replay 1 3 | stale
+replay 1 0 | range 1 2
+ack 1 2 | ok
+publish 2 16 | ok
+reconnected 4 | stale
+ack 2 13 | ok
+ack 2 12 | wrongPhase
+beginGrace 4 | ok
+ack 1 2 | ok
+replay 1 0 | range 1 2
+publish 4 15 | ok
+expireGrace 2 1 | stale
+attach 1 3 | duplicate
+retain 2 2 | ok
+expireGrace 1 0 | stale
+detach 2 | ok
+replay 1 3 | stale
+publish 2 17 | wrongPhase
+attach 2 1 | ok
+ack 4 12 | wrongPhase
+replay 1 3 | stale
+publish 2 17 | ok
+expireGrace 4 0 | stale
+replay 4 7 | range 8 15
+publish 1 4 | ok
+retain 4 1 | ok
+ack 1 1 | wrongPhase
+ack 1 2 | ok
+publish 2 17 | wrongPhase
+ack 1 2 | ok
+beginGrace 1 | ok
+ack 1 1 | wrongPhase
+retain 4 2 | ok
+replay 1 4 | stale
+expireGrace 2 0 | stale
+forget 1 | false
+replay 2 9 | range 10 17
+beginGrace 4 | ok
+publish 4 17 | ok
+ack 2 0 | wrongPhase
+replay 1 3 | range 4 4
+retain 2 2 | ok
+beginGrace 2 | ok
+beginGrace 4 | ok
+ack 1 3 | ok
+beginGrace 2 | ok
+ack 1 4 | ok
+beginGrace 4 | ok
+publish 4 17 | wrongPhase
+expireGrace 1 1 | ok
+ack 4 15 | ok
+replay 4 2 | range 3 17
+publish 2 19 | ok
+beginGrace 1 | ok
+ack 2 4 | ok
+beginGrace 2 | ok
+replay 4 0 | fullSync
+beginGrace 2 | ok
+ack 2 5 | ok
+publish 1 5 | ok
+ack 4 14 | wrongPhase
+ack 2 16 | ok
+expireGrace 1 0 | stale
+ack 2 18 | ok
+ack 1 5 | ok
+publish 4 18 | ok
+expireGrace 1 0 | stale
+ack 4 17 | ok
+ack 2 19 | ok
+retain 4 1 | ok
+beginGrace 4 | ok
+replay 2 15 | range 16 19
+ack 2 19 | ok
+ack 4 16 | wrongPhase
+retain 4 1 | ok
+ack 2 19 | ok
+publish 4 20 | ok
+retain 2 0 | ok
+ack 2 19 | ok
+publish 1 6 | ok
+ack 1 6 | ok
+publish 4 20 | wrongPhase
+publish 4 20 | wrongPhase
+expireGrace 4 1 | stale
+reconnected 1 | ok
+beginGrace 2 | ok
+replay 4 5 | range 6 20
+expireGrace 4 1 | stale
+replay 2 16 | range 17 19
+expireGrace 1 1 | stale
+ack 4 18 | ok
+expireGrace 4 1 | stale
+beginGrace 1 | ok
+publish 4 20 | wrongPhase
+publish 4 22 | ok
+retain 4 1 | ok
+retain 2 2 | ok
+expireGrace 2 1 | stale
+ack 2 19 | ok
+publish 1 7 | ok
+publish 1 9 | ok
+ack 1 6 | ok
+beginGrace 1 | ok
+retain 1 0 | ok
+expireGrace 1 0 | stale
+expireGrace 1 1 | stale
+publish 4 24 | ok
+expireGrace 2 1 | stale
+retain 1 0 | ok
+replay 1 5 | range 6 9
+ack 2 19 | ok
+publish 1 10 | ok
+expireGrace 2 0 | stale
+ack 4 21 | ok
+publish 4 26 | ok
+replay 4 22 | range 23 26
+retain 4 0 | ok
+reconnected 1 | ok
+publish 2 19 | wrongPhase
+reconnected 2 | ok
+expireGrace 4 0 | stale
+expireGrace 1 1 | stale
+publish 1 12 | ok
+retain 2 1 | ok
+replay 2 17 | range 18 19
+replay 1 0 | range 1 12
+beginGrace 1 | ok
+replay 4 10 | range 11 26
+ack 1 7 | ok
+beginGrace 4 | ok
+ack 2 19 | ok
+publish 4 27 | ok
+retain 2 1 | ok
+replay 2 20 | stale
+ack 2 18 | wrongPhase
+publish 4 28 | ok
+retain 2 0 | ok
+publish 2 19 | wrongPhase
+expireGrace 2 0 | stale
+replay 4 22 | range 23 28
+expireGrace 2 0 | stale
+publish 2 19 | wrongPhase
+replay 2 17 | range 18 19
+ack 1 6 | wrongPhase
+replay 2 18 | range 19 19
+replay 2 16 | range 17 19
+detach 4 | ok
+ack 1 7 | ok
+publish 2 21 | ok
+attach 4 0 | ok
+replay 4 25 | range 26 28
+retain 1 2 | ok
+publish 1 14 | ok
+publish 4 28 | wrongPhase
+publish 4 30 | ok
+retain 4 1 | ok
+retain 1 2 | ok
+replay 2 18 | range 19 21
+publish 2 23 | ok
+retain 1 0 | ok
+expireGrace 1 0 | stale
+expireGrace 2 1 | stale
+publish 1 16 | ok
+replay 1 6 | range 7 16
+replay 1 3 | range 4 16
+replay 2 19 | range 20 23
+publish 1 16 | wrongPhase
+ack 2 23 | ok
+ack 2 23 | ok
+publish 2 23 | wrongPhase
+replay 1 9 | range 10 16
+beginGrace 2 | ok
+publish 4 32 | ok
+beginGrace 1 | ok
+expireGrace 1 0 | stale
+publish 1 17 | ok
+replay 4 29 | range 30 32
+replay 1 8 | range 9 17
+publish 4 34 | ok
+ack 1 9 | ok
+beginGrace 1 | ok
+expireGrace 2 1 | stale
+expireGrace 2 0 | stale
+expireGrace 4 1 | stale
+ack 1 14 | ok
+beginGrace 1 | ok
+reconnected 2 | ok
+ack 1 16 | ok
+ack 4 2 | ok
+beginGrace 2 | ok
+replay 4 17 | range 18 34
+beginGrace 1 | ok
+beginGrace 4 | ok
+expireGrace 1 1 | stale
+beginGrace 2 | ok
+ack 2 23 | ok
+retain 4 0 | ok
+publish 1 18 | ok
+replay 2 0 | range 1 23
+beginGrace 2 | ok
+retain 2 2 | ok
+beginGrace 1 | ok
+beginGrace 2 | ok
+beginGrace 2 | ok
+beginGrace 2 | ok
+publish 1 18 | wrongPhase
+replay 1 9 | range 10 18
+ack 1 16 | ok
+detach 4 | ok
+ack 2 22 | wrongPhase
+expireGrace 1 0 | stale
+retain 1 1 | ok
+replay 4 31 | stale
+ack 1 17 | ok
+beginGrace 4 | ok
+ack 2 22 | wrongPhase
+beginGrace 2 | ok
+ack 1 17 | ok
+forget 4 | true
+beginGrace 1 | ok
+ack 1 18 | ok
+publish 2 24 | ok
+replay 2 25 | stale
+expireGrace 1 1 | stale
+replay 2 21 | range 22 24
+retain 1 2 | ok
+publish 1 20 | ok
+replay 2 16 | range 17 24
+publish 2 26 | ok
+replay 2 24 | range 25 26
+beginGrace 1 | ok
+expireGrace 2 1 | stale
+publish 2 28 | ok
+publish 1 21 | ok
+retain 2 2 | ok
+retain 1 0 | ok
+expireGrace 1 0 | stale
+expireGrace 1 1 | stale
+beginGrace 2 | ok
+expireGrace 1 1 | stale
+expireGrace 2 0 | stale
+expireGrace 1 1 | stale
+retain 2 1 | ok
+retain 2 2 | ok
+retain 1 0 | ok
+publish 2 29 | ok
+replay 2 29 | stale
+ack 1 20 | ok
+replay 2 12 | range 13 29
+replay 2 30 | stale
+retain 2 0 | ok
+ack 1 20 | ok
+ack 1 19 | wrongPhase
+replay 1 11 | range 12 21
+publish 2 31 | ok
+ack 2 28 | ok
+forget 1 | false
+attach 1 0 | duplicate
+publish 1 23 | ok
+ack 2 30 | ok
+beginGrace 1 | ok
+publish 2 32 | ok
+replay 1 22 | range 23 23
+retain 1 0 | ok
+replay 2 17 | range 18 32
+ack 1 20 | ok
+ack 2 32 | ok
+replay 1 14 | range 15 23
+replay 2 31 | range 32 32
+publish 2 33 | ok
+detach 4 | unknown
+retain 1 1 | ok
+attach 4 3 | ok
+retain 2 2 | ok
+expireGrace 4 0 | stale
+publish 2 34 | ok
+beginGrace 2 | ok
+retain 2 0 | ok
+publish 1 23 | wrongPhase
+retain 2 2 | ok
+beginGrace 2 | ok
+retain 2 2 | ok
+retain 4 1 | ok
+beginGrace 4 | ok
+beginGrace 2 | ok
+expireGrace 4 1 | ok
+ack 4 2 | wrongPhase
+ack 1 22 | ok
+ack 2 31 | wrongPhase
+beginGrace 2 | ok
+publish 2 36 | ok
+ack 1 22 | ok
+retain 1 2 | ok
+publish 1 24 | ok
+publish 4 2 | ok
+expireGrace 4 1 | stale
+beginGrace 1 | ok
+ack 4 3 | wrongPhase
+replay 2 7 | range 8 36
+retain 2 2 | ok
+publish 1 26 | ok
+expireGrace 2 1 | stale
+replay 2 15 | range 16 36
+expireGrace 2 1 | stale
+expireGrace 2 0 | stale
+ack 4 3 | wrongPhase
+publish 2 36 | wrongPhase
+retain 4 0 | ok
+retain 4 2 | ok
+retain 1 1 | ok
+ack 4 2 | wrongPhase
+replay 4 2 | stale
+publish 4 4 | ok
+expireGrace 2 1 | stale
+retain 1 0 | ok
+replay 1 26 | stale
+ack 1 26 | ok
+retain 1 1 | ok
+replay 1 9 | range 10 26
+retain 1 2 | ok
+replay 2 5 | range 6 36
+ack 4 3 | ok
+beginGrace 2 | ok
+expireGrace 1 1 | stale
+retain 2 2 | ok
+beginGrace 4 | ok
+ack 1 26 | ok
+replay 4 2 | range 3 4
+replay 4 5 | stale
+retain 4 2 | ok
+replay 4 3 | range 4 4
+replay 1 22 | range 23 26
+replay 2 3 | range 4 36
+publish 2 37 | ok
+replay 4 3 | range 4 4
+replay 4 0 | fullSync
+replay 4 5 | stale
+beginGrace 1 | ok
+retain 1 1 | ok
+ack 1 26 | ok
+expireGrace 4 0 | stale
+publish 1 27 | ok
+reconnected 4 | ok
+retain 4 1 | ok
+retain 2 0 | ok
+replay 1 16 | range 17 27
+ack 4 4 | ok
+publish 1 28 | ok
+retain 2 2 | ok
+expireGrace 1 1 | stale
+replay 4 1 | range 2 4
+expireGrace 4 1 | stale
+ack 2 31 | wrongPhase
+replay 1 16 | range 17 28
+ack 4 4 | ok
+ack 4 3 | wrongPhase
+attach 1 3 | duplicate
+expireGrace 4 1 | stale
+ack 1 26 | ok
+replay 1 22 | range 23 28
+ack 4 4 | ok
+expireGrace 1 1 | stale
+replay 2 30 | range 31 37
+replay 2 29 | range 30 37
+retain 1 1 | ok
+expireGrace 1 1 | stale
+publish 4 4 | wrongPhase
+beginGrace 4 | ok
+expireGrace 1 0 | stale
+ack 2 32 | ok
+replay 2 28 | range 29 37
+replay 1 0 | range 1 28
+ack 2 37 | ok
+publish 1 29 | ok
+ack 2 37 | ok
+publish 4 5 | ok
+replay 2 24 | range 25 37
+publish 2 38 | ok
+replay 4 3 | range 4 5
+ack 2 36 | wrongPhase
+expireGrace 4 0 | stale
+ack 4 4 | ok
+expireGrace 4 0 | stale
+retain 2 2 | ok
+expireGrace 1 0 | stale
+retain 1 1 | ok
+detach 4 | ok
+beginGrace 2 | ok
+forget 4 | true
+retain 2 1 | ok
+retain 2 1 | ok
+beginGrace 1 | ok
+replay 2 3 | range 4 38
+beginGrace 2 | ok
+beginGrace 2 | ok
+publish 2 39 | ok
+ack 1 29 | ok
+replay 1 26 | range 27 29
+expireGrace 2 0 | stale
+publish 2 40 | ok
+publish 2 42 | ok
+replay 2 4 | range 5 42
+expireGrace 1 0 | stale
+expireGrace 2 1 | stale
+retain 1 2 | ok
+replay 2 40 | range 41 42
+ack 1 29 | ok
+replay 1 19 | range 20 29
+publish 1 31 | ok
+ack 1 30 | ok
+expireGrace 1 0 | stale
+# 向量段 2（种子 987654321）
+reset | ok
+attach 2 2 | ok
+replay 2 1 | stale
+ack 2 2 | wrongPhase
+publish 2 0 | wrongPhase
+ack 2 2 | wrongPhase
+ack 2 2 | wrongPhase
+expireGrace 2 1 | stale
+retain 2 1 | ok
+attach 4 2 | ok
+publish 4 2 | ok
+publish 4 3 | ok
+replay 4 3 | stale
+retain 2 1 | ok
+expireGrace 4 0 | stale
+detach 4 | ok
+retain 2 2 | ok
+replay 4 1 | stale
+beginGrace 2 | ok
+beginGrace 2 | ok
+retain 2 0 | ok
+attach 4 2 | ok
+publish 4 3 | wrongPhase
+ack 2 2 | wrongPhase
+beginGrace 4 | ok
+publish 1 0 | unknown
+detach 1 | unknown
+ack 2 2 | wrongPhase
+retain 2 1 | ok
+publish 4 4 | ok
+ack 4 3 | ok
+replay 4 4 | stale
+replay 2 1 | stale
+publish 4 5 | ok
+ack 4 4 | ok
+retain 4 1 | ok
+retain 2 1 | ok
+retain 4 0 | ok
+expireGrace 4 0 | wrongPhase
+beginGrace 4 | ok
+expireGrace 2 0 | wrongPhase
+replay 4 2 | range 3 5
+expireGrace 2 0 | wrongPhase
+ack 2 2 | wrongPhase
+ack 4 3 | wrongPhase
+publish 4 5 | wrongPhase
+expireGrace 2 0 | wrongPhase
+ack 4 4 | ok
+replay 4 3 | range 4 5
+expireGrace 4 1 | ok
+replay 2 1 | stale
+ack 4 4 | ok
+retain 2 2 | ok
+beginGrace 2 | ok
+replay 4 1 | range 2 5
+publish 4 6 | ok
+ack 4 5 | ok
+ack 4 5 | ok
+retain 2 2 | ok
+replay 4 4 | range 5 6
+replay 2 1 | stale
+expireGrace 4 1 | stale
+expireGrace 2 0 | wrongPhase
+retain 2 2 | ok
+publish 4 8 | ok
+replay 4 6 | range 7 8
+attach 1 3 | ok
+beginGrace 2 | ok
+beginGrace 4 | ok
+ack 1 2 | wrongPhase
+beginGrace 2 | ok
+replay 1 0 | stale
+expireGrace 1 0 | stale
+ack 4 7 | ok
+ack 2 2 | wrongPhase
+retain 1 2 | ok
+expireGrace 2 0 | wrongPhase
+beginGrace 1 | ok
+ack 4 6 | wrongPhase
+expireGrace 4 1 | stale
+ack 4 6 | wrongPhase
+attach 2 2 | duplicate
+ack 2 2 | wrongPhase
+retain 2 0 | ok
+ack 4 8 | ok
+beginGrace 4 | ok
+retain 4 1 | ok
+forget 1 | false
+replay 2 1 | stale
+publish 4 9 | ok
+replay 4 9 | stale
+retain 1 1 | ok
+ack 2 1 | wrongPhase
+expireGrace 2 1 | ok
+beginGrace 1 | ok
+ack 1 3 | wrongPhase
+publish 2 2 | ok
+ack 2 2 | ok
+ack 4 9 | ok
+publish 2 3 | ok
+retain 1 0 | ok
+expireGrace 2 1 | stale
+ack 1 3 | wrongPhase
+replay 2 1 | range 2 3
+retain 2 1 | ok
+ack 1 2 | wrongPhase
+retain 2 0 | ok
+beginGrace 1 | ok
+beginGrace 4 | ok
+forget 2 | false
+expireGrace 2 0 | stale
+expireGrace 1 1 | ok
+ack 2 3 | ok
+beginGrace 1 | ok
+ack 2 3 | ok
+retain 2 0 | ok
+expireGrace 4 0 | stale
+reconnected 1 | ok
+publish 4 11 | ok
+replay 2 1 | range 2 3
+beginGrace 1 | ok
+beginGrace 1 | ok
+publish 1 2 | ok
+retain 4 1 | ok
+ack 4 11 | ok
+ack 4 11 | ok
+expireGrace 4 0 | stale
+retain 1 0 | ok
+beginGrace 4 | ok
+replay 4 4 | range 5 11
+retain 2 2 | ok
+replay 1 0 | range 1 2
+replay 1 1 | range 2 2
+beginGrace 1 | ok
+retain 2 2 | ok
+beginGrace 2 | ok
+expireGrace 4 0 | stale
+forget 1 | false
+ack 2 3 | ok
+publish 2 4 | ok
+publish 2 4 | wrongPhase
+expireGrace 1 1 | stale
+ack 2 4 | ok
+publish 2 5 | ok
+publish 4 13 | ok
+replay 1 2 | stale
+retain 4 2 | ok
+expireGrace 2 1 | stale
+retain 4 1 | ok
+retain 2 2 | ok
+replay 2 4 | range 5 5
+retain 2 2 | ok
+ack 4 13 | ok
+replay 1 2 | stale
+ack 4 13 | ok
+beginGrace 4 | ok
+expireGrace 1 0 | stale
+detach 1 | ok
+forget 1 | true
+replay 4 6 | range 7 13
+publish 2 7 | ok
+attach 1 2 | ok
+replay 4 10 | range 11 13
+publish 4 14 | ok
+ack 2 5 | ok
+ack 4 13 | ok
+publish 4 16 | ok
+ack 2 6 | ok
+publish 1 0 | wrongPhase
+publish 2 8 | ok
+beginGrace 4 | ok
+ack 4 13 | ok
+ack 2 8 | ok
+publish 2 9 | ok
+beginGrace 2 | ok
+beginGrace 1 | ok
+retain 2 2 | ok
+replay 1 0 | stale
+replay 2 4 | range 5 9
+publish 1 1 | ok
+ack 2 9 | ok
+beginGrace 2 | ok
+replay 1 0 | range 1 1
+ack 2 8 | wrongPhase
+beginGrace 1 | ok
+publish 4 17 | ok
+publish 4 19 | ok
+publish 4 20 | ok
+replay 1 0 | range 1 1
+ack 1 2 | wrongPhase
+expireGrace 2 0 | stale
+beginGrace 2 | ok
+ack 4 14 | ok
+retain 4 0 | ok
+ack 4 14 | ok
+publish 2 10 | ok
+beginGrace 4 | ok
+beginGrace 2 | ok
+expireGrace 2 0 | stale
+retain 4 1 | ok
+publish 1 3 | ok
+retain 2 2 | ok
+ack 1 3 | ok
+replay 1 2 | range 3 3
+publish 1 5 | ok
+ack 4 16 | ok
+replay 4 21 | stale
+ack 1 3 | ok
+retain 4 1 | ok
+ack 1 5 | ok
+retain 1 0 | ok
+publish 4 21 | ok
+beginGrace 2 | ok
+retain 2 2 | ok
+ack 1 5 | ok
+expireGrace 2 1 | stale
+beginGrace 2 | ok
+replay 4 16 | range 17 21
+replay 1 1 | range 2 5
+publish 2 11 | ok
+retain 4 1 | ok
+replay 2 8 | range 9 11
+attach 1 3 | duplicate
+replay 1 3 | range 4 5
+ack 4 15 | wrongPhase
+beginGrace 2 | ok
+expireGrace 2 0 | stale
+retain 1 1 | ok
+publish 2 11 | wrongPhase
+publish 1 6 | ok
+expireGrace 1 0 | wrongPhase
+beginGrace 4 | ok
+beginGrace 1 | ok
+replay 4 5 | range 6 21
+ack 1 6 | ok
+replay 2 3 | range 4 11
+publish 4 23 | ok
+publish 4 24 | ok
+expireGrace 2 0 | stale
+replay 1 0 | range 1 6
+publish 4 26 | ok
+beginGrace 4 | ok
+beginGrace 4 | ok
+retain 4 1 | ok
+reconnected 4 | ok
+ack 4 17 | ok
+detach 1 | ok
+attach 1 0 | ok
+replay 1 1 | range 2 6
+publish 2 12 | ok
+publish 4 26 | wrongPhase
+expireGrace 2 1 | stale
+retain 2 0 | ok
+forget 2 | false
+ack 4 20 | ok
+ack 2 9 | ok
+retain 1 0 | ok
+publish 2 13 | ok
+ack 4 21 | ok
+beginGrace 4 | ok
+beginGrace 4 | ok
+replay 2 14 | stale
+retain 4 1 | ok
+replay 2 4 | range 5 13
+retain 2 0 | ok
+ack 4 25 | ok
+replay 4 15 | range 16 26
+publish 4 27 | ok
+publish 4 29 | ok
+publish 1 7 | ok
+ack 1 3 | ok
+publish 1 8 | ok
+publish 1 10 | ok
+replay 2 12 | range 13 13
+ack 2 10 | ok
+expireGrace 4 1 | stale
+publish 1 10 | wrongPhase
+ack 1 2 | wrongPhase
+replay 1 7 | range 8 10
+detach 2 | ok
+retain 1 1 | ok
+replay 1 6 | range 7 10
+ack 4 26 | ok
+publish 1 10 | wrongPhase
+publish 1 10 | wrongPhase
+attach 2 2 | ok
+replay 2 5 | range 6 13
+reconnected 4 | ok
+publish 2 15 | ok
+beginGrace 1 | ok
+ack 1 10 | ok
+replay 4 28 | range 29 29
+expireGrace 2 0 | stale
+replay 4 25 | range 26 29
+ack 4 29 | ok
+ack 1 10 | ok
+expireGrace 4 0 | stale
+retain 1 2 | ok
+replay 4 11 | range 12 29
+beginGrace 2 | ok
+beginGrace 1 | ok
+ack 1 10 | ok
+expireGrace 1 0 | wrongPhase
+beginGrace 1 | ok
+publish 1 10 | wrongPhase
+forget 2 | false
+retain 2 0 | ok
+ack 1 10 | ok
+replay 1 9 | range 10 10
+publish 1 11 | ok
+ack 2 15 | ok
+expireGrace 2 1 | stale
+publish 2 17 | ok
+publish 2 18 | ok
+beginGrace 2 | ok
+retain 4 2 | ok
+retain 1 0 | ok
+retain 4 2 | ok
+publish 2 20 | ok
+replay 4 12 | range 13 29
+expireGrace 1 0 | wrongPhase
+expireGrace 4 1 | stale
+replay 1 3 | range 4 11
+publish 4 30 | ok
+publish 4 30 | wrongPhase
+ack 1 9 | wrongPhase
+attach 1 3 | duplicate
+expireGrace 4 1 | stale
+retain 2 2 | ok
+beginGrace 1 | ok
+retain 4 1 | ok
+expireGrace 2 1 | stale
+publish 1 13 | ok
+expireGrace 4 1 | stale
+ack 1 9 | wrongPhase
+publish 1 14 | ok
+replay 4 1 | range 2 30
+retain 2 0 | ok
+publish 2 22 | ok
+replay 4 20 | range 21 30
+ack 1 12 | ok
+ack 4 29 | ok
+publish 1 14 | wrongPhase
+replay 2 16 | range 17 22
+replay 4 25 | range 26 30
+retain 1 0 | ok
+ack 1 13 | ok
+beginGrace 4 | ok
+replay 4 21 | range 22 30
+ack 4 29 | ok
+ack 2 18 | ok
+expireGrace 4 1 | stale
+ack 1 14 | ok
+publish 2 23 | ok
+reconnected 4 | ok
+ack 4 29 | ok
+replay 1 13 | range 14 14
+ack 1 13 | wrongPhase
+ack 1 14 | ok
+expireGrace 4 1 | stale
+beginGrace 1 | ok
+retain 2 2 | ok
+expireGrace 4 0 | stale
+replay 1 12 | range 13 14
+expireGrace 2 0 | stale
+replay 1 10 | range 11 14
+attach 2 3 | duplicate
+ack 2 22 | ok
+expireGrace 1 0 | wrongPhase
+ack 1 14 | ok
+publish 1 14 | wrongPhase
+expireGrace 1 1 | ok
+beginGrace 4 | ok
+ack 2 22 | ok
+publish 1 16 | ok
+ack 4 29 | ok
+ack 2 21 | wrongPhase
+expireGrace 1 1 | stale
+retain 4 0 | ok
+replay 2 12 | range 13 23
+replay 4 21 | range 22 30
+beginGrace 1 | ok
+expireGrace 2 0 | stale
+ack 2 22 | ok
+beginGrace 4 | ok
+ack 2 22 | ok
+ack 4 30 | ok
+replay 4 4 | range 5 30
+expireGrace 4 0 | stale
+ack 1 16 | ok
+replay 4 19 | range 20 30
+beginGrace 4 | ok
+replay 4 9 | range 10 30
+ack 4 30 | ok
+publish 1 18 | ok
+ack 4 30 | ok
+replay 2 2 | range 3 23
+expireGrace 4 1 | stale
+ack 4 30 | ok
+publish 2 24 | ok
+replay 1 17 | range 18 18
+publish 1 19 | ok
+publish 4 32 | ok
+replay 2 16 | range 17 24
+ack 1 17 | ok
+beginGrace 4 | ok
+ack 1 17 | ok
+retain 1 1 | ok
+retain 4 1 | ok
+expireGrace 4 1 | stale
+replay 1 3 | range 4 19
+publish 1 20 | ok
+ack 2 21 | wrongPhase
+publish 2 24 | wrongPhase
+replay 1 11 | range 12 20
+publish 4 33 | ok
+expireGrace 2 0 | stale
+retain 2 1 | ok
+beginGrace 2 | ok
+publish 1 21 | ok
+ack 4 31 | ok
+publish 2 25 | ok
+replay 2 17 | range 18 25
+beginGrace 1 | ok
+publish 2 27 | ok
+retain 1 2 | ok
+expireGrace 1 0 | stale
+beginGrace 4 | ok
+ack 2 21 | wrongPhase
+beginGrace 1 | ok
+replay 4 6 | range 7 33
+ack 1 19 | ok
+ack 4 30 | wrongPhase
+retain 2 2 | ok
+ack 2 25 | ok
+beginGrace 1 | ok
+expireGrace 1 0 | stale
+beginGrace 4 | ok
+publish 1 23 | ok
+replay 2 28 | stale
+expireGrace 2 0 | stale
+ack 4 31 | ok
+replay 1 23 | stale
+publish 4 33 | wrongPhase
+beginGrace 4 | ok
+ack 1 20 | ok
+publish 2 29 | ok
+replay 4 33 | stale
+replay 1 5 | range 6 23
+ack 1 19 | wrongPhase
+publish 4 35 | ok
+reconnected 4 | ok
+expireGrace 1 0 | stale
+publish 1 24 | ok
+replay 4 29 | range 30 35
+retain 4 2 | ok
+replay 2 29 | stale
+beginGrace 4 | ok
+publish 2 31 | ok
+ack 2 29 | ok
+replay 4 15 | range 16 35
+beginGrace 1 | ok
+replay 1 7 | range 8 24
+publish 4 36 | ok
+publish 2 33 | ok
+retain 2 2 | ok
+replay 1 1 | range 2 24
+beginGrace 2 | ok
+publish 4 38 | ok
+retain 2 0 | ok
+retain 4 1 | ok
+replay 1 10 | range 11 24
+publish 4 38 | wrongPhase
+reconnected 4 | ok
+ack 2 31 | ok
+replay 4 12 | range 13 38
+replay 2 4 | range 5 33
+publish 2 34 | ok
+retain 1 0 | ok
+reconnected 2 | ok
+forget 4 | false
+publish 2 35 | ok
+expireGrace 2 0 | stale
+beginGrace 4 | ok
+replay 2 5 | range 6 35
+replay 2 1 | range 2 35
+ack 4 34 | ok
+ack 2 33 | ok
+publish 4 40 | ok
+replay 2 12 | range 13 35
+beginGrace 4 | ok
+expireGrace 2 1 | stale
+ack 2 35 | ok
+forget 4 | false
+ack 2 34 | wrongPhase
+retain 2 2 | ok
+ack 4 34 | ok
+expireGrace 2 1 | stale
+replay 2 27 | range 28 35
+beginGrace 1 | ok
+publish 2 37 | ok
+ack 1 23 | ok
+replay 1 9 | range 10 24
+ack 4 37 | ok
+reconnected 2 | stale
+ack 4 39 | ok
+publish 1 26 | ok
+replay 1 12 | range 13 26
+beginGrace 4 | ok
+replay 4 28 | range 29 40
+replay 4 25 | range 26 40
+publish 1 27 | ok
+publish 2 37 | wrongPhase
+publish 2 38 | ok
+retain 4 1 | ok
+replay 2 36 | range 37 38
+beginGrace 1 | ok
+publish 1 27 | wrongPhase
+replay 4 33 | range 34 40
+publish 2 38 | wrongPhase
+publish 2 38 | wrongPhase
+replay 4 12 | range 13 40
+beginGrace 4 | ok
+beginGrace 1 | ok
+retain 4 1 | ok
+publish 1 27 | wrongPhase
+retain 2 2 | ok
+expireGrace 1 1 | stale
+publish 2 40 | ok
+ack 4 39 | ok
+beginGrace 2 | ok
+replay 2 14 | range 15 40
+ack 4 40 | ok
+replay 1 16 | range 17 27
+replay 2 19 | range 20 40
+publish 1 27 | wrongPhase
+expireGrace 4 0 | stale
+publish 4 41 | ok
+ack 1 22 | wrongPhase
+retain 2 2 | ok
+beginGrace 2 | ok
+publish 1 28 | ok
+retain 4 1 | ok
+retain 1 1 | ok
+expireGrace 2 0 | stale
+publish 4 42 | ok
+publish 4 44 | ok
+replay 4 26 | range 27 44
+replay 4 11 | range 12 44
+publish 1 29 | ok
+beginGrace 1 | ok
+replay 1 17 | range 18 29
+replay 1 25 | range 26 29
+beginGrace 2 | ok
+ack 4 42 | ok
+ack 2 39 | ok
+replay 1 8 | range 9 29
+ack 2 38 | wrongPhase
+replay 4 39 | range 40 44
+retain 4 1 | ok
+retain 4 1 | ok
+beginGrace 4 | ok
+publish 2 40 | wrongPhase
+publish 2 40 | wrongPhase
+replay 2 35 | range 36 40
+expireGrace 2 1 | stale
+beginGrace 1 | ok
+detach 1 | ok
+ack 4 43 | ok
+ack 4 43 | ok
+retain 4 1 | ok
+forget 1 | true
+beginGrace 4 | ok
+retain 4 1 | ok
+retain 4 2 | ok
+ack 2 39 | ok
+publish 4 46 | ok
+publish 2 40 | wrongPhase
+replay 4 7 | range 8 46
+retain 4 0 | ok
+ack 4 44 | ok
+beginGrace 4 | ok
+replay 4 19 | range 20 46
+ack 4 43 | wrongPhase
+replay 4 9 | range 10 46
+replay 4 46 | stale
+publish 4 48 | ok
+ack 4 45 | ok
+ack 4 46 | ok
+retain 4 1 | ok
+retain 2 0 | ok
+replay 4 2 | range 3 48
+expireGrace 2 0 | stale
+beginGrace 2 | ok
+publish 4 48 | wrongPhase
+ack 4 48 | ok
+expireGrace 2 0 | stale
+ack 2 39 | ok
+retain 4 1 | ok
+beginGrace 4 | ok
+retain 4 2 | ok
