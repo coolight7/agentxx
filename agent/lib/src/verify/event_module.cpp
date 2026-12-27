@@ -69,12 +69,14 @@ Code EventModule::publish(uint64_t key, uint32_t who) noexcept {
     if (rec == nullptr) {
         return Code::Unknown;
     }
-    if (rec->ev != EventState::Open) {
+    if (rec->ev == EventState::Removed) {
         return Code::WrongPhase;
     }
     if (!canPublish(*rec, who)) {
         return Code::NotAllowed;
     }
+    // 已结束的事件再发布: 重新打开 (与 EventHub 在结束之后收到值时的处理一致)
+    rec->ev = EventState::Open;
     return Code::Ok;
 }
 

@@ -590,16 +590,27 @@ void testEventModule() {
     expectCode(mod.cancel_timer(1), Code::Ok);
     expectCode(mod.fire_timer(1), Code::Stale);
 
-    // 结束：只有 owner 能结束；结束之后不能再发布
+    // 结束：只有 owner 能结束；结束之后不能再结束，再发布会重新打开事件
     expectCode(mod.end(1, 1), Code::NotAllowed);
     expectCode(mod.end(1, 10), Code::Ok);
-    expectCode(mod.publish(1, 10), Code::WrongPhase);
     expectCode(mod.end(1, 10), Code::WrongPhase);
+    // 没有发布权限的订阅者在结束后仍被拒，事件保持结束
+    expectCode(mod.publish(1, 2), Code::NotAllowed);
+    expectCode(mod.end(1, 10), Code::WrongPhase);
+    // 有权限的发布者再发布会重新打开事件
+    expectCode(mod.publish(1, 10), Code::Ok);
+    if (const auto* reopened = mod.find(1); reopened != nullptr) {
+        XX_TEST_EXPECT_TRUE(reopened->ev == EventState::Open);
+    }
+    expectCode(mod.end(1, 10), Code::Ok);
+    // 发布名单里的订阅者也能重新打开
+    expectCode(mod.publish(1, 1), Code::Ok);
 
-    // 移除：只有 owner；重复移除被拒
+    // 移除：只有 owner；重复移除被拒；移除之后不能再发布
     expectCode(mod.remove(1, 1), Code::NotAllowed);
     expectCode(mod.remove(1, 10), Code::Ok);
     expectCode(mod.remove(1, 10), Code::WrongPhase);
+    expectCode(mod.publish(1, 10), Code::WrongPhase);
     const auto* rec = mod.find(1);
     XX_TEST_EXPECT_TRUE(rec != nullptr && rec->ev == EventState::Removed);
 

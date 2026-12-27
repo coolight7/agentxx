@@ -43,7 +43,8 @@ struct EventRecord {
 /// （查找是线性扫描，不分配内存）。
 ///
 /// 主要保证（Lean 里机检）：
-/// - 事件结束或移除之后不能再发布（`publish_refused_after_end`）；
+/// - 事件结束后再发布会重新打开事件（`publish_reopens_ended`），移除之后不能再发布
+///   （`publish_refused_after_remove`）；
 /// - 只有 owner 能结束或移除事件（`only_owner_can_end`、`only_owner_can_remove`）；
 /// - 发起到不在发布名单里的订阅者被拒（`publish_refused_without_right`）；
 /// - 一个等待最多完成一次（`wait_fulfilled_once`、`wait_expired_once`、`wait_canceled_once`）；
@@ -72,7 +73,7 @@ public:
     /// 登记事件；重复登记返回 `Code::Duplicate`，表满返回 `Code::Full`
     [[nodiscard]] Code define(uint64_t key, uint32_t owner, uint32_t publishMask) noexcept;
 
-    /// 发布一个值：事件要已登记、还开着、发布者有权限
+    /// 发布一个值：事件要已登记、没有被移除、发布者有权限；已结束的事件再发布会重新打开
     [[nodiscard]] Code publish(uint64_t key, uint32_t who) noexcept;
 
     /// 结束事件：只有 owner，事件要还在开着

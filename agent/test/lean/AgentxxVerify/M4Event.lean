@@ -25,8 +25,11 @@ M4 EventModule：事件的生命周期、等待与定时器。
 
 证明的性质（`plan.md` §6.1 的 M4-a）：
 
-- `publish_refused_after_end`：事件结束或移除之后不能再发布；
+- `publish_reopens_ended`：已结束的事件再发布会重新打开（事件中心在结束之后收到值时会重开事件）；
+- `publish_refused_after_remove`：事件移除之后不能再发布；
 - `only_owner_can_end`：只有 owner 能结束或移除事件；不是 owner 的调用被拒；
+- `publish_refused_without_right`：发布者不在发布名单里时被拒；
+- `end_after_reopen`：重新打开之后 owner 能再次结束事件；
 - `wait_fulfilled_once`：一个等待最多完成一次（完成、过期、取消之后其他等待转移都被拒）；
 - `timer_stale_after_cancel`：定时器取消之后触发无效。
 -/
@@ -36,7 +39,7 @@ namespace AgentxxVerify.M4
 /-- 事件的生命周期 -/
 inductive EvState
   | open    -- 可以发布
-  | ended   -- 已结束，不能再发布
+  | ended   -- 已结束，再发布时重新打开
   | removed -- 已移除，不能再发布
   deriving DecidableEq, Repr
 
@@ -70,12 +73,13 @@ def define (s : State) (owner : Nat) (mask : Nat) : State × Code :=
   if s.defined then (s, .duplicate)
   else ({ s with defined := true, owner := owner, publishMask := mask, ev := .open }, .ok)
 
-/-- 发布一个值：事件要已登记、还开着、并且发布者有权限 -/
+/-- 发布一个值：事件要已登记、没有被移除、并且发布者有权限。
+已结束的事件再发布时重新打开（插件卸载、挂载之后旧事件可能接着用）。 -/
 def publish (s : State) (who : Nat) : State × Code :=
   if !s.defined then (s, .unknown)
-  else if s.ev ≠ .open then (s, .wrongPhase)
+  else if s.ev = .removed then (s, .wrongPhase)
   else if !canPublish s who then (s, .notAllowed)
-  else (s, .ok)
+  else ({ s with ev := .open }, .ok)
 
 /-- 结束事件：只有 owner，事件要在开着的状态 -/
 def endEvent (s : State) (who : Nat) : State × Code :=
@@ -127,15 +131,29 @@ def cancelTimer (s : State) : State × Code :=
 
 /-! ### 安全性质 -/
 
-/-- 事件结束或移除之后不能再发布。 -/
-theorem publish_refused_after_end (s : State) (who : Nat) (hs : s.ev ≠ .open) :
+/-- 已结束的事件再发布会重新打开。 -/
+theorem publish_reopens_ended (s : State) (who : Nat) (hd : s.defined = true)
+    (he : s.ev = .ended) (hp : canPublish s who = true) :
+    (publish s who).2 = .ok ∧ (publish s who).1.ev = .open := by
+  simp [publish, hd, he, hp]
+
+/-- 移除之后不能再发布。 -/
+theorem publish_refused_after_remove (s : State) (who : Nat) (h : s.ev = .removed) :
     (publish s who).2 ≠ .ok := by
   unfold publish
   by_cases h1 : s.defined = true
-  · by_cases h2 : s.ev ≠ .open
-    · simp [h1, h2]
-    · exact absurd hs h2
+  · simp [h1, h]
   · simp [h1]
+
+/-- 重新打开之后 owner 能再次结束事件。 -/
+theorem end_after_reopen (s : State) (who : Nat) (hd : s.defined = true)
+    (he : s.ev = .ended) (hp : canPublish s who = true) (ho : s.owner = who) :
+    (endEvent (publish s who).1 who).2 = .ok := by
+  have hpub : (publish s who).1 = { s with ev := .open } := by
+    unfold publish
+    simp [hd, he, hp]
+  rw [hpub]
+  simp [endEvent, hd, ho]
 
 /-- 不是 owner 的订阅者不能结束事件。 -/
 theorem only_owner_can_end (s : State) (who : Nat) (h : who ≠ s.owner) :
@@ -158,7 +176,7 @@ theorem publish_refused_without_right (s : State) (who : Nat) (h : canPublish s 
     (publish s who).2 ≠ .ok := by
   unfold publish
   by_cases h1 : s.defined = true
-  · by_cases h2 : s.ev ≠ .open
+  · by_cases h2 : s.ev = .removed
     · simp [h1, h2]
     · simp [h1, h2, h]
   · simp [h1]
