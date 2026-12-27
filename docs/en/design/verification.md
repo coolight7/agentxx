@@ -233,9 +233,12 @@ not change plugin behaviour.
 - Unmount: `unmountOneAsync` / `detachInstance` start with `unmount_begin`; after the plugin
   unmount callback and the registration rollback, `cleanup_complete` (Released) ->
   `stop_instance` -> `destroy_instance` -> `forget`, which frees the record.
-- Leases: one plugin tool call (`PluginTool::execute_async`) takes one lease while the record is
-  sealed (`acquire_lease`) and gives it back when the call ends, including cancel and
-  exceptions (`release_lease`).
+- Leases: while the record is sealed, plugin code takes one lease (`acquire_lease`) and gives
+  it back when the call ends, including cancel and exceptions (`release_lease`). All entry
+  points use the same guard class `ExtensionLease` (`agentxx/plugin/extension_lease.h`) and
+  cover plugin tool calls (`PluginTool::execute_async`), graph node callbacks
+  (`PluginGraphNode::run`), command execution (while the plugin command handler coroutine
+  runs) and broadcast callbacks (including the end callback, taken and given back per call).
 - Quarantine: when leases are still open at unmount cleanup, `cleanup_complete` returns
   `NotDrained`, which is treated as a cleanup timeout (`cleanup_timeout` -> `Quarantined`); when
   the last lease is returned, the cleanup receipt is recorded (`receive_receipt` -> `Released`)
@@ -253,13 +256,21 @@ Known differences:
   unloading of the instance in the process has no separate record.
 - The plugin ABI is unchanged: `PluginxxScopeRef.mount_seq` is still the mount sequence, and
   vtable calls carry no module-issued token; the token for registration and leases is the
-  record's current generation, used inside `PluginMount` / `PluginTool`.
+  record's current generation, used inside `PluginMount` and the `ExtensionLease` guard.
 - The product still accepts registrations after `seal` and after unmount has begun (the script
   runner registers tools after the mount callback returns); the module refuses them
   (`wrongPhase`), which is logged at debug level only; registrations during the mount count as
   usual.
-- Leases are only recorded for plugin tool calls; graph node callbacks, broadcast handlers,
-  commands and other plugin code paths take no lease.
+- Leases are recorded for plugin tool calls, graph node callbacks, command execution and
+  broadcast callbacks (including the end callback); other plugin code paths such as feature
+  points (capability implementations) and middleware chains take no lease.
+- Broadcast callbacks run on the plugin execution thread, so the extension module entry
+  points of `PluginManager` are serialized by a mutex; the wrapper context of a callback is
+  kept by the instance until the instance is destroyed, like the subscription handle itself
+  (it is not freed separately on unsubscribe).
+- A command's lease runs from the start of the command handler coroutine to its return (it is
+  also given back on timeout or cancel) and does not stay held while the plugin's own async
+  callback finishes later.
 - Unmount does not wait for leases to drain: it goes straight to quarantine as a cleanup
   timeout and records the cleanup receipt when the last lease is returned.
 - The dispatch plan is only used for event bus listeners; middleware chains and broadcast

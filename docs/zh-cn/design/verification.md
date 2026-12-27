@@ -197,8 +197,11 @@ M5 的接入见 2.3.2。
 - 卸载：`unmountOneAsync` / `detachInstance` 开头 `unmount_begin`；插件 unmount 回调与
   注册撤销之后 `cleanup_complete`（Released）→ `stop_instance` → `destroy_instance` →
   `forget` 回收记录名额。
-- 租约：一次插件工具调用（`PluginTool::execute_async`）在记录冻结中时取一个租约
-  （`acquire_lease`），调用结束（包括取消、异常）时归还（`release_lease`）。
+- 租约：插件代码在记录冻结中时取一个租约（`acquire_lease`），执行结束（包括取消、异常）
+  时归还（`release_lease`）。各接入点用同一个守卫类 `ExtensionLease`
+  （`agentxx/plugin/extension_lease.h`），覆盖插件工具调用（`PluginTool::execute_async`）、
+  图节点回调（`PluginGraphNode::run`）、命令执行（插件命令处理协程运行期间）与广播回调
+  （含结束回调，每次回调取还）。
 - 隔离：卸载清理时还有租约没归零，`cleanup_complete` 返回 `NotDrained` → 按清理超时处理
   （`cleanup_timeout` → `Quarantined`）；最后一个租约归还时补记清理应答
   （`receive_receipt` → `Released`）并销毁记录。
@@ -212,10 +215,15 @@ M5 的接入见 2.3.2。
 - 模块记录的加载/停止/销毁状态跟着挂载走（建记录时进入运行状态，清理完成时停掉并销毁）；
   实例在进程里的加载与卸载本身没有单独的记录。
 - 插件 ABI 没改：`PluginxxScopeRef.mount_seq` 仍是挂载序号，vtable 调用没有带模块签发的凭据；
-  注册与租约的凭据是记录当前代次，由 `PluginMount` / `PluginTool` 内部取用。
+  注册与租约的凭据是记录当前代次，由 `PluginMount` 与 `ExtensionLease` 守卫内部取用。
 - 冻结（`seal`）之后与开始卸载之后的登记产品仍然接受（脚本运行器在挂载回调返回之后才
   登记工具），模块会拒（`wrongPhase`），只记调试日志；挂载期间的登记正常计入。
-- 租约只记在插件工具调用上；图节点回调、广播处理器、命令等其他插件代码路径没有记租约。
+- 租约记在插件工具调用、图节点回调、命令执行与广播回调（含结束回调）上；功能埋点
+  （能力实现行）与中间件链等其他插件代码路径没有记租约。
+- 广播回调在插件执行线程上运行，所以 `PluginManager` 的扩展模块入口用一把互斥锁串行；
+  包装回调的上下文和订阅句柄一样由实例保活到实例销毁（退订后不单独释放）。
+- 命令的租约从命令处理协程开始算到返回（超时、取消时也归还），不跟随插件自己的异步回调
+  继续持有。
 - 卸载时不等租约归零：直接按清理超时进入隔离，等最后一个租约归还再补清理应答。
 - 分发计划只用在事件总线的监听者派发上；中间件链与广播订阅（在 `agent/third_party/cxx_pluginxx`
   里）的派发未改。
