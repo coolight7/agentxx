@@ -144,10 +144,13 @@ M5 的接入见 2.3.2。
 
 - 打开对齐：`SessionStore::loadSession` 给出 `journalSeq`（日志已提交到哪一条）；
   `SessionsManager::restoreSessionFrom` 调 `open(writerEpoch, journalSeq, journalSeq)`
-  把已分配序号与已提交序号从它起算。
-- 日志写入：`session_store_hooks.cpp` 的四个写入回调（追加/更新展示历史、保存 LLM 上下文、
-  重写展示历史）都包一层 `writeJournalEvent`：`prepare_append(1)` → 写库 → `commit(1)`；
-  写失败 `release()`；流式定稿已占好一条（`pendingCount = 1`）时这次写入直接提交它。
+  把已分配序号、已提交序号与写入代次从它起算；写入代次取 `loadSession` 从库 meta 读到的
+  `writer_epoch`（模块自己已经前进过时取较大的值）。
+- 日志写入：`session_store_hooks.cpp` 的 `writeSessionJournalEvent` 用 `prepare_append(1)` →
+  写库 → `commit(1)` 包住一次日志写入（写失败 `release()`；流式定稿已占好一条
+  （`pendingCount = 1`）时这次写入直接提交它）。`SessionStore` 的九个写日志方法都走它：
+  四个展示历史与上下文写入回调（追加/更新/重写展示历史、保存 LLM 上下文），以及收件箱
+  （新增/投递/状态）、用量、标题。调用方拿不到 `Session` 时不跟踪。
 - 轮次与步骤：`SessionTurnScope`（`agent_runner.h/.cpp`）在 `AgentRunner::run` 开头开一轮、
   开一步，图执行（含中断处理与恢复）结束时 `end_step` → `end_turn`；被拒或异常退出（取消、
   协程被销毁）就 `cancel()`。`BaseAgent::runInternalAsync`（A2A / ACP / 训练 / 一次性输入）
@@ -167,16 +170,18 @@ M5 的接入见 2.3.2。
 
 - 一轮只开一步：同一轮里的多次模型调用与工具批都算在这一步里（计划里一步对应一次模型调用）；
   中断恢复后重新执行工具批时配对可能不完整（`end_step` 被拒，用 `cancel()` 收尾）。
-- 准备/提交只包住四个展示历史与上下文写入回调；收件箱、用量、标题的写入由 `SessionStore`
-  直接写日志，所以数据库的已提交序号会走在模块的 `committedSeq` 前面。
+- 日志写入全部走 `writeSessionJournalEvent`（见上）：四个展示历史与上下文回调、收件箱
+  新增/投递/状态、用量、标题；调用方拿不到 `Session` 时不跟踪（例如会话不在内存里时
+  改标题）。
 - 流式定稿占下的那一条由下一次展示历史写入提交；展示历史按窗口合并写入，所以再次定稿前
   先刷出待写入队列，队列已被清掉时用 `release()` 归还位置。日志序号以数据库为准，模块里
   的计数只跟着走，可能差一两条事件。
 - `claim_input` 每次一条；模型一次认领整个队列，所以队列里正好只剩一条时，放弃这条输入
   记作「认领 + 放弃认领」（`drop_claim`）；队列里还有别的条目时只改数据库里的记录状态。
 - `EventBridge` 的展示增量仍是即时发布，没有改成由已提交日志派生。
-- 模块的 `writerEpoch` 与数据库的 `writer_epoch` 各自记录（数据库每次打开写连接自增），
-  没有互相同步。
+- 模块的 `writerEpoch` 从库的 `writer_epoch` 起算，模块作废代次（`cancel()`）后把新代次
+  写回库 meta（`noteWriterEpoch`，只增不减）；数据库每次打开写连接仍会把 `writer_epoch`
+  加一，两边可能相差写连接的次数。
 - `loadSession` 遇到尾部不完整或投影落后只在内存里重放，不写库；真正修库在下一次打开写连接时。
 
 ### 2.3.2 插件挂载、依赖与分发（M5 接入）

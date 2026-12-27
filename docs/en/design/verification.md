@@ -162,12 +162,16 @@ does not change behaviour.
 
 - Opening: `SessionStore::loadSession` returns `journalSeq` (the last committed log entry);
   `SessionsManager::restoreSessionFrom` calls `open(writerEpoch, journalSeq, journalSeq)` so
-  the allocated and committed sequence numbers start there.
-- Log writes: the four write callbacks in `session_store_hooks.cpp` (append/update the view
-  history, save the LLM context, rewrite the view history) are wrapped in `writeJournalEvent`:
-  `prepare_append(1)` -> write to the database -> `commit(1)`; on a failed write `release()`;
+  the allocated sequence numbers, the committed sequence and the writer epoch start there; the
+  writer epoch is the `writer_epoch` that `loadSession` reads from the database meta (the
+  larger value wins when the module has already moved ahead).
+- Log writes: `writeSessionJournalEvent` in `session_store_hooks.cpp` wraps one log write with
+  `prepare_append(1)` -> write to the database -> `commit(1)` (on a failed write `release()`;
   when a streaming finalize already reserved one entry (`pendingCount = 1`) this write commits
-  that entry directly.
+  that entry directly). All nine log-writing methods of `SessionStore` use it: the four view
+  history and context write callbacks (append/update/rewrite the view history, save the LLM
+  context), plus the inbox (add/promote/status), usage and title writes. When the caller has
+  no `Session` the write is not tracked.
 - Turns and steps: `SessionTurnScope` (`agent_runner.h/.cpp`) opens a turn and a step at the
   start of `AgentRunner::run`, and calls `end_step` -> `end_turn` when the graph run (including
   interrupt handling and resume) ends; a refusal or an abnormal exit (cancel, coroutine
@@ -191,9 +195,10 @@ Known differences:
 - One turn opens one step: the model calls and tool batches in a turn all belong to that step
   (the plan had one step per model call); when an interrupt resume re-runs a tool batch the
   pairing may be incomplete (`end_step` is refused and `cancel()` ends the turn).
-- Prepare/commit only wraps the four view history and context write callbacks; inbox, usage and
-  title writes go to the session log directly from `SessionStore`, so the committed sequence in
-  the database runs ahead of the module's `committedSeq`.
+- Every log write goes through `writeSessionJournalEvent` (see above): the four view history
+  and context callbacks, the inbox add/promote/status writes, usage and title; when the caller
+  has no `Session` the write is not tracked (for example renaming a session that is not in
+  memory).
 - The entry reserved by a streaming finalize is committed by the next view history write; the
   view history coalesces writes, so another finalize first flushes the pending queue, and when
   the queue is already gone `release()` gives the slot back. The database owns the log sequence
@@ -203,8 +208,11 @@ Known differences:
   items are queued, dropping only changes the record status in the database.
 - View deltas from `EventBridge` are still published immediately, not derived from the committed
   log.
-- The module's `writerEpoch` and the database's `writer_epoch` are recorded separately (the
-  database increments its value whenever a write connection opens); they are not kept in sync.
+- The module's `writerEpoch` starts from the database's `writer_epoch`, and after the module
+  voids the epoch (`cancel()`) the new epoch is written back to the database meta
+  (`noteWriterEpoch`, only ever grows); the database still increments `writer_epoch`
+  whenever a write connection opens, so the two may differ by the number of write
+  connections.
 - When `loadSession` sees an incomplete tail or a projection that is behind, it replays in
   memory only and does not write; the real repair happens the next time a write connection
   opens.
