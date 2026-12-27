@@ -461,7 +461,7 @@ theorem step_records_inv (t : Table R) (k : Nat) (f : R → R × Code) (inv : R 
     have hs : inv s := records_inv_get t k s inv hinv h
     exact records_inv_put t k (f s).1 inv hinv (hf s hs)
 
-/-- 表内转移不会更新表之外的东西：键不重复保持 -/
+/-- 表内转移不改表之外的内容：键不重复保持 -/
 theorem step_keys_unique (t : Table R) (k : Nat) (f : R → R × Code) (h : t.KeysUnique) :
     (step t k f).1.KeysUnique := by
   unfold step

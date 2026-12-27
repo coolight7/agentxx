@@ -351,7 +351,7 @@ inductive Reachable : State → Prop
   | cancel (s : State) : Reachable s → Reachable (cancel s).1
   | stepEnd (s : State) (step : Nat) : Reachable s → Reachable (stepEnd s step).1
 
-/-- 所有可达状态都满足槽位不变量（复用 `M2Tool.lean` 的 `inv_*`） -/
+/-- 所有可达状态都满足位置不变量（复用 `M2Tool.lean` 的 `inv_*`） -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   induction h with
   | init => exact inv_init
