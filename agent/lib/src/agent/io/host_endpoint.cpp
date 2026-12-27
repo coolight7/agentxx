@@ -7,6 +7,7 @@
 #include "agentxx/agent/config_writer.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
@@ -589,7 +590,14 @@ ServiceResult AgentEndpoint::renameSession(
             fmt::format("session '{}' does not exist", sessionId)
         );
     }
-    if (!store->setSessionTitle(sessionId, normalized)) {
+    // 受检会话模块: 标题写入也算一条日志事件 (会话没在内存里就不跟踪)
+    auto       titleSession = (a && a->agentContext && a->agentContext->sessions)
+                                  ? a->agentContext->sessions->get(sessionId)
+                                  : nullptr;
+    const bool titleSaved   = agentxx::agent::writeSessionJournalEvent(titleSession, [&]() {
+        return store->setSessionTitle(sessionId, normalized);
+    });
+    if (!titleSaved) {
         return ServiceResult::failure(
             WireReplyReason::IoError,
             "failed to persist the session title"

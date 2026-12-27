@@ -1,6 +1,7 @@
 #include "agentxx/agent/agent_runner.h"
 
 #include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -38,8 +39,15 @@ AGENTXX_NOINLINE asio::awaitable<neograph::graph::RunResult> engineResumeAsync(
 
 } // namespace
 
-SessionTurnScope::SessionTurnScope(Session& session, std::string_view sessionId)
-    : model_(session.sessionModule()) {
+SessionTurnScope::SessionTurnScope(
+    Session&                      session,
+    std::string_view              sessionId,
+    std::shared_ptr<SessionStore> store
+) :
+    model_(session.sessionModule()),
+    session_(&session),
+    sessionId_(sessionId),
+    store_(std::move(store)) {
     // 受检会话模块（verify::SessionModule，对应 Lean 模型 M1Session）：
     // 一轮 = 一个轮次；同一轮里的工具调用都算在一步里（步骤在轮末结束，
     // 要求声明过的调用都已有终态结果）
@@ -64,7 +72,14 @@ SessionTurnScope::SessionTurnScope(Session& session, std::string_view sessionId)
 SessionTurnScope::~SessionTurnScope() {
     if (open_) {
         // 异常退出（取消、协程被销毁）：推进写入代次，结束进行中的轮次与步骤
-        model_.cancel();
+        cancelAndSync();
+    }
+}
+
+void SessionTurnScope::cancelAndSync() {
+    model_.cancel();
+    if (session_ != nullptr) {
+        syncSessionWriterEpoch(store_, sessionId_, *session_);
     }
 }
 
@@ -81,7 +96,7 @@ void SessionTurnScope::finish(std::string_view sessionId) {
             sessionId,
             verify::codeName(code)
         );
-        model_.cancel();
+        cancelAndSync();
         return;
     }
     if (const auto code = model_.end_turn(epoch_); code != verify::Code::Ok) {
@@ -90,7 +105,7 @@ void SessionTurnScope::finish(std::string_view sessionId) {
             sessionId,
             verify::codeName(code)
         );
-        model_.cancel();
+        cancelAndSync();
     }
 }
 
@@ -109,7 +124,11 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
     // 工具调用在 toolcall 节点里按当前代次声明与结算
     std::optional<SessionTurnScope> turnScope;
     if (session) {
-        turnScope.emplace(*session, sessionId);
+        turnScope.emplace(
+            *session,
+            sessionId,
+            (ctx && ctx->sessions) ? ctx->sessions->sessionStore : nullptr
+        );
     }
 
     // 首跑 cfg 已被 move 进 engine, 提前保存 resume 需要沿用的运行参数
@@ -310,6 +329,11 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     // 等待期间被取消: 推进代次并清掉位置, 应答自然失效
                     if (cancelToken && cancelToken->is_cancelled()) {
                         sessionModel.cancel();
+                        syncSessionWriterEpoch(
+                            (ctx && ctx->sessions) ? ctx->sessions->sessionStore : nullptr,
+                            sessionId,
+                            *session
+                        );
                     }
                     const auto resolveCode
                         = sessionModel.resolve_interrupt(interruptReqId, interruptEpoch);

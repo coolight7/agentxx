@@ -134,6 +134,9 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
             committed  = SessionJournalDb::committedSeq(*db);
             projection = SessionJournalDb::projectionSeq(*db);
             check      = SessionJournalDb::validate(*db, committed);
+            // 写入方代次: 受检会话模块打开时从它起算
+            out.writerEpoch
+                = SessionJournalDb::readMetaU64(*db, session_store_detail::kMetaWriterEpoch);
             return true;
         },
         [&](std::string errmsg) -> bool {
@@ -470,6 +473,19 @@ bool SessionStore::setSessionTitle(std::string_view sessionId, std::string_view 
             sessionId,
             SessionJournalDb::makeTitleSetEvent(title, "user")
         );
+    });
+}
+
+void SessionStore::noteWriterEpoch(std::string_view sessionId, uint64_t epoch) {
+    if (sessionId.empty() || epoch == 0) {
+        return;
+    }
+    impl_->db.writeOp(sessionId, "noteWriterEpoch", [&](agentxx::util::SqliteDb& db) {
+        const uint64_t current
+            = SessionJournalDb::readMetaU64(db, session_store_detail::kMetaWriterEpoch);
+        if (epoch > current) {
+            SessionJournalDb::writeMetaU64(db, session_store_detail::kMetaWriterEpoch, epoch);
+        }
     });
 }
 

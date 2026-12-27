@@ -6,6 +6,7 @@
 #include "agentxx/base/media_attachment.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/nodes/llm_error.h"
 #include "agentxx/nodes/provider_call_scope.h"
@@ -299,7 +300,11 @@ asio::awaitable<neograph::ChatCompletion> ModelCallWrapNode::onReceiveToken(
                   ? std::string_view{agentCtx->usageAccountSessionId}
                   : std::string_view{input.ctx.thread_id};
         if (accountSessions && accountSessions->sessionStore) {
-            accountSessions->sessionStore->addUsage(accountSessionId, rec);
+            // 受检会话模块: 用量写入也算一条日志事件
+            auto accountSession = accountSessions->get(accountSessionId);
+            agentxx::agent::writeSessionJournalEvent(accountSession, [&]() {
+                return accountSessions->sessionStore->addUsage(accountSessionId, rec);
+            });
         }
         // 会话累计用量 (界面显示"本会话已消耗多少 token"): 与用量记录在同一处记账,
         // 保证界面数字与写入磁盘记录使用同一套规则 (不持久化时界面照样有数字);

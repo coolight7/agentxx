@@ -238,7 +238,8 @@ void SessionsManager::restoreSessionFrom(
     const utilxx_base::Json&             llmMessages,
     const SessionUsageTotals&            usage,
     const std::string&                   title,
-    uint64_t                             journalSeq
+    uint64_t                             journalSeq,
+    uint64_t                             writerEpoch
 ) const {
     // 恢复的工具行参数按当前工具 schema 修正 (库里存的是模型原文)
     normalizeToolViewArgs(viewMessages);
@@ -250,9 +251,10 @@ void SessionsManager::restoreSessionFrom(
         msgIdCounter
     );
     session->replaceMessagesFromJson(llmMessages);
-    // 受检会话模块: 按日志的已提交序号对齐进度 (已分配序号与已提交序号都从它起算)
+    // 受检会话模块: 按日志的已提交序号对齐进度 (已分配序号与已提交序号都从它起算);
+    // 写入代次取会话库 meta 里的 writer_epoch (模块自己已经前进过时保留较大的值)
     if (const auto code = session->sessionModule().open(
-            session->sessionModule().record().writerEpoch,
+            std::max(session->sessionModule().record().writerEpoch, writerEpoch),
             journalSeq,
             journalSeq
         );
@@ -296,7 +298,8 @@ std::shared_ptr<Session> SessionsManager::getOrCreate(std::string_view sessionId
             loaded.llmMessages,
             usageTotalsOf(loaded.usage),
             loaded.title,
-            loaded.journalSeq
+            loaded.journalSeq,
+            loaded.writerEpoch
         );
     }
     session->setMetrics(metrics);
@@ -346,7 +349,8 @@ asio::awaitable<std::shared_ptr<Session>>
             loaded.llmMessages,
             usageTotalsOf(loaded.usage),
             loaded.title,
-            loaded.journalSeq
+            loaded.journalSeq,
+            loaded.writerEpoch
         );
     }
     session->setMetrics(metrics);

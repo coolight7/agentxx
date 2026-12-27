@@ -1,6 +1,7 @@
 #include "agentxx/agent/io/input_ledger.h"
 
 #include "agentxx/agent/session_store.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
@@ -14,6 +15,7 @@ InputLedger::InputLedger(std::string sessionId) : sessionId_(std::move(sessionId
 
 void InputLedger::persistAdmitted(
     const std::shared_ptr<SessionStore>& store,
+    const std::shared_ptr<Session>&      session,
     const MessageQueueItem&              item,
     uint64_t                             reqId,
     int64_t                              admittedSeq
@@ -55,7 +57,9 @@ void InputLedger::persistAdmitted(
     }
     record.payload     = utilxx_base::Json(payload).dump();
     record.admittedSeq = admittedSeq;
-    store->addSessionInput(sessionId_, record);
+    writeSessionJournalEvent(session, [&]() {
+        return store->addSessionInput(sessionId_, record);
+    });
     XX_LOGD(
         "[session] inbox admitted input {} (session={}, delivery={})",
         record.id,
@@ -66,6 +70,7 @@ void InputLedger::persistAdmitted(
 
 void InputLedger::persistStatus(
     const std::shared_ptr<SessionStore>& store,
+    const std::shared_ptr<Session>&      session,
     std::string_view                     id,
     std::string_view                     status,
     uint64_t                             promotedSeq
@@ -74,14 +79,19 @@ void InputLedger::persistStatus(
         return;
     }
     if (status == SessionStore::SessionInputStatus::Promoted) {
-        store->markSessionInputPromoted(sessionId_, id, promotedSeq);
+        writeSessionJournalEvent(session, [&]() {
+            return store->markSessionInputPromoted(sessionId_, id, promotedSeq);
+        });
     } else {
-        store->setSessionInputStatus(sessionId_, id, status);
+        writeSessionJournalEvent(session, [&]() {
+            return store->setSessionInputStatus(sessionId_, id, status);
+        });
     }
 }
 
 std::vector<MessageQueueItem> InputLedger::loadPending(
     const std::shared_ptr<SessionStore>& store,
+    const std::shared_ptr<Session>&      session,
     const std::vector<std::string>&      queuedIds
 ) {
     std::vector<MessageQueueItem> out;
@@ -127,11 +137,13 @@ std::vector<MessageQueueItem> InputLedger::loadPending(
             }
         );
         if (item.text.empty() && item.attachments.empty()) {
-            store->setSessionInputStatus(
-                sessionId_,
-                row.id,
-                SessionStore::SessionInputStatus::Dropped
-            );
+            writeSessionJournalEvent(session, [&]() {
+                return store->setSessionInputStatus(
+                    sessionId_,
+                    row.id,
+                    SessionStore::SessionInputStatus::Dropped
+                );
+            });
             continue;
         }
         out.push_back(std::move(item));

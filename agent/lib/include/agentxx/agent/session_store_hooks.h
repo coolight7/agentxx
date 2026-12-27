@@ -59,5 +59,20 @@ SessionStoreHooks makeSessionStoreHooks(
     std::function<std::string(std::string_view, std::string_view)> toolArgsNormalizer
 );
 
+/// 用受检会话模块包住一次日志写入：准备一条追加 → 写库 → 提交或归还
+/// - 流式定稿已经占好一条（`stream_finalize` 留下的 `pendingCount = 1`）时这次写入直接提交它
+/// - session 为空时直接写库（不跟踪）；判定码不是 Ok 只记日志，不改变写库本身
+bool writeSessionJournalEvent(
+    const std::shared_ptr<Session>& session,
+    const std::function<bool()>&    write
+);
+
+/// 把受检会话模块的写入代次记到会话库 meta（只增不减；无会话库时为空操作）
+void syncSessionWriterEpoch(
+    const std::shared_ptr<SessionStore>& store,
+    std::string_view                     sessionId,
+    const Session&                       session
+);
+
 } // namespace agent
 } // namespace agentxx

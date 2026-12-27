@@ -641,7 +641,8 @@ private:
         const utilxx_base::Json&             llmMessages,
         const SessionUsageTotals&            usage,
         const std::string&                   title,
-        uint64_t                             journalSeq
+        uint64_t                             journalSeq,
+        uint64_t                             writerEpoch
     ) const;
 
     /// 本次加载的展示历史尾窗条数 (0 = 全量)

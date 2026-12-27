@@ -16,6 +16,7 @@
 #include "agentxx/plugin/plugin_manager.h"
 
 #include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/embedded_client_agent_io.h"
@@ -582,7 +583,13 @@ int32_t PluginManager::runtimeStartChannel(
         if (host != nullptr) {
             if (auto ctx = root.agent->getContext(); ctx && ctx->sessions
                 && ctx->sessions->sessionStore) {
-                ctx->sessions->sessionStore->setSessionTitle(channel.sessionId, channel.title);
+                auto channelSession = ctx->sessions->get(channel.sessionId);
+                agentxx::agent::writeSessionJournalEvent(channelSession, [&]() {
+                    return ctx->sessions->sessionStore->setSessionTitle(
+                        channel.sessionId,
+                        channel.title
+                    );
+                });
             }
         }
     }

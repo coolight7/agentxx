@@ -112,7 +112,12 @@ public:
 /// 只在会话所在的 io 线程上使用。判定码不是 Ok 只记日志，不改变轮次本身。
 class SessionTurnScope {
 public:
-    SessionTurnScope(Session& session, std::string_view sessionId);
+    /// `store` 非空时，作废代次后把模块的写入代次记回会话库 meta（只增不减）
+    SessionTurnScope(
+        Session&                      session,
+        std::string_view              sessionId,
+        std::shared_ptr<SessionStore> store = {}
+    );
 
     SessionTurnScope(const SessionTurnScope&)            = delete;
     SessionTurnScope& operator=(const SessionTurnScope&) = delete;
@@ -123,9 +128,15 @@ public:
     void finish(std::string_view sessionId);
 
 private:
-    verify::SessionModule& model_;
-    uint64_t               epoch_ = 0;
-    bool                   open_  = false;
+    /// 作废当前写入代次并把新代次记到会话库
+    void cancelAndSync();
+
+    verify::SessionModule&        model_;
+    Session*                      session_ = nullptr;
+    std::string                   sessionId_;
+    std::shared_ptr<SessionStore> store_;
+    uint64_t                      epoch_ = 0;
+    bool                          open_  = false;
 };
 
 } // namespace agent

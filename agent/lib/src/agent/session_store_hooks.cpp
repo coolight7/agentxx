@@ -52,17 +52,18 @@ void reportPersistFailure(
     session->io->sendToPeer(std::move(delta));
 }
 
-/// 用受检会话模块包住一次日志写入: 准备一条追加 → 写库 → 提交或归还
-///
-/// - 流式定稿已经占好一条 (`stream_finalize` 留下的 `pendingCount = 1`): 这次写入直接提交它
-/// - 判定码不是 Ok 只记日志, 不改变写库本身 (受检模块只核对状态)
-bool writeJournalEvent(const std::shared_ptr<Session>& session, const std::function<bool()>& write) {
+} // namespace
+
+bool writeSessionJournalEvent(
+    const std::shared_ptr<Session>& session,
+    const std::function<bool()>&    write
+) {
     if (!session) {
         return write();
     }
-    auto& model  = session->sessionModule();
-    bool  prepared = false;
-    const auto rec = model.record();
+    auto&      model    = session->sessionModule();
+    bool       prepared = false;
+    const auto rec      = model.record();
     if (rec.pending && rec.pendingCount == 1) {
         // 流式定稿已经占好一条: 这一次写入就是它
     } else if (const auto code = model.prepare_append(1); code != verify::Code::Ok) {
@@ -81,7 +82,16 @@ bool writeJournalEvent(const std::shared_ptr<Session>& session, const std::funct
     return ok;
 }
 
-} // namespace
+void syncSessionWriterEpoch(
+    const std::shared_ptr<SessionStore>& store,
+    std::string_view                     sessionId,
+    const Session&                       session
+) {
+    if (!store || sessionId.empty()) {
+        return;
+    }
+    store->noteWriterEpoch(sessionId, session.sessionModule().record().writerEpoch);
+}
 
 void normalizeToolViewArgsIn(
     const std::function<std::string(std::string_view, std::string_view)>& normalizer,
@@ -114,7 +124,7 @@ SessionStoreHooks makeSessionStoreHooks(
              sessionId,
              weakSession](const ViewMessage& msg, uint64_t counter, uint64_t seq) {
                 const auto sessionPtr = weakSession.lock();
-                writeJournalEvent(sessionPtr, [&]() {
+                writeSessionJournalEvent(sessionPtr, [&]() {
                     return store->appendViewMessage(sessionId, msg, counter, seq);
                 });
                 // 自动标题 (首条用户消息预览) 上一步已随消息写入会话库: 同步到会话统计,
@@ -137,7 +147,7 @@ SessionStoreHooks makeSessionStoreHooks(
             },
         .onUpdateViewMessage =
             [store, sessionId, weakSession](const ViewMessage& msg) {
-                writeJournalEvent(weakSession.lock(), [&]() {
+                writeSessionJournalEvent(weakSession.lock(), [&]() {
                     return store->updateViewMessage(sessionId, msg);
                 });
                 reportPersistFailure(weakSession.lock(), store, sessionId);
@@ -155,7 +165,7 @@ SessionStoreHooks makeSessionStoreHooks(
             },
         .onSaveLlmMessages =
             [store, sessionId, weakSession](std::string_view msgsText) {
-                writeJournalEvent(weakSession.lock(), [&]() {
+                writeSessionJournalEvent(weakSession.lock(), [&]() {
                     return store->saveLlmMessages(sessionId, msgsText);
                 });
                 reportPersistFailure(weakSession.lock(), store, sessionId);
@@ -166,7 +176,7 @@ SessionStoreHooks makeSessionStoreHooks(
                 uint64_t                        msgIdCounter,
                 uint64_t                        viewSeqCounter
             ) {
-                writeJournalEvent(weakSession.lock(), [&]() {
+                writeSessionJournalEvent(weakSession.lock(), [&]() {
                     return store->rewriteViewMessages(
                         sessionId,
                         msgs,

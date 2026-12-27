@@ -3,6 +3,7 @@
 #include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/agent/share_store_offload.h"
@@ -153,7 +154,10 @@ void markSessionInputPromoted(
     if (!ctx || !ctx->sessions || !ctx->sessions->sessionStore || inputId.empty()) {
         return;
     }
-    ctx->sessions->sessionStore->markSessionInputPromoted(sessionId, inputId, seq);
+    auto session = ctx->sessions->get(sessionId);
+    agentxx::agent::writeSessionJournalEvent(session, [&]() {
+        return ctx->sessions->sessionStore->markSessionInputPromoted(sessionId, inputId, seq);
+    });
 }
 
 /// 取进入 LLM 上下文的那份注入文本: 过长时按队列输入同一套规则分页

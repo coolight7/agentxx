@@ -116,6 +116,9 @@ public:
         /// 会话日志已提交到哪一条 (journal 的 committed_seq; 尾部不完整/投影落后时
         /// 为实际重放到的序号); 会话的受检模块按它对齐日志进度
         uint64_t journalSeq = 0;
+        /// 会话库当前的写入方代次 (meta.writer_epoch; 每次打开写连接加一);
+        /// 会话的受检模块用它作为 writerEpoch 的起点
+        uint64_t writerEpoch = 0;
     };
 
     /// 加载指定 session 的会话消息状态; 无数据/打开失败时返回空结构 (仅记日志)
@@ -316,6 +319,10 @@ public:
     /// - 空标题忽略并返回 false (标题为空会让会话列表无法辨认)
     /// - 自动标题 (首条用户消息预览) 只在标题不存在时写入, 不会覆盖用户改名
     bool setSessionTitle(std::string_view sessionId, std::string_view title);
+
+    /// 把受检会话模块的写入代次记到会话库 meta（只增不减；不写日志事件）
+    /// - 无会话库或写入失败时为空操作（失败记日志）
+    void noteWriterEpoch(std::string_view sessionId, uint64_t epoch);
 
     /// 会话标题来源: "user" (用户改名) / "auto" (首条用户消息预览) / 空 (未知)
     std::string sessionTitleSource(std::string_view sessionId);

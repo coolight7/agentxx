@@ -10,6 +10,7 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/session_input_sink.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/agent/stream/event_bridge.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
@@ -2220,6 +2221,12 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     // (正常收尾的结束步骤与结束轮次在 AgentRunner::run 里)
     if (turnResult.hasError) {
         session->sessionModule().cancel();
+        syncSessionWriterEpoch(
+            (agentContext && agentContext->sessions) ? agentContext->sessions->sessionStore
+                                                    : nullptr,
+            sessionId,
+            *session
+        );
     }
 
     co_return turnResult;
@@ -2391,7 +2398,11 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
     auto session = agentContext->getSession(sessionId);
     // 受检会话模块：这条路径也跑一整轮（A2A / ACP / 训练 / 一次性输入），
     // 同样记一轮一步；异常退出时析构里作废写入代次
-    SessionTurnScope turnScope(*session, sessionId);
+    SessionTurnScope turnScope(
+        *session,
+        sessionId,
+        (agentContext && agentContext->sessions) ? agentContext->sessions->sessionStore : nullptr
+    );
     // 上下文播种: 直接写入会话 (唯一权威), 图状态不再保存 messages 通道
     session->replaceMessages(std::move(messages), false);
     neograph::graph::RunConfig cfg{

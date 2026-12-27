@@ -779,6 +779,7 @@ void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t
     auto sess = session();
     ledger_.persistAdmitted(
         sessionStore(),
+        sess,
         item,
         reqId,
         sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0
@@ -792,6 +793,7 @@ void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t
 void SessionRuntime::persistInputDropped(std::string_view id) {
     ledger_.persistStatus(
         sessionStore(),
+        session(),
         id,
         SessionStore::SessionInputStatus::Dropped
     );
@@ -813,7 +815,7 @@ void SessionRuntime::persistInputStatus(
     std::string_view status,
     uint64_t         promotedSeq
 ) {
-    ledger_.persistStatus(sessionStore(), id, status, promotedSeq);
+    ledger_.persistStatus(sessionStore(), session(), id, status, promotedSeq);
 }
 
 void SessionRuntime::recoverPendingInputs() {
@@ -821,7 +823,7 @@ void SessionRuntime::recoverPendingInputs() {
     if (!store) {
         return;
     }
-    auto items = ledger_.loadPending(store, inbox_.itemIds());
+    auto items = ledger_.loadPending(store, session(), inbox_.itemIds());
     if (items.empty()) {
         return;
     }
