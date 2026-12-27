@@ -25,6 +25,8 @@ struct GraphTypeSlot {
         std::string                     configSchemaJson;
         uint64_t                        generation = 0;
         bool                            active     = false;
+        /// 受检扩展模块里的记录编号 (节点回调持租约用; 0 = 没登记)
+        uint64_t                        recordId   = 0;
 
         Snapshot() = default;
 
@@ -34,7 +36,8 @@ struct GraphTypeSlot {
             type(other.type),
             configSchemaJson(other.configSchemaJson),
             generation(other.generation),
-            active(other.active) {
+            active(other.active),
+            recordId(other.recordId) {
             rebindSpec();
         }
 
@@ -46,6 +49,7 @@ struct GraphTypeSlot {
                 configSchemaJson = other.configSchemaJson;
                 generation       = other.generation;
                 active           = other.active;
+                recordId         = other.recordId;
                 rebindSpec();
             }
             return *this;
@@ -57,7 +61,8 @@ struct GraphTypeSlot {
             type(std::move(other.type)),
             configSchemaJson(std::move(other.configSchemaJson)),
             generation(other.generation),
-            active(other.active) {
+            active(other.active),
+            recordId(other.recordId) {
             rebindSpec();
         }
 
@@ -69,6 +74,7 @@ struct GraphTypeSlot {
                 configSchemaJson = std::move(other.configSchemaJson);
                 generation       = other.generation;
                 active           = other.active;
+                recordId         = other.recordId;
                 rebindSpec();
             }
             return *this;
@@ -93,13 +99,15 @@ struct GraphTypeSlot {
         out.rebindSpec();
         out.generation = generation;
         out.active     = active;
+        out.recordId   = recordId;
         return out;
     }
 
     void activate(
         const std::shared_ptr<PluginInstance>& owner,
         AgentxxPluginGraphNodeTypeSpec         inSpec,
-        uint64_t                               inGeneration
+        uint64_t                               inGeneration,
+        uint64_t                               inRecordId = 0
     ) {
         std::lock_guard lock(mutex);
         instance = owner;
@@ -107,6 +115,7 @@ struct GraphTypeSlot {
         // 已编译的节点立即失效。
         const auto nextGeneration = generation == UINT64_MAX ? 1 : generation + 1;
         generation                = std::max(inGeneration, nextGeneration);
+        recordId                  = inRecordId;
         spec                      = inSpec;
         type.assign(inSpec.type.data ? inSpec.type.data : "", inSpec.type.size);
         configSchemaJson.assign(
@@ -130,7 +139,8 @@ struct GraphTypeSlot {
         spec = {};
         type.clear();
         configSchemaJson.clear();
-        active = false;
+        active   = false;
+        recordId = 0;
     }
 
 private:
@@ -142,6 +152,8 @@ private:
     std::string                    configSchemaJson;
     uint64_t                       generation = 0;
     bool                           active     = false;
+    /// 受检扩展模块里的记录编号 (节点回调持租约用)
+    uint64_t                       recordId   = 0;
 };
 
 /// 插件自定义节点 (主程序侧 GraphNode 子类, 委托插件 C 回调执行)

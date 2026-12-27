@@ -54,6 +54,19 @@ struct GraphTypeSlot;
 /// 内置插件清单 (get_builtin_plugins / get_builtin_manifests) 见
 /// [builtin_plugins.h] (单独成头, 客户端只看清单时不用包含本文件)
 
+/// 广播订阅回调的租约上下文 (`PluginManager::subscribeBroadcast` 包装回调时建)
+///
+/// 广播回调在插件执行线程上调用；包装后的回调每次执行时用它取一个受检扩展模块
+/// 的租约、返回时归还。每个包装订阅一份，和订阅句柄一样保活到实例销毁。
+struct BroadcastLeaseContext {
+    void(PLUGINXX_CALL* handler)(const PluginxxStringView* payloadJson, void* ud) = nullptr;
+    void(PLUGINXX_CALL* onEnd)(const PluginxxStringView* reasonJson, void* ud)   = nullptr;
+    void*                        ud      = nullptr;
+    std::weak_ptr<PluginManager> manager;
+    uint64_t                     recordId = 0;
+    std::string                  pluginName;
+};
+
 /// 一个已加载的插件实例 (进程一份)
 ///
 /// 本类只放**与 agent 无关**的内容: 加载元信息、插件上下文、生命周期入口。
@@ -121,6 +134,9 @@ public:
     std::vector<std::shared_ptr<PluginTool>> allToolObjects() const;
     /// 全部挂载上登记的图节点类型登记项
     std::vector<std::shared_ptr<GraphTypeSlot>> allGraphSlots() const;
+
+    /// 广播订阅回调的租约上下文 (随实例销毁释放)
+    std::vector<std::shared_ptr<BroadcastLeaseContext>> broadcastLeaseContexts;
 
     std::weak_ptr<PluginInstance> self{};
     std::weak_ptr<PluginManager>  manager{};
@@ -1075,6 +1091,8 @@ private:
     /// 挂载序号分配器 (每次成功建立挂载 +1)
     uint64_t nextMountSeq_ = 1;
 
+    /// 串行访问扩展模块：广播回调在插件线程上取/还租约，其它接入点在 io 线程
+    mutable std::mutex extensionMutex_;
     /// 受检扩展模块：一次插件挂载一条记录的状态机（记录编号 = Entry::mount::extensionRecordId）
     verify::ExtensionModule extensionModule_;
     /// 下一个记录编号（从 1 起）

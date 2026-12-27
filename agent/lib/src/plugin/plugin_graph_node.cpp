@@ -3,6 +3,7 @@
 #include "agentxx/util/neograph_json_bridge.h"
 
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/plugin/extension_lease.h"
 #include "fmt/format.h"
 #include "pluginxx/runtime/op_driver.h"
 #include "utilxx_base/log.h"
@@ -58,6 +59,7 @@ asio::awaitable<neograph::graph::NodeOutput> PluginGraphNode::run(neograph::grap
     }
 
     auto spec = spec_;
+    uint64_t recordId = 0;
     if (slot_) {
         auto snapshot = slot_->snapshot();
         if (!snapshot.active || !snapshot.instance || snapshot.instance.get() != inst.get()
@@ -66,11 +68,16 @@ asio::awaitable<neograph::graph::NodeOutput> PluginGraphNode::run(neograph::grap
                 fmt::format("graph node `{}`: plugin generation is no longer active", name_)
             );
         }
-        spec = snapshot.spec;
+        spec     = snapshot.spec;
+        recordId = snapshot.recordId;
     }
     if (!spec.run_start) {
         throw std::runtime_error(fmt::format("graph node `{}`: null run_start callback", name_));
     }
+
+    // 受检扩展模块（verify::ExtensionModule）：节点回调执行期间持一个租约，
+    // 结束（含取消、异常）时归还；租约记不上不阻止执行
+    ExtensionLease extensionLease(inst->manager, recordId, inst->name);
 
     // 序列化当前 GraphState (插件只读; 修改须经返回的 writes)
     const std::string stateJson  = in.state.serialize().dump();

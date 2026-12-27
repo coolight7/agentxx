@@ -645,6 +645,7 @@ void logExtensionRefusal(std::string_view what, std::string_view plugin, verify:
 } // namespace
 
 uint64_t PluginManager::extensionBeginMount(std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const uint64_t recordId = nextExtensionRecord_++;
     // 新记录先进入运行状态（load_instance），再开第一代挂载（代次 1）
     if (const auto code = extensionModule_.load_instance(recordId); code != verify::Code::Ok) {
@@ -656,6 +657,7 @@ uint64_t PluginManager::extensionBeginMount(std::string_view pluginName) {
 }
 
 void PluginManager::extensionNoteRegistration(uint64_t recordId, std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const auto* rec = extensionModule_.find(recordId);
     if (rec == nullptr) {
         return;
@@ -682,6 +684,7 @@ void PluginManager::extensionNoteRegistration(uint64_t recordId, std::string_vie
 }
 
 void PluginManager::extensionSealMount(uint64_t recordId, std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const auto* rec = extensionModule_.find(recordId);
     if (rec == nullptr || rec->mnt != verify::MountState::Mounting) {
         return;
@@ -690,6 +693,7 @@ void PluginManager::extensionSealMount(uint64_t recordId, std::string_view plugi
 }
 
 void PluginManager::extensionBeginUnmount(uint64_t recordId, std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const auto* rec = extensionModule_.find(recordId);
     if (rec == nullptr) {
         return;
@@ -706,6 +710,7 @@ void PluginManager::extensionBeginUnmount(uint64_t recordId, std::string_view pl
 }
 
 void PluginManager::extensionCompleteUnmount(uint64_t recordId, std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const auto* rec = extensionModule_.find(recordId);
     if (rec == nullptr || rec->mnt != verify::MountState::Unmounting) {
         return;
@@ -734,6 +739,7 @@ void PluginManager::extensionCompleteUnmount(uint64_t recordId, std::string_view
 }
 
 bool PluginManager::extensionAcquireLease(uint64_t recordId, std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const auto* rec = extensionModule_.find(recordId);
     if (rec == nullptr || rec->mnt != verify::MountState::Active) {
         // 没挂在冻结中的挂载上（未挂载 / 已开始卸载）: 不记租约
@@ -748,6 +754,7 @@ bool PluginManager::extensionAcquireLease(uint64_t recordId, std::string_view pl
 }
 
 void PluginManager::extensionReleaseLease(uint64_t recordId, std::string_view pluginName) {
+    std::lock_guard lock(extensionMutex_);
     const auto* rec = extensionModule_.find(recordId);
     if (rec == nullptr || rec->leases == 0) {
         return;

@@ -13,6 +13,7 @@
 #include "agentxx/control/json_util.h"
 #include "agentxx/control/request.h"
 #include "agentxx/plugin/plugin_framework.h"
+#include "agentxx/plugin/extension_lease.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/plugin_mount.h"
 #include "agentxx/util/exception.h"
@@ -278,7 +279,8 @@ CommandSpec buildPluginCommandSpec(
     std::shared_ptr<plugin::PluginManager>         mgr,
     std::string                                    agentId,
     const AgentxxPluginCommandSpec&                raw,
-    std::shared_ptr<CommandNestingTracker>         nesting
+    std::shared_ptr<CommandNestingTracker>         nesting,
+    uint64_t                                       extensionRecordId
 ) {
     CommandSpec       spec;
     const std::string pluginName = inst ? inst->name : std::string{};
@@ -324,15 +326,18 @@ CommandSpec buildPluginCommandSpec(
     void*                                 executeUd  = raw.execute_ud;
     const std::string                     targetJson = plugin::svToStr(raw.target_json);
     const std::weak_ptr<plugin::PluginInstance> weakInst   = inst;
+    const std::weak_ptr<plugin::PluginManager>  weakMgr    = mgr;
     spec.handler = [weakInst,
                     pluginName,
+                    weakMgr,
                     mgr,
                     agentId,
                     execute,
                     executeUd,
                     targetJson,
                     nesting,
-                    waitTimeoutMs](CommandCall& call) -> asio::awaitable<CommandOutcome> {
+                    waitTimeoutMs,
+                    extensionRecordId](CommandCall& call) -> asio::awaitable<CommandOutcome> {
         auto instPtr = weakInst.lock();
         if (!instPtr) {
             co_return CommandOutcome::failure(CommandError::Internal, "插件实例已卸载");
@@ -340,6 +345,9 @@ CommandSpec buildPluginCommandSpec(
         if (!instPtr->enabled.load(std::memory_order_acquire)) {
             co_return CommandOutcome::failure(CommandError::Internal, "插件实例已禁用");
         }
+        // 受检扩展模块（verify::ExtensionModule）：命令执行期间持一个租约（插件代码执行中），
+        // 返回、超时或取消时归还；租约记不上不阻止执行
+        plugin::ExtensionLease extensionLease(weakMgr, extensionRecordId, pluginName);
         CommandNestingScope nestingScope{nesting, pluginName, call.nested};
 
         const auto ex = co_await asio::this_coro::executor;
@@ -521,7 +529,20 @@ public:
             return "本挂载不属于任何插件管理器: 无法注册命令";
         }
         auto plane = ctx->controlPlane;
-        auto built = buildPluginCommandSpec(instPtr, mgr, mount.agentId(), spec, nesting_);
+
+        // 受检扩展模块的记录编号: 命令执行期间持租约用
+        uint64_t extensionRecordId = 0;
+        if (const auto* entry = mount.findEntry(&inst); entry != nullptr) {
+            extensionRecordId = entry->mount.extensionRecordId;
+        }
+        auto built = buildPluginCommandSpec(
+            instPtr,
+            mgr,
+            mount.agentId(),
+            spec,
+            nesting_,
+            extensionRecordId
+        );
         return plane->registerPluginCommand(std::move(built));
     }
 

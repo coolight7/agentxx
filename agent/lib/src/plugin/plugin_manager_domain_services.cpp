@@ -14,6 +14,7 @@
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
+#include "agentxx/plugin/extension_lease.h"
 #include "agentxx/plugin/plugin_mount.h"
 #include "agentxx/plugin/plugin_command_port.h"
 #include "agentxx/plugin/plugin_paths.h"
@@ -210,6 +211,34 @@ int PluginManager::publishBroadcastFrom(
     return rc;
 }
 
+namespace {
+
+/// 广播回调的租约包装：每次回调在插件执行线程上取一个受检扩展模块的租约，
+/// 回调返回时归还。取不到（未挂载 / 已开始卸载）不阻止回调执行
+void PLUGINXX_CALL broadcastLeaseHandler(
+    const PluginxxStringView* payloadJson,
+    void*                     ud
+) {
+    auto* ctx = static_cast<BroadcastLeaseContext*>(ud);
+    if (ctx == nullptr || ctx->handler == nullptr) {
+        return;
+    }
+    ExtensionLease lease(ctx->manager, ctx->recordId, ctx->pluginName);
+    ctx->handler(payloadJson, ctx->ud);
+}
+
+/// 广播结束回调的租约包装（同 [broadcastLeaseHandler]）
+void PLUGINXX_CALL broadcastLeaseOnEnd(const PluginxxStringView* reasonJson, void* ud) {
+    auto* ctx = static_cast<BroadcastLeaseContext*>(ud);
+    if (ctx == nullptr || ctx->onEnd == nullptr) {
+        return;
+    }
+    ExtensionLease lease(ctx->manager, ctx->recordId, ctx->pluginName);
+    ctx->onEnd(reasonJson, ctx->ud);
+}
+
+} // namespace
+
 PluginxxSubscription* PluginManager::subscribeBroadcast(
     PluginInstance*          inst,
     const PluginxxScopeRef*  scope,
@@ -225,15 +254,50 @@ PluginxxSubscription* PluginManager::subscribeBroadcast(
     // (JS 脚本一类调用方无法替别的插件声明, 只能由主程序补);
     // 其他名字不代劳 (订阅会带原因失败)。
     ensureTopicBroadcast(broadcastId);
-    return pluginxx::PluginHostCore<PluginInstance>::subscribeBroadcast(
+
+    // 受检扩展模块（M5 租约）：作用域落在某个挂载上时，包装回调，每次回调期间记一个租约
+    uint64_t recordId = 0;
+    if (inst != nullptr && scope != nullptr) {
+        if (const auto* mount = mountOf(scope); mount != nullptr) {
+            if (const auto* entry = mount->findEntry(inst); entry != nullptr) {
+                recordId = entry->mount.extensionRecordId;
+            }
+        }
+    }
+    if (recordId == 0 || handler == nullptr) {
+        return pluginxx::PluginHostCore<PluginInstance>::subscribeBroadcast(
+            inst,
+            scope,
+            broadcastId,
+            handler,
+            ud,
+            optionsJson,
+            onEnd
+        );
+    }
+    auto ctx      = std::make_shared<BroadcastLeaseContext>();
+    ctx->handler  = handler;
+    ctx->onEnd    = onEnd;
+    ctx->ud       = ud;
+    ctx->manager  = inst->manager;
+    ctx->recordId = recordId;
+    ctx->pluginName = inst->name;
+    auto* sub = pluginxx::PluginHostCore<PluginInstance>::subscribeBroadcast(
         inst,
         scope,
         broadcastId,
-        handler,
-        ud,
+        &broadcastLeaseHandler,
+        ctx.get(),
         optionsJson,
-        onEnd
+        onEnd != nullptr ? &broadcastLeaseOnEnd : nullptr
     );
+    if (sub == nullptr) {
+        // 订阅失败：回调没有登记，上下文随共享指针释放
+        return nullptr;
+    }
+    // 上下文与订阅句柄一样由实例保活到实例销毁（回调可能随时在插件线程上执行）
+    inst->broadcastLeaseContexts.push_back(std::move(ctx));
+    return sub;
 }
 
 

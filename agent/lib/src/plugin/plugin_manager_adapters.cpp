@@ -1,4 +1,5 @@
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/plugin/extension_lease.h"
 #include "agentxx/plugin/tool_result_frame.h"
 #include "agentxx/util/cancel_adapter.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -158,24 +159,7 @@ asio::awaitable<agentxx::util::ToolResult> PluginTool::execute_async(const utilx
     }
     // 受检扩展模块（verify::ExtensionModule）：这次调用算一个租约（插件代码执行中）；
     // 结束（含取消、异常）时归还。租约记不上不阻止调用
-    struct ExtensionLease {
-        std::shared_ptr<PluginManager> manager;
-        uint64_t                       recordId = 0;
-        std::string                    pluginName;
-
-        ~ExtensionLease() {
-            if (manager && recordId != 0) {
-                manager->extensionReleaseLease(recordId, pluginName);
-            }
-        }
-    } extensionLease;
-    if (auto manager = inst->manager.lock(); manager
-        && extensionRecordId_ != 0
-        && manager->extensionAcquireLease(extensionRecordId_, inst->name)) {
-        extensionLease.manager    = std::move(manager);
-        extensionLease.recordId   = extensionRecordId_;
-        extensionLease.pluginName = inst->name;
-    }
+    ExtensionLease extensionLease(inst->manager, extensionRecordId_, inst->name);
 
     std::string argsJson   = arguments.dump();
     std::string sessionId  = arguments.value("sessionId", std::string{});
@@ -606,7 +590,12 @@ int PluginMount::registerGraphNodeType(
         registration.config_schema_json.data(),
         registration.config_schema_json.size()
     );
-    slot->activate(shared, slotSpec, inst->lifetime ? inst->lifetime->generation() : 0);
+    slot->activate(
+        shared,
+        slotSpec,
+        inst->lifetime ? inst->lifetime->generation() : 0,
+        entryOf(inst).mount.extensionRecordId
+    );
 
     // 注册到 per-agent GraphRegistry: 工厂经 weak_ptr 保活, 实例释放后
     // create 抛错 (引擎不会在卸载后重新编译图, 防御性处理)
