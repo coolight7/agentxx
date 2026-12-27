@@ -141,14 +141,26 @@ MSVC C4702（“无法访问的代码”），一轮 Release 构建就上百条�
 - 改完接点写法（整段放进 `if constexpr`）后再跑一轮，共 33 个模块（上面 25 个再加 events、
   event_stream、plugins、plugin_host_mount、plugin_executor、plugin_dispatch、plugin_cleanup、
   plugin_broadcast）：Total passed=12559 failed=0，同样没有 `[verify]` 报告。
-- `remote_agent` 单独跑：passed=409 failed=4，四项都是下面说的既有失败，没有新增。
+- `remote_agent` 单独跑：passed=409 failed=4，四项都是下面说的既有失败，没有新增
+  （这四项后来单独修了，见文末）。
 
 ## 未完成与遗留
 
-- **`remote_agent` 有 4 项失败（既有问题，不是本轮引入）**：
-  `test_session_controller_interrupt_row_lifecycle` 等不到中断行的插入增量。原因：
-  `5100b145`（上一轮）把展示增量改成由 `ViewHistory` 在写入生效后发出，而
-  `Session::emitViewDelta` 需要 `session->io`（只在 `BaseAgent::runTurnAsync` 里赋值）；
-  这个测试没有跑轮次，`session->io` 为空，于是增量不会发出。本轮改动的文件里没有这条
-  路径的代码。
-- 没有全量重跑所有测试：改动范围之外只跑了上面列出的模块与 `remote_agent`。
+- 无。
+- 全量测试（修复后）：`agentxx_test --log-level warn` → Total passed=55407 failed=0 skipped=0。
+
+## 后补：`remote_agent` 的四项失败已修复
+
+提交 `6a680b95`（`测试: 中断展示行用例给会话绑上端点适配口`）：
+
+- 现象：`test_session_controller_interrupt_row_lifecycle` 等不到中断行的插入增量与覆盖增量
+  （`agent/test/core/test_remote_agent.cpp` 第 888、898、933、945 行）。
+- 原因：`5100b145` 把展示增量改成由 `ViewHistory` 在写入生效后发出，
+  `Session::emitViewDelta` 需要 `session->io`（产品里由 `BaseAgent::runTurnAsync`
+  在轮次开始时设成端点的适配口）；这个用例不跑轮次，直接调 `rt->handleInterrupt(...)`，
+  会话的 `io` 为空，增量被丢掉。
+- 处理：用例里建好会话后加一行 `sess->io = rt->ioAdapter();`（与 `test_event_bridge.cpp`
+  里 `session->io = io` 的做法相同），让它对应产品里询问时的状态；产品代码没改
+  （询问只会从 `session->io` 上的处理器进来，轮次进行中 io 一定有值）。
+- 复测：`agentxx_test remote_agent` → passed=418 failed=0；全量 `agentxx_test --log-level warn` →
+  Total passed=55407 failed=0 skipped=0。
