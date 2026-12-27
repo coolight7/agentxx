@@ -14,8 +14,9 @@
 - 事件序列由固定种子的伪随机数生成，跨平台可复现（C++ 测试逐行回放）
 
 每个受检模块一份文件（M1 / M2 / M3 / M4 / M5 / M6）。M3 / M4 / M5 / M6 的模型是单个
-记录，C++ 侧是一张容量 4 的表：生成器自己按表的规则选键、判重复与表满，模型函数仍
-负责记录内部的状态转移。
+记录，C++ 侧是一张容量 4 的记录表：表语义由 `AgentxxVerify.Table` 定义、表级操作由
+`M3Table` / `M4Table` / `M5Table` / `M6Table` 提供（`TableOps.lean`），生成器只负责
+挑键与写出结果。
 -/
 import AgentxxVerify
 
@@ -185,37 +186,18 @@ def runM2 (seed : Nat) (steps : Nat) : List String :=
 -- 记录表（M3 / M4 / M5 / M6）
 -- ---------------------------------------------------------------------------
 
-/-- 记录表：键与模型状态的关联列表（最多 4 条，线性查找） -/
-abbrev RecTable (S : Type) := List (Nat × S)
-
-/-- 表容量：与 C++ 测试构造模块时给的容量一致 -/
-def tableCapacity : Nat := 4
-
-def tableGet {S : Type} (t : RecTable S) (id : Nat) : Option S :=
-  (t.find? (fun p => p.1 == id)).map (fun p => p.2)
-
-def tableHas {S : Type} (t : RecTable S) (id : Nat) : Bool :=
-  (tableGet t id).isSome
-
-def tablePut {S : Type} (t : RecTable S) (id : Nat) (s : S) : RecTable S :=
-  if tableHas t id then t.map (fun p => if p.1 == id then (id, s) else p)
-  else (id, s) :: t
-
-def tableDel {S : Type} (t : RecTable S) (id : Nat) : RecTable S :=
-  t.filter (fun p => p.1 != id)
-
 /-- 选一个键：多数时候从表里已有的键里挑，偶尔给一个新键（走登记 / 加载的路径） -/
-def pickKey {S : Type} (t : RecTable S) (r : Nat) (maxKey : Nat) : Nat :=
+def pickKey {S : Type} (t : Table S) (r : Nat) (maxKey : Nat) : Nat :=
   if r % 5 == 0 then 1 + (r / 3) % maxKey
   else
-    match t[(r / 7) % t.length]? with
+    match t.records[(r / 7) % t.records.length]? with
     | some p => p.1
     | none => 1 + (r / 3) % maxKey
 
 /-- 选一个不在表里的键（表满的时候试登记 / 加载，走到「表满」分支） -/
-def freshKey {S : Type} (t : RecTable S) (r : Nat) (maxKey : Nat) : Nat :=
+def freshKey {S : Type} (t : Table S) (r : Nat) (maxKey : Nat) : Nat :=
   let start := r % maxKey
-  match (List.range maxKey).find? (fun i => !tableHas t (1 + (start + i) % maxKey)) with
+  match (List.range maxKey).find? (fun i => !t.has (1 + (start + i) % maxKey)) with
   | some i => 1 + (start + i) % maxKey
   | none => 1 + start
 
@@ -326,29 +308,22 @@ def runM1 (seed : Nat) (steps : Nat) : List String :=
 -- ---------------------------------------------------------------------------
 
 structure M3Gen where
-  tbl : RecTable M3.State
+  tbl : Table M3.State
   rng : Nat
 
 /-- 对一个已有记录做转移；记录不在表里时判定码是 unknown（C++ 侧查找不到记录） -/
 def m3Out (g : M3Gen) (id : Nat) (label : String)
     (f : M3.State → M3.State × Code) : M3Gen × String :=
-  match tableGet g.tbl id with
-  | none => (g, s!"{label} | unknown")
-  | some s =>
-    let (s2, code) := f s
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"{label} | {codeName code}")
+  let (tbl2, code) := Table.step g.tbl id f
+  ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
 def m3Submit (g : M3Gen) (id : Nat) : M3Gen × String :=
-  if tableHas g.tbl id then (g, s!"submit {id} | duplicate")
-  else if g.tbl.length >= tableCapacity then (g, s!"submit {id} | full")
-  else ({ g with tbl := tablePut g.tbl id M3.State.init }, s!"submit {id} | ok")
+  let (tbl2, code) := M3Table.submit g.tbl id
+  ({ g with tbl := tbl2 }, s!"submit {id} | {codeName code}")
 
 def m3Forget (g : M3Gen) (id : Nat) : M3Gen × String :=
-  match tableGet g.tbl id with
-  | some s =>
-    if s.pruned then ({ g with tbl := tableDel g.tbl id }, s!"forget {id} | true")
-    else (g, s!"forget {id} | false")
-  | none => (g, s!"forget {id} | false")
+  let (tbl2, gone) := M3Table.forget g.tbl id
+  ({ g with tbl := tbl2 }, s!"forget {id} | {gone}")
 
 def m3RouteText (s : M3.State) : String :=
   match M3.deliverRoute s with
@@ -372,7 +347,7 @@ def m3Run (g : M3Gen) (op : Nat) (id : Nat) : M3Gen × String :=
   | 8 => m3Out g id s!"prune {id}" M3.prune
   | 9 => m3Forget g id
   | _ =>
-    match tableGet g.tbl id with
+    match g.tbl.get id with
     | some s => (g, s!"route {id} | {m3RouteText s}")
     | none => (g, s!"route {id} | eventOnly")
 
@@ -381,10 +356,10 @@ def m3Choose (g : M3Gen) (r : Nat) : Nat × Nat :=
   let id := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 11
-  match (if g.tbl.length >= tableCapacity && sel < 15 then some ((freshKey g.tbl r 5, 0)) else none) with
+  match (if g.tbl.size >= g.tbl.cap && sel < 15 then some ((freshKey g.tbl r 5, 0)) else none) with
   | some pair => pair
   | none =>
-  match tableGet g.tbl id with
+  match g.tbl.get id with
   | none => (id, if sel < 60 then 0 else other)
   | some s =>
     if s.pruned then (id, if sel < 35 then 9 else other)
@@ -410,42 +385,32 @@ def runM3 (seed : Nat) (steps : Nat) : List String :=
       let (id, op) := m3Choose g1 g1.rng
       let (g2, line) := m3Run g1 op id
       line :: go g2 n
-  go { tbl := [], rng := seed } steps
+  go { tbl := Table.empty, rng := seed } steps
 
 -- ---------------------------------------------------------------------------
 -- M4 EventModule：多条记录的表
 -- ---------------------------------------------------------------------------
 
 structure M4Gen where
-  tbl : RecTable M4.State
+  tbl : Table M4.State
   rng : Nat
 
 def m4Out (g : M4Gen) (key : Nat) (label : String)
     (f : M4.State → M4.State × Code) : M4Gen × String :=
-  match tableGet g.tbl key with
-  | none => (g, s!"{label} | unknown")
-  | some s =>
-    let (s2, code) := f s
-    ({ g with tbl := tablePut g.tbl key s2 }, s!"{label} | {codeName code}")
+  let (tbl2, code) := Table.step g.tbl key f
+  ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
 def m4Define (g : M4Gen) (key : Nat) : M4Gen × String :=
   let r := g.rng
   let owner := if r % 2 == 0 then 10 else 11
   let mask := if r % 4 == 0 then (2 : Nat) else 0
   let label := s!"define {key} {owner} {mask}"
-  if tableHas g.tbl key then (g, s!"{label} | duplicate")
-  else if g.tbl.length >= tableCapacity then (g, s!"{label} | full")
-  else
-    let (s2, code) := M4.define M4.State.init owner mask
-    ({ g with tbl := tablePut g.tbl key s2 }, s!"{label} | {codeName code}")
+  let (tbl2, code) := M4Table.define g.tbl key owner mask
+  ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
 def m4Forget (g : M4Gen) (key : Nat) : M4Gen × String :=
-  match tableGet g.tbl key with
-  | some s =>
-    if s.ev == M4.EvState.removed then
-      ({ g with tbl := tableDel g.tbl key }, s!"forget {key} | true")
-    else (g, s!"forget {key} | false")
-  | none => (g, s!"forget {key} | false")
+  let (tbl2, gone) := M4Table.forget g.tbl key
+  ({ g with tbl := tbl2 }, s!"forget {key} | {gone}")
 
 /-- 发布/结束/移除的调用者：多数时候用记录里的 owner，偶尔给其他订阅者 -/
 def m4Who (r : Nat) : Nat :=
@@ -458,7 +423,7 @@ def m4Who (r : Nat) : Nat :=
 def m4Run (g : M4Gen) (op : Nat) (key : Nat) : M4Gen × String :=
   let r := g.rng
   let who : Nat :=
-    match tableGet g.tbl key with
+    match g.tbl.get key with
     | some s => if r % 4 == 0 then m4Who r else s.owner
     | none => m4Who r
   match op with
@@ -480,10 +445,10 @@ def m4Choose (g : M4Gen) (r : Nat) : Nat × Nat :=
   let key := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 12
-  match (if g.tbl.length >= tableCapacity && sel < 15 then some ((freshKey g.tbl r 5, 0)) else none) with
+  match (if g.tbl.size >= g.tbl.cap && sel < 15 then some ((freshKey g.tbl r 5, 0)) else none) with
   | some pair => pair
   | none =>
-  match tableGet g.tbl key with
+  match g.tbl.get key with
   | none => (key, if sel < 55 then 0 else other)
   | some s =>
     if s.ev == M4.EvState.removed then (key, if sel < 55 then 4 else other)
@@ -506,49 +471,39 @@ def runM4 (seed : Nat) (steps : Nat) : List String :=
       let (key, op) := m4Choose g1 g1.rng
       let (g2, line) := m4Run g1 op key
       line :: go g2 n
-  go { tbl := [], rng := seed } steps
+  go { tbl := Table.empty, rng := seed } steps
 
 -- ---------------------------------------------------------------------------
 -- M5 ExtensionModule：多条记录的表 + 分发计划
 -- ---------------------------------------------------------------------------
 
 structure M5Gen where
-  tbl  : RecTable M5.State
+  tbl  : Table M5.State
   plan : M5.Plan
   rng  : Nat
 
 def m5Out (g : M5Gen) (id : Nat) (label : String)
     (f : M5.State → M5.State × Code) : M5Gen × String :=
-  match tableGet g.tbl id with
-  | none => (g, s!"{label} | unknown")
-  | some s =>
-    let (s2, code) := f s
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"{label} | {codeName code}")
+  let (tbl2, code) := Table.step g.tbl id f
+  ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
 /-- 带代次参数的操作：代次由记录状态与随机数决定 -/
 def m5GenOp (g : M5Gen) (id : Nat) (opName : String) (genOf : M5.State → Nat)
     (f : M5.State → Nat → M5.State × Code) : M5Gen × String :=
-  match tableGet g.tbl id with
+  match g.tbl.get id with
   | none => (g, s!"{opName} {id} 0 | unknown")
   | some s =>
     let gen := genOf s
     let (s2, code) := f s gen
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"{opName} {id} {gen} | {codeName code}")
+    ({ g with tbl := g.tbl.put id s2 }, s!"{opName} {id} {gen} | {codeName code}")
 
 def m5Load (g : M5Gen) (id : Nat) : M5Gen × String :=
-  if tableHas g.tbl id then (g, s!"load {id} | duplicate")
-  else if g.tbl.length >= tableCapacity then (g, s!"load {id} | full")
-  else
-    let (s2, code) := M5.loadInstance ({} : M5.State)
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"load {id} | {codeName code}")
+  let (tbl2, code) := M5Table.load g.tbl id
+  ({ g with tbl := tbl2 }, s!"load {id} | {codeName code}")
 
 def m5Forget (g : M5Gen) (id : Nat) : M5Gen × String :=
-  match tableGet g.tbl id with
-  | some s =>
-    if s.inst == M5.InstState.destroyed then
-      ({ g with tbl := tableDel g.tbl id }, s!"forget {id} | true")
-    else (g, s!"forget {id} | false")
-  | none => (g, s!"forget {id} | false")
+  let (tbl2, gone) := M5Table.forget g.tbl id
+  ({ g with tbl := tbl2 }, s!"forget {id} | {gone}")
 
 def m5PlanOpen (g : M5Gen) : M5Gen × String :=
   let r := g.rng
@@ -599,9 +554,9 @@ def m5Choose (g : M5Gen) (r : Nat) : Nat × Nat :=
   let sel := (r / 7) % 100
   let other := (r / 13) % 17
   if sel >= 92 then (id, 13 + (r / 17) % 4)
-  else if g.tbl.length >= tableCapacity && sel < 12 then (freshKey g.tbl r 5, 0)
+  else if g.tbl.size >= g.tbl.cap && sel < 12 then (freshKey g.tbl r 5, 0)
   else
-    match tableGet g.tbl id with
+    match g.tbl.get id with
     | none => (id, if sel < 60 then 0 else other)
     | some s =>
       match s.inst with
@@ -626,54 +581,40 @@ def runM5 (seed : Nat) (steps : Nat) : List String :=
       let (id, op) := m5Choose g1 g1.rng
       let (g2, line) := m5Run g1 op id
       line :: go g2 n
-  go { tbl := [], plan := ({} : M5.Plan), rng := seed } steps
+  go { tbl := Table.empty, plan := ({} : M5.Plan), rng := seed } steps
 
 -- ---------------------------------------------------------------------------
 -- M6 SubscriberModule：多条记录的表
 -- ---------------------------------------------------------------------------
 
 structure M6Gen where
-  tbl : RecTable M6.State
+  tbl : Table M6.State
   rng : Nat
 
 def m6Out (g : M6Gen) (id : Nat) (label : String)
     (f : M6.State → M6.State × Code) : M6Gen × String :=
-  match tableGet g.tbl id with
-  | none => (g, s!"{label} | unknown")
-  | some s =>
-    let (s2, code) := f s
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"{label} | {codeName code}")
+  let (tbl2, code) := Table.step g.tbl id f
+  ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
 /-- 参数由记录状态决定的操作（发布序号、确认序号） -/
 def m6ArgOp (g : M6Gen) (id : Nat) (opName : String) (argOf : M6.State → Nat)
     (f : M6.State → Nat → M6.State × Code) : M6Gen × String :=
-  match tableGet g.tbl id with
+  match g.tbl.get id with
   | none => (g, s!"{opName} {id} 0 | unknown")
   | some s =>
     let a := argOf s
     let (s2, code) := f s a
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"{opName} {id} {a} | {codeName code}")
+    ({ g with tbl := g.tbl.put id s2 }, s!"{opName} {id} {a} | {codeName code}")
 
 def m6Attach (g : M6Gen) (id : Nat) : M6Gen × String :=
   let r := g.rng
   let seq := r % 4
-  let label := s!"attach {id} {seq}"
-  match tableGet g.tbl id with
-  | some s =>
-    let (s2, code) := M6.attach s seq
-    ({ g with tbl := tablePut g.tbl id s2 }, s!"{label} | {codeName code}")
-  | none =>
-    if g.tbl.length >= tableCapacity then (g, s!"{label} | full")
-    else
-      let (s2, code) := M6.attach M6.State.init seq
-      ({ g with tbl := tablePut g.tbl id s2 }, s!"{label} | {codeName code}")
+  let (tbl2, code) := M6Table.attach g.tbl id seq
+  ({ g with tbl := tbl2 }, s!"attach {id} {seq} | {codeName code}")
 
 def m6Forget (g : M6Gen) (id : Nat) : M6Gen × String :=
-  match tableGet g.tbl id with
-  | some s =>
-    if !s.attached then ({ g with tbl := tableDel g.tbl id }, s!"forget {id} | true")
-    else (g, s!"forget {id} | false")
-  | none => (g, s!"forget {id} | false")
+  let (tbl2, gone) := M6Table.forget g.tbl id
+  ({ g with tbl := tbl2 }, s!"forget {id} | {gone}")
 
 def m6ReplayText (s : M6.State) (afterSeq : Nat) : String :=
   match M6.replayRequest s afterSeq with
@@ -698,18 +639,18 @@ def m6Run (g : M6Gen) (op : Nat) (id : Nat) : M6Gen × String :=
                s.watermark + r % span)
            (fun s a => M6.ack s a)
   | 5 =>
-    match tableGet g.tbl id with
+    match g.tbl.get id with
     | none => (g, s!"replay {id} {r % 4} | stale")
     | some s =>
       let after := r % (s.publishedSeq + 2)
       (g, s!"replay {id} {after} | {m6ReplayText s after}")
   | 6 =>
     -- 缓冲窗口起点：模型没有对应函数，直接改字段（C++ 侧也是直接写）
-    match tableGet g.tbl id with
+    match g.tbl.get id with
     | none => (g, s!"retain {id} 0 | unknown")
     | some s =>
       let seq := r % 3
-      ({ g with tbl := tablePut g.tbl id { s with retainedFrom := seq } },
+      ({ g with tbl := g.tbl.put id { s with retainedFrom := seq } },
         s!"retain {id} {seq} | ok")
   | 7 => m6Out g id s!"beginGrace {id}" M6.beginGrace
   | 8 =>
@@ -723,10 +664,10 @@ def m6Choose (g : M6Gen) (r : Nat) : Nat × Nat :=
   let id := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 10
-  match (if g.tbl.length >= tableCapacity && sel < 12 then some ((freshKey g.tbl r 5, 0)) else none) with
+  match (if g.tbl.size >= g.tbl.cap && sel < 12 then some ((freshKey g.tbl r 5, 0)) else none) with
   | some pair => pair
   | none =>
-  match tableGet g.tbl id with
+  match g.tbl.get id with
   | none => (id, if sel < 55 then 0 else other)
   | some s =>
     if s.attached then
@@ -748,7 +689,7 @@ def runM6 (seed : Nat) (steps : Nat) : List String :=
       let (id, op) := m6Choose g1 g1.rng
       let (g2, line) := m6Run g1 op id
       line :: go g2 n
-  go { tbl := [], rng := seed } steps
+  go { tbl := Table.empty, rng := seed } steps
 
 -- ---------------------------------------------------------------------------
 -- 写文件
@@ -823,13 +764,10 @@ private def parseNats : List String → Option (List Nat)
     | _, _ => none
 
 /-- 表内一条记录的转移：记录不在表里时结果是 unknown -/
-private def tableStep {S : Type} (tbl : RecTable S) (id : Nat)
-    (f : S → S × Code) : RecTable S × String :=
-  match tableGet tbl id with
-  | none => (tbl, "unknown")
-  | some s =>
-    let (s2, code) := f s
-    (tablePut tbl id s2, codeName code)
+private def tableStep {S : Type} (tbl : Table S) (id : Nat)
+    (f : S → S × Code) : Table S × String :=
+  let (tbl2, code) := Table.step tbl id f
+  (tbl2, codeName code)
 
 /-- M1 操作行求值 -/
 def m1Eval (st : M1.State) (parts : List String) : Option (M1.State × String) :=
@@ -962,15 +900,14 @@ def m2Eval (st : State) (parts : List String) : Option (State × String) :=
 -- ---------------------------------------------------------------------------
 
 /-- M3 操作行求值（表按容量 4、键为任务号） -/
-def m3Eval (tbl : RecTable M3.State) (parts : List String) :
-    Option (RecTable M3.State × String) :=
+def m3Eval (tbl : Table M3.State) (parts : List String) :
+    Option (Table M3.State × String) :=
   match parts with
-  | ["reset"] => some ([], "ok")
+  | ["reset"] => some (Table.empty, "ok")
   | ["submit", a] => do
     let id ← parseNat a
-    if tableHas tbl id then some (tbl, "duplicate")
-    else if tbl.length >= tableCapacity then some (tbl, "full")
-    else some (tablePut tbl id M3.State.init, "ok")
+    let (tbl2, code) := M3Table.submit tbl id
+    some (tbl2, codeName code)
   | ["admit", a] => do
     let id ← parseNat a
     some (tableStep tbl id M3.admit)
@@ -998,31 +935,26 @@ def m3Eval (tbl : RecTable M3.State) (parts : List String) :
     some (tableStep tbl id M3.prune)
   | ["forget", a] => do
     let id ← parseNat a
-    match tableGet tbl id with
-    | some s =>
-      if s.pruned then some (tableDel tbl id, "true") else some (tbl, "false")
-    | none => some (tbl, "false")
+    let (tbl2, gone) := M3Table.forget tbl id
+    some (tbl2, if gone then "true" else "false")
   | ["route", a] => do
     let id ← parseNat a
-    match tableGet tbl id with
+    match tbl.get id with
     | some s => some (tbl, m3RouteText s)
     | none => some (tbl, "eventOnly")
   | _ => none
 
 /-- M4 操作行求值（表按容量 4、键为事件号） -/
-def m4Eval (tbl : RecTable M4.State) (parts : List String) :
-    Option (RecTable M4.State × String) :=
+def m4Eval (tbl : Table M4.State) (parts : List String) :
+    Option (Table M4.State × String) :=
   match parts with
-  | ["reset"] => some ([], "ok")
+  | ["reset"] => some (Table.empty, "ok")
   | ["define", k, a, b] => do
     let key ← parseNat k
     let owner ← parseNat a
     let mask ← parseNat b
-    if tableHas tbl key then some (tbl, "duplicate")
-    else if tbl.length >= tableCapacity then some (tbl, "full")
-    else
-      let (s2, code) := M4.define M4.State.init owner mask
-      some (tablePut tbl key s2, codeName code)
+    let (tbl2, code) := M4Table.define tbl key owner mask
+    some (tbl2, codeName code)
   | ["publish", k, a] => do
     let key ← parseNat k
     let who ← parseNat a
@@ -1037,11 +969,8 @@ def m4Eval (tbl : RecTable M4.State) (parts : List String) :
     some (tableStep tbl key (fun s => M4.remove s who))
   | ["forget", k] => do
     let key ← parseNat k
-    match tableGet tbl key with
-    | some s =>
-      if s.ev == M4.EvState.removed then some (tableDel tbl key, "true")
-      else some (tbl, "false")
-    | none => some (tbl, "false")
+    let (tbl2, gone) := M4Table.forget tbl key
+    some (tbl2, if gone then "true" else "false")
   | ["watch", k] => do
     let key ← parseNat k
     some (tableStep tbl key M4.watch)
@@ -1067,7 +996,7 @@ def m4Eval (tbl : RecTable M4.State) (parts : List String) :
 
 /-- M5 求值状态：记录表 + 分发计划 -/
 structure M5EvalState where
-  tbl  : RecTable M5.State
+  tbl  : Table M5.State
   plan : M5.Plan
 
 /-- M5 表内记录的转移（带上分发计划不变） -/
@@ -1079,14 +1008,11 @@ private def m5TableStep (st : M5EvalState) (id : Nat) (f : M5.State → M5.State
 /-- M5 操作行求值 -/
 def m5Eval (st : M5EvalState) (parts : List String) : Option (M5EvalState × String) :=
   match parts with
-  | ["reset"] => some ({ tbl := [], plan := {} }, "ok")
+  | ["reset"] => some ({ tbl := Table.empty, plan := {} }, "ok")
   | ["load", a] => do
     let id ← parseNat a
-    if tableHas st.tbl id then some (st, "duplicate")
-    else if st.tbl.length >= tableCapacity then some (st, "full")
-    else
-      let (s2, code) := M5.loadInstance ({} : M5.State)
-      some ({ st with tbl := tablePut st.tbl id s2 }, codeName code)
+    let (tbl2, code) := M5Table.load st.tbl id
+    some ({ st with tbl := tbl2 }, codeName code)
   | ["stop", a] => do
     let id ← parseNat a
     some (m5TableStep st id M5.stopInstance)
@@ -1095,12 +1021,8 @@ def m5Eval (st : M5EvalState) (parts : List String) : Option (M5EvalState × Str
     some (m5TableStep st id M5.destroyInstance)
   | ["forget", a] => do
     let id ← parseNat a
-    match tableGet st.tbl id with
-    | some s =>
-      if s.inst == M5.InstState.destroyed then
-        some ({ st with tbl := tableDel st.tbl id }, "true")
-      else some (st, "false")
-    | none => some (st, "false")
+    let (tbl2, gone) := M5Table.forget st.tbl id
+    some ({ st with tbl := tbl2 }, if gone then "true" else "false")
   | ["releaseLease", a] => do
     let id ← parseNat a
     some (m5TableStep st id M5.releaseLease)
@@ -1153,31 +1075,22 @@ def m5Eval (st : M5EvalState) (parts : List String) : Option (M5EvalState × Str
   | _ => none
 
 /-- M6 操作行求值（表按容量 4、键为订阅号） -/
-def m6Eval (tbl : RecTable M6.State) (parts : List String) :
-    Option (RecTable M6.State × String) :=
+def m6Eval (tbl : Table M6.State) (parts : List String) :
+    Option (Table M6.State × String) :=
   match parts with
-  | ["reset"] => some ([], "ok")
+  | ["reset"] => some (Table.empty, "ok")
   | ["attach", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    match tableGet tbl id with
-    | some s =>
-      let (s2, code) := M6.attach s seq
-      some (tablePut tbl id s2, codeName code)
-    | none =>
-      if tbl.length >= tableCapacity then some (tbl, "full")
-      else
-        let (s2, code) := M6.attach M6.State.init seq
-        some (tablePut tbl id s2, codeName code)
+    let (tbl2, code) := M6Table.attach tbl id seq
+    some (tbl2, codeName code)
   | ["detach", a] => do
     let id ← parseNat a
     some (tableStep tbl id M6.detach)
   | ["forget", a] => do
     let id ← parseNat a
-    match tableGet tbl id with
-    | some s =>
-      if !s.attached then some (tableDel tbl id, "true") else some (tbl, "false")
-    | none => some (tbl, "false")
+    let (tbl2, gone) := M6Table.forget tbl id
+    some (tbl2, if gone then "true" else "false")
   | ["publish", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
@@ -1189,15 +1102,15 @@ def m6Eval (tbl : RecTable M6.State) (parts : List String) :
   | ["replay", a, b] => do
     let id ← parseNat a
     let after ← parseNat b
-    match tableGet tbl id with
+    match tbl.get id with
     | none => some (tbl, "stale")
     | some s => some (tbl, m6ReplayText s after)
   | ["retain", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    match tableGet tbl id with
+    match tbl.get id with
     | none => some (tbl, "unknown")
-    | some s => some (tablePut tbl id { s with retainedFrom := seq }, "ok")
+    | some s => some (tbl.put id { s with retainedFrom := seq }, "ok")
   | ["beginGrace", a] => do
     let id ← parseNat a
     some (tableStep tbl id M6.beginGrace)
@@ -1230,10 +1143,10 @@ def evalOps (moduleName : String) (opLines : List String) : Except String (List 
   match moduleName with
   | "m1" => runEval M1.State.init m1Eval opLines
   | "m2" => runEval (State.init : State) m2Eval opLines
-  | "m3" => runEval ([] : RecTable M3.State) m3Eval opLines
-  | "m4" => runEval ([] : RecTable M4.State) m4Eval opLines
-  | "m5" => runEval ({ tbl := [], plan := {} } : M5EvalState) m5Eval opLines
-  | "m6" => runEval ([] : RecTable M6.State) m6Eval opLines
+  | "m3" => runEval (Table.empty : Table M3.State) m3Eval opLines
+  | "m4" => runEval (Table.empty : Table M4.State) m4Eval opLines
+  | "m5" => runEval ({ tbl := Table.empty, plan := {} } : M5EvalState) m5Eval opLines
+  | "m6" => runEval (Table.empty : Table M6.State) m6Eval opLines
   | _ => .error s!"未知模块 `{moduleName}`（可用 m1..m6）"
 
 end AgentxxVerify.Gen
