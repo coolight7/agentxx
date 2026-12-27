@@ -795,6 +795,17 @@ void SessionRuntime::persistInputDropped(std::string_view id) {
         id,
         SessionStore::SessionInputStatus::Dropped
     );
+    // 受检会话模块: 放弃的是一条还没认领的输入
+    // - 模型没有“从队列直接丢弃”的转移，用一次认领加一次放弃认领表示
+    // - 模型一次认领整个队列，只在模型里正好剩这一条时才记，避免把别的条目一起清掉
+    if (auto sess = session(); sess) {
+        auto&      model = sess->sessionModule();
+        const auto rec   = model.record();
+        if (!rec.claimOpen && rec.inboxQueued == 1) {
+            logSessionModelCode("claim_input", model.claim_input());
+            logSessionModelCode("drop_claim", model.drop_claim());
+        }
+    }
 }
 
 void SessionRuntime::persistInputStatus(
