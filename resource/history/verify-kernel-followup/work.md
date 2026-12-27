@@ -8,7 +8,7 @@
 - [x] M1 日志提交对齐：收件箱、用量、标题写入经受检模块，`writerEpoch` 与库的
   `writer_epoch` 对齐
 - [x] M5 租约覆盖：图节点回调、命令执行、广播回调（含结束回调）
-- [ ] EventBridge：展示增量改由已提交日志派生
+- [x] EventBridge：展示增量由已提交日志派生
 - [ ] 收尾：任务记录与最终检查
 
 ## 分支准备
@@ -81,8 +81,43 @@
 - 注意：测试里的插件目录按当前工作目录找（`plugins/<名字>`），在仓库根目录运行会找不到
   插件而整组失败，要在 `agent/build/windows-debug/exec` 下运行。
 
+## EventBridge 展示增量由已提交日志派生
+
+- 设计：消息级增量（`InsertMessage` / `UpdateMessage`）不再由调用方写入后立即构造，
+  改由 `ViewHistory` 在写入生效后经 `Session` 的增量回调发出：
+  - `ViewHistory` 新增 `setDeltaSink` / `emitViewDelta`；`Session` 构造函数把增量回调接到
+    `Session::emitViewDelta`（检查 `io`，清空附件 `dataUrl`，按 `nextDeltaSeq` 分配序号后
+    `sendToPeer`）。
+  - 持久化模式：`SessionStoreHooks::onAppendViewMessage` / `onUpdateViewMessage` 改为返回
+    `bool`（是否写库成功）；`flushPendingViewOps` 只在返回 true 时发增量，写失败不发。
+  - 内存模式（没有持久化回调）：写入内存窗口后立即发。
+  - 更新带 `announceDelta` 参数（默认 true）：`EventBridge::appendToStepRow` 的文本追加
+    已有 token 增量，传 false 不发 `UpdateMessage`；队列合并同一行的多个更新时取或。
+- 调用方：
+  - `EventBridge` 去掉 `InsertMessage` / `UpdateMessage` 的 `emitDelta`，写完（或一批写完）
+    调 `session_->flushViewMessages()`；流式 token、节点起止、`GenStatus`、`StreamEnd`
+    仍即时发。
+  - `base_agent.cpp`（消息提示、用户消息）、`session_endpoint.cpp`（中断行添加/结算、错误
+    提示）、`session_context.cpp`（注入输入行）、`summarization.cpp`（压缩提示行追加与
+    更新）、`plugin_mount_session.cpp`（`append_view_messages` / `update_view_messages`）
+    去掉手写增量，改为写后 `flushViewMessages()`。
+  - `reportPersistFailure`：写库失败时提示行本身没有日志，仍直接发送（注释说明这个例外）。
+- 测试：`test_event_bridge.cpp` 的 `makeTestBridge` 补上 `session->io = io`（与产品一致，
+  增量经 `session->io` 发出）；`test_persist_semantics.cpp`、`test_session_persistence.cpp`
+  的自定义 hooks 返回 `true`。
+- 验证：`event_bridge view_replica wire_roundtrip wire_schema session_persistence
+  persist_semantics session_sync session_schema input_delivery session_admin summarization
+  agent control_commands jsonl_mode jsonl_runner` 通过；另有 `events event_hub event_delivery
+  event_stream event_tools event_subagent async_work async_tools cancel race_guards
+  permission message_supplement prompt_stability prompt_sources prompt_cache_prefix
+  checkpoint_store storage_consistency writer_lease fake_provider sessionId tui_stream
+  tui_interrupt tui_scroll` 与 `plugins plugin_point plugin_agent_runtime plugin_runtime
+  plugin_broadcast feature_points usage_ledger toolcall_parallel` 通过。
+- 文档：zh/en `verification.md` §2.3.1 换成新说明；zh/en `design/index.md` 的 EventBridge
+  一节补一条。
+
 ## 遗留事项
 
-- EventBridge 展示增量尚未改成由已提交日志派生。
 - 广播订阅包装上下文在实例存活期间不随退订释放（与订阅句柄同寿）。
 - 功能埋点（能力实现行）与中间件链的插件代码路径没有记租约。
+- 内存模式（没有会话库）下增量在写入内存窗口时立即发，没有日志可等。
