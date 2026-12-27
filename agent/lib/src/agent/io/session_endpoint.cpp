@@ -11,6 +11,7 @@
 #include "agentxx/control/identity.h"
 #include "agentxx/event/events.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/verify/runtime.h"
 #include "asio/as_tuple.hpp"
 #include "asio/bind_cancellation_slot.hpp"
 #include "asio/cancel_after.hpp"
@@ -65,27 +66,6 @@ void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std
         msg
     );
 }
-
-    // 受检订阅模块 (verify::SubscriberModule) 的判定码不是 Ok 时记一条警告
-    // - 判定码只做记录: 会话照常推送与重放, 不因为模块拒绝而改变行为
-    void logSubscriberModelCode(const char* what, uint64_t id, verify::Code code) {
-        if (code != verify::Code::Ok) {
-            XX_LOGW(
-                "[session] subscriber model {} refused: conn={} code={}",
-                what,
-                id,
-                verify::codeName(code)
-            );
-        }
-    }
-
-    // 受检会话模块 (verify::SessionModule) 的判定码不是 Ok 时记一条警告
-    // - 判定码只做记录: 收件箱照常受理/认领/投递, 不因为模块拒绝而改变行为
-    void logSessionModelCode(const char* what, verify::Code code) {
-        if (code != verify::Code::Ok) {
-            XX_LOGW("[session] session model {} refused: code={}", what, verify::codeName(code));
-        }
-    }
 
 } // namespace
 
@@ -292,25 +272,31 @@ uint64_t SessionRuntime::subscriberIdFor(const std::shared_ptr<AgentIOTransportB
 }
 
 void SessionRuntime::syncSubscriberRetainedFrom(uint64_t subId) {
-    auto retained = deltaBuffer_.retainedFrom();
-    if (retained == 0) {
-        // 缓冲里没有可重放的内容: 窗口起点放在已发布序号之后, 重放一律要求全量同步
-        const auto* rec = subscriberModule_.find(subId);
-        retained        = (rec != nullptr ? rec->publishedSeq : 0) + 1;
+    if constexpr (verify::kRuntimeChecks) {
+        auto retained = deltaBuffer_.retainedFrom();
+        if (retained == 0) {
+            // 缓冲里没有可重放的内容: 窗口起点放在已发布序号之后, 重放一律要求全量同步
+            const auto* rec = subscriberModule_.find(subId);
+            retained        = (rec != nullptr ? rec->publishedSeq : 0) + 1;
+        }
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "subscriber model retainedFrom",
+            subscriberModule_.set_retained_from(subId, retained),
+            "conn={}",
+            subId
+        );
     }
-    logSubscriberModelCode(
-        "retainedFrom",
-        subId,
-        subscriberModule_.set_retained_from(subId, retained)
-    );
 }
 
 void SessionRuntime::pruneDetachedSubscribers() {
-    for (const auto& [_, subId] : subscriberIds_) {
-        (void)_;
-        const auto* rec = subscriberModule_.find(subId);
-        if (rec != nullptr && !rec->attached && !rec->graceActive) {
-            (void)subscriberModule_.forget(subId);
+    if constexpr (verify::kRuntimeChecks) {
+        for (const auto& [_, subId] : subscriberIds_) {
+            (void)_;
+            const auto* rec = subscriberModule_.find(subId);
+            if (rec != nullptr && !rec->attached && !rec->graceActive) {
+                (void)subscriberModule_.forget(subId);
+            }
         }
     }
 }
@@ -325,7 +311,15 @@ void SessionRuntime::onFocusDetached(const std::shared_ptr<AgentIOTransportBase>
     if (rec == nullptr || !rec->attached) {
         return;
     }
-    logSubscriberModelCode("detach", subId, subscriberModule_.detach(subId));
+    if constexpr (verify::kRuntimeChecks) {
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "subscriber model detach",
+            subscriberModule_.detach(subId),
+            "conn={}",
+            subId
+        );
+    }
 }
 
 bool SessionRuntime::publishFromSession(WireMessage msg) {
@@ -339,13 +333,22 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
         deltaBuffer_.push(*d, sessionId_);
         // 受检订阅模块: 新 delta 的序号公布给每条已关注的连接
         // - 只公布序号前进的 delta (重放路径重新发布的旧序号不重复公布)
-        for (const auto& [_, subId] : subscriberIds_) {
-            (void)_;
-            const auto* sub = subscriberModule_.find(subId);
-            if (sub == nullptr || !sub->attached || d->seq <= sub->publishedSeq) {
-                continue;
+        if constexpr (verify::kRuntimeChecks) {
+            for (const auto& [_, subId] : subscriberIds_) {
+                (void)_;
+                const auto* sub = subscriberModule_.find(subId);
+                if (sub == nullptr || !sub->attached || d->seq <= sub->publishedSeq) {
+                    continue;
+                }
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "subscriber model publish",
+                    subscriberModule_.publish(subId, d->seq),
+                    "conn={} seq={}",
+                    subId,
+                    d->seq
+                );
             }
-            logSubscriberModelCode("publish", subId, subscriberModule_.publish(subId, d->seq));
         }
     }
     // 轮次结果留给直接调用方等本轮结束用 (见 waitTurnResult)
@@ -473,26 +476,47 @@ void SessionRuntime::sendFocusState(
     cancelGraceTimer();
 
     // 受检订阅模块: 这条连接关注本会话 (第一次) 或重新关注 (宽限期里回来算重连)
-    const auto  subId  = subscriberIdFor(transport);
-    const auto* subRec = subscriberModule_.find(subId);
-    if (subRec != nullptr && subRec->attached) {
-        if (subRec->graceActive) {
-            logSubscriberModelCode("reconnected", subId, subscriberModule_.reconnected(subId));
-        }
-    } else {
-        const bool rejoining = subRec != nullptr && subRec->graceActive;
-        auto       code      = subscriberModule_.attach(subId, focus.lastSeq);
-        if (code == verify::Code::Full) {
-            // 表满: 先放掉已断开又不在宽限里的记录, 再试一次
-            pruneDetachedSubscribers();
-            code = subscriberModule_.attach(subId, focus.lastSeq);
-        }
-        logSubscriberModelCode("attach", subId, code);
-        if (code == verify::Code::Ok) {
-            if (rejoining) {
-                logSubscriberModelCode("reconnected", subId, subscriberModule_.reconnected(subId));
+    const auto subId = subscriberIdFor(transport);
+    if constexpr (verify::kRuntimeChecks) {
+        const auto* subRec = subscriberModule_.find(subId);
+        if (subRec != nullptr && subRec->attached) {
+            if (subRec->graceActive) {
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "subscriber model reconnected",
+                    subscriberModule_.reconnected(subId),
+                    "conn={}",
+                    subId
+                );
             }
-            syncSubscriberRetainedFrom(subId);
+        } else {
+            const bool rejoining = subRec != nullptr && subRec->graceActive;
+            auto       code      = subscriberModule_.attach(subId, focus.lastSeq);
+            if (code == verify::Code::Full) {
+                // 表满: 先放掉已断开又不在宽限里的记录, 再试一次
+                pruneDetachedSubscribers();
+                code = subscriberModule_.attach(subId, focus.lastSeq);
+            }
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "subscriber model attach",
+                code,
+                "conn={} lastSeq={}",
+                subId,
+                focus.lastSeq
+            );
+            if (code == verify::Code::Ok) {
+                if (rejoining) {
+                    verify::checkf(
+                        verify::CheckLevel::Low,
+                        "subscriber model reconnected",
+                        subscriberModule_.reconnected(subId),
+                        "conn={}",
+                        subId
+                    );
+                }
+                syncSubscriberRetainedFrom(subId);
+            }
         }
     }
 
@@ -529,30 +553,62 @@ void SessionRuntime::sendFocusState(
     // ② 增量补拉: 给出已持有的展示历史序号时只补差量
     // ③ 完整/尾窗同步: 首次关注或序列不匹配时的回退
     if (focus.lastSeq > 0) {
-        // 受检订阅模块: 重放范围由模块判定 (与实际补发对账, 不一致只记日志)
-        std::optional<verify::ReplayResult> modelReplay;
-        if (const auto* sub = subscriberModule_.find(subId); sub != nullptr && sub->attached) {
-            syncSubscriberRetainedFrom(subId);
-            modelReplay = subscriberModule_.replay_request(subId, focus.lastSeq);
-        }
         auto deltas = deltaBuffer_.since(focus.lastSeq, sessionId_);
         if (deltas.has_value()) {
             replayDeltas = std::move(deltas.value());
         } else {
             deltaBufferMissed = true;
         }
-        if (modelReplay.has_value()) {
-            const bool modelRange = modelReplay->kind == verify::ReplayKind::Range;
-            if (modelRange != !replayDeltas.empty()) {
-                XX_LOGW(
-                    "[session] subscriber model replay disagrees: conn={} afterSeq={} model={} "
-                    "actualDeltas={} (session={})",
-                    subId,
-                    focus.lastSeq,
-                    modelRange ? "range" : "fallback",
-                    replayDeltas.size(),
-                    sessionId_
-                );
+        if constexpr (verify::kRuntimeChecks) {
+            // 受检订阅模块: 重放范围由模块判定 (与实际补发对账, 不一致只上报)
+            // - 模块的已发布序号只跟着发给这条连接的 delta 走: 连接断开期间会话照常
+            //   产出 delta, 重连后两边会差一截
+            // - 所以只在两边对齐 (已发布序号 = 缓冲最新序号) 时模块的判定才适用于
+            //   这次重放, 其余情况不做比对
+            if (const auto* sub = subscriberModule_.find(subId); sub != nullptr && sub->attached) {
+                syncSubscriberRetainedFrom(subId);
+                const auto* rec = subscriberModule_.find(subId);
+                if (rec != nullptr && rec->publishedSeq == deltaBuffer_.newestSeq()) {
+                    const auto modelReplay = subscriberModule_.replay_request(subId, focus.lastSeq);
+                    const bool modelRange  = modelReplay.kind == verify::ReplayKind::Range;
+                    const bool actualRange = !replayDeltas.empty();
+                    const bool matches
+                        = modelRange == actualRange
+                          && (!modelRange
+                              || (replayDeltas.front().seq == modelReplay.lo
+                                  && replayDeltas.back().seq == modelReplay.hi));
+                    if (!matches) {
+                        const auto* modelKind
+                            = modelReplay.kind == verify::ReplayKind::Range ? "range"
+                              : modelReplay.kind == verify::ReplayKind::FullSync ? "fullSync"
+                                                                                  : "stale";
+                        verify::reportMismatch(
+                            verify::CheckLevel::Medium,
+                            "subscriber model replay",
+                            fmt::format("conn={} afterSeq={}", subId, focus.lastSeq),
+                            fmt::format(
+                                "model={} lo={} hi={} actualDeltas={} session={}",
+                                modelKind,
+                                modelReplay.lo,
+                                modelReplay.hi,
+                                replayDeltas.size(),
+                                sessionId_
+                            )
+                        );
+                    }
+                }
+                // 重放出去的 delta 也算发给了这条连接: 记到模块的已发布序号上
+                if (!replayDeltas.empty() && rec != nullptr
+                    && rec->publishedSeq < replayDeltas.back().seq) {
+                    verify::checkf(
+                        verify::CheckLevel::Low,
+                        "subscriber model publish",
+                        subscriberModule_.publish(subId, replayDeltas.back().seq),
+                        "conn={} seq={}",
+                        subId,
+                        replayDeltas.back().seq
+                    );
+                }
             }
         }
     }
@@ -784,10 +840,8 @@ void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t
         reqId,
         sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0
     );
-    // 受检会话模块: 收件箱里多了一条等待认领的条目
-    if (sess && !item.id.empty()) {
-        logSessionModelCode("enqueue_input", sess->sessionModule().enqueue_input(1));
-    }
+    // 受检会话模块不记“受理”这一步: 模型一次认领整个队列, 而产品是一条一条取的,
+    // 要等取到这一条时才能记一次入队加一次认领 (见 run 里的认领处)
 }
 
 void SessionRuntime::persistInputDropped(std::string_view id) {
@@ -798,14 +852,32 @@ void SessionRuntime::persistInputDropped(std::string_view id) {
         SessionStore::SessionInputStatus::Dropped
     );
     // 受检会话模块: 放弃的是一条还没认领的输入
-    // - 模型没有“从队列直接丢弃”的转移，用一次认领加一次放弃认领表示
-    // - 模型一次认领整个队列，只在模型里正好剩这一条时才记，避免把别的条目一起清掉
-    if (auto sess = session(); sess) {
-        auto&      model = sess->sessionModule();
-        const auto rec   = model.record();
-        if (!rec.claimOpen && rec.inboxQueued == 1) {
-            logSessionModelCode("claim_input", model.claim_input());
-            logSessionModelCode("drop_claim", model.drop_claim());
+    // - 模型没有“从队列直接丢弃”的转移, 也没有单条入队的计数, 所以记成
+    //   「一条入队 → 认领 → 放弃认领」, 与认领后丢弃的语义一致
+    if constexpr (verify::kRuntimeChecks) {
+        if (auto sess = session(); sess) {
+            auto&      model = sess->sessionModule();
+            const auto rec   = model.record();
+            if (!rec.claimOpen) {
+                verify::check(
+                    verify::CheckLevel::Low,
+                    "session model enqueue_input",
+                    "inbox",
+                    model.enqueue_input(1)
+                );
+                verify::check(
+                    verify::CheckLevel::Low,
+                    "session model claim_input",
+                    "inbox",
+                    model.claim_input()
+                );
+                verify::check(
+                    verify::CheckLevel::Low,
+                    "session model drop_claim",
+                    "inbox",
+                    model.drop_claim()
+                );
+            }
         }
     }
 }
@@ -827,16 +899,10 @@ void SessionRuntime::recoverPendingInputs() {
     if (items.empty()) {
         return;
     }
-    const size_t recoveredCount = items.size();
     for (auto& item : items) {
         inbox_.appendRecovered(std::move(item));
     }
-    // 受检会话模块: 恢复出来的条目同样算收件箱里等待认领的条目
-    if (auto sess = session(); sess) {
-        for (size_t i = 0; i < recoveredCount; ++i) {
-            logSessionModelCode("enqueue_input", sess->sessionModule().enqueue_input(1));
-        }
-    }
+    // 受检会话模块: 恢复出来的条目在取到它们时同样记一次入队加认领 (见认领处)
     inbox_.setState(SessionQueueState::Paused, "recovered pending inputs");
     XX_LOGW(
         "[session] recovered {} pending input(s) after restart; queue paused until user confirms "
@@ -1924,10 +1990,18 @@ void SessionRuntime::startGraceTimer() {
     }
     graceTimer_.start(config_.gracePeriod);
     // 受检订阅模块: 宽限期开始 (断线时这些连接已经不在关注状态)
-    for (const auto& [_, subId] : subscriberIds_) {
-        (void)_;
-        if (subscriberModule_.find(subId) != nullptr) {
-            logSubscriberModelCode("beginGrace", subId, subscriberModule_.begin_grace(subId));
+    if constexpr (verify::kRuntimeChecks) {
+        for (const auto& [_, subId] : subscriberIds_) {
+            (void)_;
+            if (subscriberModule_.find(subId) != nullptr) {
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "subscriber model beginGrace",
+                    subscriberModule_.begin_grace(subId),
+                    "conn={}",
+                    subId
+                );
+            }
         }
     }
 }
@@ -1939,16 +2013,24 @@ void SessionRuntime::onGraceExpired() {
         return; // 宽限期内有客户端接入
     }
     // 受检订阅模块: 宽限到点 (没有连接回来), 每条记录各取消一次; 之后释放这些记录
-    for (const auto& [_, subId] : subscriberIds_) {
-        (void)_;
-        const auto* rec = subscriberModule_.find(subId);
-        if (rec == nullptr || !rec->graceActive) {
-            continue;
-        }
-        const auto modelCode = subscriberModule_.expire_grace(subId, true);
-        logSubscriberModelCode("expireGrace", subId, modelCode);
-        if (modelCode == verify::Code::Ok) {
-            (void)subscriberModule_.forget(subId);
+    if constexpr (verify::kRuntimeChecks) {
+        for (const auto& [_, subId] : subscriberIds_) {
+            (void)_;
+            const auto* rec = subscriberModule_.find(subId);
+            if (rec == nullptr || !rec->graceActive) {
+                continue;
+            }
+            const auto modelCode = subscriberModule_.expire_grace(subId, true);
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "subscriber model expireGrace",
+                modelCode,
+                "conn={}",
+                subId
+            );
+            if (modelCode == verify::Code::Ok) {
+                (void)subscriberModule_.forget(subId);
+            }
         }
     }
     XX_LOGW(
@@ -2070,8 +2152,23 @@ asio::awaitable<void> SessionRuntime::run() {
         sendMessageQueueUpdate();
 
         // 受检会话模块: 从收件箱认领一条输入, 认领之后才能开始这一轮
-        if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
-            logSessionModelCode("claim_input", claimedSession->sessionModule().claim_input());
+        // - 模型一次认领整个队列, 所以先记一条入队, 再记认领
+        if constexpr (verify::kRuntimeChecks) {
+            if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
+                auto& model = claimedSession->sessionModule();
+                verify::check(
+                    verify::CheckLevel::Low,
+                    "session model enqueue_input",
+                    "inbox",
+                    model.enqueue_input(1)
+                );
+                verify::check(
+                    verify::CheckLevel::Low,
+                    "session model claim_input",
+                    "inbox",
+                    model.claim_input()
+                );
+            }
         }
 
         turnActive_.store(true, std::memory_order_release);
@@ -2086,8 +2183,15 @@ asio::awaitable<void> SessionRuntime::run() {
             session() ? session()->meta().deltaSeq : 0
         );
         // 受检会话模块: 认领的条目已投递并进入终态
-        if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
-            logSessionModelCode("commit_claim", claimedSession->sessionModule().commit_claim());
+        if constexpr (verify::kRuntimeChecks) {
+            if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
+                verify::check(
+                    verify::CheckLevel::Low,
+                    "session model commit_claim",
+                    "inbox",
+                    claimedSession->sessionModule().commit_claim()
+                );
+            }
         }
 
         auto agent = this->agent();

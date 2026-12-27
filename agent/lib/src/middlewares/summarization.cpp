@@ -13,6 +13,7 @@
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/observability.h"
+#include "agentxx/verify/runtime.h"
 #include "fmt/format.h"
 #include "utilxx/async_offload.h"
 #include "utilxx_base/string_util.h"
@@ -967,26 +968,32 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
     // - 同一时刻只有一个压缩事务; cut 是本次要替换掉的上下文条数, spanEnd 是压缩前的
     //   用量估计; 提交时用压缩后的用量改写 (防止压完仍判超限)
     // - 没提交就离开本函数 (取消/中断/异常): 归还位置, 不留下进行中的事务
-    auto&      sessionModel = session->sessionModule();
-    const auto compactCut   = static_cast<uint64_t>(session->messages().size());
-    const auto compactSpan  = static_cast<uint64_t>(oldTokens);
-    if (const auto code = sessionModel.compaction_begin(compactCut, compactSpan);
-        code != verify::Code::Ok) {
-        XX_LOGW(
-            "Summarization: session model refused compaction_begin: cut={} code={}",
-            compactCut,
-            verify::codeName(code)
+    [[maybe_unused]] auto&      sessionModel = session->sessionModule();
+    [[maybe_unused]] const auto compactCut   = static_cast<uint64_t>(session->messages().size());
+    [[maybe_unused]] const auto compactSpan  = static_cast<uint64_t>(oldTokens);
+    if constexpr (verify::kRuntimeChecks) {
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "session model compaction_begin",
+            sessionModel.compaction_begin(compactCut, compactSpan),
+            "cut={}",
+            compactCut
         );
     }
     struct CompactionGuard {
         verify::SessionModule* model = nullptr;
         bool                   done  = false;
         ~CompactionGuard() {
-            if (model != nullptr && !done) {
-                (void)model->compaction_abort();
+            if constexpr (verify::kRuntimeChecks) {
+                if (model != nullptr && !done) {
+                    (void)model->compaction_abort();
+                }
             }
         }
-    } compactionGuard{&sessionModel};
+    };
+    CompactionGuard compactionGuard{
+        verify::kRuntimeChecks ? &sessionModel : nullptr
+    };
 
     // ---- 1. 触发压缩时先发一条提示消息 "正在压缩上下文" ----
     // - 自动压缩经 NodeInterrupt 中断父轮次派生压缩子代理, resume 后本函数
@@ -1175,16 +1182,17 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
         newTokens
     );
     // 受检会话模块: 压缩事务提交 (改写用量), 之后不再归还位置
-    if (const auto commitCode = sessionModel.compaction_commit(
-            compactCut,
-            compactSpan,
-            static_cast<uint64_t>(newTokens)
-        );
-        commitCode != verify::Code::Ok) {
-        XX_LOGW(
-            "Summarization: session model refused compaction_commit: cut={} code={}",
-            compactCut,
-            verify::codeName(commitCode)
+    if constexpr (verify::kRuntimeChecks) {
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "session model compaction_commit",
+            sessionModel.compaction_commit(
+                compactCut,
+                compactSpan,
+                static_cast<uint64_t>(newTokens)
+            ),
+            "cut={}",
+            compactCut
         );
     }
     compactionGuard.done = true;

@@ -5,6 +5,7 @@
 #include "agentxx/event/event_bus.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
+#include "agentxx/verify/runtime.h"
 #include "utilxx_base/log.h"
 #include <optional>
 
@@ -51,20 +52,23 @@ SessionTurnScope::SessionTurnScope(
     // 受检会话模块（verify::SessionModule，对应 Lean 模型 M1Session）：
     // 一轮 = 一个轮次；同一轮里的工具调用都算在一步里（步骤在轮末结束，
     // 要求声明过的调用都已有终态结果）
-    epoch_ = model_.record().writerEpoch;
-    open_  = true;
-    if (const auto code = model_.begin_turn(epoch_); code != verify::Code::Ok) {
-        XX_LOGW(
-            "Session `{}` turn begin: session model refused: code={}",
-            sessionId,
-            verify::codeName(code)
+    // - 编译开关关闭时这一步不参与: open_ 保持 false, 析构与 finish 都不收尾
+    if constexpr (verify::kRuntimeChecks) {
+        epoch_ = model_.record().writerEpoch;
+        open_  = true;
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "session model begin_turn",
+            model_.begin_turn(epoch_),
+            "session=`{}`",
+            sessionId
         );
-    }
-    if (const auto code = model_.start_step(epoch_); code != verify::Code::Ok) {
-        XX_LOGW(
-            "Session `{}` turn begin: session model refused to start a step: code={}",
-            sessionId,
-            verify::codeName(code)
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "session model start_step",
+            model_.start_step(epoch_),
+            "session=`{}`",
+            sessionId
         );
     }
 }
@@ -77,7 +81,9 @@ SessionTurnScope::~SessionTurnScope() {
 }
 
 void SessionTurnScope::cancelAndSync() {
-    model_.cancel();
+    if constexpr (verify::kRuntimeChecks) {
+        model_.cancel();
+    }
     if (session_ != nullptr) {
         syncSessionWriterEpoch(store_, sessionId_, *session_);
     }
@@ -89,23 +95,29 @@ void SessionTurnScope::finish(std::string_view sessionId) {
     }
     open_ = false;
     // 步骤结束被拒（配对不完整，例如中断恢复后重新执行了工具批）或轮次结束被拒：
-    // 记日志并用 cancel 收尾
-    if (const auto code = model_.end_step(epoch_); code != verify::Code::Ok) {
-        XX_LOGW(
-            "Session `{}` turn end: session model refused end_step: code={}",
-            sessionId,
-            verify::codeName(code)
-        );
-        cancelAndSync();
-        return;
-    }
-    if (const auto code = model_.end_turn(epoch_); code != verify::Code::Ok) {
-        XX_LOGW(
-            "Session `{}` turn end: session model refused end_turn: code={}",
-            sessionId,
-            verify::codeName(code)
-        );
-        cancelAndSync();
+    // 记日志并用 cancel 收尾。编译开关关闭时不做这一步。
+    if constexpr (verify::kRuntimeChecks) {
+        if (const auto code = model_.end_step(epoch_); code != verify::Code::Ok) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "session model end_step",
+                code,
+                "session=`{}`",
+                sessionId
+            );
+            cancelAndSync();
+            return;
+        }
+        if (const auto code = model_.end_turn(epoch_); code != verify::Code::Ok) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "session model end_turn",
+                code,
+                "session=`{}`",
+                sessionId
+            );
+            cancelAndSync();
+        }
     }
 }
 
@@ -290,15 +302,14 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     auto&      sessionModel   = session->sessionModule();
                     const auto interruptEpoch = sessionModel.record().writerEpoch;
                     const auto interruptReqId = session->nextInterruptRequestId();
-                    if (const auto openCode
-                        = sessionModel.open_interrupt(interruptReqId, interruptEpoch);
-                        openCode != verify::Code::Ok) {
-                        XX_LOGW(
-                            "AgentRunner `{}` interrupt: session model refused the position: "
-                            "reqId={} code={}",
+                    if constexpr (verify::kRuntimeChecks) {
+                        verify::checkf(
+                            verify::CheckLevel::Low,
+                            "session model open_interrupt",
+                            sessionModel.open_interrupt(interruptReqId, interruptEpoch),
+                            "session=`{}` reqId={}",
                             sessionId,
-                            interruptReqId,
-                            verify::codeName(openCode)
+                            interruptReqId
                         );
                     }
                     // 显式传递中断等待超时: 与 IO 端点 interruptTimeout 配置一致,
@@ -328,22 +339,34 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     }();
                     // 等待期间被取消: 推进代次并清掉位置, 应答自然失效
                     if (cancelToken && cancelToken->is_cancelled()) {
-                        sessionModel.cancel();
+                        if constexpr (verify::kRuntimeChecks) {
+                            sessionModel.cancel();
+                        }
                         syncSessionWriterEpoch(
                             (ctx && ctx->sessions) ? ctx->sessions->sessionStore : nullptr,
                             sessionId,
                             *session
                         );
                     }
-                    const auto resolveCode
-                        = sessionModel.resolve_interrupt(interruptReqId, interruptEpoch);
-                    if (resolveCode != verify::Code::Ok) {
-                        XX_LOGW(
-                            "AgentRunner `{}` interrupt: answer refused (reqId={} code={})",
-                            sessionId,
-                            interruptReqId,
-                            verify::codeName(resolveCode)
-                        );
+                    // 编译开关关闭时一律当作应答被受理 (resolveCode 为 Ok)
+                    auto resolveCode = verify::Code::Ok;
+                    if constexpr (verify::kRuntimeChecks) {
+                        resolveCode = sessionModel.resolve_interrupt(interruptReqId, interruptEpoch);
+                        // 取消之后应答被判失效 (Stale) 是模型预期的结果: 上面已经取消并
+                        // 清掉了询问位置; 只有与预期不同的判定码才算不一致
+                        const bool canceledNow = cancelToken && cancelToken->is_cancelled();
+                        const auto expected
+                            = canceledNow ? verify::Code::Stale : verify::Code::Ok;
+                        if (resolveCode != expected) {
+                            verify::checkf(
+                                verify::CheckLevel::Low,
+                                "session model resolve_interrupt",
+                                resolveCode,
+                                "session=`{}` reqId={}",
+                                sessionId,
+                                interruptReqId
+                            );
+                        }
                     }
                     if (cancelToken && cancelToken->is_cancelled()) {
                         // 取消之后不 resume: 否则表现为"打断后马上自动恢复"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/verify/runtime.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -25,21 +26,24 @@ public:
         uint64_t                            recordId,
         std::string_view                    pluginName
     ) {
-        if (recordId == 0) {
-            return;
+        // 编译开关关闭: 不取租约 (守卫保持空闲)
+        if constexpr (verify::kRuntimeChecks) {
+            if (recordId != 0) {
+                auto locked = manager.lock();
+                if (locked && locked->extensionAcquireLease(recordId, pluginName)) {
+                    manager_  = std::move(locked);
+                    recordId_ = recordId;
+                    pluginName_.assign(pluginName);
+                }
+            }
         }
-        auto locked = manager.lock();
-        if (!locked || !locked->extensionAcquireLease(recordId, pluginName)) {
-            return;
-        }
-        manager_    = std::move(locked);
-        recordId_   = recordId;
-        pluginName_.assign(pluginName);
     }
 
     ~ExtensionLease() {
-        if (manager_ && recordId_ != 0) {
-            manager_->extensionReleaseLease(recordId_, pluginName_);
+        if constexpr (verify::kRuntimeChecks) {
+            if (manager_ && recordId_ != 0) {
+                manager_->extensionReleaseLease(recordId_, pluginName_);
+            }
         }
     }
 

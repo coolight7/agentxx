@@ -16,6 +16,7 @@
 #include "agentxx/nodes/session_context.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/tools/tool.h"
+#include "agentxx/verify/runtime.h"
 #include "agentxx/verify/tool_module.h"
 #include "asio/as_tuple.hpp"
 #include "asio/bind_cancellation_slot.hpp"
@@ -1235,109 +1236,125 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
     // - 步骤结束: 确认本步声明的调用都已到终态 (否则记日志)。
     //
     // 凭据留在本函数的局部表里 (PreparedToolCall 会被拷进并发批次, 不能放只能移动的
-    // 凭据); PreparedToolCall 只带调用标记 declaredIndex。判定码非 Ok 时只记日志,
-    // 不改变现有行为: 模块给不出授权就当作这一条不跟踪。
+    // 凭据); PreparedToolCall 只带调用标记 declaredIndex。除上报判定码以外不改变
+    // 现有行为: 模块给不出授权就当作这一条不跟踪。
+    // 编译开关 (verify::kRuntimeChecks) 关闭时下面的模块调用都不参与编译 (凭据表为空)。
     verify::ToolModule toolModule(
         static_cast<uint32_t>(std::max<size_t>(declaredToolCalls.size(), 1))
     );
     auto callTokens     = std::vector<std::optional<verify::CallToken>>(declaredToolCalls.size());
     auto callGrants     = std::vector<std::optional<verify::ToolGrant>>(declaredToolCalls.size());
     auto callDispatches = std::vector<std::optional<verify::DispatchToken>>(declaredToolCalls.size());
-    auto logVerifyCode  = [](std::string_view what, verify::Code code, size_t index) {
-        if (code != verify::Code::Ok) {
-            XX_LOGW(
-                "Toolcall verify: {} refused: index={} code={}",
-                what,
-                index,
-                verify::codeName(code)
-            );
-        }
-    };
     // 受检会话模块 (verify::SessionModule): 本批声明的调用记在会话当前步骤里，
     // 有结果消息时结算；一个声明对应一次结算
     const uint64_t sessionEpoch
         = session ? session->sessionModule().record().writerEpoch : uint64_t{0};
-    auto logSessionCode = [&](std::string_view what, verify::Code code, size_t index) {
-        if (code != verify::Code::Ok) {
-            XX_LOGW(
-                "Toolcall verify: session model refused {}: index={} code={}",
-                what,
-                index,
-                verify::codeName(code)
-            );
-        }
-    };
     // 声明一次调用 (返回是否拿到凭据)
     auto declareCall = [&](size_t index) {
-        const auto code = toolModule.declare(
-            0,
-            static_cast<uint32_t>(index),
-            &callTokens[index]
-        );
-        logVerifyCode("declare", code, index);
-        if (session) {
-            logSessionCode(
-                "declare_tool",
-                session->sessionModule().declare_tool(sessionEpoch),
+        if constexpr (verify::kRuntimeChecks) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify declare",
+                toolModule.declare(0, static_cast<uint32_t>(index), &callTokens[index]),
+                "index={}",
                 index
             );
+            if (session) {
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "session model declare_tool",
+                    session->sessionModule().declare_tool(sessionEpoch),
+                    "index={}",
+                    index
+                );
+            }
         }
     };
     // 不需要执行的调用 (短路结果): 判定为拒绝, 不发授权
     auto denyCall = [&](size_t index) {
-        if (!callTokens[index]) {
-            return;
-        }
-        logVerifyCode(
-            "decide(deny)",
-            toolModule.decide(*callTokens[index], verify::ToolDecision::Deny, 0),
-            index
-        );
-    };
-    // 要执行的调用: 允许并签发一次性授权
-    auto grantCall = [&](size_t index) {
-        if (!callTokens[index]) {
-            return;
-        }
-        logVerifyCode(
-            "decide(allow)",
-            toolModule.decide(*callTokens[index], verify::ToolDecision::Allow, 0),
-            index
-        );
-        logVerifyCode("grant", toolModule.grant(*callTokens[index], &callGrants[index]), index);
-    };
-    // 执行前派发: 授权只能派发一次
-    auto dispatchCall = [&](size_t index) {
-        if (!callGrants[index]) {
-            return;
-        }
-        logVerifyCode(
-            "dispatch",
-            toolModule.dispatch(*callGrants[index], &callDispatches[index]),
-            index
-        );
-    };
-    // 结果发布: 结算一次, 发布一次
-    auto publishCall = [&](size_t index) {
-        // 会话侧: 声明过的调用有结果了 (与工具模块各自记账)
-        if (session) {
-            logSessionCode(
-                "settle_tool",
-                session->sessionModule().settle_tool(sessionEpoch),
+        if constexpr (verify::kRuntimeChecks) {
+            if (!callTokens[index]) {
+                return;
+            }
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify decide(deny)",
+                toolModule.decide(*callTokens[index], verify::ToolDecision::Deny, 0),
+                "index={}",
                 index
             );
         }
-        if (!callDispatches[index]) {
-            return;
+    };
+    // 要执行的调用: 允许并签发一次性授权
+    auto grantCall = [&](size_t index) {
+        if constexpr (verify::kRuntimeChecks) {
+            if (!callTokens[index]) {
+                return;
+            }
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify decide(allow)",
+                toolModule.decide(*callTokens[index], verify::ToolDecision::Allow, 0),
+                "index={}",
+                index
+            );
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify grant",
+                toolModule.grant(*callTokens[index], &callGrants[index]),
+                "index={}",
+                index
+            );
         }
-        std::optional<verify::SettleToken> settleToken;
-        logVerifyCode(
-            "settle",
-            toolModule.settle(*callDispatches[index], &settleToken),
-            index
-        );
-        if (settleToken) {
-            logVerifyCode("publish", toolModule.publish(*settleToken), index);
+    };
+    // 执行前派发: 授权只能派发一次
+    auto dispatchCall = [&](size_t index) {
+        if constexpr (verify::kRuntimeChecks) {
+            if (!callGrants[index]) {
+                return;
+            }
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify dispatch",
+                toolModule.dispatch(*callGrants[index], &callDispatches[index]),
+                "index={}",
+                index
+            );
+        }
+    };
+    // 结果发布: 结算一次, 发布一次
+    auto publishCall = [&](size_t index) {
+        if constexpr (verify::kRuntimeChecks) {
+            // 会话侧: 声明过的调用有结果了 (与工具模块各自记账)
+            if (session) {
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "session model settle_tool",
+                    session->sessionModule().settle_tool(sessionEpoch),
+                    "index={}",
+                    index
+                );
+            }
+            if (!callDispatches[index]) {
+                return;
+            }
+            std::optional<verify::SettleToken> settleToken;
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify settle",
+                toolModule.settle(*callDispatches[index], &settleToken),
+                "index={}",
+                index
+            );
+            if (settleToken) {
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "toolcall verify publish",
+                    toolModule.publish(*settleToken),
+                    "index={}",
+                    index
+                );
+            }
         }
     };
 
@@ -1618,34 +1635,36 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
         );
         // 受检模块: 取消当前轮次 (代次前进, 进行中的调用转终态), 拿到需要写占位结果的调用
         // - 已发布结果的调用不在列表里; 还没轮到执行的短路调用 (判定为拒绝) 也不在
-        auto canceledCalls = std::vector<verify::CanceledCall>(toolModule.capacity());
-        bool cancelTruncated = false;
-        const auto canceledCount = toolModule.cancel(
-            canceledCalls.data(),
-            static_cast<uint32_t>(canceledCalls.size()),
-            &cancelTruncated
-        );
-        if (cancelTruncated) {
-            XX_LOGW(
-                "Toolcall verify: cancel report truncated: reported={} capacity={}",
-                canceledCount,
-                toolModule.capacity()
-            );
-        }
         auto canceledTags = std::set<size_t>{};
-        for (uint32_t k = 0; k < canceledCount; ++k) {
-            canceledTags.insert(static_cast<size_t>(canceledCalls[k].tag));
-            XX_LOGD(
-                "Toolcall verify: cancel route: index={} slot={} gen={} route={}",
-                canceledCalls[k].tag,
-                canceledCalls[k].slot,
-                canceledCalls[k].generation,
-                canceledCalls[k].route == verify::CancelRoute::Keep
-                    ? "keep"
-                    : (canceledCalls[k].route == verify::CancelRoute::Aborted
-                           ? "aborted"
-                           : "abortedBefore")
+        if constexpr (verify::kRuntimeChecks) {
+            auto canceledCalls = std::vector<verify::CanceledCall>(toolModule.capacity());
+            bool cancelTruncated = false;
+            const auto canceledCount = toolModule.cancel(
+                canceledCalls.data(),
+                static_cast<uint32_t>(canceledCalls.size()),
+                &cancelTruncated
             );
+            if (cancelTruncated) {
+                XX_LOGW(
+                    "Toolcall verify: cancel report truncated: reported={} capacity={}",
+                    canceledCount,
+                    toolModule.capacity()
+                );
+            }
+            for (uint32_t k = 0; k < canceledCount; ++k) {
+                canceledTags.insert(static_cast<size_t>(canceledCalls[k].tag));
+                XX_LOGD(
+                    "Toolcall verify: cancel route: index={} slot={} gen={} route={}",
+                    canceledCalls[k].tag,
+                    canceledCalls[k].slot,
+                    canceledCalls[k].generation,
+                    canceledCalls[k].route == verify::CancelRoute::Keep
+                        ? "keep"
+                        : (canceledCalls[k].route == verify::CancelRoute::Aborted
+                               ? "aborted"
+                               : "abortedBefore")
+                );
+            }
         }
         for (size_t declaredIndex = 0; declaredIndex < declaredToolCalls.size(); ++declaredIndex) {
             const auto& tc = declaredToolCalls[declaredIndex];
@@ -1687,9 +1706,9 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
         agentCtxPtr->middlewareHandleContext->throwNodeInterruptBase(in.ctx.thread_id);
     }
 
-    {
+    if constexpr (verify::kRuntimeChecks) {
         // 受检模块: 步骤结束。本步声明的调用都应到终态 (已发布结果 / 判定拒绝),
-        // 通过后回收这些位置; 有未到终态的调用时记日志 (配对不完整会破坏下一步请求)
+        // 通过后回收这些位置; 有未到终态的调用时上报 (配对不完整会破坏下一步请求)
         auto       missing      = std::vector<verify::MissingCall>(toolModule.capacity());
         uint32_t   missingCount = 0;
         const auto stepCode     = toolModule.step_end(
@@ -1699,10 +1718,12 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             &missingCount
         );
         if (stepCode != verify::Code::Ok) {
-            XX_LOGW(
-                "Toolcall verify: step_end found {} unsettled call(s) (code={})",
-                missingCount,
-                verify::codeName(stepCode)
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify step_end",
+                stepCode,
+                "unsettled={}",
+                missingCount
             );
         }
     }

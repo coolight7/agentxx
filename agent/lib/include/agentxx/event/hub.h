@@ -565,6 +565,8 @@ private:
         bool verifyDefined = false;
         /// 模块里的归属编号 (登记时分配; 记录归属后来改了也用它)
         uint32_t verifyOwner = 0;
+        /// 交给模块的发布名单掩码 (重复登记时产品可以放宽名单, 用来判断要不要重新对齐)
+        uint32_t verifyMask = 0;
         /// 模块里这条记录的等待是否已经用过
         /// - 模型里一条记录只有一份等待状态, 完成/超时/取消之后不能再登记
         bool verifyWaitUsed = false;
@@ -670,7 +672,8 @@ private:
     void cancelAllWaits(std::string_view reason);
 
     /// ---- 受检事件模块 (verify::EventModule) ----
-    /// - 状态变化同步到模块, 判定码非 Ok 只记日志 (事件中心照常工作)
+    /// - 状态变化同步到模块; 判定码与核对结果交给 verify::check / reportMismatch,
+    ///   由编译开关 (verify::kRuntimeChecks) 与运行时选项决定要不要做
 
     /// 归属在模块里的数字编号 (第一次见到时分配)
     [[nodiscard]] uint32_t verifyOwnerId(std::string_view owner);
@@ -682,6 +685,10 @@ private:
     void verifyForgetRecord(RecordEntry& entry, uint32_t who);
     /// 等待完成/超时/取消后同步模块里的等待状态 (只处理模块跟踪的那条等待)
     void verifyWaitClosed(WaitEntry& entry, WaitState state);
+    /// 核对一条记录的产品字段与模块记录 (等级 中: 每次转移之后调)
+    void verifyReconcileRecord(const RecordEntry& entry, std::string_view what);
+    /// 遍历全部记录核对一遍 (等级 高: sweep 周期调)
+    void verifyReconcileAll();
 };
 
 // ---------------------------------------------------------------------------

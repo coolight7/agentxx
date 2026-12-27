@@ -2,6 +2,7 @@
 
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
+#include "agentxx/verify/runtime.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "utilxx_base/json.h"
@@ -394,7 +395,9 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
         }
         if (allow) {
             // 判定结论记入策略模块（绑定当前策略代次）
-            (void)policy_.decide(verify::PolicyVerdict::Allow);
+            if constexpr (verify::kRuntimeChecks) {
+                (void)policy_.decide(verify::PolicyVerdict::Allow);
+            }
         }
         co_return allow;
     }
@@ -425,7 +428,9 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
 
     // 判定通过: 结论记入策略模块 (绑定当前策略代次; 授权本身由一次性 grant 表示,
     // 不在这里保存已批准目标，判定之后改参数是预期行为)
-    (void)policy_.decide(verify::PolicyVerdict::Allow);
+    if constexpr (verify::kRuntimeChecks) {
+        (void)policy_.decide(verify::PolicyVerdict::Allow);
+    }
     co_return true;
 }
 

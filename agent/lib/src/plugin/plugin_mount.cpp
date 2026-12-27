@@ -199,22 +199,6 @@ utilxx_base::Json PluginMount::infoJson() {
 // 受检扩展模块（verify::ExtensionModule）
 // =====================================================================
 
-namespace {
-
-/// 判定码不是 Ok 时记一条警告 (只记日志, 不改变挂载行为)
-void logExtensionRefusal(std::string_view what, std::string_view plugin, verify::Code code) {
-    if (code != verify::Code::Ok) {
-        XX_LOGW(
-            "Plugin `{}`: extension model refused {}: {}",
-            plugin,
-            what,
-            verify::codeName(code)
-        );
-    }
-}
-
-} // namespace
-
 void PluginMount::extensionBeginMount(PluginInstance& inst) {
     auto host = host_.lock();
     if (!host) {

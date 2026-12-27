@@ -20,6 +20,7 @@
 #include "agentxx/agent/share_store_offload.h"
 #include "agentxx/util/tool_args_fix.h"
 #include "agentxx/util/tool_result.h"
+#include "agentxx/verify/runtime.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
@@ -151,19 +152,6 @@ void postAsyncWorksChanged(
 constexpr size_t kMaxFinishedEntries = 100;
 /// 已完成任务保留的结果正文总字节上限
 constexpr size_t kMaxFinishedResultBytes = 32 * 1024 * 1024;
-
-/// 受检任务模块 (verify::TaskModule) 的判定码不是 Ok 时记一条警告
-/// - 判定码只做记录: 模块与任务表对不上时不影响任务本身的收尾与投递
-void logTaskModelCode(const char* what, uint64_t id, verify::Code code) {
-    if (code != verify::Code::Ok) {
-        XX_LOGW(
-            "[async_work] task model {} refused: id={} code={}",
-            what,
-            id,
-            verify::codeName(code)
-        );
-    }
-}
 
 /// 结果正文的开头片段 (列表/插件展示用; 最多 200 个 utf8 字符)
 std::string previewOfText(std::string_view text, size_t maxChars = 200) {
@@ -683,8 +671,22 @@ AsyncWorkSubmitResult
         entries_.insert_or_assign(entry.asyncId, std::move(entry));
 
         // 受检任务模块: 提交后立即入队 (任务表里的条目从一开始就是排队中)
-        logTaskModelCode("submit", seq_, taskModule_.submit(seq_));
-        logTaskModelCode("admit", seq_, taskModule_.admit(seq_));
+        if constexpr (verify::kRuntimeChecks) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "task model submit",
+                taskModule_.submit(seq_),
+                "id={}",
+                seq_
+            );
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "task model admit",
+                taskModule_.admit(seq_),
+                "id={}",
+                seq_
+            );
+        }
 
         // 指标: 受理 + 当前排队数峰值
         if (metrics) {
@@ -811,11 +813,15 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
             entry.startedAtMs       = systemNowMs();
             entry.internal.delayUntilSteadyMs = 0;
             // 受检任务模块: 排队 → 执行中
-            logTaskModelCode(
-                "start",
-                entry.internal.taskId,
-                taskModule_.start(entry.internal.taskId)
-            );
+            if constexpr (verify::kRuntimeChecks) {
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "task model start",
+                    taskModule_.start(entry.internal.taskId),
+                    "id={}",
+                    entry.internal.taskId
+                );
+            }
             queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(index));
         }
         if (running == 0) {
@@ -1224,12 +1230,16 @@ void AsyncWorkManager::finishEntry(
         entry.resultPreview = resultPreview;
         entry.resultBytes   = resultBytes;
         // 受检任务模块: 终态 (执行中或排队中都可以结束或取消; 取消与完成只有一个先生效)
-        logTaskModelCode(
-            canceled ? "cancel" : "finish",
-            entry.internal.taskId,
-            canceled ? taskModule_.cancel(entry.internal.taskId)
-                     : taskModule_.finish(entry.internal.taskId, !hasError)
-        );
+        if constexpr (verify::kRuntimeChecks) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                canceled ? "task model cancel" : "task model finish",
+                canceled ? taskModule_.cancel(entry.internal.taskId)
+                         : taskModule_.finish(entry.internal.taskId, !hasError),
+                "id={}",
+                entry.internal.taskId
+            );
+        }
     }
 
     // ---- 叫醒等待方 + 结果事件 + 写会话 / 只广播 ----
@@ -1331,11 +1341,27 @@ void AsyncWorkManager::finishEntry(
             if (delivery.delivered) {
                 it->second.delivered = true;
                 // 受检任务模块: 结果只投递一次
-                logTaskModelCode("deliver", taskId, taskModule_.deliver(taskId));
+                if constexpr (verify::kRuntimeChecks) {
+                    verify::checkf(
+                        verify::CheckLevel::Low,
+                        "task model deliver",
+                        taskModule_.deliver(taskId),
+                        "id={}",
+                        taskId
+                    );
+                }
             }
             if (resultClaimed && it->second.state == AsyncWorkState::Finished) {
                 // 结果已被调用方取走 (主动取消接管): 只能取走一次
-                logTaskModelCode("claimResult", taskId, taskModule_.claim_result(taskId));
+                if constexpr (verify::kRuntimeChecks) {
+                    verify::checkf(
+                        verify::CheckLevel::Low,
+                        "task model claimResult",
+                        taskModule_.claim_result(taskId),
+                        "id={}",
+                        taskId
+                    );
+                }
             }
         }
         pruneFinishedEntriesLocked();
@@ -1374,8 +1400,16 @@ void AsyncWorkManager::pruneFinishedEntriesLocked() {
         const auto taskId = it->second.internal.taskId;
         entries_.erase(it);
         // 受检任务模块: 只回收终态任务; 回收后丢掉表项, 让名额可以复用
-        logTaskModelCode("prune", taskId, taskModule_.prune(taskId));
-        (void)taskModule_.forget(taskId);
+        if constexpr (verify::kRuntimeChecks) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "task model prune",
+                taskModule_.prune(taskId),
+                "id={}",
+                taskId
+            );
+            (void)taskModule_.forget(taskId);
+        }
     }
 }
 
@@ -1612,11 +1646,15 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminalImp
         }
         it->second.internal.waiters.push_back(ticket);
         // 受检任务模块: 登记等待者 (结果只交给等待方)
-        logTaskModelCode(
-            "registerWaiter",
-            it->second.internal.taskId,
-            manager->taskModule_.register_waiter(it->second.internal.taskId)
-        );
+        if constexpr (verify::kRuntimeChecks) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "task model registerWaiter",
+                manager->taskModule_.register_waiter(it->second.internal.taskId),
+                "id={}",
+                it->second.internal.taskId
+            );
+        }
     }
 
     /// 离开时摘掉等待登记 (已终态时已被管理器取走, 摘不到也没关系)

@@ -3,6 +3,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/verify/runtime.h"
 #include "utilxx_base/log.h"
 #include <fmt/format.h>
 
@@ -63,25 +64,35 @@ bool writeSessionJournalEvent(
     if (!session) {
         return write();
     }
-    auto&      model    = session->sessionModule();
-    bool       prepared = false;
-    const auto rec      = model.record();
-    if (rec.pending && rec.pendingCount == 1) {
-        // 流式定稿已经占好一条: 这一次写入就是它
-    } else if (const auto code = model.prepare_append(1); code != verify::Code::Ok) {
-        XX_LOGW("Session: session model refused prepare_append: {}", verify::codeName(code));
+    if constexpr (!verify::kRuntimeChecks) {
+        // 编译开关关闭: 只写库, 不核对模型
+        return write();
     } else {
-        prepared = true;
-    }
-    const bool ok = write();
-    if (ok) {
-        if (const auto code = model.commit(1); code != verify::Code::Ok) {
-            XX_LOGW("Session: session model refused commit: {}", verify::codeName(code));
+        auto&      model    = session->sessionModule();
+        bool       prepared = false;
+        const auto rec      = model.record();
+        if (rec.pending && rec.pendingCount == 1) {
+            // 流式定稿已经占好一条: 这一次写入就是它
+        } else if (const auto code = model.prepare_append(1); code != verify::Code::Ok) {
+            verify::check(
+                verify::CheckLevel::Low,
+                "session model prepare_append",
+                "session",
+                code
+            );
+        } else {
+            prepared = true;
         }
-    } else if (prepared) {
-        (void)model.release();
+        const bool ok = write();
+        if (ok) {
+            if (const auto code = model.commit(1); code != verify::Code::Ok) {
+                verify::check(verify::CheckLevel::Low, "session model commit", "session", code);
+            }
+        } else if (prepared) {
+            (void)model.release();
+        }
+        return ok;
     }
-    return ok;
 }
 
 void syncSessionWriterEpoch(
@@ -92,7 +103,9 @@ void syncSessionWriterEpoch(
     if (!store || sessionId.empty()) {
         return;
     }
-    store->noteWriterEpoch(sessionId, session.sessionModule().record().writerEpoch);
+    if constexpr (verify::kRuntimeChecks) {
+        store->noteWriterEpoch(sessionId, session.sessionModule().record().writerEpoch);
+    }
 }
 
 void normalizeToolViewArgsIn(

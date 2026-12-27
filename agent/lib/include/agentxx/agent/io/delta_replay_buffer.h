@@ -42,6 +42,11 @@ public:
         return buffer_.size();
     }
 
+    /// 缓冲里最新一条 delta 的序号（空缓冲或从未入缓冲时为 0）
+    uint64_t newestSeq() const noexcept {
+        return buffer_.empty() ? 0 : buffer_.back().seq;
+    }
+
     /// 重放窗口的起点（订阅模块 `set_retained_from` 用的事实 =
     /// - 缓冲里还留着的最早序号；因超大消息留了缺口时取缺口之后
     /// - 缓冲为空且没有缺口时返回 0（没有可重放的窗口）
