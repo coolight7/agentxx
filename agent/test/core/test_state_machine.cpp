@@ -9,8 +9,14 @@
 #include "agentxx/verify/subscriber_module.h"
 #include "agentxx/verify/task_module.h"
 #include "agentxx/verify/tool_module.h"
+#include <algorithm>
+#include <cctype>
 #include <charconv>
+#include <cstddef>
+#include <filesystem>
 #include <fstream>
+#include <map>
+#include <regex>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1666,9 +1672,749 @@ void testPolicyModule() {
     expectCode(small.register_mode(2, ModeSource::Builtin, false), Code::Full);
 }
 
+// ---------------------------------------------------------------------------
+// 模型清单对照（Lean 导出 schema.txt）与接入点覆盖
+// ---------------------------------------------------------------------------
+
+/// C++ 侧声明：结构字段（成员不存在时 offsetof 编译失败）
+struct FieldDecl {
+    const char* name;
+    size_t      offset;
+};
+struct StructDecl {
+    const char*      leanType;
+    const FieldDecl* fields;
+    size_t           count;
+};
+struct EnumEntryDecl {
+    const char* leanCtor;
+    long long   value;
+    const char* cppName;
+};
+struct EnumDecl {
+    const char*          leanType;
+    const EnumEntryDecl* entries;
+    size_t               count;
+};
+struct OpDecl {
+    const char* module;
+    const char* leanOp;
+    const char* cppName;
+    /// 产品代码里的接收者前缀（逗号分隔，含结尾的 `.` 或 `->`）；空串 = 自由函数
+    const char* receivers;
+    bool        present; // 编译期校验：成员函数 / 自由函数存在
+};
+struct UnmappedDecl {
+    const char* leanType;
+    const char* reason;
+};
+struct LeanOnlyDecl {
+    const char* leanType;
+    const char* name;
+    const char* reason;
+};
+struct NotWiredDecl {
+    const char* module;
+    const char* leanOp;
+    const char* reason;
+};
+
+template <typename T, size_t N> constexpr size_t countOf(const T (&)[N]) {
+    return N;
+}
+
+#define XX_FIELD(T, f) FieldDecl{#f, offsetof(T, f)}
+#define XX_ENUM_ENTRY(E, lean, cpp) EnumEntryDecl{lean, static_cast<long long>(E::cpp), #cpp}
+#define XX_OP_MEMBER(moduleName, lean, cls, cpp, receivers) \
+    OpDecl{moduleName, lean, #cpp, receivers, (sizeof(&cls::cpp) > 0)}
+#define XX_OP_FREE(moduleName, lean, fn, receivers) \
+    OpDecl{moduleName, lean, #fn, receivers, (sizeof(&fn) > 0)}
+
+/// 判定码：顺序与 Lean 的 `Code` 构造子一致
+constexpr Code kAllCodes[] = {
+    Code::Ok,          Code::Full,        Code::StaleToken,   Code::WrongPhase,
+    Code::WrongEpoch,  Code::StepMismatch, Code::MissingCalls, Code::Duplicate,
+    Code::Unknown,     Code::Stale,       Code::NoSuchItem,   Code::NotAllowed,
+    Code::Canceled,    Code::Cycle,       Code::NotDrained,   Code::PairingBroken,
+};
+
+const FieldDecl kSessionFields[] = {
+    XX_FIELD(SessionRecord, lastSeq),       XX_FIELD(SessionRecord, committedSeq),
+    XX_FIELD(SessionRecord, pending),       XX_FIELD(SessionRecord, pendingCount),
+    XX_FIELD(SessionRecord, writerEpoch),   XX_FIELD(SessionRecord, turnActive),
+    XX_FIELD(SessionRecord, turnEpoch),     XX_FIELD(SessionRecord, turnStep),
+    XX_FIELD(SessionRecord, stepOpen),      XX_FIELD(SessionRecord, callsDeclared),
+    XX_FIELD(SessionRecord, callsSettled),  XX_FIELD(SessionRecord, compacting),
+    XX_FIELD(SessionRecord, compactCut),    XX_FIELD(SessionRecord, compactSpan),
+    XX_FIELD(SessionRecord, hasOpenPair),   XX_FIELD(SessionRecord, openPairAt),
+    XX_FIELD(SessionRecord, usage),         XX_FIELD(SessionRecord, streamOpen),
+    XX_FIELD(SessionRecord, streamChunks),  XX_FIELD(SessionRecord, inboxQueued),
+    XX_FIELD(SessionRecord, inboxClaimed),  XX_FIELD(SessionRecord, inboxPromoted),
+    XX_FIELD(SessionRecord, claimOpen),     XX_FIELD(SessionRecord, claimGen),
+    XX_FIELD(SessionRecord, interruptOpen), XX_FIELD(SessionRecord, interruptId),
+    XX_FIELD(SessionRecord, interruptEpoch),
+};
+const FieldDecl kModeSlotFields[] = {
+    XX_FIELD(ModeSlot, used),
+    XX_FIELD(ModeSlot, source),
+    XX_FIELD(ModeSlot, requiresAsk),
+};
+const FieldDecl kTaskFields[] = {
+    XX_FIELD(TaskRecord, st),
+    XX_FIELD(TaskRecord, hasWaiter),
+    XX_FIELD(TaskRecord, delivery),
+    XX_FIELD(TaskRecord, claimed),
+    XX_FIELD(TaskRecord, pruned),
+};
+const FieldDecl kEventFields[] = {
+    XX_FIELD(EventRecord, defined),
+    XX_FIELD(EventRecord, ev),
+    XX_FIELD(EventRecord, owner),
+    XX_FIELD(EventRecord, publishMask),
+    XX_FIELD(EventRecord, wait),
+    XX_FIELD(EventRecord, timerArmed),
+};
+const FieldDecl kExtensionFields[] = {
+    XX_FIELD(ExtensionRecord, inst),
+    XX_FIELD(ExtensionRecord, mnt),
+    XX_FIELD(ExtensionRecord, gen),
+    XX_FIELD(ExtensionRecord, regs),
+    XX_FIELD(ExtensionRecord, leases),
+    XX_FIELD(ExtensionRecord, cleanupReceipt),
+};
+const FieldDecl kPlanFields[] = {
+    XX_FIELD(DispatchPlan, opened),
+    XX_FIELD(DispatchPlan, listeners),
+    XX_FIELD(DispatchPlan, cursor),
+    XX_FIELD(DispatchPlan, active),
+};
+const FieldDecl kSubscriberFields[] = {
+    XX_FIELD(SubscriberRecord, attached),
+    XX_FIELD(SubscriberRecord, watermark),
+    XX_FIELD(SubscriberRecord, publishedSeq),
+    XX_FIELD(SubscriberRecord, retainedFrom),
+    XX_FIELD(SubscriberRecord, graceActive),
+    XX_FIELD(SubscriberRecord, graceDone),
+};
+
+const StructDecl kStructs[] = {
+    {"AgentxxVerify.M1.State", kSessionFields, countOf(kSessionFields)},
+    {"AgentxxVerify.M2Policy.ModeSlot", kModeSlotFields, countOf(kModeSlotFields)},
+    {"AgentxxVerify.M3.State", kTaskFields, countOf(kTaskFields)},
+    {"AgentxxVerify.M4.State", kEventFields, countOf(kEventFields)},
+    {"AgentxxVerify.M5.State", kExtensionFields, countOf(kExtensionFields)},
+    {"AgentxxVerify.M5.Plan", kPlanFields, countOf(kPlanFields)},
+    {"AgentxxVerify.M6.State", kSubscriberFields, countOf(kSubscriberFields)},
+};
+
+const EnumEntryDecl kAskOutcomeEntries[] = {
+    XX_ENUM_ENTRY(AskOutcome, "allowedOnce", AllowedOnce),
+    XX_ENUM_ENTRY(AskOutcome, "rejected", Rejected),
+    XX_ENUM_ENTRY(AskOutcome, "canceled", Canceled),
+    XX_ENUM_ENTRY(AskOutcome, "unavailable", Unavailable),
+};
+const EnumEntryDecl kCancelRouteEntries[] = {
+    XX_ENUM_ENTRY(CancelRoute, "keep", Keep),
+    XX_ENUM_ENTRY(CancelRoute, "aborted", Aborted),
+    XX_ENUM_ENTRY(CancelRoute, "abortedBeforeDispatch", AbortedBeforeDispatch),
+};
+const EnumEntryDecl kToolDecisionEntries[] = {
+    XX_ENUM_ENTRY(ToolDecision, "allow", Allow),
+    XX_ENUM_ENTRY(ToolDecision, "deny", Deny),
+    XX_ENUM_ENTRY(ToolDecision, "ask", Ask),
+};
+const EnumEntryDecl kCallPhaseEntries[] = {
+    XX_ENUM_ENTRY(CallPhase, "free", Free),
+    XX_ENUM_ENTRY(CallPhase, "declared", Declared),
+    XX_ENUM_ENTRY(CallPhase, "denied", Denied),
+    XX_ENUM_ENTRY(CallPhase, "askPending", AskPending),
+    XX_ENUM_ENTRY(CallPhase, "askRejected", AskRejected),
+    XX_ENUM_ENTRY(CallPhase, "granted", Granted),
+    XX_ENUM_ENTRY(CallPhase, "grantIssued", GrantIssued),
+    XX_ENUM_ENTRY(CallPhase, "dispatched", Dispatched),
+    XX_ENUM_ENTRY(CallPhase, "settled", Settled),
+    XX_ENUM_ENTRY(CallPhase, "published", Published),
+    XX_ENUM_ENTRY(CallPhase, "canceledBefore", CanceledBefore),
+    XX_ENUM_ENTRY(CallPhase, "canceledAfter", CanceledAfter),
+};
+const EnumEntryDecl kPathVerdictEntries[] = {
+    XX_ENUM_ENTRY(PathVerdict, "allow", Allow),
+    XX_ENUM_ENTRY(PathVerdict, "requiresApproval", RequiresApproval),
+    XX_ENUM_ENTRY(PathVerdict, "deny", Deny),
+};
+const EnumEntryDecl kPolicyVerdictEntries[] = {
+    XX_ENUM_ENTRY(PolicyVerdict, "allow", Allow),
+    XX_ENUM_ENTRY(PolicyVerdict, "deny", Deny),
+    XX_ENUM_ENTRY(PolicyVerdict, "ask", Ask),
+};
+const EnumEntryDecl kTaskDeliveryEntries[] = {
+    XX_ENUM_ENTRY(TaskDelivery, "none", None),
+    XX_ENUM_ENTRY(TaskDelivery, "delivered", Delivered),
+};
+const EnumEntryDecl kTaskRouteEntries[] = {
+    XX_ENUM_ENTRY(TaskRoute, "toWaiter", ToWaiter),
+    XX_ENUM_ENTRY(TaskRoute, "toSession", ToSession),
+    XX_ENUM_ENTRY(TaskRoute, "eventOnly", EventOnly),
+};
+const EnumEntryDecl kTaskStateEntries[] = {
+    XX_ENUM_ENTRY(TaskState, "submitted", Submitted),
+    XX_ENUM_ENTRY(TaskState, "queued", Queued),
+    XX_ENUM_ENTRY(TaskState, "running", Running),
+    XX_ENUM_ENTRY(TaskState, "finished", Finished),
+    XX_ENUM_ENTRY(TaskState, "canceled", Canceled),
+    XX_ENUM_ENTRY(TaskState, "failed", Failed),
+};
+const EnumEntryDecl kEventStateEntries[] = {
+    XX_ENUM_ENTRY(EventState, "open", Open),
+    XX_ENUM_ENTRY(EventState, "ended", Ended),
+    XX_ENUM_ENTRY(EventState, "removed", Removed),
+};
+const EnumEntryDecl kWaitStateEntries[] = {
+    XX_ENUM_ENTRY(WaitState, "none", None),
+    XX_ENUM_ENTRY(WaitState, "pending", Pending),
+    XX_ENUM_ENTRY(WaitState, "fulfilled", Fulfilled),
+    XX_ENUM_ENTRY(WaitState, "expired", Expired),
+    XX_ENUM_ENTRY(WaitState, "canceled", Canceled),
+};
+const EnumEntryDecl kInstStateEntries[] = {
+    XX_ENUM_ENTRY(InstState, "loading", Loading),
+    XX_ENUM_ENTRY(InstState, "running", Running),
+    XX_ENUM_ENTRY(InstState, "stopped", Stopped),
+    XX_ENUM_ENTRY(InstState, "destroyed", Destroyed),
+};
+const EnumEntryDecl kMountStateEntries[] = {
+    XX_ENUM_ENTRY(MountState, "idle", Idle),
+    XX_ENUM_ENTRY(MountState, "mounting", Mounting),
+    XX_ENUM_ENTRY(MountState, "active", Active),
+    XX_ENUM_ENTRY(MountState, "unmounting", Unmounting),
+    XX_ENUM_ENTRY(MountState, "released", Released),
+    XX_ENUM_ENTRY(MountState, "quarantined", Quarantined),
+};
+const EnumEntryDecl kReplayKindEntries[] = {
+    XX_ENUM_ENTRY(ReplayKind, "range", Range),
+    XX_ENUM_ENTRY(ReplayKind, "fullSync", FullSync),
+    XX_ENUM_ENTRY(ReplayKind, "stale", Stale),
+};
+
+const EnumDecl kEnums[] = {
+    {"AgentxxVerify.M2.AskOutcome", kAskOutcomeEntries, countOf(kAskOutcomeEntries)},
+    {"AgentxxVerify.M2.CancelRoute", kCancelRouteEntries, countOf(kCancelRouteEntries)},
+    {"AgentxxVerify.M2.Decision", kToolDecisionEntries, countOf(kToolDecisionEntries)},
+    {"AgentxxVerify.M2.Phase", kCallPhaseEntries, countOf(kCallPhaseEntries)},
+    {"AgentxxVerify.M2Policy.PathVerdict", kPathVerdictEntries, countOf(kPathVerdictEntries)},
+    {"AgentxxVerify.M2Policy.Verdict", kPolicyVerdictEntries, countOf(kPolicyVerdictEntries)},
+    {"AgentxxVerify.M3.Delivery", kTaskDeliveryEntries, countOf(kTaskDeliveryEntries)},
+    {"AgentxxVerify.M3.Route", kTaskRouteEntries, countOf(kTaskRouteEntries)},
+    {"AgentxxVerify.M3.TaskState", kTaskStateEntries, countOf(kTaskStateEntries)},
+    {"AgentxxVerify.M4.EvState", kEventStateEntries, countOf(kEventStateEntries)},
+    {"AgentxxVerify.M4.WaitState", kWaitStateEntries, countOf(kWaitStateEntries)},
+    {"AgentxxVerify.M5.InstState", kInstStateEntries, countOf(kInstStateEntries)},
+    {"AgentxxVerify.M5.MountState", kMountStateEntries, countOf(kMountStateEntries)},
+    {"AgentxxVerify.M6.Replay", kReplayKindEntries, countOf(kReplayKindEntries)},
+};
+
+/// 模型里有、C++ 侧没有对应结构的类型（原因写清楚）
+const UnmappedDecl kUnmappedTypes[] = {
+    {"AgentxxVerify.M2.Slot",
+     "ToolModule 的内部数组元素（私有），字段同义但不可见"},
+    {"AgentxxVerify.M2.State",
+     "ToolModule 的内部状态（私有 epoch_ / slots_），字段名与模型不同"},
+    {"AgentxxVerify.M2.Token",
+     "对应 C++ 里的凭据（私有 slot_ / generation_，名字与模型的 idx / gen 不同）"},
+    {"AgentxxVerify.M2.Outcome",
+     "C++ 各转移函数直接返回判定码并检出参，没有 Outcome 结构"},
+    {"AgentxxVerify.M2Policy.State",
+     "PolicyModule 的私有字段（名字带下划线），不对外"},
+};
+
+/// 模型里有、C++ 枚举里没有的构造子（原因写清楚）
+const LeanOnlyDecl kLeanOnlyEnumCtors[] = {
+    {"AgentxxVerify.M2.CancelRoute", "none",
+     "取消返回的条目只会是 keep / aborted / abortedBefore；none 是模型里表示「没被取消碰到」的值"},
+};
+
+/// 模型有、产品代码里还没有调用点的操作（原因写清楚；接上之后要从这里删掉）
+const NotWiredDecl kNotWired[] = {
+    {"Policy", "registerMode", "权限中间件还没有「模式」这一层"},
+    {"Policy", "unregisterMode", "权限中间件还没有「模式」这一层"},
+    {"Policy", "setMode", "权限中间件还没有「模式」这一层"},
+    {"Policy", "checkDecisionGen", "产品不保存判定代次（decide 只取结论）"},
+    {"Policy", "checkPath", "路径判定在产品里有自己的实现，还没接模块结论"},
+    {"Tool", "resolveAsk", "询问结果由权限中间件处理，还没有单独喂给模块"},
+    {"Task", "deliverRoute", "产品自己算投递去向，还没接模块结论"},
+    {"Subscriber", "ack", "客户端只在关注时带 lastSeq，还没有单独的确认"},
+};
+
+constexpr const char* kSessionReceivers
+    = "sessionModule_.,model_.,sessionModel.,model.,sessionModule().";
+/// 压缩中止在收尾用的指针上调用（`model->compaction_abort()`），单独给一个前缀
+constexpr const char* kSessionAbortReceivers = "model->";
+constexpr const char* kToolReceivers      = "toolModule.";
+constexpr const char* kPolicyReceivers    = "policy_.";
+constexpr const char* kTaskReceivers      = "taskModule_.";
+constexpr const char* kEventReceivers     = "eventModule_.";
+constexpr const char* kExtensionReceivers = "extensionModule_.";
+constexpr const char* kSubscriberReceivers = "subscriberModule_.";
+
+const OpDecl kOps[] = {
+    // Session（M1）：接收者好几个（sessionModule_ / model_ / sessionModel / model / sessionModule()）
+    XX_OP_MEMBER("Session", "openSession", SessionModule, open, kSessionReceivers),
+    XX_OP_MEMBER("Session", "prepare", SessionModule, prepare_append, kSessionReceivers),
+    XX_OP_MEMBER("Session", "commit", SessionModule, commit, kSessionReceivers),
+    XX_OP_MEMBER("Session", "release", SessionModule, release, kSessionReceivers),
+    XX_OP_MEMBER("Session", "cancel", SessionModule, cancel, kSessionReceivers),
+    XX_OP_MEMBER("Session", "beginTurn", SessionModule, begin_turn, kSessionReceivers),
+    XX_OP_MEMBER("Session", "startStep", SessionModule, start_step, kSessionReceivers),
+    XX_OP_MEMBER("Session", "endStep", SessionModule, end_step, kSessionReceivers),
+    XX_OP_MEMBER("Session", "endTurn", SessionModule, end_turn, kSessionReceivers),
+    XX_OP_MEMBER("Session", "declareTool", SessionModule, declare_tool, kSessionReceivers),
+    XX_OP_MEMBER("Session", "settleTool", SessionModule, settle_tool, kSessionReceivers),
+    XX_OP_MEMBER("Session", "compactionBegin", SessionModule, compaction_begin, kSessionReceivers),
+    XX_OP_MEMBER(
+        "Session", "compactionCommit", SessionModule, compaction_commit, kSessionReceivers),
+    XX_OP_MEMBER(
+        "Session", "compactionAbort", SessionModule, compaction_abort, kSessionAbortReceivers),
+    XX_OP_MEMBER("Session", "streamBegin", SessionModule, stream_begin, kSessionReceivers),
+    XX_OP_MEMBER("Session", "streamChunk", SessionModule, stream_chunk, kSessionReceivers),
+    XX_OP_MEMBER("Session", "streamFinalize", SessionModule, stream_finalize, kSessionReceivers),
+    XX_OP_MEMBER("Session", "streamAbort", SessionModule, stream_abort, kSessionReceivers),
+    XX_OP_MEMBER("Session", "enqueueInput", SessionModule, enqueue_input, kSessionReceivers),
+    XX_OP_MEMBER("Session", "claimInput", SessionModule, claim_input, kSessionReceivers),
+    XX_OP_MEMBER("Session", "commitClaim", SessionModule, commit_claim, kSessionReceivers),
+    XX_OP_MEMBER("Session", "dropClaim", SessionModule, drop_claim, kSessionReceivers),
+    XX_OP_MEMBER("Session", "openInterrupt", SessionModule, open_interrupt, kSessionReceivers),
+    XX_OP_MEMBER(
+        "Session", "resolveInterrupt", SessionModule, resolve_interrupt, kSessionReceivers),
+    // Tool（M2）
+    XX_OP_MEMBER("Tool", "declare", ToolModule, declare, kToolReceivers),
+    XX_OP_MEMBER("Tool", "decide", ToolModule, decide, kToolReceivers),
+    XX_OP_MEMBER("Tool", "resolveAsk", ToolModule, resolve_ask, kToolReceivers),
+    XX_OP_MEMBER("Tool", "grant", ToolModule, grant, kToolReceivers),
+    XX_OP_MEMBER("Tool", "dispatch", ToolModule, dispatch, kToolReceivers),
+    XX_OP_MEMBER("Tool", "settle", ToolModule, settle, kToolReceivers),
+    XX_OP_MEMBER("Tool", "publish", ToolModule, publish, kToolReceivers),
+    XX_OP_MEMBER("Tool", "cancel", ToolModule, cancel, kToolReceivers),
+    XX_OP_MEMBER("Tool", "stepEnd", ToolModule, step_end, kToolReceivers),
+    // Policy（M2Policy）
+    XX_OP_MEMBER("Policy", "registerMode", PolicyModule, register_mode, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "unregisterMode", PolicyModule, unregister_mode, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "setMode", PolicyModule, set_mode, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "resolveAsk", PolicyModule, resolve_ask, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "setFullAuth", PolicyModule, set_full_auth, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "disableFullAuth", PolicyModule, disable_full_auth, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "rememberRule", PolicyModule, remember_rule, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "decide", PolicyModule, decide, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "checkDecisionGen", PolicyModule, check_decision, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "checkPath", PolicyModule, check_path, kPolicyReceivers),
+    // Task（M3）
+    XX_OP_MEMBER("Task", "admit", TaskModule, admit, kTaskReceivers),
+    XX_OP_MEMBER("Task", "start", TaskModule, start, kTaskReceivers),
+    XX_OP_MEMBER("Task", "finish", TaskModule, finish, kTaskReceivers),
+    XX_OP_MEMBER("Task", "cancel", TaskModule, cancel, kTaskReceivers),
+    XX_OP_MEMBER("Task", "registerWaiter", TaskModule, register_waiter, kTaskReceivers),
+    XX_OP_MEMBER("Task", "deliverRoute", TaskModule, deliver_route, kTaskReceivers),
+    XX_OP_MEMBER("Task", "deliver", TaskModule, deliver, kTaskReceivers),
+    XX_OP_MEMBER("Task", "claimResult", TaskModule, claim_result, kTaskReceivers),
+    XX_OP_MEMBER("Task", "prune", TaskModule, prune, kTaskReceivers),
+    // Event（M4）
+    XX_OP_MEMBER("Event", "define", EventModule, define, kEventReceivers),
+    XX_OP_MEMBER("Event", "publish", EventModule, publish, kEventReceivers),
+    XX_OP_MEMBER("Event", "endEvent", EventModule, end, kEventReceivers),
+    XX_OP_MEMBER("Event", "remove", EventModule, remove, kEventReceivers),
+    XX_OP_MEMBER("Event", "watch", EventModule, watch, kEventReceivers),
+    XX_OP_MEMBER("Event", "fulfill", EventModule, fulfill, kEventReceivers),
+    XX_OP_MEMBER("Event", "expire", EventModule, expire, kEventReceivers),
+    XX_OP_MEMBER("Event", "cancelWait", EventModule, cancel_wait, kEventReceivers),
+    XX_OP_MEMBER("Event", "armTimer", EventModule, arm_timer, kEventReceivers),
+    XX_OP_MEMBER("Event", "fireTimer", EventModule, fire_timer, kEventReceivers),
+    XX_OP_MEMBER("Event", "cancelTimer", EventModule, cancel_timer, kEventReceivers),
+    // Extension（M5）
+    XX_OP_MEMBER("Extension", "loadInstance", ExtensionModule, load_instance, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "stopInstance", ExtensionModule, stop_instance, kExtensionReceivers),
+    XX_OP_MEMBER(
+        "Extension", "destroyInstance", ExtensionModule, destroy_instance, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "beginMount", ExtensionModule, begin_mount, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "registerItem", ExtensionModule, register_item, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "sealMount", ExtensionModule, seal, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "unmountBegin", ExtensionModule, unmount_begin, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "acquireLease", ExtensionModule, acquire_lease, kExtensionReceivers),
+    XX_OP_MEMBER("Extension", "releaseLease", ExtensionModule, release_lease, kExtensionReceivers),
+    XX_OP_MEMBER(
+        "Extension", "cleanupComplete", ExtensionModule, cleanup_complete, kExtensionReceivers),
+    XX_OP_MEMBER(
+        "Extension", "cleanupTimeout", ExtensionModule, cleanup_timeout, kExtensionReceivers),
+    XX_OP_MEMBER(
+        "Extension", "receiveReceipt", ExtensionModule, receive_receipt, kExtensionReceivers),
+    XX_OP_FREE("Extension", "checkDependencies", check_dependencies, ""),
+    // DispatchPlan（M5 分发计划，自由函数）
+    XX_OP_FREE("DispatchPlan", "planDispatch", plan_dispatch, ""),
+    XX_OP_FREE("DispatchPlan", "nextListener", next_listener, ""),
+    XX_OP_FREE("DispatchPlan", "leaveListener", leave_listener, ""),
+    XX_OP_FREE("DispatchPlan", "closePlan", close_plan, ""),
+    // Subscriber（M6）
+    XX_OP_MEMBER("Subscriber", "attach", SubscriberModule, attach, kSubscriberReceivers),
+    XX_OP_MEMBER("Subscriber", "detach", SubscriberModule, detach, kSubscriberReceivers),
+    XX_OP_MEMBER("Subscriber", "publish", SubscriberModule, publish, kSubscriberReceivers),
+    XX_OP_MEMBER("Subscriber", "ack", SubscriberModule, ack, kSubscriberReceivers),
+    XX_OP_MEMBER(
+        "Subscriber", "replayRequest", SubscriberModule, replay_request, kSubscriberReceivers),
+    XX_OP_MEMBER("Subscriber", "beginGrace", SubscriberModule, begin_grace, kSubscriberReceivers),
+    XX_OP_MEMBER(
+        "Subscriber", "expireGrace", SubscriberModule, expire_grace, kSubscriberReceivers),
+    XX_OP_MEMBER("Subscriber", "reconnected", SubscriberModule, reconnected, kSubscriberReceivers),
+};
+
+/// 读进来的 schema.txt
+struct VerifySchema {
+    std::vector<std::string>                         codes;
+    std::map<std::string, std::vector<std::string>>  enums;
+    std::map<std::string, std::vector<std::string>>  structs;
+    std::vector<std::pair<std::string, std::string>> ops; // (模块, 操作)
+};
+
+bool loadVerifySchema(VerifySchema* out) {
+    const auto    path = sourceFilePath("test/fixtures/state_machine/schema.txt");
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        return false;
+    }
+    std::string line;
+    while (std::getline(ifs, line)) {
+        const auto sv = trimSpaces(line);
+        if (sv.empty() || sv.front() == '#') {
+            continue;
+        }
+        const auto parts = splitSpaces(sv);
+        if (parts.empty()) {
+            continue;
+        }
+        if (parts[0] == "code" && parts.size() == 2) {
+            out->codes.emplace_back(parts[1]);
+        } else if ((parts[0] == "enum" || parts[0] == "struct") && parts.size() >= 3) {
+            std::vector<std::string> names;
+            for (size_t i = 2; i < parts.size(); ++i) {
+                names.emplace_back(parts[i]);
+            }
+            if (parts[0] == "enum") {
+                out->enums.emplace(std::string{parts[1]}, std::move(names));
+            } else {
+                out->structs.emplace(std::string{parts[1]}, std::move(names));
+            }
+        } else if (parts[0] == "op" && parts.size() == 3) {
+            out->ops.emplace_back(std::string{parts[1]}, std::string{parts[2]});
+        }
+    }
+    return true;
+}
+
+const char* unmappedReason(std::string_view leanType) {
+    for (const auto& d : kUnmappedTypes) {
+        if (leanType == d.leanType) {
+            return d.reason;
+        }
+    }
+    return nullptr;
+}
+
+bool isLeanOnlyCtor(std::string_view leanType, std::string_view ctor) {
+    for (const auto& d : kLeanOnlyEnumCtors) {
+        if (leanType == d.leanType && ctor == d.name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 模型清单与 C++ 声明逐项对照（判定码、枚举、结构字段、操作名）
+void testVerifySchema() {
+    VerifySchema schema;
+    if (!loadVerifySchema(&schema)) {
+        ++XX_TEST_FAILED;
+        TEST_FAIL << "缺少模型清单 test/fixtures/state_machine/schema.txt"
+                  << "（用 agent/script/lean_check 生成）" << std::endl;
+        return;
+    }
+
+    // 判定码：Lean 构造子顺序 == C++ Code 值顺序 == codeName
+    XX_TEST_EXPECT_EQ(schema.codes.size(), countOf(kAllCodes));
+    for (size_t i = 0; i < schema.codes.size() && i < countOf(kAllCodes); ++i) {
+        XX_TEST_EXPECT_EQ(std::string{codeName(kAllCodes[i])}, schema.codes[i]);
+        XX_TEST_EXPECT_EQ(static_cast<int>(kAllCodes[i]), static_cast<int>(i));
+    }
+
+    // 枚举：构造子名与 C++ 枚举量一一对应（按声明表里的 lean 名对上）
+    for (const auto& [leanType, ctors] : schema.enums) {
+        const EnumDecl* decl = nullptr;
+        for (const auto& d : kEnums) {
+            if (leanType == d.leanType) {
+                decl = &d;
+            }
+        }
+        if (decl == nullptr) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "模型枚举 " << leanType << " 没有 C++ 声明（或没登记进未映射清单）"
+                      << std::endl;
+            continue;
+        }
+        for (const auto& ctor : ctors) {
+            bool found = false;
+            for (size_t i = 0; i < decl->count; ++i) {
+                if (ctor == decl->entries[i].leanCtor) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found || isLeanOnlyCtor(leanType, ctor)) {
+                ++XX_TEST_PASSED;
+            } else {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << "模型枚举 " << leanType << " 的构造子 " << ctor
+                          << " 在 C++ 枚举里没有对应（或没登记进仅模型清单）" << std::endl;
+            }
+        }
+    }
+    // 声明表里的每一项都要在模型里出现
+    for (const auto& decl : kEnums) {
+        const auto it = schema.enums.find(decl.leanType);
+        if (it == schema.enums.end()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "C++ 枚举声明 " << decl.leanType << " 在模型里找不到" << std::endl;
+            continue;
+        }
+        for (size_t i = 0; i < decl.count; ++i) {
+            const std::string name = decl.entries[i].leanCtor;
+            if (std::find(it->second.begin(), it->second.end(), name) == it->second.end()) {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << "C++ 枚举声明 " << decl.leanType << " 的 " << name
+                          << " 在模型里找不到" << std::endl;
+            }
+        }
+    }
+
+    // 结构：Lean 字段名都要是 C++ 记录的成员
+    for (const auto& [leanType, fields] : schema.structs) {
+        const StructDecl* decl = nullptr;
+        for (const auto& d : kStructs) {
+            if (leanType == d.leanType) {
+                decl = &d;
+            }
+        }
+        if (decl == nullptr) {
+            const auto reason = unmappedReason(leanType);
+            if (reason == nullptr) {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << "模型结构 " << leanType << " 没有 C++ 声明（或没登记进未映射清单）"
+                          << std::endl;
+            } else {
+                ++XX_TEST_PASSED;
+            }
+            continue;
+        }
+        for (const auto& field : fields) {
+            bool found = false;
+            for (size_t i = 0; i < decl->count; ++i) {
+                if (field == decl->fields[i].name) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                ++XX_TEST_PASSED;
+            } else {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << "模型结构 " << leanType << " 的字段 " << field
+                          << " 在 C++ 记录里找不到" << std::endl;
+            }
+        }
+    }
+    for (const auto& decl : kStructs) {
+        if (schema.structs.find(decl.leanType) == schema.structs.end()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "C++ 结构声明 " << decl.leanType << " 在模型里找不到" << std::endl;
+        }
+    }
+
+    // 操作名：模型里的操作与 C++ 声明表一一对应
+    std::vector<std::pair<std::string, std::string>> declared;
+    for (const auto& op : kOps) {
+        declared.emplace_back(op.module, op.leanOp);
+    }
+    for (const auto& item : schema.ops) {
+        if (std::find(declared.begin(), declared.end(), item) == declared.end()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "模型操作 " << item.first << "." << item.second
+                      << " 没有 C++ 声明" << std::endl;
+        } else {
+            ++XX_TEST_PASSED;
+        }
+    }
+    for (const auto& item : declared) {
+        if (std::find(schema.ops.begin(), schema.ops.end(), item) == schema.ops.end()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "C++ 操作声明 " << item.first << "." << item.second
+                      << " 在模型里找不到" << std::endl;
+        }
+    }
+}
+
+/// 产品源码里是否有形如 `receiver + 名字 + "("` 的调用
+/// - receiver 为空串时按自由函数找
+/// - 匹配位置的前一个字符不能是标识符字符，避免 `selected_model.xxx(` 之类误命中
+bool hasCall(std::string_view content, std::string_view receiver, std::string_view name) {
+    std::string needle;
+    needle.reserve(receiver.size() + name.size() + 1);
+    needle.append(receiver);
+    needle.append(name);
+    needle.push_back('(');
+    size_t pos = 0;
+    while ((pos = content.find(needle, pos)) != std::string_view::npos) {
+        bool ok = true;
+        if (pos > 0) {
+            const auto prev = static_cast<unsigned char>(content[pos - 1]);
+            ok              = !(std::isalnum(prev) != 0 || prev == '_');
+        }
+        if (ok) {
+            return true;
+        }
+        pos += 1;
+    }
+    return false;
+}
+
+/// 读入产品源码（lib/src 与 lib/include，跳过 verify 自己的实现目录）
+void loadProductSources(std::vector<std::string>* out) {
+    const auto root = sourceRootDir();
+    for (const auto* sub : {"lib/src", "lib/include"}) {
+        const auto    dir = root / sub;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) {
+            continue;
+        }
+        for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            std::error_code fileEc;
+            if (!it->is_regular_file(fileEc)) {
+                continue;
+            }
+            const auto ext = it->path().extension().string();
+            if (ext != ".cpp" && ext != ".h") {
+                continue;
+            }
+            if (it->path().generic_string().find("/verify/") != std::string::npos) {
+                continue;
+            }
+            std::ifstream ifs(it->path(), std::ios::binary);
+            if (!ifs) {
+                continue;
+            }
+            out->emplace_back(
+                std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()
+            );
+        }
+    }
+}
+
+/// 接入点覆盖：模型里的每个操作在产品代码里要么有调用点，要么登记进未接入清单
+void testVerifyCoverage() {
+    if (sourceRootDir().empty()) {
+        ++XX_TEST_FAILED;
+        TEST_FAIL << "state_machine: agent 源码根目录未找到，接入点覆盖检查没有执行"
+                  << std::endl;
+        return;
+    }
+    std::vector<std::string> sources;
+    loadProductSources(&sources);
+
+    std::vector<std::pair<std::string, std::string>> wired;
+    std::vector<std::pair<std::string, std::string>> unwired;
+    for (const auto& op : kOps) {
+        if (!op.present) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "操作声明 " << op.module << "." << op.leanOp << " 的 " << op.cppName
+                      << " 在 verify 模块里找不到" << std::endl;
+            continue;
+        }
+        bool               found    = false;
+        const std::string_view receivers{op.receivers};
+        size_t             start    = 0;
+        while (!found) {
+            const auto comma = receivers.find(',', start);
+            const auto part  = comma == std::string_view::npos
+                                   ? receivers.substr(start)
+                                   : receivers.substr(start, comma - start);
+            for (const auto& content : sources) {
+                if (hasCall(content, part, op.cppName)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (comma == std::string_view::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        if (found) {
+            wired.emplace_back(op.module, op.leanOp);
+        } else {
+            unwired.emplace_back(op.module, op.leanOp);
+        }
+    }
+
+    // 有调用点的不能留在未接入清单里
+    for (const auto& item : wired) {
+        for (const auto& nw : kNotWired) {
+            if (item.first == nw.module && item.second == nw.leanOp) {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << "操作 " << item.first << "." << item.second
+                          << " 已有调用点，应从未接入清单里删掉" << std::endl;
+                break;
+            }
+        }
+    }
+    // 没有调用点的必须登记进未接入清单
+    for (const auto& item : unwired) {
+        bool listed = false;
+        for (const auto& nw : kNotWired) {
+            if (item.first == nw.module && item.second == nw.leanOp) {
+                listed = true;
+                break;
+            }
+        }
+        if (listed) {
+            ++XX_TEST_PASSED;
+        } else {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "操作 " << item.first << "." << item.second
+                      << " 在产品代码里没有调用点，也没有登记进未接入清单" << std::endl;
+        }
+    }
+    // 未接入清单里的名字都要是模型操作
+    for (const auto& nw : kNotWired) {
+        bool exists = false;
+        for (const auto& op : kOps) {
+            if (std::string_view{op.module} == nw.module
+                && std::string_view{op.leanOp} == nw.leanOp) {
+                exists = true;
+                break;
+            }
+        }
+        if (exists) {
+            ++XX_TEST_PASSED;
+        } else {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "未接入清单里的 " << nw.module << "." << nw.leanOp
+                      << " 不是模型操作" << std::endl;
+        }
+    }
+    TEST_INFO << "state_machine: 接入点覆盖 wired=" << wired.size()
+              << " notWired=" << unwired.size() << std::endl;
+}
+
 } // namespace
 
 TestResult testStateMachine() {
+    testVerifySchema();
+    testVerifyCoverage();
     replayM2Vectors();
     replayM1Vectors();
     replayM3Vectors();

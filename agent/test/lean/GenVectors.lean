@@ -778,6 +778,17 @@ def main (args : List String) : IO UInt32 := do
     | d :: _ => d
     | [] => "fixtures"
   IO.FS.createDirAll (System.FilePath.mk outDir)
+  -- 模型清单（判定码、枚举、结构字段、操作名）：读 AgentxxVerify 的 olean 环境导出
+  Lean.initSearchPath (← Lean.findSysroot)
+    (sp := [(← IO.currentDir) / ".lake" / "build" / "lib" / "lean"])
+  let env ← Lean.importModules #[{ module := `AgentxxVerify }] {}
+  let (schemaText, schemaErrs) := AgentxxVerify.SchemaGen.buildSchema env
+  for e in schemaErrs do
+    IO.eprintln s!"[schema] {e}"
+  if !schemaErrs.isEmpty then
+    return 1
+  IO.FS.writeFile (System.FilePath.mk (outDir ++ "/schema.txt")) schemaText
+  IO.println s!"wrote {outDir}/schema.txt"
   let header :=
     [ "# M2 ToolModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）"
     , "# 每行: <op> <参数...> | <判定码> [token] [缺失列表]"

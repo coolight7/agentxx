@@ -1,0 +1,132 @@
+# 受检模块模型清单（由 agent/test/lean/Schema.lean 从 Lean 环境导出，勿手改）
+# 行格式: code <判定码> | enum <类型> <构造子>... | struct <类型> <字段>... | op <模块> <操作>
+code ok
+code full
+code staleToken
+code wrongPhase
+code wrongEpoch
+code stepMismatch
+code missingCalls
+code duplicate
+code unknown
+code stale
+code noSuchItem
+code notAllowed
+code canceled
+code cycle
+code notDrained
+code pairingBroken
+struct AgentxxVerify.M1.State lastSeq committedSeq pending pendingCount writerEpoch turnActive turnEpoch turnStep stepOpen callsDeclared callsSettled compacting compactCut compactSpan hasOpenPair openPairAt usage streamOpen streamChunks inboxQueued inboxClaimed inboxPromoted claimOpen claimGen interruptOpen interruptId interruptEpoch
+enum AgentxxVerify.M2.AskOutcome allowedOnce rejected canceled unavailable
+enum AgentxxVerify.M2.CancelRoute none keep aborted abortedBeforeDispatch
+enum AgentxxVerify.M2.Decision allow deny ask
+struct AgentxxVerify.M2.Outcome code token tag route missing
+enum AgentxxVerify.M2.Phase free declared denied askPending askRejected granted grantIssued dispatched settled published canceledBefore canceledAfter
+struct AgentxxVerify.M2.Slot gen epoch step tag phase
+struct AgentxxVerify.M2.State epoch slots
+struct AgentxxVerify.M2.Token idx gen
+struct AgentxxVerify.M2Policy.ModeSlot used source requiresAsk
+enum AgentxxVerify.M2Policy.PathVerdict allow requiresApproval deny
+struct AgentxxVerify.M2Policy.State policyGen modeGen currentMode modes fullAuth resolvedAsk decisionGen hasDecision
+enum AgentxxVerify.M2Policy.Verdict allow deny ask
+enum AgentxxVerify.M3.Delivery none delivered
+enum AgentxxVerify.M3.Route toWaiter toSession eventOnly
+struct AgentxxVerify.M3.State st hasWaiter delivery claimed pruned
+enum AgentxxVerify.M3.TaskState submitted queued running finished canceled failed
+enum AgentxxVerify.M4.EvState open ended removed
+struct AgentxxVerify.M4.State defined ev owner publishMask wait timerArmed
+enum AgentxxVerify.M4.WaitState none pending fulfilled expired canceled
+enum AgentxxVerify.M5.InstState loading running stopped destroyed
+enum AgentxxVerify.M5.MountState idle mounting active unmounting released quarantined
+struct AgentxxVerify.M5.Plan opened listeners cursor active
+struct AgentxxVerify.M5.State inst mnt gen regs leases cleanupReceipt
+enum AgentxxVerify.M6.Replay range fullSync stale
+struct AgentxxVerify.M6.State attached watermark publishedSeq retainedFrom graceActive graceDone
+op Session openSession
+op Session prepare
+op Session commit
+op Session release
+op Session cancel
+op Session beginTurn
+op Session startStep
+op Session endStep
+op Session endTurn
+op Session declareTool
+op Session settleTool
+op Session compactionBegin
+op Session compactionCommit
+op Session compactionAbort
+op Session streamBegin
+op Session streamChunk
+op Session streamFinalize
+op Session streamAbort
+op Session enqueueInput
+op Session claimInput
+op Session commitClaim
+op Session dropClaim
+op Session openInterrupt
+op Session resolveInterrupt
+op Tool declare
+op Tool decide
+op Tool resolveAsk
+op Tool grant
+op Tool dispatch
+op Tool settle
+op Tool publish
+op Tool cancel
+op Tool stepEnd
+op Policy registerMode
+op Policy unregisterMode
+op Policy setMode
+op Policy resolveAsk
+op Policy setFullAuth
+op Policy disableFullAuth
+op Policy rememberRule
+op Policy decide
+op Policy checkDecisionGen
+op Policy checkPath
+op Task admit
+op Task start
+op Task finish
+op Task cancel
+op Task registerWaiter
+op Task deliverRoute
+op Task deliver
+op Task claimResult
+op Task prune
+op Event define
+op Event publish
+op Event endEvent
+op Event remove
+op Event watch
+op Event fulfill
+op Event expire
+op Event cancelWait
+op Event armTimer
+op Event fireTimer
+op Event cancelTimer
+op Extension loadInstance
+op Extension stopInstance
+op Extension destroyInstance
+op Extension beginMount
+op Extension registerItem
+op Extension sealMount
+op Extension unmountBegin
+op Extension acquireLease
+op Extension releaseLease
+op Extension cleanupComplete
+op Extension cleanupTimeout
+op Extension receiveReceipt
+op Extension checkDependencies
+op DispatchPlan planDispatch
+op DispatchPlan nextListener
+op DispatchPlan leaveListener
+op DispatchPlan closePlan
+op Subscriber attach
+op Subscriber detach
+op Subscriber publish
+op Subscriber ack
+op Subscriber replayRequest
+op Subscriber beginGrace
+op Subscriber expireGrace
+op Subscriber reconnected

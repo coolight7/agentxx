@@ -12,3 +12,4 @@ import AgentxxVerify.M3Task
 import AgentxxVerify.M6Subscriber
 import AgentxxVerify.M5Extension
 import AgentxxVerify.M1Session
+import AgentxxVerify.Schema
