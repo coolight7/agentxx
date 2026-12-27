@@ -843,6 +843,9 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         fx->close();
         co_return;
     }
+    // 中断展示行的增量经会话的 io 发出 (产品里由 runTurnAsync 在轮次开始时设为端点的
+    // 适配口；这个用例不跑轮次，直接把适配口交给会话，与产品里询问时的状态一致)
+    sess->io = rt->ioAdapter();
 
     agentxx::middleware::InterruptUi ui;
     ui.blocks.push_back(agentxx::middleware::preset::textBlock("Allow write?"));
