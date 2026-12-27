@@ -206,8 +206,13 @@ ui / session / wire / self / timer / keybind）。增删接口表要同时改
   的清单里登记；
 - 凭据只能由受检模块签发；测试回放用的凭据工厂 `agentxx::verify::TokenReplay` 不得进入
   产品代码（`boundaries` 会检查）；
-- 接入点调用受检模块时，判定码不是 `Ok` 只记日志，不改现有行为；与模型的差异写到
-  `verification.md` 的 §2.3 各小节。
+- 接入点调用受检模块时，判定码不是 `Ok` 走 `verify::check` / `verify::checkf` 上报，不改
+  现有行为（处理方式为 `warn` 时只记警告，为 `assert` 时断言失败）；与模型的差异写到
+  `verification.md` 的 §2.3 各小节；
+- 接入点整块包在 `if constexpr (verify::kRuntimeChecks)` 里：CMake 选项
+  `AGENTXX_VERIFY_RUNTIME_CHECKS` 控制它（Debug 默认开、Release 默认关），关掉时模块调用
+  与上报都不参与编译；打开的构建里由配置 `verify.check_level`（低 / 中 / 高，默认中）与
+  `verify.on_fail`（警告 / 断言，默认警告）决定查多少、出错怎么处理，见 `verification.md` §3。
 
 ## 4. 构建与测试
 

@@ -134,9 +134,18 @@ Lean 里机检的性质（`M2Tool.lean`）：
 | M3 | `AsyncWorkManager`（`async_work.h/.cpp`） | 任务表同一把锁内：submit/admit、start、finish/cancel、deliver、claim_result、register_waiter、prune + forget（复用表项）。排队超时按 `finish(id, false)` 从排队中结束（模型允许排队中结束） |
 | M4 | `EventHub`（`event/hub.h/.cpp`） | 每条记录在模块里有一个数字编号；define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer 同步。一条记录只跟踪一个等待（模型里一份等待状态）。事件结束后再发布会重新打开事件，模块与产品一致（`publish_reopens_ended`） |
 | M5 | `PluginManager`、`PluginMount`、`PluginTool`、`EventStream`（事件总线） | 见 2.3.2 |
-| M6 | `SessionRuntime`、`HostEndpoint` | `sendFocusState` 里 attach / reconnected / retained_from / replay_request（与实际补发对账）；`publishFromSession` 里 publish；`unfocusSession` 与 `onDisconnect` 通知 detach；`startGraceTimer` 里 begin_grace；`onGraceExpired` 里 expire_grace 后 forget |
+| M6 | `SessionRuntime`、`HostEndpoint` | `sendFocusState` 里 attach / reconnected / retained_from / replay_request（与实际补发对账，重放出去的 delta 也记到这条连接的已发布序号上）；`publishFromSession` 里 publish；`unfocusSession` 与 `onDisconnect` 通知 detach；`startGraceTimer` 里 begin_grace；`onGraceExpired` 里 expire_grace 后 forget。模块的已发布序号只跟着发给这条连接的 delta 走：断开期间会话照常产出 delta，所以重放区间的比对只在已发布序号与重放缓冲最新序号相同时做（不同步时跳过） |
 
 M5 的接入见 2.3.2。
+
+M4 两处产品与模型的差别（接入点照下面的方式上报）：
+
+- 重复登记：`EventHub::define` 再次登记同名事件时可以改归属、放宽发布名单（只升不降），
+  模型的 `define` 不能改已有记录；接入点按「remove → forget → define」重新对齐这条记录，
+  并把已结束状态与跟踪中的等待按产品当前状态补回。
+- 结束事件：产品按发布名单（`mayPublish`）放行，模型只允许 owner 结束
+  （`only_owner_can_end`）；接入点以记录归属的身份调 `end`，核对的是状态转移
+  （只在开着时生效）。
 
 ### 2.3.1 会话日志、轮次与收件箱（M1 接入）
 
@@ -163,8 +172,10 @@ M5 的接入见 2.3.2。
 - 流式输出：`Session::beginStreamingView` / `appendStreamingText` / `mergeStreamingThink` /
   `finalizeStreamingView` / `clearStreamingView` 对应 `stream_begin` / `stream_chunk` /
   `stream_finalize` / `stream_abort`，只在装了写入回调的会话上跟踪。
-- 收件箱：`SessionRuntime::persistInputAdmitted` 与 `recoverPendingInputs` 每入一条
-  `enqueue_input(1)`；`run()` 从队列取出后 `claim_input()`，写完已投递状态后 `commit_claim()`。
+- 收件箱：按条记。`run()` 从队列取出一条输入时记「`enqueue_input(1)` → `claim_input()`」
+  （模型一次认领整个队列，所以先放一条再认领），写完已投递状态后 `commit_claim()`；
+  放弃一条还没认领的输入（`persistInputDropped`）记成「入队 → 认领 → 放弃认领」
+  （`drop_claim`）。受理与恢复不记模块，模型的计数只跟着实际投递与丢弃走，不对应队列长度。
 
 已知差异：
 
@@ -176,8 +187,8 @@ M5 的接入见 2.3.2。
 - 流式定稿占下的那一条由下一次展示历史写入提交；展示历史按窗口合并写入，所以再次定稿前
   先刷出待写入队列，队列已被清掉时用 `release()` 归还位置。日志序号以数据库为准，模块里
   的计数只跟着走，可能差一两条事件。
-- `claim_input` 每次一条；模型一次认领整个队列，所以队列里正好只剩一条时，放弃这条输入
-  记作「认领 + 放弃认领」（`drop_claim`）；队列里还有别的条目时只改数据库里的记录状态。
+- 收件箱按条记（见上）：模型一次认领整个队列，所以认领前先记一条入队；模型没有
+  “从队列直接丢弃”的转移，放弃一条输入走「入队 → 认领 → 放弃认领」。
 - 展示增量（`InsertMessage` / `UpdateMessage`）由 `ViewHistory` 在写入生效后经 `Session`
   的增量回调发出：持久化模式下写库成功（日志已提交）才发，写失败不发；内存模式（没有
   会话库）在写入内存窗口后立即发。增量取自提交的那一行（附件只留元数据，`dataUrl`
@@ -254,7 +265,69 @@ M5 的接入见 2.3.2。
   只记已登记条目数；
 - M6 的已发布序号与缓冲窗口起点由调用方告知模块（`publish` 与 `set_retained_from`）。
 
-## 3. C++ 与 Lean 的对应
+## 3. 运行时检查
+
+Lean 证明约束的是模型；实现在运行时拿同一份模型再核一遍，偏差当场报出来。这一层可以
+整个关掉（编译开关），打开的构建里由两个配置决定查多少、出错怎么处理。
+
+### 3.1 编译开关
+
+- CMake 选项 `AGENTXX_VERIFY_RUNTIME_CHECKS`（`agent/CMakeLists.txt`）：非 Release 构建
+  （含 Debug）默认开，Release 默认关；`-DAGENTXX_VERIFY_RUNTIME_CHECKS=ON/OFF` 可以覆盖。
+  顶层把它放进传给 lib / client / test 三个嵌套工程的公共参数。
+- 库（`agent/lib/CMakeLists.txt`）把它导成编译宏 `AGENTXX_VERIFY_RUNTIME=1/0`，选 PUBLIC，
+  随安装的 `agentxx_static` / `agentxx_shared` 一起传给消费方，所以库、测试、客户端拿到
+  同一个取值；宏没有定义时按 0 处理（`verify/runtime.h`）。
+- 关闭时接入点整块不参与编译：`if constexpr (verify::kRuntimeChecks)` 里的模块调用与
+  上报都被去掉，回到没有检查时的代码路径，不带影子状态，也没有检查开销。
+
+### 3.2 两个配置
+
+```yaml
+verify:
+  check_level: medium   # low | medium | high，默认 medium
+  on_fail: warn         # warn | assert，默认 warn
+```
+
+- 键 `verify.check_level`、`verify.on_fail` 是服务端配置键（`agentxx/agent/config_map.h`，
+  见 [config-keys.md](config-keys.md) 与 [configuration.md](configuration.md) §5.1）。
+- `agent/client/main.cpp` 的 `applyServerRuntimeConfig` 读到两个值后调
+  `verify::setRuntimeOptions`，进程启动时生效一次；非法取值在解析层记警告并保留默认值。
+- 只在编译开关打开的构建里有效：关掉时这两个键不改变任何行为。
+
+### 3.3 检查等级
+
+`verify::CheckLevel` 按一次检查要花的功夫分三级，等级不高于配置值才执行：
+
+| 等级 | 查什么 | 开销 |
+|---|---|---|
+| `low` | 一次转移的判定码（模块调用本身） | 一次模块调用，不分配、不遍历 |
+| `medium` | 转移之后核对这一条记录：EventHub 的状态与等待、订阅模块的重放区间 | 几次字段比较 |
+| `high` | 遍历全部记录：EventHub 的 `sweepExpired` 核对每条记录的状态与等待、定时源与模块里的定时器标志、模块里缺了哪条记录 | 随记录数增长，由周期任务跑 |
+
+`low` 在所有等级下都执行，`medium` 在 medium 与 high 下执行，`high` 只在 high 下执行。
+
+### 3.4 处理方式
+
+| 取值 | 做什么 |
+|---|---|
+| `warn`（默认） | 记一条警告日志（`[verify] <操作> refused: <主题> code=<判定码>` 或 `[verify] <比对> mismatch: <主题> (<说明>)`），行为不变 |
+| `assert` | 记一条错误日志后断言失败：测试里换成回调计数（`verify::setAssertHandler`），产品里 `std::abort()` |
+
+上报入口是 `verify::check`（判定码不是 `Ok`）与 `verify::reportMismatch`（核对不一致）；
+接入点用带格式的 `verify::checkf(level, what, code, "id={}", id)`，主题只在确实要报告时
+才格式化。
+
+### 3.5 上报的写法
+
+- 判定码：`what` 写成 `"<模块> model <操作>"`，例如 `event model publish`、
+  `task model deliver`、`session model open`、`subscriber model attach`、
+  `extension model begin_mount`、`toolcall verify declare`。
+- 核对不一致：`what` 写成 `"<模块> model <字段或比对名>"`，例如 `event model state`、
+  `event model wait`、`event model timer`、`event model records`、`subscriber model replay`。
+- 预期就是拒绝的操作不算不一致，按预期值比较（如取消之后迟到的中断应答应返回 `Stale`）。
+
+## 4. C++ 与 Lean 的对应
 
 `verify/tool_module.h` 的类型与 `M2Tool.lean` 的定义同名同义：
 
@@ -274,7 +347,7 @@ M5 的接入见 2.3.2。
 
 改受检模块的状态或转移时，要同时改 Lean 模型与证明，并用下面的脚本重新生成测试向量。
 
-## 4. 怎么跑检查
+## 5. 怎么跑检查
 
 检查由 `agent/script/` 下的独立脚本运行，不进普通构建，也不进 CI。
 
@@ -300,10 +373,10 @@ agent/script/verify_check.sh [--check]
 `PATH`。Lean 版本固定在 `agent/test/lean/lean-toolchain`（`leanprover/lean4:v4.36.0`），
 工程只依赖核心库，没有 Mathlib，也不需要联网。
 
-### 4.1 测试向量
+### 5.1 测试向量
 
-`agent/test/lean/GenVectors.lean` 用固定种子的伪随机数生成转移序列，把「操作 → 判定码、
-新签发的凭据、缺失列表」写成文本，放在 `agent/test/fixtures/state_machine/`：
+`agent/test/lean/GenVectors.lean` 用固定种子的伪随机数生成转移序列，把「操作 → 预期结果」
+写成文本，放在 `agent/test/fixtures/state_machine/`：
 
 ```
 declare 0 0 | ok 0:1
@@ -311,10 +384,26 @@ decide 0 1 ask 0 | ok 0:1
 cancel | ok 0:0:1:abortedBefore
 ```
 
-`agentxx_test state_machine` 逐行回放这些向量（同一顺序调用 C++ 的 `verify::ToolModule`），
-比对判定码、凭据（位置:代次）与缺失列表。任何一行不一致都说明 C++ 实现与 Lean 模型出现了偏差。
+六个受检模块各一份文件：
 
-### 4.2 ESBMC 有界检查
+| 文件 | 回放调用的模块 | 每行比对的结果 |
+|---|---|---|
+| `m1_session_vectors.txt` | `verify::SessionModule` | 判定码（打开、日志、轮次步骤、压缩、流式、收件箱、中断） |
+| `m2_tool_vectors.txt` | `verify::ToolModule` | 判定码、新签发的凭据（位置:代次）、缺失列表、取消路由 |
+| `m3_task_vectors.txt` | `verify::TaskModule` | 判定码、`forget` 的返回值、投递去向 |
+| `m4_event_vectors.txt` | `verify::EventModule` | 判定码、`forget` 的返回值 |
+| `m5_extension_vectors.txt` | `verify::ExtensionModule` 与分发计划 | 判定码、`forget` 的返回值、取到的监听者 |
+| `m6_subscriber_vectors.txt` | `verify::SubscriberModule` | 判定码、`forget` 的返回值、重放结果（`range lo hi` / `fullSync` / `stale`） |
+
+M3 / M4 / M5 / M6 的模型是单个记录，C++ 侧是一张容量 4 的表：生成器自己按表的规则选键、
+判重复与表满，模型函数只负责记录内部的状态转移（表自带的 `forget` 回收也由生成器模拟）。
+每份文件两段固定种子（12345、987654321），每段 600 步（M2 是 400 步）；每段开头是
+`reset | ok`，C++ 侧据此重建模块。
+
+`agentxx_test state_machine` 逐行回放这些向量（同一顺序调用 C++ 侧对应模块），比对每行
+「|」右边的预期结果。任何一行不一致都说明 C++ 实现与 Lean 模型出现了偏差。
+
+### 5.2 ESBMC 有界检查
 
 `agent/test/lean/esbmc/m2_tool_bmc.cpp` 是 M2 转移规则的一份不依赖标准库的副本
 （定长数组 + 整数状态），带不变量与语义性质的断言。脚本按
@@ -336,17 +425,18 @@ cancel | ok 0:0:1:abortedBefore
   非 ESBMC 分支把 `nondet_uint` 换成固定种子的伪随机数，用 `clang++ m2_tool_bmc.cpp`
   编译并运行，断言全部成立。
 
-## 5. 证明覆盖与可信基
+## 6. 证明覆盖与可信基
 
 - **被证明的**：Lean 模型里的状态机与不变量（由 `lake build` 机检）。
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、模型。
-  C++ 与模型的一致性靠第 3 节的对应约定、第 4.1 节的向量回放测试与代码评审保证，
+  C++ 与模型的一致性靠第 4 节的对应约定、第 5.1 节的向量回放测试、第 3 节的运行时检查
+  与代码评审保证，
   不把 C++ 实现称为「已证明」。
 - **尚未接入的部分**：插件 ABI 的凭据化（`PluginxxScopeRef` 与 vtable 调用带模块签发的凭据）；
   中间件链与广播订阅的分发计划（在第三方 `cxx_pluginxx` 里）。六个受检模块已接入产品路径，
   各自差异见 2.3.1、2.3.2；接入点的定理只约束模块本身，不改变其余代码。
 
-## 6. 识别约定与检查
+## 7. 识别约定与检查
 
 - 受检模块属于 `agent/lib` 的子模块 `verify`，它不引用 libagentxx 的其它子模块
   （`boundaries` 规则 18 的清单里登记为 `{"verify", ""}`）。

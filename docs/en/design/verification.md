@@ -151,9 +151,19 @@ Where they are connected:
 | M3 | `AsyncWorkManager` (`async_work.h/.cpp`) | inside the same lock as the task table: submit/admit, start, finish/cancel, deliver, claim_result, register_waiter, prune + forget (reuse an entry). A queue timeout ends the task from the queue with `finish(id, false)` (the model allows finishing from the queue) |
 | M4 | `EventHub` (`event/hub.h/.cpp`) | each record has a numeric id in the module; define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer stay in sync. One record tracks one wait (the model has one wait state). Publishing after end reopens the event; the module and the product agree (`publish_reopens_ended`) |
 | M5 | `PluginManager`, `PluginMount`, `PluginTool`, `EventStream` (event bus) | see 2.3.2 |
-| M6 | `SessionRuntime`, `HostEndpoint` | attach / reconnected / retained_from / replay_request inside `sendFocusState` (reconciled with what is actually sent); publish in `publishFromSession`; detach from `unfocusSession` and `onDisconnect`; begin_grace in `startGraceTimer`; expire_grace then forget in `onGraceExpired` |
+| M6 | `SessionRuntime`, `HostEndpoint` | attach / reconnected / retained_from / replay_request inside `sendFocusState` (reconciled with what is actually sent; replayed deltas are recorded as published for that connection too); publish in `publishFromSession`; detach from `unfocusSession` and `onDisconnect`; begin_grace in `startGraceTimer`; expire_grace then forget in `onGraceExpired`. The published sequence of the module only follows the deltas sent to that connection, while the session keeps producing deltas while the connection is away: the replay range is only compared when the published sequence equals the newest sequence in the replay buffer (otherwise the comparison is skipped) |
 
 The M5 integration is described in 2.3.2.
+
+Two places where the product and the model differ for M4 (the integration point reports both):
+
+- Re-definition: `EventHub::define` can change the owner and widen the publish mask (only ever
+  widened) when the same event is defined again, while the model `define` cannot change an
+  existing record; the integration point realigns the record with remove -> forget -> define
+  and restores the ended state and a tracked wait from the current product state.
+- Ending an event: the product allows anyone in the publish mask (`mayPublish`), while the model
+  only allows the owner (`only_owner_can_end`); the integration point calls `end` with the record
+  owner and checks the state transition (ending only takes effect while open).
 
 ### 2.3.1 Session log, turns and inbox (M1 integration)
 
@@ -186,9 +196,12 @@ does not change behaviour.
 - Streaming output: `Session::beginStreamingView` / `appendStreamingText` / `mergeStreamingThink`
   / `finalizeStreamingView` / `clearStreamingView` map to `stream_begin` / `stream_chunk` /
   `stream_finalize` / `stream_abort`, tracked only on sessions that have write callbacks.
-- Inbox: `SessionRuntime::persistInputAdmitted` and `recoverPendingInputs` call
-  `enqueue_input(1)` per added entry; `run()` calls `claim_input()` after taking an item from
-  the queue and `commit_claim()` after writing the delivered status.
+- Inbox: tracked per item. When `run()` takes one input from the queue it records
+  `enqueue_input(1)` then `claim_input()` (the model claims the whole queue at once, so one
+  entry is added first) and `commit_claim()` after writing the delivered status; dropping an
+  input that was not claimed yet (`persistInputDropped`) is recorded as enqueue -> claim ->
+  `drop_claim`. Admission and recovery are not recorded: the module counters follow what is
+  actually delivered or dropped, not the queue length.
 
 Known differences:
 
@@ -203,9 +216,9 @@ Known differences:
   view history coalesces writes, so another finalize first flushes the pending queue, and when
   the queue is already gone `release()` gives the slot back. The database owns the log sequence
   numbers; the counters in the module follow along and may be off by one or two events.
-- `claim_input` takes one item at a time; the model claims the whole queue at once, so when a
-  single item is left in the queue, dropping it is recorded as claim + `drop_claim`; when more
-  items are queued, dropping only changes the record status in the database.
+- The inbox is tracked per item (see above): the model claims the whole queue at once, so one
+  entry is queued right before claiming; the model has no "drop from the queue" transition, so
+  dropping an input goes by enqueue -> claim -> drop claim.
 - View deltas (`InsertMessage` / `UpdateMessage`) are emitted by `ViewHistory` through the
   delta callback of `Session` after a write takes effect: with a session store the delta is
   sent only when the store write succeeds (the log is committed) and is skipped when the
@@ -308,7 +321,80 @@ A few simplifications (the same in C++ and Lean, visible in the tests):
 - M6's published sequence and buffer window start are told to the module by the caller
   (`publish` and `set_retained_from`).
 
-## 3. C++ and Lean correspondence
+## 3. Runtime checks
+
+The Lean proofs constrain the model; the implementation checks itself against the same model
+at run time and reports any divergence on the spot. This layer can be compiled out, and in a
+build that has it the configuration decides how much is checked and what happens on a report.
+
+### 3.1 Compile switch
+
+- CMake option `AGENTXX_VERIFY_RUNTIME_CHECKS` (`agent/CMakeLists.txt`): on by default for
+  non-Release builds (Debug included), off by default for Release;
+  `-DAGENTXX_VERIFY_RUNTIME_CHECKS=ON/OFF` overrides it. The top level passes it on to the three
+  nested projects (lib / client / test).
+- The library (`agent/lib/CMakeLists.txt`) turns it into the compile definition
+  `AGENTXX_VERIFY_RUNTIME=1/0`, marked PUBLIC so the installed `agentxx_static` /
+  `agentxx_shared` carry it to consumers: library, tests and client see the same value. When
+  the macro is undefined it counts as 0 (`verify/runtime.h`).
+- With the switch off the integration blocks are not compiled at all: the module calls and
+  reports inside `if constexpr (verify::kRuntimeChecks)` disappear, leaving the code path as it
+  was before the checks, with no shadow state and no checking cost.
+
+### 3.2 The two configuration keys
+
+```yaml
+verify:
+  check_level: medium   # low | medium | high, default medium
+  on_fail: warn         # warn | assert, default warn
+```
+
+- The keys `verify.check_level` and `verify.on_fail` are server configuration keys
+  (`agentxx/agent/config_map.h`; see [config-keys.md](config-keys.md) and
+  [configuration.md](configuration.md) §5.1).
+- `applyServerRuntimeConfig` in `agent/client/main.cpp` reads both values and calls
+  `verify::setRuntimeOptions`; it takes effect once at process start. An invalid value logs a
+  warning in the parser and keeps the default.
+- The keys only matter in a build with the compile switch on: with the switch off they do not
+  change any behaviour.
+
+### 3.3 Check levels
+
+`verify::CheckLevel` splits checks by the effort one check takes; a check runs only when its
+level is not above the configured one:
+
+| Level | What it checks | Cost |
+|---|---|---|
+| `low` | the result code of one transition (the module call itself) | one module call, no allocation, no scanning |
+| `medium` | one record right after a transition: the event state and wait in `EventHub`, the replay range in the subscriber module | a few field comparisons |
+| `high` | all records: `sweepExpired` in `EventHub` checks the state and wait of every record, the timer sources against the timer flags in the module, and which records are missing from the module | grows with the number of records, run by a periodic task |
+
+`low` runs at every level, `medium` at medium and high, `high` only at high.
+
+### 3.4 What happens on a report
+
+| Value | Effect |
+|---|---|
+| `warn` (default) | one warning log line (`[verify] <operation> refused: <subject> code=<code>` or `[verify] <check> mismatch: <subject> (<detail>)`); behaviour unchanged |
+| `assert` | one error log line, then an assertion failure: tests swap in a callback (`verify::setAssertHandler`), the product calls `std::abort()` |
+
+The entry points are `verify::check` (result code other than `Ok`) and `verify::reportMismatch`
+(a reconciliation mismatch); integration points use the formatting variant
+`verify::checkf(level, what, code, "id={}", id)`, which formats the subject only when a report
+is actually made.
+
+### 3.5 Naming in reports
+
+- Result codes: `what` reads `"<module> model <operation>"`, e.g. `event model publish`,
+  `task model deliver`, `session model open`, `subscriber model attach`,
+  `extension model begin_mount`, `toolcall verify declare`.
+- Reconciliation mismatches: `what` reads `"<module> model <field or check>"`, e.g.
+  `event model state`, `event model wait`, `event model timer`, `event model records`,
+  `subscriber model replay`.
+- A refusal that is expected is not a mismatch and is compared against the expected code (for
+  example an interrupt response that arrives after cancel must return `Stale`).
+
+## 4. C++ and Lean correspondence
 
 The types of `verify/tool_module.h` have the same names and meaning as the definitions in
 `M2Tool.lean`:
@@ -332,7 +418,7 @@ Two known differences in spelling:
 When changing the state or a transition of a checked module, change the Lean model and proofs
 too, and regenerate the test vectors with the script below.
 
-## 4. How to run the checks
+## 5. How to run the checks
 
 The checks are run by standalone scripts under `agent/script/`; they are not part of the
 normal build or of CI.
@@ -360,11 +446,11 @@ Toolchain lookup order: environment variable `AGENTXX_LEAN_BIN` (the directory h
 `agent/test/lean/lean-toolchain` (`leanprover/lean4:v4.36.0`); the project only depends on the
 core library, without Mathlib and without network access.
 
-### 4.1 Test vectors
+### 5.1 Test vectors
 
 `agent/test/lean/GenVectors.lean` generates transition sequences with a fixed-seed pseudo
-random generator and writes "operation -> result code, newly issued tokens, missing list" as
-text into `agent/test/fixtures/state_machine/`:
+random generator and writes "operation -> expected result" as text into
+`agent/test/fixtures/state_machine/`:
 
 ```
 declare 0 0 | ok 0:1
@@ -372,12 +458,29 @@ decide 0 1 ask 0 | ok 0:1
 cancel | ok 0:0:1:abortedBefore
 ```
 
-`agentxx_test state_machine` replays these vectors line by line (calling the C++
-`verify::ToolModule` in the same order) and compares result codes, tokens (slot:generation) and
-missing lists. Any line that differs means the C++ implementation has drifted from the Lean
-model.
+There is one file per checked module:
 
-### 4.2 ESBMC bounded check
+| File | Module replayed | What each line compares |
+|---|---|---|
+| `m1_session_vectors.txt` | `verify::SessionModule` | result codes (open, log writes, turns and steps, compaction, streaming, inbox, interrupt) |
+| `m2_tool_vectors.txt` | `verify::ToolModule` | result codes, newly issued tokens (slot:generation), missing lists, cancel routes |
+| `m3_task_vectors.txt` | `verify::TaskModule` | result codes, `forget` result, delivery route |
+| `m4_event_vectors.txt` | `verify::EventModule` | result codes, `forget` result |
+| `m5_extension_vectors.txt` | `verify::ExtensionModule` and the dispatch plan | result codes, `forget` result, the listener taken |
+| `m6_subscriber_vectors.txt` | `verify::SubscriberModule` | result codes, `forget` result, replay result (`range lo hi` / `fullSync` / `stale`) |
+
+The M3 / M4 / M5 / M6 models describe a single record while the C++ side is a table of capacity
+4: the generator picks keys, decides duplicates and a full table by the table rules itself, and
+the model functions only do the transitions inside a record (the `forget` clean-up of an entry
+is simulated by the generator too). Each file has two fixed seeds (12345, 987654321) of 600
+steps each (400 for M2); every segment starts with `reset | ok`, which makes the C++ side build a
+fresh module.
+
+`agentxx_test state_machine` replays these vectors line by line (calling the matching C++ module
+in the same order) and compares the expected result on the right of `|`. Any line that differs
+means the C++ implementation has drifted from the Lean model.
+
+### 5.2 ESBMC bounded check
 
 `agent/test/lean/esbmc/m2_tool_bmc.cpp` is a copy of the M2 transition rules without the
 standard library (fixed-size arrays and integer state), with assertions for invariants and
@@ -404,21 +507,21 @@ the copy of the rules for a bounded number of steps and does not replace the Lea
   `__ESBMC__`). The non-ESBMC branch replaces `nondet_uint` with fixed-seed pseudo random
   numbers; `clang++ m2_tool_bmc.cpp` builds and runs with all assertions holding.
 
-## 5. Proof coverage and trusted base
+## 6. Proof coverage and trusted base
 
 - **Proved**: the state machines and invariants in the Lean models (machine-checked by
   `lake build`).
 - **Not proved**: the C++ implementations themselves, the compiler and toolchain, the rest of
   libagentxx, plugins, the operating system, the models. The C++ implementation is consistent
-  with the model through the correspondence in section 3, the vector replay tests in 4.1 and
-  code review; the C++ code is not called "proved".
+  with the model through the correspondence in section 4, the vector replay tests in 5.1, the
+  runtime checks in section 3 and code review; the C++ code is not called "proved".
 - **Not integrated yet**: tokens for the plugin ABI (`PluginxxScopeRef` and vtable calls carrying
   a module-issued token); dispatch plans for middleware chains and broadcast subscriptions
   (inside the third-party `cxx_pluginxx`). All six checked modules are connected to product
   paths; their differences are listed in 2.3.1 and 2.3.2; the theorems at the integration points
   only constrain the modules themselves and do not change the rest of the code.
 
-## 6. Identification and checks
+## 7. Identification and checks
 
 - Checked modules live in the `verify` sub-module of `agent/lib`; it does not include other
   sub-modules of libagentxx (in the list of `boundaries` rule 18 it is registered as
