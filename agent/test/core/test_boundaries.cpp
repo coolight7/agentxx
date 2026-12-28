@@ -484,7 +484,7 @@ void checkRenderLayerIncludes(const fs::path& root, Violations& v) {
 /// 永远走不到, 插件按能力表以为可以拿到富组件。因此这里把"声明"与"描述层
 /// 组件表"绑成一条检查规则:
 ///   - 客户端能力数组 (`kTuiBlockNames`) 里每个名字都必须能在组件表里找到
-///     (同大小写; 拼错 / 自造名字立即失败); 客户端专属块（`agentxx.*`）按生成的
+///     (同大小写; 拼错 / 自造名字立即失败); 客户端专属块 `agentxx.*` 按生成的
 ///     客户端块表认;
 ///   - 组件表里 `BlockLevel::Core` 的组件必须全部声明 (核心组件不支持等于
 ///     大面积降级, 属于实现缺口而不是取舍);
@@ -531,7 +531,7 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
                 return true;
             }
         }
-        // 客户端专属块（`agentxx.Diff` 这类）不在基础表里，在生成的客户端块表里
+        // 客户端专属块 `agentxx.Diff` 这类不在基础表里，在生成的客户端块表里
         for (size_t i = 0; i < agentxx::ui::blocks::kClientBlockCount; ++i) {
             if (agentxx::ui::blocks::kClientBlocks[i].kind == name) {
                 return true;
@@ -2143,7 +2143,7 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
 
 /// 规则 20: 受检模块凭据不伪造
 ///
-/// 凭据（位置下标 + 代次）只能由受检模块签发。测试回放用的凭据工厂 `TokenReplay`
+/// 凭据由位置下标与代次组成，只能由受检模块签发。测试回放用的凭据工厂 `TokenReplay`
 /// 只允许出现在 `agent/test` 下；lib / client / plugins / ffi 里出现它的调用就是绕过了模块 API。
 void checkVerifyTokenAccess(const fs::path& root, Violations& v, size_t& scanned) {
     std::vector<fs::path> files;

@@ -564,12 +564,12 @@ asio::awaitable<void> test_dynamic_section_tail() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. 压缩完成后的刷新时机 (A2 / A3 / A4)
+// 5. 压缩完成后的刷新时机
 //
 // - 文件在外部被改动但**没有**发生压缩/资源变更 → 系统提示词不变 (证明没有监听)
 // - 压缩完成 (markDirty(AfterCompaction)) 且内容未变 → 系统提示词逐字节不变,
-//   stablePrefixChanges 不增长 (A2)
-// - 压缩完成且内容变了 → 下一次请求的 system 含新内容, stablePrefixChanges +1 (A3)
+//   stablePrefixChanges 不增长
+// - 压缩完成且内容变了 → 下一次请求的 system 含新内容, stablePrefixChanges +1
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> test_refresh_after_compaction() {
@@ -596,7 +596,7 @@ asio::awaitable<void> test_refresh_after_compaction() {
         co_return;
     }
 
-    // ---- A4: 文件在外部被改动, 但没有压缩/资源变更 → 不刷新 ----
+    // ---- 文件在外部被改动, 但没有压缩/资源变更 → 不刷新 ----
     {
         std::ofstream ofs{utilxx_base::utf8ToPath(memoryFile)};
         ofs << "MEMORY-V2: second version\n";
@@ -616,7 +616,7 @@ asio::awaitable<void> test_refresh_after_compaction() {
     XX_TEST_EXPECT_TRUE(system2.find("MEMORY-V2") == std::string::npos);
     XX_TEST_EXPECT_EQ(session->stablePrefixChanges(), uint64_t{0});
 
-    // ---- A2: 压缩完成但内容未变 → 系统提示词不变, 前缀变化次数不增长 ----
+    // ---- 压缩完成但内容未变 → 系统提示词不变, 前缀变化次数不增长 ----
     // (把文件内容改回与已注入的文本一致: 读盘后内容与当前段落相同)
     {
         std::ofstream ofs{utilxx_base::toCurrentSystemAbsolutePath(memoryFile)};
@@ -631,7 +631,7 @@ asio::awaitable<void> test_refresh_after_compaction() {
     XX_TEST_EXPECT_EQ(system3, system1);
     XX_TEST_EXPECT_EQ(session->stablePrefixChanges(), uint64_t{0});
 
-    // ---- A3: 压缩完成且内容变了 → 下一次请求生效, 前缀变化次数恰好 +1 ----
+    // ---- 压缩完成且内容变了 → 下一次请求生效, 前缀变化次数恰好 +1 ----
     {
         std::ofstream ofs{utilxx_base::toCurrentSystemAbsolutePath(memoryFile)};
         ofs << "MEMORY-V3: third version\n";

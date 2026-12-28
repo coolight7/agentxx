@@ -56,7 +56,7 @@ const TUITheme& theme() {
     return t;
 }
 
-/// 文本里有没有加载动画的一帧（帧字符与消息列表的加载动画同一套 braille 点阵）
+/// 文本里有没有加载动画的一帧: 帧字符与消息列表的加载动画是同一套 braille 点阵
 bool hasSpinnerFrame(const std::string& text) {
     static constexpr std::string_view kFrames[] = {
         "⠋",
@@ -299,8 +299,8 @@ TestResult testTuiUiItems() {
 
     // ---------------- 语义色: 会话角色色由客户端定义追加 ----------------
     {
-        // `tool` / `thinking` 这类角色色不在描述层的基础表里，由 agentxx 的客户端
-        // 定义（agent/schema/agentxx-ui-blocks.def.json）追加；解析时必须原样保留，
+        // `tool` / `thinking` 这类角色色不在描述层的基础表里，由 agentxx 的客户端在
+        // agent/schema/agentxx-ui-blocks.def.json 里定义并追加；解析时必须原样保留，
         // 否则渲染时按角色取不到主题色，会退成普通色。
         auto parsed = pluginxx::ui::parseBlocks(Json::parse(
             R"([{"kind":"Text","text":"工具","color":"tool"},
@@ -312,7 +312,7 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_EQ(parsed[1].color, std::string{"thinking"}); // 写法按定义统一
         XX_TEST_EXPECT_EQ(parsed[2].color, std::string{"normal"});  // 未知色退回默认
 
-        // 渲染时按角色取主题色（与消息列表同一套角色色）
+        // 渲染时按角色取主题色，与消息列表用的是同一套角色色
         auto       res    = renderJson(R"([{"kind":"Text","text":"工具行","color":"tool"}])", ctxFor(20));
         auto       screen = renderScreen(res, 20, 1);
         XX_TEST_EXPECT_TRUE(screen.CellAt(0, 0).foreground_color == theme().toolColor);
@@ -628,7 +628,7 @@ TestResult testTuiUiItems() {
     }
     {
         // align: "stretch" 横向铺满: 无自适应列时剩余宽度均分给各列
-        // 横向铺满用 Expanded（按比例分剩余空间）表达: 两列各一份 → 各 10 列 + 1 列间距
+        // 横向铺满用 Expanded 表达，按比例分剩余空间: 两列各一份 → 各 10 列 + 1 列间距
         auto res = renderJson(
             R"([{"kind":"Row","gap":8,"children":[
             {"kind":"Expanded","child":{"kind":"Text","text":"AA"}},

@@ -95,7 +95,7 @@ bool isTerminalState(AsyncWorkState state) {
            || state == AsyncWorkState::Canceled;
 }
 
-/// 受检任务模块的状态名（核对不一致时写进日志）
+/// 受检任务模块的状态名，核对不一致时写进日志
 const char* taskModelStateName(verify::TaskState st) {
     switch (st) {
         case verify::TaskState::Submitted:
@@ -114,7 +114,7 @@ const char* taskModelStateName(verify::TaskState st) {
     return "?";
 }
 
-/// 产品任务状态对应的模型状态（提交后立即入队，所以不会走到 `submitted`）
+/// 产品任务状态对应的模型状态。提交后立即入队，所以不会走到 `submitted`
 verify::TaskState taskModelStateOf(AsyncWorkState state) {
     switch (state) {
         case AsyncWorkState::Queued:
@@ -131,7 +131,7 @@ verify::TaskState taskModelStateOf(AsyncWorkState state) {
     return verify::TaskState::Queued;
 }
 
-/// 受检任务模块与任务条目核对（中等）: 状态与结果投递标记要一致
+/// 受检任务模块与任务条目核对，中等等级: 状态与结果投递标记要一致
 /// - 只在编译开关打开时比对，不一致只上报，不改产品行为
 void verifyTaskRecord(const verify::TaskModule& mod, uint64_t taskId, const AsyncWorkEntry& entry) {
     if constexpr (verify::kRuntimeChecks) {
@@ -181,7 +181,7 @@ void verifyTaskRecord(const verify::TaskModule& mod, uint64_t taskId, const Asyn
     }
 }
 
-/// 全表核对（高等级）: 任务表里每条任务都要与模型记录对上
+/// 全表核对，高等级: 任务表里每条任务都要与模型记录对上
 void verifyTaskAll(
     const verify::TaskModule&                                mod,
     const std::map<std::string, AsyncWorkEntry, std::less<>>& entries
@@ -197,7 +197,7 @@ void verifyTaskAll(
     }
 }
 
-/// 投递去向的名字（核对不一致时写进日志）
+/// 投递去向的名字，核对不一致时写进日志
 const char* taskRouteName(verify::TaskRoute route) {
     switch (route) {
         case verify::TaskRoute::ToWaiter:
@@ -210,12 +210,12 @@ const char* taskRouteName(verify::TaskRoute route) {
     return "?";
 }
 
-/// 受检任务模块与结果去向核对（中等）
+/// 受检任务模块与结果去向核对，中等等级
 /// - 产品按「有活着的等待方 → 交给等待方；结果被调用方接管 → 只发事件；否则写回会话」决定去向
-/// - 模型按 `deliver_route`（`hasWaiter` / `claimed`）给出结论，两处已知差异不算不一致：
-///   1. 模型的 `hasWaiter` 一旦登记就不清除（产品里等待方超时或取消后会离开）；
-///   2. 取消的任务被调用方接管时不调 `claim_result`（模型只允许对完成的任务登记取走），
-///      模型里这条仍是未取走
+/// - 模型按 `deliver_route` 字段给出结论，取值为 `hasWaiter` / `claimed`，两处已知差异不算不一致：
+///   1. 模型的 `hasWaiter` 一旦登记就不清除，产品里等待方超时或取消后会离开；
+///   2. 取消的任务被调用方接管时不调 `claim_result`，因为模型只允许对完成的任务
+///      登记取走，模型里这条仍是未取走
 void verifyTaskRoute(
     uint64_t          taskId,
     verify::TaskRoute modelRoute,
@@ -230,10 +230,10 @@ void verifyTaskRoute(
             return;
         }
         if (modelRoute == verify::TaskRoute::ToWaiter && woken == 0) {
-            return; // 等待方已经离开（模型没有清除等待者的转移）
+            return; // 等待方已经离开，模型没有清除等待者的转移
         }
         if (productRoute == verify::TaskRoute::EventOnly && resultClaimed) {
-            return; // 取消的任务被调用方接管（模型只允许对完成的任务登记取走）
+            return; // 取消的任务被调用方接管，模型只允许对完成的任务登记取走
         }
         verify::reportMismatch(
             verify::CheckLevel::Medium,
@@ -1530,7 +1530,7 @@ void AsyncWorkManager::finishEntry(
             }
             // 中等核对: 这一条的状态与投递标记要和模型记录一致
             verifyTaskRecord(taskModule_, taskId, it->second);
-            // 中等核对: 结果去向（交给等待方 / 写回会话 / 只发事件）与模型结论一致
+            // 中等核对: 结果去向与模型结论一致。去向分三种，交给等待方、写回会话或只发事件
             if constexpr (verify::kRuntimeChecks) {
                 verifyTaskRoute(
                     taskId,

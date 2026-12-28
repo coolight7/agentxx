@@ -2,14 +2,14 @@
 # check_sdk_negative_compile.sh —— SDK 反例编译检查 (plugin.md §11.1)
 #
 # 验证"错误签名必须编译失败"：hook/capability/tool 的 SDK helper 按返回类型
-# 严格分发，错误签名（如 hook 返回 int）必须在编译期被拒绝，而不是运行期
+# 严格分发，错误签名如 hook 返回 int 必须在编译期被拒绝，而不是在运行期
 # 静默降级。
 #
 # 实现方式：
 # - 从测试构建的 compile_commands.json 提取 `plugin/test_plugin_sdk.cpp` 的真实
-#   编译命令（include 路径/宏/标准/PCH 与正式构建一致），替换输入文件后逐个
+#   编译命令，include 路径、宏、标准与 PCH 都和正式构建一致，替换输入文件后逐个
 #   编译 agent/test/plugin/negative_compile/*.cpp；
-# - 除 positive_control.cpp（必须编译成功，确认环境有效）外，其余片段必须编译
+# - positive_control.cpp 必须编译成功，用来确认环境有效；除它以外，其余片段必须编译
 #   失败；任一行为不符即退出码非 0。
 #
 # 用法: agent/script/check_sdk_negative_compile.sh [compile_commands_dir]

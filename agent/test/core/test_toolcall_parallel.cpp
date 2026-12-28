@@ -6,12 +6,12 @@
 /// 顺序屏障; 结果始终按声明的 tool_call 顺序写回会话。
 ///
 /// 覆盖:
-/// - T1 并行安全工具并发执行 (执行区间重叠) 且完成顺序与声明顺序不同
-/// - T2 结果按声明顺序写回 (完成顺序不影响提交顺序)
-/// - T3 未声明并行安全的工具形成屏障: 与前后调用互不重叠, 顺序严格
-/// - T4 并发上限 (AgentConfig::toolParallelMaxConcurrency) 生效
-/// - T5 取消: 已完成结果保留, 未完成补 [Canceled], 每条 tool_call 都有回复
-/// - T6 未执行即定案的失败 (工具不存在 / 参数 JSON 错) 正文带 `[Error: ...]`,
+/// - 并行安全工具并发执行 (执行区间重叠) 且完成顺序与声明顺序不同
+/// - 结果按声明顺序写回 (完成顺序不影响提交顺序)
+/// - 未声明并行安全的工具形成屏障: 与前后调用互不重叠, 顺序严格
+/// - 并发上限 (AgentConfig::toolParallelMaxConcurrency) 生效
+/// - 取消: 已完成结果保留, 未完成补 [Canceled], 每条 tool_call 都有回复
+/// - 未执行即定案的失败 (工具不存在 / 参数 JSON 错) 正文带 `[Error: ...]`,
 ///   成功的正文不加任何标记
 #include "agentxx-test/core/test_toolcall_parallel.h"
 
@@ -281,7 +281,7 @@ asio::awaitable<bool> waitToolResults(
 } // namespace
 
 // ===========================================================================
-// T1/T2: 并行安全工具并发执行 + 结果按声明顺序写回
+// 并行安全工具并发执行 + 结果按声明顺序写回
 // ===========================================================================
 asio::awaitable<void> test_parallel_tools_run_concurrently() {
     auto sim     = startDaSimServer();
@@ -347,7 +347,7 @@ asio::awaitable<void> test_parallel_tools_run_concurrently() {
 }
 
 // ===========================================================================
-// T3: 未声明并行安全的工具形成顺序屏障
+// 未声明并行安全的工具形成顺序屏障
 // ===========================================================================
 asio::awaitable<void> test_exclusive_tool_is_barrier() {
     auto sim     = startDaSimServer();
@@ -407,7 +407,7 @@ asio::awaitable<void> test_exclusive_tool_is_barrier() {
 }
 
 // ===========================================================================
-// T4: 并发上限生效 (上限 2, 声明 3 个并行安全调用)
+// 并发上限生效 (上限 2, 声明 3 个并行安全调用)
 // ===========================================================================
 asio::awaitable<void> test_parallel_concurrency_limit() {
     auto sim     = startDaSimServer();
@@ -458,7 +458,7 @@ asio::awaitable<void> test_parallel_concurrency_limit() {
 }
 
 // ===========================================================================
-// T5: 取消: 已完成结果保留, 未完成补 [Canceled], 顺序完整
+// 取消: 已完成结果保留, 未完成补 [Canceled], 顺序完整
 // ===========================================================================
 asio::awaitable<void> test_parallel_cancel_keeps_completed() {
     auto sim     = startDaSimServer();
@@ -590,7 +590,7 @@ asio::awaitable<void> test_parallel_cancel_keeps_completed() {
 }
 
 // ===========================================================================
-// T6: 未执行即定案的失败 (工具不存在 / 参数 JSON 错) 正文带 `[Error: ...]`
+// 未执行即定案的失败 (工具不存在 / 参数 JSON 错) 正文带 `[Error: ...]`
 // - 回归背景: 短路径结果曾经直接拿裸错误内容当正文, 模型读不到 `[Error: ...]`
 //   标记 (与提示词的说明对不上); 状态位同时也丢失判定依据
 // - 同时校验: 成功结果的正文不加任何标记, 也不写 `extra.status` (缺省即 ok)

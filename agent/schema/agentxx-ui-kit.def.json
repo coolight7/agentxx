@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
   "kitVersion": 2,
-  "doc": "agentxx 扩展 kit：终端留白规则 + 工具行 / 思考块 / 统计表 / 路径差异 / 状态图 / 确认行等本客户端常用组合（只加载，不含逻辑）",
+  "doc": "agentxx 扩展 kit：终端留白规则 + 工具行 / 思考块 / 统计表 / 路径差异 / 状态图 / 确认行等本客户端常用组合，只加载，不含逻辑",
   "components": [
     {
       "name": "card",
-      "doc": "内容块（覆盖基础 kit：终端卡片的留白更紧）",
+      "doc": "内容块，覆盖基础 kit：终端卡片的留白更紧",
       "params": [
         {"name": "title", "type": "text"},
         {"name": "variant", "type": "string", "default": "card"},
@@ -28,7 +28,7 @@
     },
     {
       "name": "listRow",
-      "doc": "卡片里的一行（覆盖基础 kit：终端行更紧，右侧文字用说明色调）",
+      "doc": "卡片里的一行，覆盖基础 kit：终端行更紧，右侧文字用说明色调",
       "params": [
         {"name": "title", "type": "text", "required": true},
         {"name": "subtitle", "type": "text"},
@@ -73,7 +73,7 @@
     },
     {
       "name": "progressRow",
-      "doc": "一行进度（覆盖基础 kit：agentxx 默认按百分比显示数值）",
+      "doc": "一行进度，覆盖基础 kit：agentxx 默认按百分比显示数值",
       "params": [
         {"name": "label", "type": "text"},
         {"name": "value", "type": "float", "required": true},
@@ -173,7 +173,7 @@
     },
     {
       "name": "sessionStats",
-      "doc": "统计表：可选标题 + 表格（列宽由客户端自动分配）",
+      "doc": "统计表：可选标题 + 表格，列宽由客户端自动分配",
       "params": [
         {"name": "title", "type": "text"},
         {"name": "columns", "type": "columns", "required": true},
@@ -199,7 +199,7 @@
     },
     {
       "name": "pathDiffRow",
-      "doc": "路径差异：可选标题 + 差异对比（目标不支持 `agentxx.Diff` 时退化成等宽文本）",
+      "doc": "路径差异：可选标题 + 差异对比，目标不支持 `agentxx.Diff` 时退化成等宽文本",
       "params": [
         {"name": "path", "type": "string", "required": true},
         {"name": "oldStr", "type": "string", "required": true},
@@ -249,7 +249,7 @@
     },
     {
       "name": "diagramBlock",
-      "doc": "状态图：可选标题 + mermaid 描述（目标不支持 `agentxx.Diagram` 时退化成等宽源码）",
+      "doc": "状态图：可选标题 + mermaid 描述，目标不支持 `agentxx.Diagram` 时退化成等宽源码",
       "params": [{"name": "mermaid", "type": "string", "required": true}, {"name": "title", "type": "text"}],
       "variants": [
         {
@@ -286,7 +286,7 @@
     },
     {
       "name": "interruptRow",
-      "doc": "确认 / 取消行（动作名缺省用中断域内约定：__submit / __cancel）",
+      "doc": "确认 / 取消行，动作名缺省用中断域内约定：__submit / __cancel",
       "params": [
         {"name": "confirmLabel", "type": "text", "required": true},
         {"name": "cancelLabel", "type": "text", "required": true},

@@ -173,7 +173,7 @@ struct TextSelectionHolder {
 
 struct TextSelectionPluginCtx : public PluginBase {
     TextSelectionHolder holder;
-    /// CDP WebSocket 连接 id 的序号（同一个插件实例内递增，连接名不重复）
+    /// CDP WebSocket 连接 id 的序号，同一个插件实例内递增，连接名不重复
     std::atomic<uint64_t> cdpSeq{0};
 
     ~TextSelectionPluginCtx() override {
@@ -276,7 +276,7 @@ std::string cdpWsRoundTrip(
             std::lock_guard<std::mutex> lock(state.mtx);
             state.alive = false;
         }
-        // 退订是提交即返回: 调用方不在这条线程上等主程序的簿记
+        // 退订是提交即返回: 调用方不在这条线程上等主程序记录完成
         agentxx::plugin::unsubscribePluginBroadcastNoWait(ctx.host, ctx.iface.broadcasts, sub);
     };
 

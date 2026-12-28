@@ -537,7 +537,7 @@ std::shared_ptr<agentxx::plugin::ClientUiSnapshot> makeStatusSnapshot(
             doc["blocks"] = utilxx_base::Json::array({block});
             parsed = std::move(doc);
         }
-        // 快照里的文档已解析好（与快照构建走同一条路：parseBlocks）
+        // 快照里的文档已解析好，与快照构建走同一条路，都调 parseBlocks
         auto document       = std::make_shared<pluginxx::ui::Document>();
         document->blocks    = pluginxx::ui::parseBlocks(parsed);
         content->document   = document;

@@ -1,14 +1,14 @@
-/// 一份界面自己的信息（求值时的作用域链）
+/// 一份界面自己的信息，即求值时的作用域链
 ///
 /// 表达式里的名字只有两个来源：
-/// - 文档 `broadcasts` 表（名字 → 广播 id），值由 [UiVariableReader] 按 id 取；
-/// - 作用域（`pluginxx::ui::UiScope`）：主程序给这份界面的信息、参数与
+/// - 文档 `broadcasts` 表，内容是名字 → 广播 id，值由 [UiVariableReader] 按 id 取；
+/// - 作用域 `pluginxx::ui::UiScope`：主程序给这份界面的信息、参数与
 ///   插件给的常量数据，插件用 `scope:agentxx.*` 取值。
 ///
 /// 两件事分开的原因：前者随广播变化，后者在界面生命周期内不变。内容 / overlay /
 /// 工具装饰 / 工具行四种界面共用这一套，各自只是 `values` 里的键不同。
 ///
-/// | 界面 | `values` 里的键（都带 `scope:agentxx.` 前缀） | `args` |
+/// | 界面 | `values` 里的键，都带 `scope:agentxx.` 前缀 | `args` |
 /// |---|---|---|
 /// | 内容 | surface / plugin / id / slot / title / order | 空 |
 /// | overlay | surface / plugin / title | 空 |
@@ -33,19 +33,19 @@
 namespace agentxx {
 namespace plugin {
 
-/// 界面类型（`scope:agentxx.surface` 的取值）
+/// 界面类型，即 `scope:agentxx.surface` 的取值
 inline constexpr std::string_view kUiSurfaceContent = "content";
 inline constexpr std::string_view kUiSurfaceOverlay = "overlay";
 inline constexpr std::string_view kUiSurfaceDecor   = "decor";
 inline constexpr std::string_view kUiSurfaceTool    = "tool";
 
-/// 作用域命名空间（`scope:<命名空间>.*`）
+/// 作用域命名空间，写法是 `scope:<命名空间>.*`
 ///
-/// 这个命名空间由客户端定义（`agentxx_ui_blocks.g.h` 的 `kClientNamespace`）定下，
+/// 这个命名空间由客户端定义定下，见 `agentxx_ui_blocks.g.h` 的 `kClientNamespace`，
 /// 插件文档里的写法是 `scope:agentxx.<名字>`。
 inline constexpr std::string_view kUiScopeNamespace = "agentxx";
 
-/// 作用域 id 前缀（必须与客户端命名空间一致）
+/// 作用域 id 前缀，必须与客户端命名空间一致
 ///
 /// 共享库只认前缀与后缀，不关心名字。
 inline constexpr std::string_view kUiScopePrefix = "scope:agentxx.";
@@ -53,8 +53,8 @@ inline constexpr std::string_view kUiScopePrefix = "scope:agentxx.";
 /// 变量读取：按变量 id 取当前值
 ///
 /// 界面求值只经这里取值，不直接读广播表 —— 下一任务接主程序变量
-/// （`agentxx.*`）与插槽作用域（`scope:agentxx.*`）时只换实现，四处界面不用改。
-/// 本端没有这个 id 的当前值时返回空（绑定读到 `null`）。
+/// `agentxx.*` 与插槽作用域 `scope:agentxx.*` 时只换实现，四处界面不用改。
+/// 本端没有这个 id 的当前值时返回空，绑定读到 `null`。
 class UiVariableReader {
 public:
 
@@ -77,15 +77,15 @@ private:
     std::shared_ptr<pluginxx::BroadcastRegistry> registry_;
 };
 
-/// 一份界面自己的信息（表达式里的作用域）
+/// 一份界面自己的信息，即表达式里的作用域
 ///
-/// 四个工厂对应四种界面；`shared()` 就是求值用的作用域（`args` / `values` / `data`），
+/// 四个工厂对应四种界面；`shared()` 就是求值用的作用域，含 `args` / `values` / `data`，
 /// 生成函数的上下文也直接用它这三段。三段与 `scope:<命名空间>.<名字>` 的拼法用共享库的
-/// `pluginxx::ui::ScopeBuilder`，本类只定每个位置填哪些键名（`surface` / `plugin` / …）。
+/// `pluginxx::ui::ScopeBuilder`，本类只定每个位置填哪些键名，如 `surface` / `plugin` / …。
 class UiScope {
 public:
 
-    /// 注册内容（面板 / Info / 状态栏 / 工具行插槽）
+    /// 注册内容，用在面板 / Info / 状态栏 / 工具行插槽
     static UiScope content(
         std::string                  plugin,
         std::string                  id,
@@ -101,7 +101,7 @@ public:
     /// 工具消息装饰
     static UiScope decor(std::string plugin, std::string id, utilxx_base::Json data);
 
-    /// 工具行（`part` = `summary` / `body`）
+    /// 工具行，`part` = `summary` / `body`
     static UiScope tool(
         std::string                  plugin,
         std::string                  id,
@@ -110,7 +110,7 @@ public:
         utilxx_base::Json            data
     );
 
-    /// 求值作用域（文档里的 `scope:agentxx.*` 按它取值；生成函数的上下文也用它）
+    /// 求值作用域：文档里的 `scope:agentxx.*` 按它取值，生成函数的上下文也用它
     const pluginxx::ui::UiScope& shared() const noexcept {
         return shared_;
     }

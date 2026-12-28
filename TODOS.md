@@ -38,7 +38,9 @@
 - 待输入队列异常
 - 压缩提示词中的 目标 分段明确用户目标意图，强化自行实施任务
 - 增加 bun 探测
-- 调整edit tool 长度限制放宽到 10mb 大小
+- bot插件重置聊天记录
+- tui增加显示 client端初始化进度
+- 排查启动耗时很长的原因
 
 - AGENTXX_FFI_EVT_* 重构为 AGENTXX_FFI_EVENT_*
 - 程序重启后，后台任务中断，触发会话时需要自动插入提示
@@ -50,7 +52,6 @@
 - js kit 迁移到 js runtime
 - 插件测试迁移到各自的文件夹内
 - client 端反向注入tool到agent端，调用时转发
-- store/read 的 offset 跟 offload tip 要对应
 
 - SVG/HTML绘制支持
 - 透视UI，虚拟现实/玻璃显示(车挡风玻璃、眼镜)

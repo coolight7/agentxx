@@ -10,17 +10,17 @@
 namespace agentxx {
 namespace plugin {
 
-/// 受检扩展模块（verify::ExtensionModule）的租约守卫。
+/// 受检扩展模块 verify::ExtensionModule 的租约守卫。
 ///
-/// 插件代码开始执行时构造（取一个租约），结束（含取消、异常）时析构归还。
-/// 租约记不上不阻止插件执行，这时守卫保持空闲（[held] 为 false）。
+/// 插件代码开始执行时构造，同时取一个租约；结束时析构归还，取消与异常结束也一样。
+/// 租约记不上不阻止插件执行，这时守卫保持空闲，[held] 为 false。
 class ExtensionLease {
 public:
 
     ExtensionLease() = default;
 
     /// 从插件实例所属的管理器取一个租约
-    /// - `recordId` 为 0（没登记）或租约记不上时，守卫保持空闲
+    /// - `recordId` 为 0 或者租约记不上时，守卫保持空闲；0 表示没登记
     ExtensionLease(
         const std::weak_ptr<PluginManager>& manager,
         uint64_t                            recordId,

@@ -125,11 +125,11 @@ extern "C" {
 
 /* ==================== 工具行: 只有声明式内容 ==================== */
 
-/// 工具行（折叠头 + 展开体）由声明式界面提供，不再有回调注册：
-/// - 向 `agentxx.client.tool` 注册声明项（`data` = `{"tool":"<工具名>","displayName":"…"}`）
-/// - 再注册一份内容（生成函数拿 `agentxx.client.tool.*` 变量），主程序按
-///   （调用, 折叠 / 展开）各请求一份并缓存
-/// - 主程序内置工具行（`agentxx_share_store` / `agentxx_subagent`）由主程序内部注册，
+/// 工具行即折叠头与展开体，由声明式界面提供，不再有回调注册：
+/// - 向 `agentxx.client.tool` 注册声明项，`data` 填 `{"tool":"<工具名>","displayName":"…"}`；
+/// - 再注册一份内容，生成函数拿 `agentxx.client.tool.*` 变量；主程序按
+///   调用、折叠、展开各请求一份并缓存
+/// - 主程序内置工具行 `agentxx_share_store` / `agentxx_subagent` 由主程序内部注册，
 ///   不经过这张表
 
 
@@ -209,15 +209,15 @@ typedef struct AgentxxOverlaySpec {
 
 /// 声明式界面 (`agentxx.ui`): 声明项 / 内容 / 插件自建插槽 / 通知
 ///
-/// 这张表就是插件框架的 `PluginxxUiIface`（`pluginxx/api/ui.h`）: 与 agentxx 以外
-/// 的应用同一份 C 结构，同一个 IID 拼法（`PLUGINXX_APP_ID("ui")`）。声明式界面的
-/// 成员一起从前面的 `agentxx.client.ui` 表里移出来了（那边从 v6 起只有命令、toast、
-/// 工具装饰、动作回调与 overlay）。
+/// 这张表就是插件框架的 `PluginxxUiIface`，见 `pluginxx/api/ui.h`: 与 agentxx 以外
+/// 的应用同一份 C 结构，IID 也用同一个拼法 `PLUGINXX_APP_ID("ui")`。声明式界面的
+/// 成员一起从前面的 `agentxx.client.ui` 表里移出来了，那边从 v6 起只有命令、toast、
+/// 工具装饰、动作回调与 overlay。
 #define AGENTXX_IFACE_UI                PLUGINXX_IFACE_UI
 #define AGENTXX_IFACE_UI_VERSION        PLUGINXX_IFACE_UI_VERSION
 #define AGENTXX_IFACE_UI_MIN_VERSION    PLUGINXX_IFACE_UI_MIN_VERSION
 #define AGENTXX_IFACE_UI_BASELINE_SIZE  PLUGINXX_IFACE_UI_BASELINE_SIZE
-/// 声明式界面表的 C 类型（共享库同名类型的别名，插件侧只需要用其中一个）
+/// 声明式界面表的 C 类型，是共享库同名类型的别名，插件侧只需要用其中一个
 typedef PluginxxUiIface AgentxxUiIface;
 
 /* ==================== 接口表: 展示/命令/toast (agentxx.client.ui) ==================== */
@@ -359,8 +359,8 @@ typedef struct AgentxxClientUiIface {
         PluginxxString*          error_out
     );
 
-    /* 声明式界面（声明项 / 内容 / 插件自建插槽）在共享表 `agentxx.ui` 上:
-     * 成员与 `PluginxxUiIface`（`pluginxx/api/ui.h`）一致，插槽说明见那张表。 */
+    /* 声明式界面，即声明项 / 内容 / 插件自建插槽，都在共享表 `agentxx.ui` 上:
+     * 成员与 `PluginxxUiIface` 一致，见 `pluginxx/api/ui.h`，插槽说明见那张表。 */
 
 } AgentxxClientUiIface;
 

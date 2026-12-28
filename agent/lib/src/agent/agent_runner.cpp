@@ -42,7 +42,7 @@ AGENTXX_NOINLINE asio::awaitable<neograph::graph::RunResult> engineResumeAsync(
 
 namespace {
 
-/// 受检会话模块与轮次/步骤核对（中等）
+/// 受检会话模块与轮次/步骤核对，中等等级
 /// - 开轮之后轮次在进行；开步之后步骤开着；收步之后步骤关了、轮次还在；收轮之后轮次结束
 /// - 写入代次也要与作用域记住的代次一致
 void verifySessionTurn(
@@ -87,9 +87,9 @@ SessionTurnScope::SessionTurnScope(
     session_(&session),
     sessionId_(sessionId),
     store_(std::move(store)) {
-    // 受检会话模块（verify::SessionModule，对应 Lean 模型 M1Session）：
-    // 一轮 = 一个轮次；同一轮里的工具调用都算在一步里（步骤在轮末结束，
-    // 要求声明过的调用都已有终态结果）
+    // 受检会话模块 verify::SessionModule，对应 Lean 模型 M1Session：
+    // 一轮 = 一个轮次；同一轮里的工具调用都算在一步里，步骤在轮末结束，
+    // 要求声明过的调用都已有终态结果
     // - 编译开关关闭时这一步不参与: open_ 保持 false, 析构与 finish 都不收尾
     if constexpr (verify::kRuntimeChecks) {
         epoch_ = model_.record().writerEpoch;
@@ -114,7 +114,7 @@ SessionTurnScope::SessionTurnScope(
 
 SessionTurnScope::~SessionTurnScope() {
     if (open_) {
-        // 异常退出（取消、协程被销毁）：推进写入代次，结束进行中的轮次与步骤
+        // 异常退出，例如取消或协程被销毁：推进写入代次，结束进行中的轮次与步骤
         cancelAndSync();
     }
 }
@@ -141,7 +141,7 @@ void SessionTurnScope::finish(std::string_view sessionId) {
         return;
     }
     open_ = false;
-    // 步骤结束被拒（配对不完整，例如中断恢复后重新执行了工具批）或轮次结束被拒：
+    // 步骤结束被拒，例如配对不完整或中断恢复后重新执行了工具批，或者轮次结束被拒：
     // 记日志并用 cancel 收尾。编译开关关闭时不做这一步。
     if constexpr (verify::kRuntimeChecks) {
         if (const auto code = model_.end_step(epoch_); code != verify::Code::Ok) {
@@ -182,7 +182,7 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
 ) {
     auto session = ctx->getSession(sessionId);
 
-    // 受检会话模块：这一轮从开轮开始，到图执行（含中断处理与恢复）结束时收尾；
+    // 受检会话模块：这一轮从开轮开始，到图执行结束时收尾，其中含中断处理与恢复；
     // 工具调用在 toolcall 节点里按当前代次声明与结算
     std::optional<SessionTurnScope> turnScope;
     if (session) {

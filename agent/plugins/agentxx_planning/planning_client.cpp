@@ -200,7 +200,7 @@ static utilxx_base::Json buildPlanItems(const utilxx_base::Json& plan, bool grap
                 {"action", pluginxx::ui::dumpAction(action)}
             }));
         } else {
-            // 状态图是客户端专属块（`agentxx.Diagram`），mermaid 源码写在 client 字段里
+            // 状态图是客户端专属块 `agentxx.Diagram`，mermaid 源码写在 client 字段里
             pluginxx::ui::Item diagram = pluginxx::ui::build::node("agentxx.Diagram");
             diagram.setClientString("mermaid", roadmap);
             items.push_back(std::move(diagram));

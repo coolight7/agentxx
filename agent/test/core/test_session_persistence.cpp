@@ -612,7 +612,7 @@ static TestResult testUpdateHistoryPersistence() {
             XX_TEST_EXPECT_EQ(toolMsg2.tool->toolResult, std::string{"file content"});
         }
 
-        // 写回后内存里就已是完整行, 重启不需要再靠哈希对账
+        // 写回后内存里就已是完整行, 重启不需要再靠哈希核对
         XX_TEST_EXPECT_EQ(s2->viewMessageCount(), size_t{2});
 
         // 不存在的 id: 仅记日志, 不崩溃

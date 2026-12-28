@@ -374,9 +374,9 @@ public:
     PluginMount::RegistrationInventory registrationInventory(const PluginInstance& inst) const;
 
     // =====================================================================
-    // 受检扩展模块（verify::ExtensionModule，对应 Lean 模型 M5Extension）
+    // 受检扩展模块 verify::ExtensionModule，对应 Lean 模型 M5Extension
     //
-    // 一条模块记录对应一次插件挂载（一个实例在一个 agent 上的挂载）：新建记录时
+    // 一条模块记录对应一次插件挂载，即一个实例在一个 agent 上的挂载：新建记录时
     // 进入运行状态并开第一代挂载，卸载清理完成后销毁记录、回收名额。
     // =====================================================================
 
@@ -385,7 +385,7 @@ public:
         return extensionModule_;
     }
 
-    /// 为一次挂载新建一条记录并开第一代挂载；`return` 记录编号（0 = 没记上）
+    /// 为一次挂载新建一条记录并开第一代挂载；`return` 记录编号，0 表示没记上
     uint64_t extensionBeginMount(std::string_view pluginName);
     /// 登记一条记录里的一个条目（凭据是当前代次）
     void extensionNoteRegistration(uint64_t recordId, std::string_view pluginName);
@@ -395,12 +395,12 @@ public:
     void extensionBeginUnmount(uint64_t recordId, std::string_view pluginName);
     /// 清理完成并回收记录；还有租约时转入隔离，等最后一个租约归还时收尾
     void extensionCompleteUnmount(uint64_t recordId, std::string_view pluginName);
-    /// 取一个扩展租约（插件代码开始执行）；`return` 租约是否记上（记不上不阻止执行）
+    /// 取一个扩展租约，插件代码开始执行时调用；`return` 租约是否记上，记不上不阻止执行
     [[nodiscard]] bool extensionAcquireLease(uint64_t recordId, std::string_view pluginName);
     /// 归还一个扩展租约；隔离中的记录在租约归零后补记清理应答并收尾
     void extensionReleaseLease(uint64_t recordId, std::string_view pluginName);
 
-    /// 全表核对（高等级）：每个挂载的记录编号都要在模块里有记录，且状态与产品一致
+    /// 全表核对，高等级检查时执行：每个挂载的记录编号都要在模块里有记录，且状态与产品一致
     void verifyExtensionMountsAll();
 
     /// 执行图定义的占用者 (多挂载时取第一个非空占用者)
@@ -1096,9 +1096,9 @@ private:
 
     /// 串行访问扩展模块：广播回调在插件线程上取/还租约，其它接入点在 io 线程
     mutable std::mutex extensionMutex_;
-    /// 受检扩展模块：一次插件挂载一条记录的状态机（记录编号 = Entry::mount::extensionRecordId）
+    /// 受检扩展模块：一次插件挂载一条记录的状态机，记录编号保存在 Entry::mount::extensionRecordId
     verify::ExtensionModule extensionModule_;
-    /// 下一个记录编号（从 1 起）
+    /// 下一个记录编号，从 1 起
     uint64_t nextExtensionRecord_ = 1;
 
     // =====================================================================

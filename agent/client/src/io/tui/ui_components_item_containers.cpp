@@ -69,10 +69,10 @@ void renderRowBlock(const Item& item, RowSink& sink) {
             fixed[static_cast<size_t>(i)] = std::max(1, buttonWidth(caption));
         }
     }
-    // cross = stretch 在终端里没有含义（子块本来就占自己那一行），宽度分配不拿它当依据
+    // cross = stretch 在终端里没有含义，子块本来就占自己那一行，宽度分配不拿它当依据
     const auto widths = layoutColumnWidths(fixed, weights, avail, gap, false);
 
-    /// 一列渲染好的内容（纵向对齐要看到全部列的行数，所以先存起来再组装）
+    /// 一列渲染好的内容: 纵向对齐要看到全部列的行数，所以先存起来再组装
     struct RenderedColumn {
         Element                  element;
         size_t                   lines = 1;
@@ -101,7 +101,7 @@ void renderRowBlock(const Item& item, RowSink& sink) {
         columns.push_back(std::move(rendered));
     }
 
-    // main = spaceBetween: 把剩余的宽度摊到列间隙上（只有一列时无意义）
+    // main = spaceBetween: 把剩余的宽度摊到列间隙上；只有一列时无意义
     int usedWidth = gap * (n - 1);
     for (int i = 0; i < n; ++i) {
         usedWidth += widths[static_cast<size_t>(i)];
@@ -112,7 +112,7 @@ void renderRowBlock(const Item& item, RowSink& sink) {
               : 0;
     const int stepX = gap + extraGap;
 
-    // cross = start / center / end: 列与列之间的纵向对齐（终端里补空行）
+    // cross = start / center / end: 列与列之间的纵向对齐，终端里补空行
     const bool crossCenter = (item.cross == "center");
     const bool crossEnd    = (item.cross == "end");
     Elements   columnEls;
@@ -124,7 +124,7 @@ void renderRowBlock(const Item& item, RowSink& sink) {
         const int padTop = (pad <= 0) ? 0 : (crossEnd ? pad : (crossCenter ? pad / 2 : 0));
         const int padBottom = std::max(0, pad - padTop);
         Element   el        = std::move(column.element);
-        // main = spaceBetween: 末列内容靠右（两端对齐的右端），其余列保持左对齐
+        // main = spaceBetween: 末列内容靠右，即两端对齐的右端，其余列保持左对齐
         if (item.main == "spaceBetween" && i + 1 == n) {
             el = hbox({filler(), std::move(el)});
         }
@@ -149,7 +149,7 @@ void renderRowBlock(const Item& item, RowSink& sink) {
         }
     }
 
-    // main = center / end: 整行留白（spaceBetween 已在列间隙里摊掉）
+    // main = center / end: 整行留白；spaceBetween 已在列间隙里摊掉
     Element rowEl = hbox(std::move(columnEls));
     if (item.main == "center") {
         rowEl = hbox({filler(), std::move(rowEl), filler()});

@@ -678,7 +678,7 @@ void benchResourceRealTui(BenchReporter& reporter) {
     // 等初始同步到达
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    // ---------------- P0a: 启动完成 (未开始对话) ----------------
+    // ---------------- 启动完成: 未开始对话 ----------------
     // 任务管理器"内存"列的取数点: 专用工作集 (私有且在物理内存中的页面),
     // 见 fillResourceMemDetail 的模块分解 (私有匿名 + 各模块私有页)
     {
@@ -723,7 +723,7 @@ void benchResourceRealTui(BenchReporter& reporter) {
         frameMeasure.cpuUserMs + frameMeasure.cpuSysMs
     );
 
-    // ---------------- P0: Startup ----------------
+    // ---------------- 启动完成: 首轮预热后 ----------------
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     auto idleCpuWin = cpuBegin(0);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -772,7 +772,7 @@ void benchResourceRealTui(BenchReporter& reporter) {
         printKindSummary(bd, "real_tui startup", console);
     }
 
-    // ---------------- P1: ~100K 上下文 ----------------
+    // ---------------- ~100K 上下文 ----------------
     auto              busyWin1 = cpuBegin(0);
     std::atomic<bool> p1Injected{false};
     asio::post(*agent->ioCtx, [&]() {
@@ -885,7 +885,7 @@ void benchResourceRealTui(BenchReporter& reporter) {
         printKindSummary(bd, "real_tui ctx100k", console);
     }
 
-    // ---------------- P2: ~200K 上下文 ----------------
+    // ---------------- ~200K 上下文 ----------------
     auto              busyWin2 = cpuBegin(0);
     std::atomic<bool> p2Injected{false};
     asio::post(*agent->ioCtx, [&]() {
@@ -1175,7 +1175,7 @@ void benchResourceServerOnly(BenchReporter& reporter) {
         return done;
     };
 
-    // ---------------- P1: ~100K ----------------
+    // ---------------- ~100K 上下文 ----------------
     auto   busyWin1 = cpuBegin(serverProc.pid);
     size_t done1    = driveTurns(0, n100, true);
     double busyCpu1 = cpuEnd(busyWin1);
@@ -1210,7 +1210,7 @@ void benchResourceServerOnly(BenchReporter& reporter) {
     reporter.addResource(res1);
     printResourceResult(res1);
 
-    // ---------------- P2: ~200K ----------------
+    // ---------------- ~200K 上下文 ----------------
     auto   busyWin2 = cpuBegin(serverProc.pid);
     size_t done2    = driveTurns(n100, n200, false);
     double busyCpu2 = cpuEnd(busyWin2);
@@ -1458,7 +1458,7 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
         return done;
     };
 
-    // ---------------- P1: 缩放的 100K 轮次 ----------------
+    // ---------------- 缩放的 100K 轮次 ----------------
     size_t ptyBytes1   = clientProc.ptyBytes;
     auto   busyWinSrv1 = cpuBegin(serverProc.pid);
     auto   busyWinCli1 = cpuBegin(clientProc.pid);
@@ -1508,7 +1508,7 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
     reporter.addResource(resClient1);
     printResourceResult(resClient1);
 
-    // ---------------- P2: 再一轮缩放负载 ----------------
+    // ---------------- 再一轮缩放负载 ----------------
     size_t ptyBytes2   = clientProc.ptyBytes;
     auto   busyWinSrv2 = cpuBegin(serverProc.pid);
     auto   busyWinCli2 = cpuBegin(clientProc.pid);

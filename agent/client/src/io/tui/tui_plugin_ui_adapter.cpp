@@ -73,7 +73,7 @@ void TuiPluginUiAdapter::reportSidebarRegionVisibility() {
             mgr->reportRegionVisible(content->id, infoVisible);
         }
     }
-    // 面板打开才请插件生成内容（关掉后撤下）；没有面板 tab 被激活时一并撤下
+    // 面板打开才请插件生成内容，关掉后撤下；没有面板 tab 被激活时一并撤下
     syncPluginPanelSlotMount(panelActive);
 }
 
@@ -86,7 +86,7 @@ void TuiPluginUiAdapter::syncPluginPanelSlotMount(bool mounted) {
     if (!mgr) {
         return;
     }
-    // 管理器把调用投到 client io 线程（内容运行时只在那边用）
+    // 管理器把调用投到 client io 线程，内容运行时只在那边用
     if (mounted) {
         mgr->attachUiSlot(agentxx::plugin::kClientUiSlotPanel);
     } else {
@@ -136,8 +136,8 @@ const UiContentRender& TuiPluginUiAdapter::pluginContentRender(
 
     UiContentKey inputs;
     inputs.rev         = content.rev;
-    // 文档变了（同版本但引用到的值变了）也要重建：快照按值记忆化，
-    // 同一份输入是同一个文档版本（不用指针，地址会被新文档重用）
+    // 文档变了也要重建，比如版本相同但引用到的值变了：快照按值记忆化，
+    // 同一份输入是同一个文档版本；这里不用指针，地址会被新文档重用
     inputs.documentVersion = content.documentVersion;
     inputs.width           = width;
     inputs.uiVersion       = state_.contentVersion;
@@ -444,7 +444,7 @@ void TuiPluginUiAdapter::startUiAnimationTicker() {
                 if (!self || !self->host_.running()) {
                     co_return;
                 }
-                // 动画等级关闭时不白耗 CPU（与插件定时器的门控一致）
+                // 动画等级关闭时不白耗 CPU，与插件定时器的门控一致
                 if (!TUISettings::instance().isAnimationEnabled(AnimationLevel::Low)) {
                     continue;
                 }
@@ -463,7 +463,7 @@ bool TuiPluginUiAdapter::hasUiAnimation() const {
     if (!mgr) {
         return false;
     }
-    // 弹窗里的加载动画（Spinner / Collapse.loading）也要按帧重绘
+    // 弹窗里的加载动画，即 Spinner 或 Collapse.loading，也要按帧重绘
     if (mgr->uiOverlayHasAnimation()) {
         return true;
     }

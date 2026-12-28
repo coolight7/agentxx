@@ -1474,7 +1474,7 @@ asio::awaitable<void> test_agent_toolcall_intercept_exception() {
     co_return;
 }
 
-/// 记录收到参数的工具（批准后修改参数的测试用）
+/// 记录收到参数的工具，用于测试批准后修改参数
 class ArgsEchoTool final : public agentxx::tools::XXToolBase {
 public:
 

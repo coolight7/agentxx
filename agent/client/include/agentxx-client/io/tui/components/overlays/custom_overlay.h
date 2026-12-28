@@ -20,10 +20,10 @@ public:
         std::string       ownerPlugin
     );
 
-    /// 换掉弹窗内容（按当前广播值重算后的块数组）
+    /// 换掉弹窗内容：传入按当前广播值重算后的块数组
     ///
     /// 只替换内容：不 pop / push，滚动位置、折叠状态、表单值都保持；
-    /// 消失的控件会被清掉焦点（键盘输入不再落到不存在的控件上）。
+    /// 消失的控件会被清掉焦点，键盘输入不再落到不存在的控件上。
     void setDocument(utilxx_base::Json items);
 
     /// 设置尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])

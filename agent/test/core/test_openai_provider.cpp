@@ -4955,7 +4955,7 @@ asio::awaitable<void> test_responses_status_failed(MockOpenAIServer& mock, uint1
 void test_openai_sse_parsing_edge_cases() {
     using server::OpenAIProvider;
 
-    // B2: "data:" 冒号后无单个空格也必须解析
+    // "data:" 冒号后无单个空格也必须解析
     {
         std::string              buf = "data:{\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
         neograph::ChatCompletion completion;
@@ -4965,7 +4965,7 @@ void test_openai_sse_parsing_edge_cases() {
         XX_TEST_EXPECT_EQ(content, "Hi");
     }
 
-    // B3: 连接关闭时末尾未以 "\n" 结尾的行, finalFlush=true 时应补解析
+    // 连接关闭时末尾未以 "\n" 结尾的行, finalFlush=true 时应补解析
     {
         std::string buf
             = "data: {\"choices\":[{\"delta\":{\"content\":\"End\"}}]}"; // 无 trailing \n

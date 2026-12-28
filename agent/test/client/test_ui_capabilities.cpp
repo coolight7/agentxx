@@ -90,7 +90,7 @@ TestResult testUiCapabilities() {
     XX_TEST_EXPECT_TRUE(parsed.supportsBlock("Text"));
     XX_TEST_EXPECT_EQ(parsed.cell.width, caps.cell.width);
 
-    // ---- 值写法与插槽：描述层生成，与 tuiUiCapabilities() 同源（不手拼）----
+    // ---- 值写法与插槽：描述层生成，与 tuiUiCapabilities() 同源，不手工拼接 ----
     XX_TEST_EXPECT_TRUE(json.contains("values") && json["values"].is_object());
     XX_TEST_EXPECT_EQ(json["values"].value("var", false), caps.values.var);
     XX_TEST_EXPECT_EQ(json["values"].value("bind", false), caps.values.bind);

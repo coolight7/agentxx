@@ -5,24 +5,25 @@
 
 ## 引用边界
 
-- 主程序头只允许 SDK 公开面：`agentxx/plugin/api/*`（两端共用 `plugin_kit.h`，按端 `agent_plugin_kit.h` / `client_plugin_kit.h`；双端插件两个端头都包含）
-  与 `agentxx/util/exception.h`；其余 `agentxx/*`（`agent/`、`middlewares/`、
-  `nodes/`、`tools/`、`event/`、`ui/`、`protocol/`、`plugin/` 下的主程序内部头）
-  一律不得引用（边界检查见测试模块 `boundaries`）。
-- 复用工具可以静态链接 `cxx_utilxx_base` / `cxx_utilxx`（`utilxx_base/*`、
-  `utilxx/*`）与插件框架 SDK（`pluginxx/*`）；这些符号必须保持隐藏。
+- 主程序头只允许 SDK 公开面：`agentxx/plugin/api/*`，其中 `plugin_kit.h` 两端共用，
+  `agent_plugin_kit.h` / `client_plugin_kit.h` 按端选，双端插件两个端头都包含，
+  以及 `agentxx/util/exception.h`；其余 `agentxx/*` 一律不得引用，也就是 `agent/`、
+  `middlewares/`、`nodes/`、`tools/`、`event/`、`ui/`、`protocol/`、`plugin/` 下的
+  主程序内部头；边界检查见测试模块 `boundaries`。
+- 复用工具可以静态链接 `cxx_utilxx_base` / `cxx_utilxx`，即 `utilxx_base/*`、
+  `utilxx/*`，以及插件框架 SDK 的 `pluginxx/*`；这些符号必须保持隐藏。
 - 不要修改 `agent/third_party/`；插件目录里的第三方源码副本由各插件自行维护。
 
 ## 导出与生命周期
 
 - 插件动态库只导出入口符号 `agentxx_plugin_{agent,client}_{get_info,create,start,
-  stop,destroy}`：使用 SDK 宏（`AGENTXX_AGENT_PLUGIN_EXPORT` /
-  `AGENTXX_PLUGIN_{AGENT,CLIENT}_LIFECYCLE_EXPORT` / `PLUGINXX_EXPORT`），
+  stop,destroy}`：使用 SDK 宏，也就是 `AGENTXX_AGENT_PLUGIN_EXPORT` /
+  `AGENTXX_PLUGIN_{AGENT,CLIENT}_LIFECYCLE_EXPORT` / `PLUGINXX_EXPORT`，
   不要手写 `__declspec(dllexport)` 或 `visibility("default")`。
-- 生命周期约定：`create` 只构造上下文（不注册、不起线程），`start` 是注册事务
-  （失败返回 NULL + error，由主程序回滚），`stop` 撤销自管资源（可重复），
+- 生命周期约定：`create` 只构造上下文，不注册、不起线程；`start` 是注册事务，
+  失败返回 NULL + error，由主程序回滚；`stop` 撤销自管资源，可以重复调用；
   `destroy` 只释放本地对象。缺少 start/stop 的插件主程序会拒绝加载。
-- 清单 `plugin.yaml` 要写端声明 `sides`（列表）：只导出 agent 端入口的写 `[agent]`，
+- 清单 `plugin.yaml` 要写端声明 `sides`，取值是列表：只导出 agent 端入口的写 `[agent]`，
   只导出 client 端入口的写 `[client]`，两套入口都有的双端插件写 `[agent, client]`。
   加载器按它决定这一端要不要加载这个插件（见 [plugins.md](../../docs/zh-cn/design/plugins.md) §7）。
 - 双端插件两端各写自己的入口与上下文：agent 侧注册工具 / 权限 / 提示词 / 能力 / 订阅，
@@ -35,11 +36,11 @@
 
 - 与主程序只经 C ABI 接口表交换数据；不传递标准库容器/结构体，字符串用
   `PluginxxString` 或其他主程序可解析的形态。
-- 工具的权限限制必须声明（`agentxx.agent.permission` 接口表 / SDK 便捷层），
+- 工具的权限限制必须声明，写进 `agentxx.agent.permission` 接口表或经 SDK 便捷层，
   否则权限中间件不会对它们生效。
-- 每个插件目录的 `CMakeLists.txt` 开头声明支持的平台；无该平台实现时跳过编译
-  （经 `cmake/plugin_platform_support.cmake`）。跨平台插件默认放行。
-- 主程序堆字符串 (`host->alloc`) 用完必须释放（SDK 的 `PluginString::free` 已封装）。
+- 每个插件目录的 `CMakeLists.txt` 开头声明支持的平台；无该平台实现时跳过编译，
+  走 `cmake/plugin_platform_support.cmake` 里的判断。跨平台插件默认放行。
+- 主程序堆字符串 `host->alloc` 用完必须释放，SDK 的 `PluginString::free` 已经封装了这一步。
 
 ## 插件内驱动 agent 会话 (`agentxx.agent.runtime`)
 
@@ -64,5 +65,5 @@
 - 插件相关改动跑 `plugins`、`plugin_resources`、`plugin_multi_instance`、
   `client_plugins`、`plugin_sdk`、`plugin_bridge` 模块；测试源码在
   `agent/test/plugin`。
-- 搭根开通道类插件另跑 `plugin_agent_runtime`（表语义）与
-  `plugin_example_runtime`（真实插件全流程）。
+- 搭根开通道类插件另跑 `plugin_agent_runtime`，检查接口表语义，以及
+  `plugin_example_runtime`，跑真实插件全流程。

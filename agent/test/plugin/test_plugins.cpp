@@ -1945,7 +1945,7 @@ throw new Error("top-level rollback probe");
         TEST_FAIL << "[plugins] section 28. threw an unknown exception" << std::endl;
     }
 
-    // ---- 29. A7 + C2: sides 过滤 + args 随配置直接传递 ----
+    // ---- 29. sides 过滤 + args 随配置直接传递 ----
     // - 配置只写 client (`sides: [client]`) 的条目不在 agent 侧加载
     // - args 经 loadConfiguredPlugins 直接传入实例 (原实现事后按路径推导名
     //   回查, manifest name 与目录名不一致时静默丢失)
@@ -1989,7 +1989,7 @@ throw new Error("top-level rollback probe");
         TEST_FAIL << "[plugins] section 29. threw an unknown exception" << std::endl;
     }
 
-    // ---- 30. B5 回归: 禁用插件 vtable publish 被拒 ----
+    // ---- 30. 回归: 禁用插件 vtable publish 被拒 ----
     try {
         auto inst30 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst30 != nullptr);
@@ -2370,7 +2370,7 @@ throw new Error("top-level rollback probe");
             ctx->pluginManager->ensureBroadcast("plugin.example_plugin.guard_throw");
             auto* subBad = ctx->pluginManager->subscribeBroadcast(
                 inst31.get(),
-                nullptr, ///< 主程序总线（进程级事件）
+                nullptr, ///< 主程序总线，进程级事件
                 "plugin.example_plugin.guard_throw",
                 +[](const PluginxxStringView*, void*) {
                     throw std::runtime_error("bad handler boom");
@@ -2379,7 +2379,7 @@ throw new Error("top-level rollback probe");
             );
             auto* subGood = ctx->pluginManager->subscribeBroadcast(
                 inst31.get(),
-                nullptr, ///< 主程序总线（进程级事件）
+                nullptr, ///< 主程序总线，进程级事件
                 "plugin.example_plugin.guard_throw",
                 +[](const PluginxxStringView*, void* ud) {
                     static_cast<std::atomic<bool>*>(ud)->store(true, std::memory_order_release);

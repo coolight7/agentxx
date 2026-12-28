@@ -1100,9 +1100,9 @@ asio::awaitable<void> test_host_remote_a2a() {
 
 /// 验证: 会话存储根独占
 ///
-/// 同一份磁盘会话只能由一个 agent 写（进程内的会话写租约可重入, 撞了不报错只会串数据），
-/// 所以第二个 agent 要开同一存储根时必须在开头就拒绝；规范化（相对路径/大小写/
-/// 末尾分隔符）后相同也算冲突。
+/// 同一份磁盘会话只能由一个 agent 写: 进程内的会话写租约可重入, 撞了不报错只会串数据，
+/// 所以第二个 agent 要开同一存储根时必须在开头就拒绝；相对路径、大小写与
+/// 末尾分隔符规范化后相同也算冲突。
 asio::awaitable<void> test_host_store_root_conflict() {
     auto io = std::make_shared<asio::io_context>();
     auto host = agentxx::agent::AgentHost::create({.ioCtx = io});
@@ -2503,7 +2503,7 @@ asio::awaitable<void> test_host_root_event_hub_isolation() {
 
 /// 验证: 借用共享事件中心的 agent 关停时按约定分组取消自己的等待
 /// - 主程序约定 groupKey = `session:<sessionId>`，目标创建时自动填；watch 未指定则采用
-/// - 关停借用者只取消自己会话分组的等待，不动根（hub 所有者）的等待，也不关闭共享 hub
+/// - 关停借用者只取消自己会话分组的等待，不动根 hub 所有者的等待，也不关闭共享 hub
 asio::awaitable<void> test_host_borrowed_hub_cancels_session_waits() {
     auto sim     = startDaSimServer();
     auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);

@@ -95,7 +95,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
     g_sat_passed = 0;
     g_sat_failed = 0;
 
-    // ==================== S1. 可用性: 工具名与定义 schema ====================
+    // ==================== 可用性: 工具名与定义 schema ====================
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
@@ -195,7 +195,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         }
     }
 
-    // ==================== S2. 参数校验错误 ====================
+    // ==================== 参数校验错误 ====================
     // 参数检查失败一律抛异常 (由 ToolcallWrapNode 统一转成工具错误结果),
     // 不再返回编码后的错误 JSON
 
@@ -349,7 +349,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         }
     }
 
-    // ==================== S3. 中断流程: 参数存储与 NodeInterrupt ====================
+    // ==================== 中断流程: 参数存储与 NodeInterrupt ====================
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
@@ -570,7 +570,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         }
     }
 
-    // ==================== S4. resume 结果提取 ====================
+    // ==================== resume 结果提取 ====================
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
@@ -758,7 +758,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         }
     }
 
-    // ==================== S5. parseSubagentBatchFromInterrupt 解析 ====================
+    // ==================== parseSubagentBatchFromInterrupt 解析 ====================
 
     {
         // --- A. 统一批量语义: 全字段解析 ---
@@ -883,7 +883,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         }
     }
 
-    // ===== S6. 写入-读取两侧的 key 规则往返一致 (build ↔ extract) =====
+    // ===== 写入-读取两侧的 key 规则往返一致 (build ↔ extract) =====
 
     {
         // 写入侧 (agent_runner 中断循环) 与读取侧 (execute_async) 共用

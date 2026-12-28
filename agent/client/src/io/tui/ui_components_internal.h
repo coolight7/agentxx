@@ -64,11 +64,11 @@ int gapCols(const SizeValue& size);
 
 /// 加载动画的当前帧
 ///
-/// 帧序列直接取消息列表加载动画的共用帧表（`components/spinner.h` 的
-/// `kDefaultFrames`），两边不再各存一份。按墙上时间取帧，同一帧里多次渲染得到
+/// 帧序列直接取消息列表加载动画的共用帧表，即 `components/spinner.h` 的
+/// `kDefaultFrames`，两边不再各存一份。按墙上时间取帧，同一帧里多次渲染得到
 /// 同一个字，避免界面因重绘而乱跳。
 ///
-/// - `frameMs`：每帧时长（描述里的 `Spinner.intervalMs`，`<= 0` 用缺省的 90 毫秒）
+/// - `frameMs`：每帧时长，取描述里的 `Spinner.intervalMs`，`<= 0` 时用缺省的 90 毫秒
 std::string_view tuiSpinnerFrame(int64_t frameMs = 90);
 
 /// 加载动画元素 (1 列宽; `frameMs` 为描述里的 `intervalMs`, `<= 0` 用缺省值)

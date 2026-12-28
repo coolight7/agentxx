@@ -1,19 +1,19 @@
 #pragma once
 
-/// 测试模块清单（唯一来源）
+/// 测试模块清单，唯一来源
 ///
 /// 每行一个模块，由它展开出两份内容：
-/// - `agent/test/test.cpp` 里的注册调用（同步 `runSync` / 异步协程 `run` 与 `runCtx`）
+/// - `agent/test/test.cpp` 里的注册调用，同步用 `runSync`，异步协程用 `run` 与 `runCtx`
 /// - `test_modules` 生成的 `docs/zh-cn/design/test-modules.md`
 ///
 /// 条目参数：X(模块名, 调度类, 构建类, 函数名)
 /// - 模块名：字符串字面量，也是命令行选择模块时用的名字
-/// - 调度类：Sync（`TestResult()` 同步函数）/ Async（`asio::awaitable<TestResult>()`）
-///   / Ctx（带 `std::weak_ptr<AgentContext>` 参数的协程）
-/// - 构建类：Common（所有构建都有）/ Client（仅 `AGENTXX_BUILD_CLIENT` 构建）
+/// - 调度类：Sync 是同步函数 `TestResult()`，Async 是协程 `asio::awaitable<TestResult>()`，
+///   Ctx 是带 `std::weak_ptr<AgentContext>` 参数的协程
+/// - 构建类：Common 所有构建都有，Client 仅 `AGENTXX_BUILD_CLIENT` 构建有
 /// - 函数名：`agentxx::test` 命名空间下的测试函数
 ///
-/// 条目顺序：先同步模块（通用在前、仅 client 在后），再异步模块；清单文档按这一顺序列出。
+/// 条目顺序：先同步模块，通用在前、仅 client 在后，再异步模块；清单文档按这一顺序列出。
 #define AGENTXX_TEST_MODULE_LIST(X) \
     X("boundaries", Sync, Common, testBoundaries) \
     X("state_machine", Sync, Common, testStateMachine) \

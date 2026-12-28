@@ -1,13 +1,13 @@
-/// agentxx 插件 ABI 的 C17 编译期检查（配合 test_plugin_runtime 的运行期对照）。
+/// agentxx 插件 ABI 的 C17 编译期检查，运行期对照见 test_plugin_runtime。
 ///
-/// 目的（对应 plugin.md 第 11.1 节）：
-/// - 用 **C17 编译器**（`-std=c17 -pedantic-errors`）包含两个 ABI 头，证明它们
-///   不依赖任何 C++ 语法（`extern "C"` 之外）；
+/// 目的，对应 plugin.md 第 11.1 节：
+/// - 用 **C17 编译器** 的 `-std=c17 -pedantic-errors` 选项包含两个 ABI 头，证明它们
+///   不依赖任何 C++ 语法，`extern "C"` 除外；
 /// - 用 `_Static_assert` 固定跨边界结构体的对齐、首字段布局与关键 `offsetof`；
 /// - 通过 `agentxx_test_abi_value()` 把 C 侧看到的 `sizeof`/`offsetof` 暴露给
 ///   C++ 测试，两边逐项比对，任何"只有 C++ 侧成立"的布局都会被检出。
 ///
-/// 注意：本文件必须保持纯 C（不要引入 C++ 头或 STL）。新增 ABI 字段时同步更新
+/// 注意：本文件必须保持纯 C，不要引入 C++ 头或 STL。新增 ABI 字段时同步更新
 /// 这里的 `_Static_assert` 与 `agentxx_test_abi_value` 的编号表。
 
 #include "agentxx/plugin/api/client_plugin_api.h"
@@ -32,7 +32,7 @@ _Static_assert(
     "client 侧最低兼容 ABI 版本必须为 9"
 );
 
-/* ==================== 8 字节对齐（全部跨边界结构体） ==================== */
+/* ==================== 8 字节对齐：全部跨边界结构体 ==================== */
 
 _Static_assert(sizeof(PluginxxStringView) % 8 == 0, "StringView 必须 8 字节对齐");
 _Static_assert(sizeof(PluginxxString) % 8 == 0, "String 必须 8 字节对齐");
@@ -125,9 +125,9 @@ static PluginxxDriveOnceFn abi_probe_drive   = NULL;
 static PluginxxStopFn      abi_probe_stop    = NULL;
 static PluginxxDestroyFn   abi_probe_destroy = NULL;
 
-/* ==================== 运行期对照（供 C++ 测试调用） ==================== */
+/* ==================== 运行期对照：供 C++ 测试调用 ==================== */
 
-/// 编号表（与 C++ 侧 `abiValueExpected` 一一对应；不得重排已发布编号）。
+/// 编号表：与 C++ 侧 `abiValueExpected` 一一对应，不得重排已发布编号。
 enum {
     AGENTXX_ABI_VALUE_STRING_VIEW_SIZE                    = 1,
     AGENTXX_ABI_VALUE_STRING_VIEW_SIZE_OFFSET             = 2,
@@ -231,7 +231,7 @@ uint64_t agentxx_test_abi_value(int32_t id) {
 int32_t agentxx_test_abi_c_probe(void) {
     if (abi_probe_create || abi_probe_get_info || abi_probe_stop || abi_probe_destroy
         || abi_probe_driver || abi_probe_drive) {
-        return 1; /* 文件级函数指针必须保持未使用（仅类型检查） */
+        return 1; /* 文件级函数指针必须保持未使用, 仅用于类型检查 */
     }
     if (sizeof(PluginxxStringView) != 16) {
         return 2;

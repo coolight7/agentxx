@@ -1060,7 +1060,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
 
     // ==================== onModelcallRunFunc ====================
 
-    // --- T1. 空消息 → 直接返回, 不更新上下文统计 ---
+    // --- 空消息 → 直接返回, 不更新上下文统计 ---
     {
         auto env = std::make_shared<SummarizationTestEnv>();
         auto res = co_await runModelcall(env->handle, env->ctx, env->sessionId, {});
@@ -1069,7 +1069,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(maxContextTokensOf(env->ctx, env->sessionId), size_t{0});
     }
 
-    // --- T2. token 用量低于 75% → 不压缩, 仅发布统计 (count 路径) ---
+    // --- token 用量低于 75% → 不压缩, 仅发布统计 (count 路径) ---
     {
         auto                               env = std::make_shared<SummarizationTestEnv>();
         std::vector<neograph::ChatMessage> msgs{
@@ -1086,7 +1086,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(maxContextTokensOf(env->ctx, env->sessionId), size_t{2048});
     }
 
-    // --- T3. apiTokenUsage 存在时优先使用 (而非本地统计) ---
+    // --- apiTokenUsage 存在时优先使用 (而非本地统计) ---
     {
         auto                               env = std::make_shared<SummarizationTestEnv>();
         std::vector<neograph::ChatMessage> msgs{
@@ -1099,7 +1099,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(maxContextTokensOf(env->ctx, env->sessionId), size_t{2048});
     }
 
-    // --- T4. < 75% 不压缩; >= 75% 时触发确定性去重 ---
+    // --- < 75% 不压缩; >= 75% 时触发确定性去重 ---
     {
         auto env = std::make_shared<SummarizationTestEnv>();
         env->session()->setModelName("small"); // max=1000, 阈值 750
@@ -1158,7 +1158,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         );
     }
 
-    // --- T5. >= 75% 且 LLM 总结成功: system + user(压缩提示) + assistant(摘要),
+    // --- >= 75% 且 LLM 总结成功: system + user(压缩提示) + assistant(摘要),
     //          不再保留最近消息 ---
     {
         auto env = std::make_shared<SummarizationTestEnv>();
@@ -1214,7 +1214,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         );
     }
 
-    // --- T6. >= 75% 但 LLM 总结失败 (空响应) → 保留原消息, 失败计数 +1 ---
+    // --- >= 75% 但 LLM 总结失败 (空响应) → 保留原消息, 失败计数 +1 ---
     {
         auto env = std::make_shared<SummarizationTestEnv>();
         env->session()->setModelName("small");
@@ -1244,7 +1244,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(failCount, size_t{1});
     }
 
-    // --- T7. 连续第 2 次失败 → 硬截断回退 ---
+    // --- 连续第 2 次失败 → 硬截断回退 ---
     {
         auto env = std::make_shared<SummarizationTestEnv>();
         env->session()->setModelName("small");
@@ -1276,7 +1276,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(res2[9].content, std::string{"a4"});
     }
 
-    // --- T8. 无 system 时: 压缩结果 = user(压缩提示) | assistant(摘要);
+    // --- 无 system 时: 压缩结果 = user(压缩提示) | assistant(摘要);
     //          tool 交换消息进入压缩请求, 不再原样保留 ---
     {
         auto env = std::make_shared<SummarizationTestEnv>();
@@ -1310,7 +1310,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(reqMsgs.back().value("role", std::string{}), std::string{"user"});
     }
 
-    // --- T9. 模型配置 maxToken 生效: 会话切换模型 → 阈值随之变化 ---
+    // --- 模型配置 maxToken 生效: 会话切换模型 → 阈值随之变化 ---
     {
         auto                               env = std::make_shared<SummarizationTestEnv>();
         std::vector<neograph::ChatMessage> msgs{

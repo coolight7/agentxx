@@ -44,11 +44,11 @@ inline constexpr std::string_view kClientUiSlotTool = "agentxx.client.tool";
 /// 客户端插槽前缀 (短名 → 全名的规则由 `pluginxx::host::UiSlotCatalog` 给出)
 inline constexpr std::string_view kClientUiSlotPrefix = "agentxx.client.";
 
-/// 装一次本客户端的界面定义（agentxx 的语义色）
+/// 装一次本客户端的界面定义，含 agentxx 的语义色
 ///
 /// 定义文件是 `agent/schema/agentxx-ui-blocks.def.json`，生成物是
-/// `agent/plugin/api/agentxx_ui_blocks.g.h`（见 `agent/script/gen_ui_kit.ps1`）。
-/// 进程启动时调一次（重复调用等价）；没装时 `color` 只认基础表里的通用语义名，
+/// `agent/plugin/api/agentxx_ui_blocks.g.h`，见 `agent/script/gen_ui_kit.ps1`。
+/// 进程启动时调一次，重复调用等价；没装时 `color` 只认基础表里的通用语义名，
 /// `tool` / `thinking` 这类会话角色色会被当成未知取值退回默认色。
 void installAgentxxUiDefinition();
 
@@ -105,9 +105,9 @@ struct ClientUiContentView {
     uint64_t    seq   = 0;
     bool        hasResult = false; ///< 还没有成功结果时界面不画它
     std::string json;              ///< 最近一次成功的内容 (求值后的界面描述 JSON)
-    /// 同 [json] 求值并解析后的文档（内容运行时按 `rev` 与它引用到的值记忆化）
+    /// 同 [json] 求值并解析后的文档，内容运行时按 `rev` 与它引用到的值决定是否复用
     ///
-    /// 同一份输入（同版本、同值）在多次快照里是同一个对象：界面可以拿指针比“变没变”，
+    /// 同一份输入，即同版本、同值的输入，在多次快照里是同一个对象：界面可以拿指针比“变没变”，
     /// 也不必逐帧解析文本。没有结果、或解析不出文档时为空指针。
     std::shared_ptr<const pluginxx::ui::Document> document;
     /// 文档版本 (每换一份文档 +1; 同一份文档在多次快照里是同一个数)
@@ -139,7 +139,7 @@ struct ClientUiSlotView {
 
 /// 声明式界面的只读快照 (client io 线程写, 界面线程读)
 ///
-/// 条目不可变：没变的条目在多次快照里是同一个对象（发布时复用，不重建也不拷字符串），
+/// 条目不可变：没变的条目在多次快照里是同一个对象，发布时复用，不重建也不拷字符串；
 /// 界面线程可以按地址比较“这一条变没变”。
 struct ClientUiSnapshot {
     std::vector<std::shared_ptr<const ClientUiEntryView>>   entries;  ///< 按 (type, order, seq) 排序
@@ -148,7 +148,7 @@ struct ClientUiSnapshot {
 
     /// 某个插槽上、某个短名的内容 (没有返回 nullptr)
     ///
-    /// 发布快照时建好了查找表，查得是 O(1)；手动构造的快照（测试）没建表时退回逐项扫描。
+    /// 发布快照时建好了查找表，查得是 O(1)；手动构造的快照，例如测试里的，没建表时退回逐项扫描。
     const ClientUiContentView* contentOf(std::string_view slot, std::string_view id) const;
 
     /// 某个插槽上的全部内容 (按 order / seq 排序后的原顺序)
@@ -160,10 +160,10 @@ struct ClientUiSnapshot {
     /// 某个插槽上、某个短名的声明项 (没有返回 nullptr)
     const ClientUiEntryView* entryOf(std::string_view type, std::string_view shortId) const;
 
-    /// 建好内容查找表（发布快照时调一次；重复调用等价）
+    /// 建好内容查找表，发布快照时调一次，重复调用等价
     void buildContentIndex();
 
-    /// 查找表：插槽 → 该插槽上的内容（按 contents 里的顺序）
+    /// 查找表：插槽 → 该插槽上的内容，按 contents 里的顺序
     std::map<std::string, std::vector<const ClientUiContentView*>, std::less<>> contentsBySlot;
     /// 查找表：插槽 → (短名 → 内容)
     std::map<

@@ -804,8 +804,8 @@ asio::awaitable<void> test_bus_bridge() {
 
     // ---- 6.1b 声明回调: 首次声明回调一次, 重复声明不再回调 ----
     //
-    // 服务端端点用它把"等声明的名字"补上订阅与初值（客户端可能先于插件声明
-    // 就把名字报上来）。
+    // 服务端端点用它把"等声明的名字"补上订阅与初值，客户端可能先于插件声明
+    // 就把名字报上来。
     {
         std::vector<std::string> declared;
         registry->setDeclareCallback([&declared](std::string_view id) {
@@ -819,7 +819,7 @@ asio::awaitable<void> test_bus_bridge() {
         if (!declared.empty()) {
             XX_TEST_EXPECT_EQ(declared.front(), std::string{decl.id});
         }
-        // 重复声明（就是发布前的那次）不再回调
+        // 同一频道再声明一次不再回调，本次声明就是发布前的那次
         XX_TEST_EXPECT_TRUE(registry->declare(decl));
         XX_TEST_EXPECT_EQ(declared.size(), size_t{1});
         // 取消注入后不再回调

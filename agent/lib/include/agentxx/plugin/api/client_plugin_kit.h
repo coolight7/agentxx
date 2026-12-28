@@ -137,8 +137,8 @@ inline std::string depsJsonOfTable(const utilxx_base::Json& table);
 /// `{"名字": "广播 id"}` → 名字 → id 的映射拆两半
 ///
 /// 插件写界面时手上有的是“短名 → 广播 id”表：
-/// - 文档里的 `broadcasts` 用整张表（`blocksJson(items, broadcastsJson)` 原样写）；
-/// - 内容注册的 `inputs` 只要 id 数组（生成函数按 id 读值）。
+/// - 文档里的 `broadcasts` 用整张表，写成 `blocksJson(items, broadcastsJson)` 时原样写入；
+/// - 内容注册的 `inputs` 只要 id 数组，生成函数按 id 读值。
 ///
 /// 两处必须一致，所以从同一张表拆：`inputs` 按表里的顺序去重。
 inline std::vector<std::string> inputIdsOfTable(const utilxx_base::Json& table) {
@@ -167,7 +167,7 @@ inline std::string depsJsonOfTable(const utilxx_base::Json& table) {
     return depsJsonOf(inputIdsOfTable(table));
 }
 
-/// JSON 对象文本 → Json（空串或非法文本给空对象）
+/// JSON 对象文本 → Json，空串或非法文本给空对象
 ///
 /// 用于插件给的 `broadcasts` / `data` 这类可选对象：写错了不影响其余内容。
 inline utilxx_base::Json objectJsonOf(std::string_view text) {
@@ -180,7 +180,7 @@ inline utilxx_base::Json objectJsonOf(std::string_view text) {
             return parsed;
         }
     } catch (...) {
-        // 非法文本: 当没给（主程序侧还会再校验一次）
+        // 非法文本: 当没给，主程序侧还会再校验一次
     }
     return utilxx_base::Json::object();
 }
@@ -766,10 +766,10 @@ struct ContentSpec {
     std::string              id;      ///< 短名 (同一插槽上唯一)
     std::string              title;   ///< 展示名 (可空)
     utilxx_base::Json        data = utilxx_base::Json::object(); ///< 声明项的 data
-    /// 生成时要读的变量（id 数组）：值变化会让主程序重新调一次生成函数
+    /// 生成时要读的变量，是 id 数组：值变化会让主程序重新调一次生成函数
     ///
     /// 插件通常手上是“短名 → 广播 id”表：用 `detail::inputIdsOfTable()` 拆出这一边，
-    /// 同一张表原样写进文档的 `broadcasts`（两处名字对得上）。
+    /// 同一张表原样写进文档的 `broadcasts`，两处名字对得上。
     /// 生成函数的 `ctx` 以 **id 为键**，与文档里的 `{"var": id}` 一致。
     std::vector<std::string> inputs;
     int32_t                  order = 0; ///< 同一插槽上的排序
@@ -863,7 +863,7 @@ public:
                         raw = std::move(parsed);
                     }
                 }
-                // 主程序给的上下文以广播 id 作键（与文档里的 `{"var": id}` 一致）
+                // 主程序给的上下文以广播 id 作键，与文档里的 `{"var": id}` 一致
                 utilxx_base::Json ctx = utilxx_base::Json::object();
                 if (raw.is_object()) {
                     ctx = std::move(raw);
@@ -1084,8 +1084,8 @@ struct DiffSegment {
 /// 客户端插件实例上下文基类
 ///
 /// 继承 `pluginxx::PluginBaseT<ClientIfaces>`: 拿 `host` / `iface` / `log` 与协程驱动
-/// （`bridge()` / `spawn(...)`）。`start` 里的注册事务写成协程
-/// （`finishLater(notify)` + `spawn` + 逐条 `co_await clientTableOpAsync(...)`）;
+/// `bridge()` / `spawn(...)`。`start` 里的注册事务写成协程，用
+/// `finishLater(notify)` + `spawn` + 逐条 `co_await clientTableOpAsync(...)`;
 /// 展台类的查询 (客户端状态 / 区域尺寸 / 语言 …) 也都是协程形态 (`*Async`)。
 class ClientPluginBase : public pluginxx::PluginBaseT<ClientIfaces> {
 public:
@@ -1259,7 +1259,7 @@ public:
 
     /// 组件树 → 界面文档 (`{"broadcasts"?, "blocks":[…]}`)
     ///
-    /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字（可空）
+    /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字，可空
     static std::string blocksJson(
         const std::vector<pluginxx::ui::Item>& items,
         const std::string_view                 broadcastsJson = {}
@@ -1275,9 +1275,9 @@ public:
 
     /// 打开自定义 overlay (组件树作为内容)
     ///
-    /// - `optionsJson`：界面选项（如 `{"size":"large"}`），可空；不参与求值
+    /// - `optionsJson`：界面选项，如 `{"size":"large"}`，可空；不参与求值
     /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字，可空
-    /// - `dataJson`：插件给这份界面的常量数据（表达式里是 `data`，作用域 `scope:agentxx.data`），可空
+    /// - `dataJson`：插件给这份界面的常量数据，表达式里是 `data`，作用域 `scope:agentxx.data`，可空
     int32_t showItemsOverlay(
         std::string_view                       title,
         const std::vector<pluginxx::ui::Item>& items,

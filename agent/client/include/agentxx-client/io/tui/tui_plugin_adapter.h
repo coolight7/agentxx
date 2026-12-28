@@ -35,12 +35,12 @@ public:
     }
 
     /// 客户端界面能力段 (`get_client_state()` 的 `ui` 段): 终端如实上报自己能画的
-    /// 组件/控件、每格相当于多少 u 与默认行距，以及支持的取值写法（`values`）与
-    /// 插槽能力（`slots`）。描述层能表达的部分由 `capabilitiesToJson` 生成，与渲染前
+    /// 组件/控件、每格相当于多少 u 与默认行距，以及支持的取值写法 `values` 与
+    /// 插槽能力 `slots`。描述层能表达的部分由 `capabilitiesToJson` 生成，与渲染前
     /// `adaptItems` 使用的是同一份 [tuiUiCapabilities] —— 插件读到的能力与本端实际
     /// 能力不会出现差异。
     ///
-    /// 这里只补描述层没有的**体验级别**字段（表单提交方式、尺寸形态、终端能力）；
+    /// 这里只补描述层没有的**体验级别**字段：表单提交方式、尺寸形态、终端能力；
     /// 插槽形态清单等描述层字段不要手拼，改在 `tuiUiCapabilities()` 里填。
     std::string uiCapabilitiesJson() const override {
         auto j = pluginxx::ui::capabilitiesToJson(tuiUiCapabilities());
@@ -142,7 +142,7 @@ public:
         return tui ? tui->sendPluginDataUp(topic, json) : false;
     }
 
-    /// 要 / 不要 agent 端广播: 直接告诉端点（io 线程; 不需要投递到界面线程）
+    /// 要 / 不要 agent 端广播: 直接告诉端点，在 io 线程调用，不需要投递到界面线程
     void watchBroadcasts(
         const std::vector<std::string>& watch,
         const std::vector<std::string>& unwatch

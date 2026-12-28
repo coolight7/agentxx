@@ -99,7 +99,7 @@ bool allSupported(const std::vector<Item>& items, const Capabilities& caps) {
     return true;
 }
 
-/// 完整能力 + 本客户端的专属块（`agentxx.Diff` / `agentxx.Diagram` 不在基础表里）
+/// 完整能力 + 本客户端的专属块，`agentxx.Diff` / `agentxx.Diagram` 不在基础表里
 Capabilities agentxxFullCaps() {
     Capabilities caps = pluginxx::ui::fullCapabilities();
     for (size_t i = 0; i < agentxx::ui::blocks::kClientBlockCount; ++i) {
@@ -121,7 +121,7 @@ Capabilities tuiCaps() {
         keep.push_back(name);
     }
     caps.blocks = std::move(keep);
-    // 客户端专属块（`agentxx.Diff` / `agentxx.Diagram`）不在基础表里，由客户端自己声明
+    // 客户端专属块 `agentxx.Diff` / `agentxx.Diagram` 不在基础表里，由客户端自己声明
     for (size_t i = 0; i < agentxx::ui::blocks::kClientBlockCount; ++i) {
         caps.blocks.emplace_back(agentxx::ui::blocks::kClientBlocks[i].kind);
     }
@@ -623,7 +623,7 @@ TestResult testUiKit() {
         XX_TEST_EXPECT_TRUE(sawTopChild);
         XX_TEST_EXPECT_TRUE(sawDiagram);
 
-        // 不支持 agentxx.Diagram 的客户端: 客户端块的降级只能看 `fallback`（描述层不认字段含义），
+        // 不支持 agentxx.Diagram 的客户端: 客户端块的降级只能看 `fallback`，描述层不认字段含义，
         // 没写 fallback 时整块跳过，不报错
         const Capabilities noDiagram    = capsWithout("agentxx.Diagram");
         const auto         noDiagramOut = pluginxx::ui::adaptBlocks(origin, noDiagram);
@@ -631,7 +631,7 @@ TestResult testUiKit() {
         for (const auto& item : noDiagramOut) {
             XX_TEST_EXPECT_FALSE(item.kind == "agentxx.Diagram");
         }
-        // 写了 fallback 就降成等宽文本（插件要跨客户端可见时按这个写）
+        // 写了 fallback 就降成等宽文本，插件要跨客户端可见时按这个写
         const auto withFallback = pluginxx::ui::parseBlocks(Json::parse(R"([
             {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2","fallback":"stateDiagram-v2 图"}
         ])"));

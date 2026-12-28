@@ -50,7 +50,7 @@ inline void foldLongUserMessages(
 /// (检查只为附加提示, 晚几秒到达无影响)
 inline constexpr auto kUpdateCheckDelay = std::chrono::seconds{3};
 
-/// 加载动画的重绘间隔（渲染层按 90ms 一帧取图，重绘跟得上就够）
+/// 加载动画的重绘间隔: 渲染层按 90ms 一帧取图，重绘跟得上就够
 inline constexpr auto kUiAnimationTick = std::chrono::milliseconds{90};
 
 } // namespace tui_detail

@@ -106,10 +106,10 @@ const char* mountPolicyName(agentxx::agent::PluginMountPolicy policy) {
     }
 }
 
-/// 插件段（进程角度）: 每个已加载实例的元信息、挂载数/挂载到哪些 agent、清单资源
+/// 插件段，从进程角度看: 每个已加载实例的元信息、挂载数/挂载到哪些 agent、清单资源
 ///
 /// - 这一份回答"进程里到底装了什么、装了几份、挂到谁身上了"；
-/// - 本 agent 上的实体计数在 [appendMountPluginEntries]（`plugins_agent` 段）。
+/// - 本 agent 上的实体计数在 [appendMountPluginEntries] 输出的 `plugins_agent` 段。
 void appendHostPluginEntries(const AgentContext& ctx, utilxx_base::Json& pluginsOut) {
     pluginsOut = utilxx_base::Json::array();
     if (!ctx.pluginManager) {
@@ -140,11 +140,11 @@ void appendHostPluginEntries(const AgentContext& ctx, utilxx_base::Json& plugins
     }
 }
 
-/// 插件段（本 agent 角度）: 本挂载上装了哪些插件、各自的实体计数
+/// 插件段，从本 agent 角度看: 本挂载上装了哪些插件、各自的实体计数
 ///
-/// - 只列本挂载有记录的实例；实体计数取 [PluginMount::RegistrationInventory]
-///   （禁用/拆挂载后各项回到 0）；
-/// - `config_json` 是本挂载拿到的挂载级配置（加载表 args ⊕ `plugin.mount[].args`）。
+/// - 只列本挂载有记录的实例；实体计数取 [PluginMount::RegistrationInventory]，
+///   禁用或拆挂载后各项回到 0；
+/// - `config_json` 是本挂载拿到的挂载级配置，来源是加载表 args ⊕ `plugin.mount[].args`。
 void appendMountPluginEntries(const AgentContext& ctx, utilxx_base::Json& pluginsOut) {
     pluginsOut = utilxx_base::Json::array();
     if (!ctx.pluginManager || !ctx.pluginMount) {

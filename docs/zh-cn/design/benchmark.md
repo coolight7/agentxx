@@ -125,8 +125,8 @@ GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指�
 
 `resource_stdio` 末段是**真实逐轮往返** (采样点 `rounds<N>x<bytes>`): 每轮都走完整流程
 (用户输入 → LLM 请求/SSE → 工具调用与结果回写 → 消息写入数据库 → 事件回传), 与真实对话
-一致, 用于观察长上下文下的每轮固定开销与稳态波动 (此前的 P1/P2 是直接注入历史,
-序列化/事件次数少于真实逐轮)。相关环境变量:
+一致, 用于观察长上下文下的每轮固定开销与稳态波动; 此前 ~100K / ~200K 两个采样点是直接
+注入历史, 序列化/事件次数少于真实逐轮。相关环境变量:
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -266,7 +266,7 @@ process_base → agent_constructed → tui_started → agent_init_done
 
 ## 3. 报告与对比
 
-- JSON: `results` (微基准) + `resource` (每个采样点含 `mem`/`cpu`/`modules`/`logical`/`phases`)，由 `utilxx_base::Json` 生成（非有限浮点写成 `null`）
+- JSON: `results` 为微基准结果, `resource` 为资源采样结果, 每项含 `mem` / `cpu` / `modules` / `logical` / `phases`, 由 `utilxx_base::Json` 生成, 非有限浮点写成 `null`
 - Markdown: 运行环境 → 总览 → 分阶段 → 模块分解 → 逻辑内存 → 与基线对比 (`--baseline`)
 - 控制台: 每个采样点一行 + 分阶段表 + 结束时"资源对比总览"与基线差值/模块级差异
 
@@ -313,7 +313,7 @@ process_base → agent_constructed → tui_started → agent_init_done
 
 | 文件 | 内容 |
 |---|---|
-| `bench_resource.cpp` | M1~M5 场景 + 聚合运行 (子进程隔离/合并) |
+| `bench_resource.cpp` | 场景清单与聚合运行 (子进程隔离/合并), 以及 `resource_stdio` / `resource_ffi` 两个主场景 |
 | `bench_resource_real.cpp` | 真实运行场景 (真实 TUI / server 单独 / PTY TUI 子进程 / 插件边际 / 长上下文) |
 | `bench_resource_util.h` | 内存/CPU 采集入口、子进程与 PTY、mock LLM 服务、固定负载模板、token 校准、yaml 配置生成 |
 | `bench_mem_probe.h` | 进程内存细项、模块分解 (Linux smaps / Windows 区域扫描 + 堆分配统计)、阶段追踪、CPU 细项 |

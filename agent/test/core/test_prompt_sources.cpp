@@ -85,7 +85,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
     const int passedBefore = g_ps_passed;
     const int failedBefore = g_ps_failed;
 
-    // ================= T1. 首次读取 + 内容未变不重复读盘 (A1/A2) =================
+    // ================= 首次读取 + 内容未变不重复读盘 =================
     {
         PromptSourceRegistry registry;
         auto                 builds = std::make_shared<size_t>(0);
@@ -117,7 +117,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
         XX_TEST_EXPECT_EQ(sectionOf(registry, "alpha", "s1"), std::string{"ALPHA-TEXT"});
     }
 
-    // ================= T2. 内容变化 → 段落变化恰好一次 (A3) =================
+    // ================= 内容变化 → 段落变化恰好一次 =================
     {
         PromptSourceRegistry registry;
         auto                 builds = std::make_shared<size_t>(0);
@@ -156,7 +156,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
         XX_TEST_EXPECT_EQ(stats.changedSections, uint64_t{1});
     }
 
-    // ================= T3. refreshOnCompaction=false / 资源变更强制重取 =================
+    // ================= refreshOnCompaction=false / 资源变更强制重取 =================
     {
         PromptSourceRegistry registry;
         auto                 builds = std::make_shared<size_t>(0);
@@ -188,7 +188,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
         XX_TEST_EXPECT_EQ(*builds, size_t{3});
     }
 
-    // ================= T4. 失败 / 没有意见 / 空串 =================
+    // ================= 失败 / 没有意见 / 空串 =================
     {
         PromptSourceRegistry registry;
         PromptRefreshContext ctx;
@@ -238,7 +238,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
         XX_TEST_EXPECT_EQ(sectionOf(registry, "flaky", "s4"), std::string{});
     }
 
-    // ================= T5. 按会话隔离 + 会话回收 (A7/A8) =================
+    // ================= 按会话隔离 + 会话回收 =================
     {
         PromptSourceRegistry registry;
         auto                 builds = std::make_shared<size_t>(0);
@@ -278,7 +278,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
         XX_TEST_EXPECT_EQ(sectionOf(registry, "memory", "B"), std::string{"workdir=/proj/b"});
     }
 
-    // ================= T6. 排序 / 撤销 / 快照 =================
+    // ================= 排序 / 撤销 / 快照 =================
     {
         PromptSourceRegistry registry;
         auto                 builds = std::make_shared<size_t>(0);

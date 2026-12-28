@@ -1,10 +1,10 @@
-# 客户端界面层（描述层 / 适配 / kit / GUI 接入指引）
+# 客户端界面层：描述层 / 适配 / kit / GUI 接入指引
 
-> 相关文档: [index.md](index.md) (整体设计) · [plugins.md](plugins.md) (插件系统, §9 是插件侧用法)
-> · [tui.md](tui.md) (TUI 实现) · 描述层库的接入指引: 库仓库 `docs/integration.md`
+> 相关文档: [index.md](index.md) 是整体设计 · [plugins.md](plugins.md) 是插件系统, §9 讲插件侧用法
+> · [tui.md](tui.md) 是 TUI 实现 · 描述层库的接入指引见库仓库 `docs/integration.md`
 
 插件不写界面代码，只交一份 JSON 声明，由客户端画。这份声明由**独立库**
-`cxx_pluginxx_ui`（界面描述层）定义，与渲染器无关：同一份描述经过"适配"之后，
+`cxx_pluginxx_ui` 是界面描述层的库，定义与渲染器无关：同一份描述经过"适配"之后，
 既能画在终端（字符列/行），也能画在图形界面（逻辑像素）。
 
 ```text
@@ -23,29 +23,29 @@
 | 层 | 位置 | 职责 |
 |---|---|---|
 | 描述层（库） | `agent/third_party/cxx_pluginxx_ui`（submodule） | 模型 / 解析 / 适配 / 纯文本降级 / 构建器 / kit / 能力段 |
-| 插件 SDK | `agent/lib/include/agentxx/plugin/api/plugin_kit.h` + `client_plugin_kit.h` | 业务 helper（通用 / agent 侧 / client 侧三个头）+ `agentxx::ui`（描述层）+ `agentxx::ui::kit`（扩展 kit）+ 提交入口 |
-| 扩展 kit（生成物） | `agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h`、`agent/js/agentxx_ui_kit.js` | agentxx 的留白规则与常用组合（定义在 `agent/schema/agentxx-ui-kit.def.json`） |
+| 插件 SDK | `agent/lib/include/agentxx/plugin/api/plugin_kit.h` + `client_plugin_kit.h` | 业务 helper，分通用 / agent 侧 / client 侧三个头；加 `agentxx::ui`（描述层）、`agentxx::ui::kit`（扩展 kit）与提交入口 |
+| 扩展 kit（生成物） | `agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h`、`agent/js/agentxx_ui_kit.js` | agentxx 的留白规则与常用组合，定义在 `agent/schema/agentxx-ui-kit.def.json` |
 | TUI 渲染 | `agent/client/{include,src}/agentxx-client/io/tui/ui_components.*` | 处理**适配后**的模型；`measureItem` 与渲染同源 |
-| 中断桥接 | `agent/lib/include/agentxx/ui_desc/interrupt_ui.h` | 中断描述块 ↔ 组件项（域内词汇与描述层词汇的映射） |
+| 中断桥接 | `agent/lib/include/agentxx/ui_desc/interrupt_ui.h` | 中断描述块 ↔ 组件项，即域内词汇与描述层词汇的映射 |
 | 能力上报 | `agent/client/include/agentxx-client/io/tui/tui_plugin_adapter.h` | `uiCapabilitiesJson()` → 客户端状态快照 `ui` 段 |
 
-库的 CMake 目标：`cxx_pluginxx_ui`（只有头）与 `cxx_pluginxx_ui_static`（解析/适配/纯文本实现）。
-`agent/lib`、`agent/client`、`agent/test` 与 `agent/plugins`（独立动态库插件）都已链接静态变体，
+库的 CMake 目标：`cxx_pluginxx_ui`（只有头）与 `cxx_pluginxx_ui_static`，后者是解析 / 适配与纯文本的实现。
+`agent/lib`、`agent/client`、`agent/test` 与 `agent/plugins` 下的独立动态库插件都已链接静态变体，
 插件可以直接用描述层与 kit，不必手写组件 JSON。
 
 > **`Item` 已经很大（约 14 KB）**：补齐手势回调后每个 `Item` 带近百个 `Action` 字段。
 > 函数的参数与返回值一律用引用或右值引用，不要按值传——按值传时 MSVC 会为每个调用点各留一份
-> 参数临时对象，分支多的函数栈帧会涨到 600 KB 以上并直接栈溢出（`interrupt_ui.cpp` 的
-> `withIndentColumns` 就是这样）。库升级后插件动态库要重新编译（`agent/script/build_plugins`）：
+> 参数临时对象，分支多的函数栈帧会涨到 600 KB 以上并直接栈溢出，`interrupt_ui.cpp` 的
+> `withIndentColumns` 就是这样。库升级后插件动态库要用 `agent/script/build_plugins` 重新编译：
 > 插件把描述层静态链接进自己的 DLL，头文件与静态库必须是同一个版本，增量编译漏掉重编时两者会
-> 混在一起（`agentxx_ggml` 就因此在 `Action::empty()` 上读到错位内存）。
+> 混在一起，`agentxx_ggml` 就因此在 `Action::empty()` 上读到错位内存。
 
 ---
 
 ## 2. 组件词汇与渲染支持
 
 组件全集、字段与枚举见库生成的 `docs/ui-schema.md`；本项目 TUI 实际支持的组件是
-`ui_components.cpp` 的 `kTuiBlockNames`（27 个）：
+`ui_components.cpp` 的 `kTuiBlockNames`，共 27 个：
 
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
 `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
@@ -53,96 +53,96 @@
 `agentxx.Diff` / `agentxx.Diagram`。
 
 客户端**没实现**的可选块不列进去，由适配自动降级：`Stack` → 最后一个子节点、
-`Image` → `alt` 文本、`ThemeScope` → 展开子节点（样式不生效）、`UISlot` → 跳过
-（终端不画嵌套插槽）；别的客户端的块（`musicxx.Shader` 这类
-`<客户端>.<名字>`）不是降级，而是整块忽略（见 §2.1）。
+`Image` → `alt` 文本、`ThemeScope` → 展开子节点（样式不生效）、`UISlot` → 跳过，
+终端不画嵌套插槽；别的客户端的块，也就是 `musicxx.Shader` 这类
+`<客户端>.<名字>`，不是降级，而是整块忽略（见 §2.1）。
 
-组件词汇从 0.1 升到 0.2（`uiApiVersion` 4）后的两处写法要点：
+组件词汇从 0.1 升到 0.2，`uiApiVersion` 为 4，写法上有两处要点：
 
-- 单内容容器（`Block` / `Collapse` / `Expanded` / `SizedBox` / `Padding` / `Align` / `ThemeScope`）
+- `Block` / `Collapse` / `Expanded` / `SizedBox` / `Padding` / `Align` / `ThemeScope` 这些单内容容器
   的子块字段是 **`child`**（一个对象），不再接受 `children` 数组；多块内容包一层 `Column`；
 - 语义色字段统一叫 **`color`**（不再有 `tone`）；按钮的 `variant` 是 `normal` / `full` / `simple`，
-  选中态用 `highlight`，高度用 `size`，`label` 可省（纯图标按钮，终端用 `glyph` 当文字）。
+  选中态用 `highlight`，高度用 `size`，`label` 可以省略：不写就是纯图标按钮，终端用 `glyph` 当文字。
 
 `uiApiVersion` 5 加了两种"进行中"的写法和属性绑定：
 
-- `Spinner`（`active` / `intervalMs` / `color`）：单独的加载动画，`active` 为假时不出内容；
+- `Spinner` 有 `active` / `intervalMs` / `color` 三个字段：单独的加载动画，`active` 为假时不出内容；
   `intervalMs` 是插件要求的帧间隔（0 = 用终端的缺省 90 毫秒）；
 - `Collapse.loading`：为真时把行首的 `+` / `-` 换成加载动画，行仍可点击展开；
-- 属性绑定（`broadcasts` + `$bind`）：属性值写成表达式，客户端按广播值重新求值（见 §8）。
+- 属性绑定用 `broadcasts` + `$bind`：属性值写成表达式，客户端按广播值重新求值（见 §8）。
   内容 / 弹窗 / 工具装饰 / 工具行四种界面同一套写法，广播变化时就地更新。
 
-这两种动画块的帧按墙上时间取（缺省 90ms 一帧，`Spinner.intervalMs` 给了就按它），所以"画面在不在动"
+这两种动画块的帧按墙上时间取，缺省 90ms 一帧，`Spinner.intervalMs` 给了就按它，所以"画面在不在动"
 由客户端决定：侧边栏内容里有 `Spinner`、或 `loading` 为真的 `Collapse` 时，客户端起一个
 90ms 的重绘定时器（`startUiAnimationTicker()` / `hasUiAnimation()`），没有动画就不起。
 插件只说"是否在运行"，不按帧推内容。
 
-`uiApiVersion` 6 补了手势与指针相关的三个可选块（`GestureDetector` / `GestureListener` /
-`MouseRegion`）：单击、双击、长按、右键、拖动、平移、缩放、压感与悬停的回调都写成 `action`，
+`uiApiVersion` 6 补了手势与指针相关的三个可选块：`GestureDetector` / `GestureListener` /
+`MouseRegion`。单击、双击、长按、右键、拖动、平移、缩放、压感与悬停的回调都写成 `action`，
 `Item` 的字段因此变多。终端不处理指针事件，适配规则是 `flatten`——三个块只展开子块，
 回调不生效，`kTuiBlockNames` 不用改；库没有对应的构建器，插件直接写 `Item.kind`。
 
-列表块（`ListViewBase` / `ListView`）在终端的方式（`renderListBlock`，与 GUI 的差别都在这里）：
+`ListViewBase` / `ListView` 两个列表块在终端的方式见 `renderListBlock`，与 GUI 的差别都在这里：
 
-- 项的 `image` / `icon` 是封面与 svg 图标，终端不画（要点信息应写进 `title` / `subtitle` / `trailing`）；
-- `layout`：`list` 一行一项（`▸ ` 标记 + 标题 + 副标题 + 右对齐的 trailing）、`grid` 横向排格、
-  `multiList` 多列且列优先；`auto` 按内容挑（有副标题或 trailing → 列表，否则项多且够宽 → 网格）；
-- `menu` 排成列表上方的一排按钮；`itemMenu` 只在 `selected` 的项下面展开（终端没有长按/右键）；
+- 项的 `image` / `icon` 是封面与 svg 图标，终端不画；要点信息应写进 `title` / `subtitle` / `trailing`；
+- `layout`：`list` 一行一项，用 `▸ ` 标记，加标题、副标题与右对齐的 trailing；`grid` 横向排格、
+  `multiList` 多列且列优先；`auto` 按内容挑，有副标题或 trailing 就排成列表，否则项多且够宽就排成网格；
+- `menu` 排成列表上方的一排按钮；`itemMenu` 只在 `selected` 的项下面展开，终端没有长按与右键；
   编辑/加删/定位/刷新/加载更多排成列表下方的一排按钮（声明了才出现）；
 - `height` = 列表最多占几行：超出时截断并补一行 “还有 N 项”；
 - 点某一项时参数里带 `index` 与该项的 `id`（`itemId`），插件不必自己维护序号对照表；
-- `enableCheck` / `enableDrop`（多选、拖拽排序）终端不表达，选中态只看 `ListItem.selected` 的配色。
+- `enableCheck` / `enableDrop` 是多选与拖拽排序，终端不表达，选中态只看 `ListItem.selected` 的配色。
 
-新增客户端只需要在渲染层加分支、**把组件名加进 `kTuiBlockNames`**（或将来 GUI 客户端的
-同名清单）——少声明只会让内容被降级，多声明会画不出来。
+新增客户端只需要在渲染层加分支、**把组件名加进 `kTuiBlockNames`**，将来 GUI 客户端加进
+同名清单——少声明只会让内容被降级，多声明会画不出来。
 
-相邻的 `Text` 与 `Button` 会合成一行（隐式同行合并，`mergeTextButton`）：面板顶层的条目与
-容器（`Column` / `Block` / `Collapse` / `Padding` 等）的子项列表都按这条规则处理，插件写
-“前缀 + 按钮”直接放两项相邻即可；也可以显式包一层 `Row`（行里的 `Button` 按自身显示宽度
-占一列，剩下的宽度给文字）。只合并“文本 + 按钮”两项：按钮后面再跟文本会另起一行。
+相邻的 `Text` 与 `Button` 会合成一行，这就是隐式同行合并，实现见 `mergeTextButton`：面板顶层的条目与
+`Column` / `Block` / `Collapse` / `Padding` 等容器的子项列表都按这条规则处理，插件写
+“前缀 + 按钮”直接放两项相邻即可；也可以显式包一层 `Row`，行里的 `Button` 按自身显示宽度
+占一列，剩下的宽度给文字。只合并“文本 + 按钮”两项：按钮后面再跟文本会另起一行。
 
 ### 2.1 客户端定义：专属块与语义色
 
-描述层的基础定义只留通用块与通用语义色（`normal` / `hint` / `accent` / `title` / `error` /
-`warning` / `success`）。本客户端自己的块与会话角色色由**本客户端的定义**声明：
+描述层的基础定义只留通用块与通用语义色，即 `normal` / `hint` / `accent` / `title` / `error` /
+`warning` / `success`。本客户端自己的块与会话角色色由**本客户端的定义**声明：
 
 - 定义文件 `agent/schema/agentxx-ui-blocks.def.json`：
-  - 专属块 `agentxx.Diff`（`path` / `oldStr` / `newStr`）与 `agentxx.Diagram`（`mermaid`）：
+  - 专属块 `agentxx.Diff` 与 `agentxx.Diagram`，字段分别是 `path` / `oldStr` / `newStr` 与 `mermaid`：
     差异对比与状态图是客户端的界面形态，不会出现在别的客户端的能力段里；
   - 给 `color` 追加 `tool` / `thinking` / `user` / `assistant` / `system`；
-- 生成物 `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h`（由
-  `agent/script/gen_ui_kit.ps1` 产出，改定义后重跑那个脚本，也可经统一入口
-  `agent/script/gen_all.ps1 ui_kit`）；
-- 进程启动时装一次：`agentxx::plugin::installAgentxxUiDefinition()`（声明在
-  `agentxx/plugin/client/client_ui_content.h`），`agent/client/main.cpp` 与用例入口都调它。
+- 生成物 `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h`，由
+  `agent/script/gen_ui_kit.ps1` 产出；改定义后重跑那个脚本，也可经统一入口
+  `agent/script/gen_all.ps1 ui_kit`；
+- 进程启动时装一次：`agentxx::plugin::installAgentxxUiDefinition()`，声明在
+  `agentxx/plugin/client/client_ui_content.h`；`agent/client/main.cpp` 与用例入口都调它。
   **没装时这五个取值会被当成未知色退回 `normal`**，渲染层的 `uiRoleColor()` 就取不到角色色；
-  没装时 `agentxx.Diff` / `agentxx.Diagram` 也不认识（插件写了会按未知块降级到 `fallback`）；
-- 颜色合不合法只由定义决定（库的 `fieldColor()` 先查基础表，再查已装的定义），渲染层只按
-  字符串取色（`uiRoleColor()` / `itemColor()` / `buttonRoleOf()`），不自己判断。
+  没装时 `agentxx.Diff` / `agentxx.Diagram` 也不认识，插件写了会按未知块降级到 `fallback`；
+- 颜色合不合法只由定义决定：库的 `fieldColor()` 先查基础表，再查已装的定义；渲染层只按
+  字符串取色，用 `uiRoleColor()` / `itemColor()` / `buttonRoleOf()`，不自己判断。
 
-别的客户端的块（`<客户端>.<名字>`）整块忽略：不走 `fallback`、不展开子块，也不进能力段；
-本客户端命名空间里不认识的块才按“未识别组件”处理（有 `fallback` 就画它）。
+别的客户端的块，也就是 `<客户端>.<名字>` 这类名字，整块忽略：不走 `fallback`、不展开子块，也不进能力段；
+本客户端命名空间里不认识的块才按“未识别组件”处理，有 `fallback` 就画它。
 
-拼内容时写专属块的字段用 `Item::setClientString()` 这类方法（字段名与类型按定义表），渲染层
+拼内容时写专属块的字段用 `Item::setClientString()` 这类方法，字段名与类型按定义表；渲染层
 取值用 `item.clientString("path")`，不要自己拼 `ClientField`。
 
 ### 2.2 声明了但终端不生效的字段
 
-描述层是多个客户端共用的，字段齐不代表每个客户端都能表达。终端里下列字段可以写、但不影响画面
-（能写并不代表能力段里可以少声明组件）：
+描述层是多个客户端共用的，字段齐不代表每个客户端都能表达。终端里下列字段可以写、但不影响画面；
+能写并不代表能力段里可以少声明组件：
 
 | 字段 | 终端里的处理 |
 |---|---|
-| `visible` | 生效：为假时不画这一块、不占位（`Text` + `Button` 的隐式同行合并也跳过它） |
+| `visible` | 生效：为假时不画这一块、不占位；`Text` + `Button` 的隐式同行合并也跳过它 |
 | `Button.size`（高度） | 不生效：按钮固定一行高 |
 | `Column.main`（纵向分布） | 不生效：需要父容器有界高度，终端没有该信息，一律按内容顺序排列 |
 | `Align.vertical` | 同上 |
-| `Row.cross` | `center` / `end` 生效（多行子项补空行对齐）；`stretch` 不生效 |
-| `Column.cross` | `center` / `end` 生效（子块行居中 / 靠右）；`stretch` 与默认相同（子块本来就按可用宽度排版） |
-| `Control.disabled` | 生效：不登记命中区域（点不动）且整行减淡 |
+| `Row.cross` | `center` / `end` 生效，多行子项补空行对齐；`stretch` 不生效 |
+| `Column.cross` | `center` / `end` 生效，子块行居中或靠右；`stretch` 与默认相同，子块本来就按可用宽度排版 |
+| `Control.disabled` | 生效：不登记命中区域，点不动，且整行减淡 |
 | `Control.multiline` | 不生效：终端输入框只有一行 |
-| `Icon.alt` | 生效：没有 `glyph` 时当替代文本画；`Icon.name` / `Icon.size` 不生效（终端没有图标） |
-| `Text.mono` | 只影响纯文本降级（终端本来就只有等宽字体），不改变渲染 |
+| `Icon.alt` | 生效：没有 `glyph` 时当替代文本画；`Icon.name` / `Icon.size` 不生效，终端没有图标 |
+| `Text.mono` | 只影响纯文本降级：终端本来就只有等宽字体，所以不改变渲染 |
 | `ListView.enableCheck` / `enableDrop` | 不生效：终端没有多选框与拖拽排序 |
 | `Image.*` | 不生效：`Image` 不在能力段里，适配时已降级成 `alt` 文本 |
 
@@ -151,10 +151,10 @@
 ## 3. 尺寸：一个数值单位 u
 
 - 数值（u，允许小数）：GUI 1u = 1 逻辑像素；终端按能力段的 `cell`（默认 `{width: 8, height: 20}`）
-  换算成列/行（四舍五入；留白换算成 0 就消失；固定尺寸给正数至少占 1 格）；
+  换算成列/行，四舍五入；留白换算成 0 就消失，固定尺寸给正数时至少占 1 格；
 - `{"percent": n}`：基准是**直接父容器**本轮可分配的空间；终端高度无界时退化成内容尺寸；
 - `"auto"`：内容决定；
-- `Edges`：`padding` / `margin` 一个字段（数值 = 四边相同，`{horizontal, vertical}` 两轴，单边对象）；
+- `Edges`：`padding` / `margin` 都是一个字段，写数值表示四边相同，写 `{horizontal, vertical}` 表示两轴，也可以写单边对象；
 - **不允许负值**：解析时按 0 处理并记提示；
 - `aspect`（宽/高）在终端按字符格比例近似：`rows = ceil(列数 × 格宽 / (比例 × 格高))`。
 
@@ -162,7 +162,7 @@
 
 ## 4. 能力段与协商
 
-TUI 客户端上报的能力（`tuiUiCapabilities()`）与渲染前 `adaptItems` 用的是同一份：
+TUI 客户端上报的能力由 `tuiUiCapabilities()` 给出，与渲染前 `adaptItems` 用的是同一份：
 
 ```jsonc
 {
@@ -184,16 +184,16 @@ TUI 客户端上报的能力（`tuiUiCapabilities()`）与渲染前 `adaptItems`
 ```
 
 `values` 与 `slots` 两段由描述层的 `capabilitiesToJson(tuiUiCapabilities())` 生成：
-客户端在自己的能力表里填（`ui_components.cpp`），不要在适配器里手拼 JSON ——
+客户端在自己的能力表 `ui_components.cpp` 里填，不要在适配器里手拼 JSON ——
 手拼会与渲染前 `adaptItems` 用的那份能力漂移。
 
 `values.bind` 为假表示客户端不求值 `$bind`：插件只写直接值，或者给绑定写上 `default`。
 `values.var` / `values.interpolation` 分别是 `{"var": …}` 与 `{id}` 插值，
-`values.expressions` 表示 `$bind` 里除单个名字外还认函数 / 比较 / 逻辑（终端报 `false`）。
+`values.expressions` 表示 `$bind` 里除单个名字外还认函数 / 比较 / 逻辑，终端报 `false`。
 `values.kinds` 为空表示按全部每帧节点支持；终端把每帧值写在页面上（见 tui.md §1.4），
 其中 `source` 节点取不到广播当前值，按节点自己的 `fallback` 算。
 
-发布通道是**客户端状态快照 `get_client_state()` 的 `ui` 段**（`PluginUiAdapter::uiCapabilitiesJson()`），
+发布通道是**客户端状态快照 `get_client_state()` 的 `ui` 段**，由 `PluginUiAdapter::uiCapabilitiesJson()` 生成，
 插件侧读法：
 
 ```c++
@@ -203,7 +203,7 @@ if (caps.supportsBlock("Table")) { /* … */ }
 items.push_back(agentxx::ui::kit::listRow({{"title", "切歌次数"}}, ctx.kitEnv()));
 ```
 
-粗粒度能力名（`agentxx.client.components` / `agentxx.client.form` / `agentxx.client.layout`）
+粗粒度能力名 `agentxx.client.components` / `agentxx.client.form` / `agentxx.client.layout`
 仍然保留，用于"新组件还是旧写法"这种整体判断；细粒度判断一律看 `blocks` / `controls` /
 `values` / `slots`。
 
@@ -216,7 +216,7 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 
 - 适配规则表在库的 `schema/ui.def.json` 的 `adapt` 段，由生成器产出，两个绑定同一份；
 - 渲染层**不要**再写"这个组件终端画不了"的判断——那是第二套实现，早晚与规则表不一致；
-- 适配保证最终落到 Text：最多降到 `Text`（`Text` 是所有客户端的最终降级目标）；
+- 适配保证最终落到 Text：最多降到 `Text`，它是所有客户端的最终降级目标；
 - `ParseReport` / `AdaptReport` 的提示记日志（`XX_LOGW("[tui] ui adapt: …")`），是排障第一手线索。
 
 ## 6. kit：插件侧的加载便利
@@ -226,57 +226,57 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 | 基础 kit（库） | `pluginxx::ui::kit` | `title` / `hint` / `text` / `badge` / `icon` / `gap` / `divider` / `button` / `themeScope` / `actionsRow` / `card` / `listRow` / `section` / `kv` / `table` / `tree` / `sparkline` / `progressRow` / `slot` / `textVar` / `varValue` + `cols` / `rows` |
 | 扩展 kit（本项目） | `agentxx::ui::kit` | 上面全部 + agentxx 风格的覆盖与常用组合：`card` / `listRow`（终端留白更紧）、`progressRow`（默认按百分比）、`toolCallRow`、`thinkingBlock`、`sessionStats`、`pathDiffRow`、`diagramBlock`、`interruptRow` |
 
-- 插件写 `agentxx::ui::Item` / `agentxx::ui::build::button` / `agentxx::ui::kit::toolCallRow`
-  （`agentxx::ui` 与 `pluginxx::ui` 是同一批名字，扩展 kit 在 `agentxx::ui::kit`）；
+- 插件写 `agentxx::ui::Item` / `agentxx::ui::build::button` / `agentxx::ui::kit::toolCallRow`：
+  `agentxx::ui` 与 `pluginxx::ui` 是同一批名字，扩展 kit 在 `agentxx::ui::kit`；
 - kit 只加载、不含逻辑；参数用 `utilxx_base::Json` 对象传，键即参数名；
-- 传 `env`（能力摘要）时 kit 会挑更合适的变体（例如目标不支持 `Diff` 时
-  `pathDiffRow` 退化成等宽文本）；不传就是中立描述，由客户端 `adapt` 统一处理；
+- 传 `env`（能力摘要）时 kit 会挑更合适的变体，例如目标不支持 `Diff` 时
+  `pathDiffRow` 退化成等宽文本；不传就是中立描述，由客户端 `adapt` 统一处理；
 - 组件说明见生成的 `docs/zh-cn/design/agentxx-ui-kit.md`；
 - 改 kit：改 `agent/schema/agentxx-ui-kit.def.json` → 跑 `pwsh -NoProfile -File agent/script/gen_ui_kit.ps1`
-  （或 `agent/script/gen_all.ps1 ui_kit`）→ 生成物一起提交（`agentxx_ui_kit.g.h` /
-  `agentxx_ui_kit.js` / 生成的文档）；
-- JS 插件：`agent/js/agentxx_ui_kit.js`（全局 `pluginxx.ui.kit`）。JS 桥的界面入口是
+  或 `agent/script/gen_all.ps1 ui_kit` → 生成物一起提交，包括 `agentxx_ui_kit.g.h` /
+  `agentxx_ui_kit.js` 与生成的文档；
+- JS 插件：`agent/js/agentxx_ui_kit.js`，全局名是 `pluginxx.ui.kit`。JS 桥的界面入口是
   `registerUiItem` / `registerUiContent` / `pushUiContent` / `updateUiSlot`（用法见 `agent/js/README.md`），
   与 C++ 侧一样只有“声明项 + 内容”一条路；
-- JS kit 的组件模板一个组件一行；`$map` 节点可写 `item` 给当前项换名（缺省用 `item`，嵌套时
-  外层项仍能读到），`$` 开头但不是合法变量名的文本按普通文本保留；`kit.expandTemplate` 可直接
-  展开自定义模板（与 C++ `expandKitTemplate`、Dart `KitRuntime.expandNode` 同一套规则）。
+- JS kit 的组件模板一个组件一行；`$map` 节点可写 `item` 给当前项换名，缺省用 `item`，嵌套时
+  外层项仍能读到；`$` 开头但不是合法变量名的文本按普通文本保留；`kit.expandTemplate` 可直接
+  展开自定义模板，与 C++ `expandKitTemplate`、Dart `KitRuntime.expandNode` 是同一套规则。
 
 ## 7. 控件与动作
 
 - **库不提供"表单 + 提交"这一层**：控件只在**值变化时**派发自己的 `action`，
-  客户端把 `{id, value}` 合并进参数（插件自己写的 `args` 保留，冲突以客户端补的为准）；
-- 动作 kind：`call`（字符串短写即它）/ `route` / `none`；
-- 控件值类型：`checkbox`/`switch` → 布尔；`text`/`password` → 字符串（**password 只影响显示**：
-  输入框里打码成圆点，提交值仍是明文）；`number` → 数值；`buttons`/`select` → 候选项原值；
-- 控件状态由客户端维护（焦点、编辑中的文本、本地覆盖值、校验提示），不属于描述；
-- **本项目域内的"一起提交"**（面板 / overlay / 中断表单）由客户端自己实现：
-  提交动作 id 是域内约定 `__submit` / `__cancel`（`middleware::kInterruptSubmitActionId`
-  与客户端 `kFormSubmitActionId` 同源），提交参数形如 `{"values": {"<控件 id>": 值}}`；
-  中断的"点击候选项即提交"由 `UiRenderCtx::commitOnPick` 提供（描述层不表达提交语义）。
+  客户端把 `{id, value}` 合并进参数；插件自己写的 `args` 保留，冲突以客户端补的为准；
+- 动作 kind：`call` / `route` / `none`，其中 `call` 可以写成字符串短写；
+- 控件值类型：`checkbox`/`switch` 给布尔；`text`/`password` 给字符串，**password 只影响显示**：
+  输入框里打码成圆点，提交值仍是明文；`number` 给数值；`buttons`/`select` 给候选项原值；
+- 控件状态由客户端维护，包括焦点、编辑中的文本、本地覆盖值、校验提示，不属于描述；
+- **本项目域内的"一起提交"**，用于面板 / overlay / 中断表单，由客户端自己实现：
+  提交动作 id 是域内约定 `__submit` / `__cancel`，`middleware::kInterruptSubmitActionId`
+  与客户端 `kFormSubmitActionId` 同源；提交参数形如 `{"values": {"<控件 id>": 值}}`；
+  中断的"点击候选项即提交"由 `UiRenderCtx::commitOnPick` 提供，描述层不表达提交语义。
 
 ## 8. 属性绑定：插件发广播，界面自动更新
 
-面板内容往往只有几个值在变（是否在运行、排队几条、最近一次错误）。旧写法每变一次就要
+面板内容往往只有几个值在变，例如是否在运行、排队几条、最近一次错误。旧写法每变一次就要
 重算整棵组件树再 `publish` 一遍；改用绑定后，插件只发广播，客户端把属性重新求值再重画。
 
 四种界面共用同一套写法，区别只在“谁在什么时候重算”：
 
 | 界面 | 数据形态 | 广播命中后 |
 |---|---|---|
-| 内容 | 插件生成的文档（或 `publish` 推的文档） | 重算绑定并出新快照；生成输入命中时另请插件重新生成 |
-| 弹窗（overlay） | `open_overlay` 给的文档 | 就地重算，结果变了才通知界面（弹窗不重建） |
+| 内容 | 插件生成的文档，或 `publish` 推的文档 | 重算绑定并出新快照；生成输入命中时另请插件重新生成 |
+| 弹窗（overlay） | `open_overlay` 给的文档 | 就地重算，结果变了才通知界面，弹窗不重建 |
 | 工具装饰 | `update_tool_decor` 给的 `items` | 就地重算，结果变了才换版本并让消息块重建 |
 | 工具行 | 生成函数给出的文档 | 这条缓存失效，界面下一帧重新请插件生成 |
 
 每次结果都带一个 `rev`（结果版本），四条规则各处一样：
 
-- 同一份界面（内容 id / 同一昵打开的弹窗 / 同一工具调用的一项）上单调递增，弹窗打开时
+- 在同一份界面上单调递增：内容 id 相同、同一昵打开的弹窗、同一工具调用的一项；弹窗打开时
   从 1 算起；
 - 重算后结果与上一次相等就不递增、也不通知界面；
 - 界面侧只换比已显示的那个大的版本，晚到的旧内容直接丢掉；
 - 与实例代次不混：插件重载后旧点击要丢弃，靠的是注册表快照里的实例代次
-  （`ClientUiRegistry::generationOf`），不是 `rev`。
+  `ClientUiRegistry::generationOf`，不是 `rev`。
 
 ### 8.1 词汇表
 
@@ -284,29 +284,29 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 
 | 词 | 写在哪 | 含义 |
 |---|---|---|
-| `slot` | 注册、目录、内容 | 能放内容的位置（`status` / `panel` / `info` / `tool` …） |
-| `content` | 注册、事件、运行时 | 一份界面 JSON + 注册信息（`slot` / `short` / `inputs` / `order` / `title`）+ 缓存 + `rev` |
+| `slot` | 注册、目录、内容 | 能放内容的位置，例如 `status` / `panel` / `info` / `tool` 等 |
+| `content` | 注册、事件、运行时 | 一份界面 JSON + 注册信息，含 `slot` / `short` / `inputs` / `order` / `title`，再加缓存与 `rev` |
 | `broadcasts` | 内容注册与文档顶层 | `{短名: 广播 id}`：表达式与插值里用短名取值 |
 | `inputs` | 内容注册（`ContentSpec.inputs`） | 生成函数要读的变量 id：值变化 → 请插件重新生成 |
-| `{"var": <id>}` | 值位置 | 取一个值（短名或全 id）；缺值用 `default`，没有就删键 |
+| `{"var": <id>}` | 值位置 | 取一个值，写短名或全 id；缺值用 `default`，没有就删键 |
 | `$bind` | 值位置 | `{"$bind": "表达式"}` 或 `{"$bind": {"expr", "default", "follow"}}` |
 | 插值 | 字符串 | `"第 {song.index} 首"`：值 id 换成当前值，其余占位原样保留 |
-| `refs` | 运行时内部 | 文档里自动收集到的值（`all` 求值要读、`live` 变化要重算）；订阅集合是 `inputs ∪ refs.all` |
-| `scope:agentxx.*` | 表达式作用域（只读） | 主程序填的这份界面的信息（`surface` / `plugin` / `id` / `slot` / `title` / `order` / `part`） |
-| `args.tool` | 表达式（工具行） | 这次工具调用的数据（名字 / 参数 / 结果 / 宽度 / 状态） |
+| `refs` | 运行时内部 | 文档里自动收集到的值：`all` 求值要读，`live` 变化要重算；订阅集合是 `inputs ∪ refs.all` |
+| `scope:agentxx.*` | 表达式作用域（只读） | 主程序填的这份界面的信息，含 `surface` / `plugin` / `id` / `slot` / `title` / `order` / `part` |
+| `args.tool` | 表达式（工具行） | 这次工具调用的数据：名字、参数、结果、宽度与状态 |
 | `data` | 弹窗 / 装饰载荷顶层；内容生成结果 | 插件给这份界面的常量数据，求值时是 `scope:agentxx.data` |
-| `default` | 值位置 | 取不到值时用的字面量（`{"var": …}` 的 `default`、`$bind.default`） |
+| `default` | 值位置 | 取不到值时用的字面量，比如 `{"var": …}` 的 `default` 与 `$bind.default` |
 | `fallback` | 块 / `UISlot` | 结构回退：客户端不认识这个块、插槽没有内容时画什么 |
 | `rev` | 内容 / 弹窗 / 装饰 / 工具行快照 | 结果版本：每次更新 +1，晚到的丢弃，相同结果不通知 |
-| `options` | 界面规格（C 字段 `options_json`） | 外观选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值 |
+| `options` | 界面规格（C 字段 `options_json`） | 外观选项：尺寸、底栏、滚动、叠放，不参与求值 |
 
 四条容易混的：
 
 - `default` 与 `fallback` 不混：取值失败用 `default`，结构缺失用 `fallback`；
 - `inputs` 与 `refs` 不混：`inputs` 是插件声明的生成输入，`refs` 是文档里自动收集的求值引用；
 - `rev` / 注册顺序 / 接口版本不混：结果版本、同一位置的注册先后、C ABI 的 `version` 各用各的；
-- 取值写法只有两种来源：**全局值只有广播**（`broadcasts` 表 + 广播 id），**局部值只有作用域**
-  （`scope:agentxx.*`：这份界面的信息在 `values`，工具调用数据在 `args.tool`，插件常量数据在 `data`）。
+- 取值写法只有两种来源：**全局值只有广播**，即 `broadcasts` 表加广播 id；**局部值只有作用域**，
+  即 `scope:agentxx.*`：这份界面的信息在 `values`，工具调用数据在 `args.tool`，插件常量数据在 `data`。
 
 ### 8.2 写法
 
@@ -318,25 +318,25 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 ```
 
 - 表达式里直接用 `broadcasts` 的名字，值是那条广播最近一份 JSON；
-- `default` 是取不到值时用的字面量（还没收到值、表达式求值给 `null`），等价于直接写属性；
+- `default` 是取不到值时用的字面量，还没收到值或表达式求值给 `null` 时用它，等价于直接写属性；
   旧写法 `$bind.fallback` 仍能读，写出去只写 `default`；
 - `{"var": "<id>"}` 是“只取一个名字”的写法：`id` 可以是 `broadcasts` 里的短名，也可以是
-  全 id（`plugin.<插件id>.<名字>`）；也可以写 `"default"` 与 `"unit": "percent"`；
+  全 id，形如 `plugin.<插件id>.<名字>`；也可以写 `"default"` 与 `"unit": "percent"`；
 - `follow` 默认 `true`：这条绑定引用的广播变化时触发重算；写 `false` 表示“不因为它
   触发重算”。它**不冻结取值**：同一份界面因别的广播重算时照样读当前值；
-  `follow` 只能写在对象形态里（`{"$bind": "表达式"}` 没有位置放它）；
+  `follow` 只能写在对象形态里，`{"$bind": "表达式"}` 这种写法没有位置放它；
 - 广播表里只有 `cache: latest` 的广播有当前值，事件类广播读到 `null`；
-- 能绑定的属性与 schema 字段名一致（`text` / `title` / `color` / `bold` / `loading` /
-  `expanded` / `active` / `value` / `maxLines` …）；组件结构（`kind` / `children` / `id`）
+- 能绑定的属性与 schema 字段名一致，例如 `text` / `title` / `color` / `bold` / `loading` /
+  `expanded` / `active` / `value` / `maxLines` 等；组件结构字段 `kind` / `children` / `id`
   不能绑定：元素数量变了要重新生成或重新发布内容；
-- 求值给 `null` 时保持字段原样（不会把文本清空）；数组与对象不能写进标量属性；
-- 列表项 / 表格 / 键值对 / 菜单 / 树节点里的值位置同样能写 `$bind`（属性名就是结构体
-  字段名）；嵌套容器（列表项自定义内容、列表头尾、工具条、插槽回退块、客户端专属块的
-  块字段）里的绑定同样生效。
+- 求值给 `null` 时保持字段原样，不会把文本清空；数组与对象不能写进标量属性；
+- 列表项 / 表格 / 键值对 / 菜单 / 树节点里的值位置同样能写 `$bind`，属性名就是结构体的
+  字段名；嵌套容器里的绑定同样生效，包括列表项自定义内容、列表头尾、工具条、插槽回退块
+  与客户端专属块的块字段。
 
-内容的 `broadcasts` 与 `inputs` 是两件事：注册时的 `inputs`（id 数组）是**生成输入**
-（值变化 → 请插件重新生成），文档里的 `broadcasts` 是**绑定与插值用名字**（值变化只触发重算
-与重画）。同一个广播同时出现在两处时两者都会发生。
+内容的 `broadcasts` 与 `inputs` 是两件事：注册时的 `inputs` 是 id 数组，属于**生成输入**，
+值变化就请插件重新生成；文档里的 `broadcasts` 是**绑定与插值用的名字**，值变化只触发重算
+与重画。同一个广播同时出现在两处时两者都会发生。
 
 kit 里用 `detail::inputIdsOfTable(表)` 从同一张“短名 → 广播 id”表里拆出 `inputs`，
 文档再用 `blocksJson(items, 表)` 原样写进去，
@@ -351,18 +351,18 @@ header.binds.push_back(
 );
 ```
 
-`build::bind(attr, src, expr, fallbackJson, follow)` 的 `src` 是共享库保留的旧写法（按
-广播 id 内联取值，表达式里叫 `payload`），agentxx 不写也不生成：新写法一律先在
+`build::bind(attr, src, expr, fallbackJson, follow)` 的 `src` 是共享库保留的旧写法，按
+广播 id 内联取值，表达式里叫 `payload`；agentxx 不写也不生成：新写法一律先在
 `broadcasts` 表里起名。
 
 ### 8.3 作用域与 `data`
 
-主程序在求值前给每份界面一层作用域（共享库的 `pluginxx::ui::UiScope`），分为三部分：
+主程序在求值前给每份界面一层作用域，即共享库的 `pluginxx::ui::UiScope`，分为三部分：
 
 | 部分 | 表达式里的名字 | 取值 id | 内容 |
 |---|---|---|---|
 | 参数 | `args` | `scope:agentxx.slot.args` | 主程序给这份界面的参数；工具行的调用数据在 `args.tool` |
-| 常量数据 | `data` | `scope:agentxx.data` | 插件给的 JSON（内容取生成结果里的 `data`，弹窗与装饰取载荷顶层） |
+| 常量数据 | `data` | `scope:agentxx.data` | 插件给的 JSON：内容取生成结果里的 `data`，弹窗与装饰取载荷顶层 |
 | 这份界面的信息 | `values` | `scope:agentxx.<名字>` | 见下表 |
 
 | 界面 | `values` 里的名字 |

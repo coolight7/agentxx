@@ -117,7 +117,7 @@ PluginsLoadPlan prepare5Plugins() {
 } // namespace
 
 // ===========================================================================
-// M1: 同一进程 stdio 客户端资源测试
+// 同一进程 stdio 客户端资源测试
 // ===========================================================================
 
 void benchResourceStdio(BenchReporter& reporter) {
@@ -125,7 +125,7 @@ void benchResourceStdio(BenchReporter& reporter) {
     std::cout << "  [resource][stdio] skipped: AGENTXX_BUILD_CLIENT not enabled" << std::endl;
     return;
 #else
-    std::cout << "\n=== Resource Benchmark: M1 In-Process stdio Client ===" << std::endl;
+    std::cout << "\n=== Resource Benchmark: In-Process stdio Client ===" << std::endl;
 
     MemPhaseTracker phaseTracker(0, "self");
     phaseTracker.mark("process_base", "仅 mock LLM 服务; agent/client 未构建");
@@ -133,7 +133,7 @@ void benchResourceStdio(BenchReporter& reporter) {
     // 环境变量旋钮 (用于按需加强/减弱负载; 详细说明见 docs/zh-cn/design/benchmark.md):
     // - AGENTXX_BENCH_STREAM_CHUNKS: mock LLM 每个响应的 SSE 事件数 (0 = 默认单事件),
     //   用来测量逐事件 SSE 解析路径的开销
-    // - AGENTXX_BENCH_ROUNDS / AGENTXX_BENCH_ROUND_BYTES: P3 逐轮往返的轮数与每轮消息字节数
+    // - AGENTXX_BENCH_ROUNDS / AGENTXX_BENCH_ROUND_BYTES: 逐轮往返阶段的轮数与每轮消息字节数
     auto envSize = [](std::string_view name, size_t def) -> size_t {
         if (auto v = utilxx_base::ApplicationEnv::instance().get(name)) {
             return static_cast<size_t>(std::strtoull(v->c_str(), nullptr, 10));
@@ -271,7 +271,7 @@ void benchResourceStdio(BenchReporter& reporter) {
     }
     phaseTracker.mark("warmup_turn_done", "首轮预热完成 (稳态)");
 
-    // ---------------- P0: Startup ----------------
+    // ---------------- 启动完成 ----------------
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     auto idleCpuWin = cpuBegin(0);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -322,7 +322,7 @@ void benchResourceStdio(BenchReporter& reporter) {
     reporter.addResource(res0);
     printResourceResult(res0);
 
-    // ---------------- P1: ~100K 上下文 ----------------
+    // ---------------- ~100K 上下文 ----------------
     auto              busyWin1 = cpuBegin(0);
     std::atomic<bool> p1Injected{false};
     asio::post(*agent->ioCtx, [&]() {
@@ -399,7 +399,7 @@ void benchResourceStdio(BenchReporter& reporter) {
     reporter.addResource(res1);
     printResourceResult(res1);
 
-    // ---------------- P2: ~200K 上下文 ----------------
+    // ---------------- ~200K 上下文 ----------------
     auto              busyWin2 = cpuBegin(0);
     std::atomic<bool> p2Injected{false};
     asio::post(*agent->ioCtx, [&]() {
@@ -476,8 +476,8 @@ void benchResourceStdio(BenchReporter& reporter) {
     reporter.addResource(res2);
     printResourceResult(res2);
 
-    // ---------------- P3: 真实逐轮往返 (长上下文下的每轮开销) ----------------
-    // 与 P1/P2 的"注入历史"不同: 这里每轮都走完整流程 —— 用户输入 → LLM 请求
+    // ---------------- 真实逐轮往返: 长上下文下的每轮开销 ----------------
+    // 与前面 ~100K / ~200K 的"注入历史"不同: 这里每轮都走完整流程 —— 用户输入 → LLM 请求
     // (SSE) → 工具调用与结果回写 → 消息写入数据库 → 事件回传, 与真实对话一致。
     // 用于观察长上下文下的每轮固定开销、稳态波动与单轮耗时; 轮数与消息字节数
     // 由 AGENTXX_BENCH_ROUNDS / AGENTXX_BENCH_ROUND_BYTES 控制 (默认 20 轮 × 8 KB)。
@@ -1281,7 +1281,7 @@ void benchResourceFfi(BenchReporter& reporter) {
         return ffi.waitTurnEnd(baseline, std::chrono::seconds{10});
     };
 
-    // ---------------- P0: Startup (加载后稳态) ----------------
+    // ---------------- 启动完成: 加载后稳态 ----------------
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     auto idleWin = cpuBegin(0);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -1317,7 +1317,7 @@ void benchResourceFfi(BenchReporter& reporter) {
     reporter.addResource(res0);
     printResourceResult(res0);
 
-    // ---------------- P1: ~100K ----------------
+    // ---------------- ~100K 上下文 ----------------
     auto busyWin1 = cpuBegin(0);
     for (size_t i = 0; i < counts.n100; ++i) {
         runTurn(fmt::format(
@@ -1364,7 +1364,7 @@ void benchResourceFfi(BenchReporter& reporter) {
     reporter.addResource(res1);
     printResourceResult(res1);
 
-    // ---------------- P2: ~200K ----------------
+    // ---------------- ~200K 上下文 ----------------
     auto busyWin2 = cpuBegin(0);
     for (size_t i = counts.n100; i < counts.n200; ++i) {
         runTurn(fmt::format(
@@ -1411,7 +1411,7 @@ void benchResourceFfi(BenchReporter& reporter) {
     reporter.addResource(res2);
     printResourceResult(res2);
 
-    // ---------------- P3: 调用吞吐 (C 边界 + 应答 + 事件回调) ----------------
+    // ---------------- 调用吞吐: C 边界 + 应答 + 事件回调 ----------------
     {
         constexpr size_t kCalls   = 1000;
         constexpr size_t kWarmup  = 20;

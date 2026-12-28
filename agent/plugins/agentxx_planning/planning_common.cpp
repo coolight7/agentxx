@@ -91,7 +91,7 @@ bool savePlanningFile(const PluginCtx& ctx, const std::string& tid, const std::s
                 return false;
             }
         }
-        // B5: 原子替换（POSIX rename 原子覆盖；Windows 用 MoveFileExW 原子替换）
+        // 原子替换：POSIX 用 rename 原子覆盖，Windows 用 MoveFileExW
 #if XX_IS_WIN_D
         {
             std::wstring wTmp  = tmp.wstring();
@@ -103,7 +103,7 @@ bool savePlanningFile(const PluginCtx& ctx, const std::string& tid, const std::s
                 )) {
                 return true;
             }
-            // 回退：先删后改名（极端权限场景）
+            // 回退：先删后改名，只在极端权限场景需要
             std::error_code rmEc;
             std::filesystem::remove(path, rmEc);
             ec.clear();

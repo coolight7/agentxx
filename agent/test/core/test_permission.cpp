@@ -201,7 +201,7 @@ asio::awaitable<TestResult> run_permission_tests() {
         XX_TEST_EXPECT_TRUE(allow);
         // 判定通过的检查本身不改规则，因此不推进策略代次
         XX_TEST_EXPECT_EQ(perm->policy().policy_generation(), genBefore);
-        // 规则变更推进策略代次（旧代次上的判定按过期处理）
+        // 规则变更推进策略代次，旧代次上的判定按过期处理
         perm->setFilesystemPermission(
             "./perm_test_base/allowed.txt",
             PermissionOperator::ALLOW,

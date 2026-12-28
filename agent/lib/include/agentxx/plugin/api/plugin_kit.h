@@ -626,7 +626,7 @@ using pluginxx::detail::RootRequest;
 ///     agentxx::plugin::detail::createCtxEntry<MyCtx>(
 ///         host, plugin_ctx, notify, err, "my_plugin",
 ///         [](MyCtx& ctx) -> std::string {
-///             ctx.extra = ...;                  // 构造阶段的事（可失败）
+///             ctx.extra = ...;                  // 构造阶段的事，可以失败
 ///             return checkOk(ctx) ? "" : "missing required interface";
 ///         },
 ///         myStart);                              // void(MyCtx&, notify, err)

@@ -85,7 +85,7 @@ static std::shared_ptr<agentxx::events::EventBridge> makeTestBridge(
     std::shared_ptr<TestEbIO>                     io,
     neograph::graph::GraphStreamCallback          origCb = nullptr
 ) {
-    // 与产品一致: 会话的 io 与 EventBridge 的 io 是同一个（展示增量经 session->io 发出）
+    // 与产品一致: 会话的 io 与 EventBridge 的 io 是同一个，展示增量经 session->io 发出
     if (io) {
         session->io = io;
     }
@@ -1162,7 +1162,7 @@ asio::awaitable<void> test_eventbridge_think_duration() {
 /// 验证思考/正文交错 (思考 → 正文 → 思考 → 正文) 按模型步骤归组
 /// - 一次模型调用只产出"一条思考 + 一条正文": 后一段并回同角色的那条行, 不切成多条
 /// - 并回时下发该行 id 的 token 增量 (客户端按 id 追加), 不新开流式段
-/// - 定稿对账与流式累积一致: 文本相同就不发 update_message
+/// - 定稿核对与流式累积一致: 文本相同就不发 update_message
 asio::awaitable<void> test_eventbridge_interleaved_segments() {
     using ET = neograph::graph::GraphEvent::Type;
     using DT = agentxx::agent::WireDelta::Type;
@@ -1183,7 +1183,7 @@ asio::awaitable<void> test_eventbridge_interleaved_segments() {
         };
     };
 
-    // ---- 流程 1: 交错两轮 + messages 定稿对账 ----
+    // ---- 流程 1: 交错两轮 + messages 定稿核对 ----
     {
         std::shared_ptr<agentxx::agent::Session> session;
         std::shared_ptr<TestEbIO>                io;
@@ -1445,7 +1445,7 @@ asio::awaitable<void> test_eventbridge_gen_status_error() {
 
 /// 验证流式输出中途中断后重试/续写时, 展示历史只追加、不回退
 /// - 中断时已输出的半截输出先定稿成行, 重试的 token 继续追加到同一行
-/// - 定稿对账不得把行文本换成"最后一次尝试"的文本: 否则用户已看到的文字被抹掉
+/// - 定稿核对不得把行文本换成"最后一次尝试"的文本: 否则用户已看到的文字被抹掉
 ///   (LLM 上下文丢掉还是保留上次半截输出都不影响展示历史的追加语义)
 /// - 只有"定稿文本完整包含行文本"(上游补发尾部)时才整条替换
 asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
@@ -1531,7 +1531,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"part-1part-2"});
         XX_TEST_EXPECT_TRUE(f.session->viewWindow()[1].role == VM::Role::Tip);
 
-        // 定稿对账: content 只有最后一次尝试的文本 -> 行文本必须保持追加结果
+        // 定稿核对: content 只有最后一次尝试的文本 -> 行文本必须保持追加结果
         auto cb = f.bridge->makeCallback();
         cb(neograph::graph::GraphEvent{
             ET::CHANNEL_WRITE,

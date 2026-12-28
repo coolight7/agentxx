@@ -1,9 +1,9 @@
 # agentxx_ggml —— 本地文本 / 音频 / 图像 / 视频推理插件
 #
 # 三个上游项目：
-#   - llama.cpp              文本生成，静态链接进插件（插件里唯一一份 llama 的 ggml）
-#   - stable-diffusion.cpp   图片 / 视频生成；它用的补丁版 ggml 带有扩展算子
-#                            （INT8 convrot、RoPE、SageAttention 等），与 llama.cpp 的
+#   - llama.cpp              文本生成，静态链接进插件，是插件里唯一一份 llama 的 ggml
+#   - stable-diffusion.cpp   图片 / 视频生成；它用的补丁版 ggml 带有扩展算子，
+#                            如 INT8 convrot、RoPE、SageAttention，与 llama.cpp 的
 #                            ggml 不能共用符号，所以和 audio.cpp 一样单独编成
 #                            stable-diffusion 动态库，插件通过它的 C ABI 调用
 #   - audio.cpp              语音识别 / 合成，依赖自己那份带扩展的 ggml，
@@ -45,14 +45,14 @@ option(AGENTXX_GGML_OPENMP "Build ggml CPU code with OpenMP" OFF)
 option(AGENTXX_GGML_NATIVE_CPU "Build ggml CPU kernels with native ISA flags" OFF)
 # audio.cpp 的模型族在编译期挑，运行时换不了：配置里 args.family 写了没编进来的名字，
 # 加载模型时只会报 unsupported family。
-#   all      = 编译 audio.cpp 的全部模型族（AUDIOCPP_MODEL_SET=full，体积与编译时间都大）；
-#   逗号列表 = 只编这几个（AUDIOCPP_MODEL_SET=custom，例如 pocket_tts,sense_asr,qwen3_tts）。
+#   all      = 编译 audio.cpp 的全部模型族，AUDIOCPP_MODEL_SET=full，体积与编译时间都大；
+#   逗号列表 = 只编这几个，例如 pocket_tts,sense_asr,qwen3_tts，AUDIOCPP_MODEL_SET=custom。
 set(AGENTXX_GGML_AUDIO_MODELS
     "all"
     CACHE STRING "audio.cpp model families: all, or a comma separated list (AUDIOCPP_MODELS)")
 
-# Vulkan 只要 SDK 里的头文件、vulkan-1.lib 与 glslc.exe（ggml 用它把着色器编成 .spv）。
-# 找不到就关掉后端并说清楚原因，免得没装 SDK 的机器连 CPU 版都配不出来。
+# Vulkan 只要 SDK 里的头文件、vulkan-1.lib 与 glslc.exe，ggml 用它把着色器编成 .spv。
+# 找不到就关掉后端并说清楚原因，以免没装 SDK 的机器连 CPU 版都配不出来。
 if (AGENTXX_GGML_VULKAN)
   find_package(Vulkan QUIET COMPONENTS glslc)
   if (NOT Vulkan_FOUND OR NOT Vulkan_GLSLC_EXECUTABLE)
@@ -64,28 +64,28 @@ if (AGENTXX_GGML_VULKAN)
   endif ()
 endif ()
 
-# llama.cpp（含它那份 ggml）静态链接进插件。内层构建为了 libagentxx 打开了
+# llama.cpp 连同它那份 ggml 静态链接进插件。内层构建为了 libagentxx 打开了
 # BUILD_SHARED_LIBS，沿用会让 llama.cpp、ggml 变成单独的 dll，插件加载时还要额外
 # 找到它们。这里只改插件目录范围内的变量，插件目标本身仍然是显式的 SHARED。
 set(BUILD_SHARED_LIBS OFF)
 
-# GGML_MAX_NAME 与 sd.cpp 的上游要求（至少 160）保持一致，两边的模型名字上限一致
+# GGML_MAX_NAME 与 sd.cpp 的上游要求一致：至少 160，两边的模型名字上限相同
 add_compile_definitions(GGML_MAX_NAME=160)
 if (MSVC)
   add_compile_options(/utf-8 /bigobj)
 endif ()
 
-# 构建根：内层构建目录已经很深（agentxx 的构建树里还嵌着一层），下面要用它的地方
+# 构建根：内层构建目录已经很深，agentxx 的构建树里还嵌着一层。下面要用它的地方
 # 都靠这个变量，不再各自写一遍。
 get_filename_component(_GGML_BUILD_ROOT "${CMAKE_BINARY_DIR}/../../.." ABSOLUTE)
 
-# ggml 的 Vulkan 着色器生成器是构建时才配置的嵌套 CMake 工程（ggml-vulkan 里的
-# ExternalProject），它沿用父构建的 VS 生成器。MSBuild 的 FileTracker 打不开超过
-# 260 字符的跟踪日志（报 FTK1011），而插件目录在内层构建里已经很深，所以把嵌套工程
+# ggml 的 Vulkan 着色器生成器是构建时才配置的嵌套 CMake 工程，即 ggml-vulkan 里的
+# ExternalProject，它沿用父构建的 VS 生成器。MSBuild 的 FileTracker 打不开超过
+# 260 字符的跟踪日志，会报 FTK1011，而插件目录在内层构建里已经很深，所以把嵌套工程
 # 的目录挪到 EP_BASE 这个短路径下。
 set_property(DIRECTORY PROPERTY EP_BASE "${_GGML_BUILD_ROOT}/ep")
 
-# ===== llama.cpp（提供 ggml）=====
+# ===== llama.cpp，提供 ggml =====
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
@@ -100,9 +100,9 @@ set(GGML_VULKAN ${AGENTXX_GGML_VULKAN} CACHE BOOL "" FORCE)
 set(GGML_METAL ${AGENTXX_GGML_METAL} CACHE BOOL "" FORCE)
 add_subdirectory("${_GGML_LLAMA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp" EXCLUDE_FROM_ALL)
 
-# ===== stable-diffusion.cpp（独立动态库，自带补丁版 ggml）=====
-# 上游的补丁版 ggml 提供它要用的扩展算子（INT8 convrot / W4、RoPE、SageAttention 等）。
-# 用 llama.cpp 的 ggml（SD_USE_UPSTREAM_GGML=ON）会被上游拒绝加载 INT8 convrot 权重与
+# ===== stable-diffusion.cpp，独立动态库，自带补丁版 ggml =====
+# 上游的补丁版 ggml 提供它要用的扩展算子，如 INT8 convrot / W4、RoPE、SageAttention 等。
+# 用 llama.cpp 的 ggml，即 SD_USE_UPSTREAM_GGML=ON，会被上游拒绝加载 INT8 convrot 权重与
 # F8 GGUF，也不注册这些算子，模型支持就不全；两套 ggml 的符号也不能放进同一个动态库。
 # 因此和 audio.cpp 一样在自己的构建目录里单独配置，产出 stable-diffusion 动态库。
 set(AGENTXX_GGML_SD_BUILD_DIR
@@ -177,11 +177,11 @@ ExternalProject_Add(${PLUGIN_NAME}_sdcpp
   EXCLUDE_FROM_ALL OFF
 )
 
-# ===== audio.cpp（独立动态库）=====
+# ===== audio.cpp，独立动态库 =====
 # 它自带的 ggml 有额外类型与图切分接口，与 llama.cpp 的 ggml 不能共用符号空间，
 # 所以在自己的构建目录里单独配置，产出 audiocpp 动态库后由插件链接导入库。
 #
-# 构建目录放在构建根下（而不是插件自己的嵌套目录里）：套这么多层目录，路径很快就会
+# 构建目录放在构建根下，而不是插件自己的嵌套目录里：套这么多层目录，路径很快就会
 # 超过 260 字符，MSBuild 的文件跟踪器会直接报错。
 set(AGENTXX_GGML_AUDIO_BUILD_DIR
     "${_GGML_BUILD_ROOT}/ggml-audio"
@@ -206,7 +206,7 @@ if (AGENTXX_GGML_AUDIO)
     set(_GGML_AUDIO_RUNTIME "${_GGML_AUDIO_LINK}")
   endif ()
 
-  # all = 用 audio.cpp 自己的 full 集合（它会自动带上各模型依赖的公共部件）
+  # all = 用 audio.cpp 自己的 full 集合，它会自动带上各模型依赖的公共部件
   if (AGENTXX_GGML_AUDIO_MODELS STREQUAL "all" OR AGENTXX_GGML_AUDIO_MODELS STREQUAL "")
     set(_GGML_AUDIO_MODEL_ARGS -DAUDIOCPP_MODEL_SET=full)
   else ()
@@ -373,7 +373,7 @@ if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_RUNTIME)
       "${_GGML_AUDIO_RUNTIME}"
       "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
     COMMENT "Copy audiocpp runtime next to ${PLUGIN_NAME}")
-  # 语音识别默认用 audio.cpp 内置的 VAD（silero_vad）：它按“模块目录/assets/...”查找，
+  # 语音识别默认用 audio.cpp 内置的 VAD，即 silero_vad：它按“模块目录/assets/...”查找，
   # 所以把这份小资源放在插件目录旁，插件从任何工作目录启动都能找到。
   add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

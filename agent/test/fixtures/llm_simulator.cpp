@@ -45,7 +45,7 @@ DaSimValue<std::string> g_da_sim_fail_body{std::string{}};
 /// - 供嵌套委派等"先工具后文本"的多请求序列测试; 由测试显式设置并在
 ///   结束时恢复 -1 (响应 handler 处理递减, 不自动重置)
 DaSimValue<int> g_da_sim_tool_calls_remaining{-1};
-/// 按请求顺序取用的脚本化响应（每项可出现 `content` / `tool_calls`）；空时回退全局设置
+/// 按请求顺序取用的脚本化响应，每项可出现 `content` / `tool_calls`；空时回退全局设置
 DaSimValue<std::vector<utilxx_base::Json>> g_da_sim_response_script{};
 
 // 模拟前缀缓存 (见 llm_simulator.h 说明)
@@ -473,7 +473,7 @@ DaSimServer startDaSimServer() {
 
                     if (hasToolCalls) {
                         if (snap.scripted && !respContent.empty()) {
-                            // 脚本化响应允许工具调用同时带正文（真实模型有引言）
+                            // 脚本化响应允许工具调用同时带正文，真实模型有引言
                             auto d       = utilxx_base::Json::object();
                             d["content"] = respContent;
                             append(d, "");

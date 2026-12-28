@@ -62,7 +62,7 @@ public:
         return value_;
     }
 
-    /// 直接访问存储（调用方必须已持 daSimMutex）
+    /// 直接访问存储，调用方必须已持 daSimMutex
     T& raw() {
         return value_;
     }
@@ -208,7 +208,7 @@ extern DaSimValue<std::string>       g_da_sim_response_content;
 extern DaSimValue<int>               g_da_sim_prompt_tokens;
 extern DaSimValue<int>               g_da_sim_completion_tokens;
 extern DaSimValue<utilxx_base::Json> g_da_sim_tool_calls;
-/// 按请求顺序取用的脚本化响应（每项可出现 `content` / `tool_calls`）；空时回退全局设置
+/// 按请求顺序取用的脚本化响应，每项可出现 `content` / `tool_calls`；空时回退全局设置
 extern DaSimValue<std::vector<utilxx_base::Json>> g_da_sim_response_script;
 /// 最近一次收到的 /chat/completions 请求体 (供测试断言模型名/消息前缀)
 extern DaSimValue<utilxx_base::Json> g_da_sim_last_request;
@@ -283,8 +283,8 @@ private:
 /// 模拟器配置选项
 struct DaSimConfig {
     bool                      enableRandomDelay = false; // 启用随机延迟模拟网络抖动
-    std::chrono::milliseconds minDelay{5};               // 最小延迟（毫秒）
-    std::chrono::milliseconds maxDelay{50};              // 最大延迟（毫秒）
+    std::chrono::milliseconds minDelay{5};               // 最小延迟，单位毫秒
+    std::chrono::milliseconds maxDelay{50};              // 最大延迟，单位毫秒
 
     bool injectError429    = false; // 模拟限流错误 (HTTP 429)
     bool injectError503    = false; // 模拟服务不可用 (HTTP 503)

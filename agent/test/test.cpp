@@ -275,7 +275,7 @@ int main(int argn, char** argv) {
             agentxx::test::runMcpStdioServerProcess();
             return 0;
         }
-        // 隐藏模式: 按操作文件求值受检模块状态机（给 verify_shrink 缩短失败序列用）
+        // 隐藏模式: 按操作文件求值受检模块状态机, 给 verify_shrink 缩短失败序列用
         if (strcmp(argv[i], "--verify-eval") == 0) {
             if (i + 1 >= argn) {
                 std::cerr << "[Error] --verify-eval 需要操作文件路径" << std::endl;
@@ -302,7 +302,7 @@ int main(int argn, char** argv) {
     auto testLogSink = std::make_shared<TestWarnErrorLogSink>();
     utilxx_base::LogDispatcher::instance().addSink(testLogSink);
 
-    // 界面描述层的客户端定义（本客户端的语义色）：与正式启动一致，跑测试前先装好
+    // 界面描述层的客户端定义, 即本客户端的语义色: 与正式启动一致, 跑测试前先装好
     agentxx::plugin::installAgentxxUiDefinition();
 
     // 凭据环境清理: 见 clearCredentialEnv 说明
@@ -471,7 +471,7 @@ int main(int argn, char** argv) {
 
     try {
         // 架构边界检查放在最前: 分层约定被破坏时立即失败, 不再跑后续用例
-        // 同步项在这里注册（仅 client 模块由宏按构建过滤）
+        // 同步项在这里注册, 只有 client 模块会由宏按构建过滤
         AGENTXX_TEST_MODULE_LIST(AGENTXX_TEST_SYNC_ENTRY)
     } catch (const FailFastException&) {
         // fail-fast: 同步模块失败, 已标记 failFastTriggered 并跳过后续测试
@@ -577,7 +577,7 @@ int main(int argn, char** argv) {
                     }
                 };
 
-                // 异步项在这里注册（Async / Ctx 分别展开成 run / runCtx）
+                // 异步项在这里注册, Async / Ctx 分别展开成 run / runCtx
                 AGENTXX_TEST_MODULE_LIST(AGENTXX_TEST_RUN_ENTRY)
 
                 ioCtx.stop();

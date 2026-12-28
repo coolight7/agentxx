@@ -700,7 +700,7 @@ void test_plain_text_extended_blocks() {
 // 新增块类型与控制: image / progress / control path
 // ---------------------------------------------------------------------------
 
-/// A7: 图片块 / 进度块 / 路径控件的 JSON 往返与纯文本降级
+/// 图片块 / 进度块 / 路径控件的 JSON 往返与纯文本降级
 ///
 /// 三者都是"主程序 GUI 能做得更好、行式前端仍要有内容"的形态: 往返必须不丢字段,
 /// 纯文本降级必须给出可读的一行 (不能静默丢内容)。
@@ -839,7 +839,7 @@ void test_ui_image_progress_path() {
     XX_TEST_EXPECT_EQ(defVal, std::string("/tmp"));
 }
 
-/// A7: 图片/进度块经组件桥接 (itemOf) 也要有可见输出
+/// 图片/进度块经组件桥接 (itemOf) 也要有可见输出
 void test_ui_image_progress_bridge() {
     using namespace agentxx::middleware;
 

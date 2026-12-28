@@ -402,14 +402,14 @@ const pluginxx::ui::Capabilities& tuiUiCapabilities() {
         out.gap     = pluginxx::ui::gen::kDefaultGap;
         out.percent = true; // 终端可按可用宽度算比例
         out.aspect  = true; // 按字符宽高比近似 (见 SizedBox)
-        // 值写法: 构建期求值（`var` / `$bind` / 插值）, 每帧节点由渲染前的
-        // `UiValueRuntime` 求值写回字段（见 ui_value_runtime.h）
+        // 值写法: 构建期求值 `var` / `$bind` / 插值, 每帧节点由渲染前的
+        // `UiValueRuntime` 求值写回字段, 见 ui_value_runtime.h
         out.bind                  = true;
         out.values.var            = true;
         out.values.bind           = true;
         out.values.interpolation  = true;
         out.values.expressions    = false;
-        // 插槽: 插件可自建插槽（insert / replace），不支持给插槽传参数与回退块
+        // 插槽: 插件可自建插槽 insert / replace，不支持给插槽传参数与回退块
         out.slots.args       = false;
         out.slots.fallback   = false;
         out.slots.declare    = true;
@@ -464,7 +464,7 @@ void renderItems(
     // 按本客户端能力适配 (适配结果只含本客户端支持的组件; 已经适配过的内容再过
     // 一次是幂等的)
     auto adapted = adaptItems(items);
-    // 每帧值: 把这一帧算出的值写回适配后的副本（写回是必须的，渲染层只看字段）
+    // 每帧值: 把这一帧算出的值写回适配后的副本。写回是必须的，渲染层只看字段
     uiValueRuntime().applyFrame(adapted, uiFrameNowMs());
     for (size_t i = 0; i < adapted.size(); ++i) {
         // 文本 + 按钮的隐式同行合并: 面板/Info 段落常用 `Text` + `Button` 表达

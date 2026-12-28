@@ -62,10 +62,10 @@ struct ClientToolRendererLease {
     std::atomic<bool>                   alive{true};
 };
 
-/// 一份界面的依赖集（内容 / overlay / 装饰 / 工具行共用）
+/// 一份界面的依赖集，内容 / overlay / 装饰 / 工具行共用
 ///
-/// - `all`：读到的全部广播（含 `follow: false`）；`live`：值变化要重算并通知界面的；
-/// - `input`：生成输入（内容注册时声明的那些）—— 值变化要请插件重新生成。
+/// - `all`：读到的全部广播，含 `follow: false`；`live`：值变化要重算并通知界面的；
+/// - `input`：生成输入，即内容注册时声明的那些；值变化要请插件重新生成。
 struct UiBindTopics {
     std::vector<std::string> all;
     std::vector<std::string> live;
@@ -81,17 +81,17 @@ struct ClientToolDecor {
     std::string       toolCallId;  ///< 目标工具调用 id
     std::string       title;       ///< 折叠头标题 (空 = 原始 toolName)
     std::string       summary;     ///< 折叠头一行摘要 (空 = 回退参数预览)
-    /// 插件给的原文（广播命中后重新求值用它，不拿上次结果当输入）
+    /// 插件给的原文，广播命中后重新求值时用它，不拿上次结果当输入
     utilxx_base::Json rawItems = utilxx_base::Json::array();
     /// 当前该显示的展开体 (`rawItems` 按 `broadcasts` 与 `local` 求值的结果)
     utilxx_base::Json items = utilxx_base::Json::array();
-    /// 载荷里的 `broadcasts` 表（名字 → 广播 id）
+    /// 载荷里的 `broadcasts` 表，内容是名字 → 广播 id
     pluginxx::ui::BroadcastTable broadcasts;
-    /// 载荷里的 `data`：插件给这份装饰的常量数据（求值时在 `local.data`）
+    /// 载荷里的 `data`：插件给这份装饰的常量数据，求值时在 `local.data`
     utilxx_base::Json data = utilxx_base::Json::object();
-    /// 这份装饰读哪些广播（`live` 命中时重算）
+    /// 这份装饰读哪些广播，`live` 命中时重算
     UiBindTopics topics;
-    /// 结果版本（每次更新 +1；相同结果不递增）
+    /// 结果版本：每次更新 +1，相同结果不递增
     ///
     /// 计入 TUI 块缓存 key：消息指针不变时装饰更新仍需触发该消息块重建。
     uint64_t rev = 0;
@@ -212,12 +212,12 @@ struct ClientRegionSize {
 /// 一份通用 overlay 的登记 (client io 线程; 关闭 / 换插件 / 卸载时删)
 ///
 /// 界面本身由适配器持有，这里只留重算需要的输入：插件给的原文、这份界面读哪些
-/// 广播，以及上一次求值结果（**只用来比较是否变了**，不参与下次求值）。
+/// 广播，以及上一次求值结果，**只用来比较是否变了**，不参与下次求值。
 struct UiOverlaySurface {
     std::string plugin;      ///< 发起插件
-    std::string rawPayload;  ///< 插件给的原文（每次求值都用它）
-    std::string title;       ///< 最终标题（规格为空时取文档标题）
-    std::string optionsJson; ///< 界面选项（尺寸 / 底栏 / 滚动 / 叠放）
+    std::string rawPayload;  ///< 插件给的原文，每次求值都用它
+    std::string title;       ///< 最终标题，规格为空时取文档标题
+    std::string optionsJson; ///< 界面选项：尺寸 / 底栏 / 滚动 / 叠放
     int         kind = 0;    ///< AgentxxOverlayType 的取值
     pluginxx::ui::ValueRefs topics; ///< all / live
     utilxx_base::Json        data     = utilxx_base::Json::object(); ///< `local.data`
@@ -352,15 +352,15 @@ struct ClientToolRenderEntry {
     std::string       toolCallId;     ///< 这次调用 (广播命中失效后通知界面用)
     std::string       toolName;       ///< 工具名 (同上)
     uint64_t          inputHash  = 0; ///< 输入特征 (args/结果/宽度等)
-    /// 结果版本：每次写入 +1（与缓存键的版本号同源, 界面的块缓存键读它）
+    /// 结果版本：每次写入 +1，与缓存键的版本号同源，界面的块缓存键读它
     ///
-    /// 实例代次不放在这里：点击派发复查的是注册表快照里的实例代次
-    /// （见 `ClientUiRegistry::generationOf`），与结果版本不是一回事。
+    /// 实例代次不放在这里：点击派发复查的是注册表快照里的实例代次，
+    /// 见 `ClientUiRegistry::generationOf`，与结果版本不是一回事。
     uint64_t          rev        = 0;
     bool              matched    = false; ///< 回调有返回内容 (false = 本次无自定义内容)
     std::string       text;            ///< 折叠内容 (折叠部分)
     utilxx_base::Json items = utilxx_base::Json::array(); ///< 展开内容 (展开部分)
-    /// 这份结果读哪些广播（`live` 命中时丢掉条目、让界面重新请求生成）
+    /// 这份结果读哪些广播，`live` 命中时丢掉条目、让界面重新请求生成
     UiBindTopics topics;
 };
 
@@ -541,7 +541,7 @@ std::string_view toolDisplayNameFor(
 /// - `armedAt` 用于**同帧合并**: io 线程繁忙/事件积压导致多个周期同时到期时,
 ///   只回调一次并丢弃已错过的周期 (不追赶式连续回调)
 struct ClientTimerImpl {
-    /// 定时器句柄编号（见 [ClientPluginManager] 的句柄编号说明；0 = 还没登记）
+    /// 定时器句柄编号，见 [ClientPluginManager] 的句柄编号说明；0 = 还没登记
     std::uint64_t      handleId = 0;
     asio::steady_timer timer;
     /// 归属实例 (弱引用: 回调前升级, 实例已卸载则丢弃本次触发)
@@ -611,8 +611,8 @@ public:
     /// 通用动作绑定 (disable 保留, enable 恢复; 以 plugin+targetId 键控)
     std::vector<ClientActionBinding> actionRegs;
     /// 定时器 (client 自有 `agentxx.client.timer` 表): 实例级运行时资源
-    /// - 键 = 句柄编号（见 [ClientPluginManager]）；触发完 / 取消后从表内移出
-    ///   （旧句柄按编号查不到任何定时器，直接忽略）
+    /// - 键 = 句柄编号，见 [ClientPluginManager]；触发完 / 取消后从表内移出
+    ///   旧句柄按编号查不到任何定时器，直接忽略
     /// - 与注册信息不同, 定时器**不跨 disable 保留**: 禁用/卸载时全部取消
     ///   (见 [ClientPluginManager::detachDomainRegistrations]), enable 后由插件
     ///   start 事务重新注册

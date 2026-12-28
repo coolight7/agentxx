@@ -3749,10 +3749,10 @@ inline asio::awaitable<pluginxx::TableOpResult> toolAsync(
 namespace detail {
 
 /// 按可调用性选择图节点业务签名：fn(ctx, request, ctl) / fn(ctx, request)。
-/// 返回类型原样转发：快同步节点返回 `std::string`（节点输出 JSON），
-/// 锚定协程节点返回 `asio::awaitable<T>`（同上，result 为节点输出 JSON）。
+/// 返回类型原样转发：快同步节点返回 `std::string`，内容是节点输出的 JSON；
+/// 锚定协程节点返回 `asio::awaitable<T>`，内容同上，result 就是节点输出的 JSON。
 ///
-/// - 节点实现可以只写出 `throw`（失败节点就这么写）: 此时下面的 `return` 被判为不可达,
+/// - 节点实现可以只写出 `throw`，失败节点就是这么写的: 此时下面的 `return` 被判为不可达,
 ///   MSVC 报 C4702; 这里局部关掉 (不是本项目代码的问题, 不在别处放宽该警告)
 /// - 本目录 (`agentxx/plugin/api/**`) 是插件接口头: 第三方插件只带这些头直接编译,
 ///   不经过本项目的 CMake, 拿不到 `XX_IS_*_D`, 所以继续用编译器内置宏

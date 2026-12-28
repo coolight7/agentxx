@@ -397,7 +397,7 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_ThrowTypeError(ctx, "openOverlay: spec object required");
             }
             const JSValueConst specObj = argv[0];
-            // 类型: 取 `kind`（旧写法 `type` 仍能读）: 数字直接用; 字符串按名字
+            // 类型: 取 `kind`, 旧写法 `type` 仍能读; 数字直接用; 字符串按名字
             // (`mermaid` / `text` / `diff` / `custom`)
             int32_t kind = AGENTXX_OVERLAY_TEXT;
             {

@@ -95,7 +95,7 @@ public:
 
     /// 插件面板挂载: 侧边栏有面板 tab 被激活时挂上位置, 全部关掉后撤下
     ///
-    /// UI 线程调; 状态没变时什么也不做（每帧调用也无开销）。管理器自己把调用投到
+    /// UI 线程调; 状态没变时什么也不做, 每帧调用也无开销。管理器自己把调用投到
     /// client io 线程: 挂上之后才请插件生成面板内容, 关掉后不再订阅值变化。
     void syncPluginPanelSlotMount(bool mounted);
 
@@ -152,13 +152,13 @@ public:
     // 加载动画
     // -----------------------------------------------------------------------
 
-    /// 加载动画的逐帧重绘（UI 线程上每 90ms 检查一次）
+    /// 加载动画的逐帧重绘: UI 线程上每 90ms 检查一次
     ///
-    /// 渲染层按墙上时间取帧，界面只在状态变化时重绘；有内容带动画
-    /// （`Spinner` 或 `Collapse.loading`）时按帧投重绘，动画等级关闭时不做。
+    /// 渲染层按墙上时间取帧，界面只在状态变化时重绘；有内容带动画时按帧投重绘，
+    /// 动画指 `Spinner` 或 `Collapse.loading`，动画等级关闭时不做。
     void startUiAnimationTicker();
 
-    /// 当前插件内容里有没有正在跑的加载动画（`Spinner` / `Collapse.loading`）
+    /// 当前插件内容里有没有正在跑的加载动画，即 `Spinner` 或 `Collapse.loading`
     bool hasUiAnimation() const;
 
 private:

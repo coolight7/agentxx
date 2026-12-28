@@ -2,7 +2,6 @@
 
 #include "agentxx-client/config_loader.h"
 #include "agentxx-client/io/tui/components/sidebar.h"
-#include "agentxx-client/io/tui/tui_plugin_ui_state.h"
 #include "agentxx-client/io/tui/framework/modal_container.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
@@ -11,6 +10,7 @@
 #include "agentxx-client/io/tui/framework/ui_hit.h"
 #include "agentxx-client/io/tui/model/message_window.h"
 #include "agentxx-client/io/tui/scrollable.h"
+#include "agentxx-client/io/tui/tui_plugin_ui_state.h"
 #include "agentxx-client/io/tui/tui_theme.h"
 #include "agentxx-client/io/tui/ui_components.h"
 #include "agentxx-client/update_check.h"
@@ -48,7 +48,7 @@
 
 namespace agentxx::client {
 
-/// 通用自定义 overlay（定义在 components/overlays.h；那头引本头，故这里只前置声明）
+/// 通用自定义 overlay，定义在 components/overlays.h；两个头文件互相引用，所以这里只做前置声明
 class CustomOverlay;
 
 /// 插件界面适配器 (定义在 tui_plugin_ui_adapter.h; 转发的成员函数实现在
@@ -57,10 +57,7 @@ class TuiPluginUiAdapter;
 
 // ---------------------------------------------------------------------------
 // TUI 共享工具函数
-// (时长/时间戳格式化已迁移到
-// [string_util.h](/agent/third_party/cxx_utilxx_base/include/utilxx_base/string_util.h), 供 agent
-// 端构造
-//  系统提示文本复用, 此处仅保留 UI 专用函数)
+// 此处仅保留 UI 专用函数
 // ---------------------------------------------------------------------------
 
 /// 单行预览: 取首个换行前的内容, 按终端显示列宽截断 (宽字符 CJK/emoji 按
@@ -192,8 +189,8 @@ private:
 
     std::deque<Line> lines_;
     /// 最多留存的行数 (与诊断捕获、FFI 日志环统一为 512)
-    size_t           maxLines_    = 512;
-    uint64_t         poppedCount_ = 0;
+    size_t   maxLines_    = 512;
+    uint64_t poppedCount_ = 0;
 };
 
 // 前向声明组件
@@ -290,7 +287,7 @@ public:
         pluginManager_ = std::move(mgr);
         if (pluginManager_) {
             pluginManager_->setSessionId(currentSessionId());
-            // 值广播: 主题与模型给插件一份当前值（之后变化时各自再推）
+            // 值广播: 主题与模型给插件一份当前值，之后变化时各自再推
             pluginManager_->setUiTheme(
                 TUISettings::instance().themeKind() == TUISettings::kThemeLight ? "light" : "dark"
             );
@@ -377,7 +374,7 @@ public:
     ///   并在 Info 侧边栏底部显示提示行 (点击复制发布页链接)
     void startUpdateCheck();
 
-    /// 把当前模型名推给插件（`agentxx.model.name` 值广播）
+    /// 把当前模型名推给插件，走 `agentxx.model.name` 值广播
     ///
     /// 模型信息来自服务端推送或用户在弹窗里选择，两处都会调到这里；
     /// 值没变时管理器自己不会重发。
@@ -423,6 +420,7 @@ public:
     std::string_view toastText() const {
         return toastText_;
     }
+
     /// 测试辅助: 重置分页状态并发会话列表首屏请求 (不打开弹窗)
     void requestFirstSessionListPageForTest() {
         requestFirstSessionListPage();
@@ -450,8 +448,8 @@ public:
     );
     /// 通用 overlay 内容就地更新 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递)
     ///
-    /// 弹窗已经不在屏幕上（用户 Esc 关掉 / 被别的弹窗顶掉）时只回传一次
-    /// [ClientPluginManager::notifyOverlayDismissed]，不凭空打开新弹窗。
+    /// 弹窗已经不在屏幕上时只回传一次 [ClientPluginManager::notifyOverlayDismissed]，
+    /// 不凭空打开新弹窗；用户按 Esc 关掉或被别的弹窗顶掉都属于这种情况。
     /// - rev: 同一份弹窗上递增的结果版本；不大于已显示的那个时忽略更新
     void updateOverlay(std::string plugin, std::string payload, uint64_t rev);
     /// 通用 overlay 关闭 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递)
@@ -535,8 +533,8 @@ public:
     /// 关注会话 (覆盖基类: 同时登记待应答条目, 应答的 {workDir, title} 按 reqId 配对)
     uint64_t requestSessionFocus(
         std::string sessionId,
-        int32_t     historyTail = -1,
-        std::string language    = {},
+        int32_t     historyTail  = -1,
+        std::string language     = {},
         uint64_t    lastSeq      = 0,
         uint64_t    afterViewSeq = 0
     ) override;
@@ -622,7 +620,7 @@ private:
     /// 一次中断表单的等待结果
     struct InterruptFormOutcome {
         /// 是否有可用结果: false = 通道被关闭 (过期/退出), 不回应用答
-        bool              answered = false;
+        bool answered = false;
         /// 用户取消整份表单 (否则为提交)
         bool              canceled = false;
         utilxx_base::Json values   = utilxx_base::Json::object();
@@ -651,7 +649,7 @@ private:
     /// 上方, 更新窗口元数据; 组件锚定经 UI 动作队列投递 (LazyScrollable
     /// ::notifyPrepended 把锚点随索引平移, 视口内容零跳变)
     void onViewMessagesPage(
-        const std::string&                         sessionId,
+        const std::string&                          sessionId,
         const agentxx::agent::WireDataViewMessages& page
     );
     /// 请求更早历史 (ctx_.requestMoreHistory 入口; UI 线程触发):
@@ -672,6 +670,7 @@ private:
     void onHistoryPageTimeout();
     /// 分页请求超时时长 (毫秒): 超过它仍未收到页响应就放开滚动
     static constexpr std::chrono::milliseconds kHistoryPageTimeout{8000};
+
     /// 屏遮状态复位 (会话切换/整体同步): UI 线程可直接调, 无需动作队列
     void resetHistoryScrollSuspension() {
         ++historyPageSeq_;
@@ -759,16 +758,18 @@ protected:
     void failPendingReply(uint64_t reqId, const PendingReply& pending, const std::string& error);
     /// 丢弃全部等待应答的请求并按失败通知 (client 线程; 连接离开 Connected 时调用)
     void clearPendingRequests(const std::string& reason);
+
     /// 发一条会话级请求: 自动填 agentId + 当前焦点会话 + reqId
     /// - 不关心应答的请求 (取消 / 清队列 / 取上下文 / 压缩 等) 用它,
     ///   应答按未登记处理 (失败只记日志)
-    template <typename Msg>
+    template<typename Msg>
     void sendSessionRequest(Msg msg) {
         msg.agentId   = agentId();
         msg.sessionId = currentSessionId();
         msg.reqId     = nextReqId();
         sendToPeer(std::move(msg));
     }
+
     /// 取走一条请求的应答种类 (找不到 = 不是本端发出的请求, 丢弃)
     std::optional<PendingReply> takePendingReply(uint64_t reqId);
     /// 应答处理 (client 线程; 按 reqId 找到请求种类后分发)
@@ -864,7 +865,6 @@ private:
     /// client 插件管理器 (加载后不可变; uiRegistrySnapshot/hasCommand 线程安全)
     std::shared_ptr<agentxx::plugin::ClientPluginManager> pluginManager_;
 
-
     /// F12: 切换日志窗口 tab
     void toggleLogWindow();
     /// 确保 Info/Logs 侧边栏 tab 已创建 (不存在时 addTab 并激活;
@@ -907,9 +907,9 @@ private:
     std::thread                               uiThread_;
     std::atomic<bool>                         running_{false};
     /// 有中断表单在等待用户操作 (输入栏显示 ! 指示, 期间不允许压缩/切会话)
-    std::atomic<bool>                         awaitingInterruptInput_{false};
+    std::atomic<bool> awaitingInterruptInput_{false};
     /// 启动信息 (MCP/Skill/Memory/插件清单) 是否已请求过 (只请求一次)
-    std::atomic<bool>                         componentsRequested_{false};
+    std::atomic<bool> componentsRequested_{false};
 
     std::shared_ptr<LineChannel> inputChannel_;
     std::shared_ptr<TUILogSink>  logSink_;
@@ -920,14 +920,14 @@ private:
     std::string                  serverDeviceId_;
     std::string                  serverWorkDir_;
     /// 已经收到过 hello_ack (再次收到 = 传输层自动重连后的重新握手)
-    bool                         helloAckSeen_ = false;
+    bool helloAckSeen_ = false;
 
     std::mutex listDirMutex_;
     std::unordered_map<uint64_t, std::function<void(const ServerListDirResult&)>>
         pendingListDirCallbacks_;
 
     /// 等应答的请求表 (reqId -> 请求种类; UI 线程写、client 线程读, 两边都加锁)
-    std::mutex                                pendingReplyMutex_;
+    std::mutex                                 pendingReplyMutex_;
     std::unordered_map<uint64_t, PendingReply> pendingReplies_;
 
     /// UI 线程组件 (start() 中创建, UI 线程独占)
@@ -1049,10 +1049,9 @@ private:
     /// 打开 Logs 侧边栏底部 [Menu] 菜单弹窗 (LLM 上下文 / 压缩上下文 / 清空日志)
     void openLogsMenu();
 
-
-    static constexpr std::string_view kLogTabId  = kSidebarLogsTabId;
-    static constexpr std::string_view kInfoTabId = kSidebarInfoTabId;
-    static constexpr int         kInfoSidebarMinWidth = 120;
+    static constexpr std::string_view kLogTabId            = kSidebarLogsTabId;
+    static constexpr std::string_view kInfoTabId           = kSidebarInfoTabId;
+    static constexpr int              kInfoSidebarMinWidth = 120;
 };
 
 } // namespace agentxx::client

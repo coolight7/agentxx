@@ -328,7 +328,7 @@ struct UiActionItem {
   与 [ui-layer.md](ui-layer.md)); client 侧由
   [ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)
   按本端能力适配后统一渲染为 Element, 并把元素内可点位置登记为可命中区域 (按钮/表格单元格/折叠标题/控件)。
-- 行内排布：`Row` 里的 `Button` 按自身显示宽度占一列（`buttonWidth`），剩下的宽度给同一
+- 行内排布：`Row` 里的 `Button` 按自身显示宽度 `buttonWidth` 占一列，剩下的宽度给同一
   行的文字；`SizedBox` 按声明宽度、`Expanded` / `Spacer` 按权重，其余列平分。
 - 命中与派发: 侧边栏内容经 `Scrollable::hitTestItem` 定位子项 + 局部坐标后判定区域
   (不用子项内的 `reflect`, 见 3.1); 命中后经 `ClientPluginManager::dispatchAction`
@@ -684,7 +684,7 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
      (立即出现在模型列表里, 可切换; 无需重启);
   4. 先把配置写入磁盘再注册: 写盘失败则不注册, 避免"本次能用、重启后消失"的半生效状态;
   5. 应答 `reply`（成功 `data = {name}`, 失败带 `reason`/`error`）+ 按根重推 `model_list`
-     刷新列表（当前模型变化时另推 `model_info`）。
+     刷新列表，当前模型变化时另推 `model_info`。
 - 保存成功即生效: 应答成功时客户端 `setPendingModel`(状态栏显示新模型, 下一条消息携带);
   重新打开的列表会选中它 (应答先到时按 `cachedModelName`, 后到时按
   `ModelSelectorOverlay::selectModelAfterLoad`)。失败时 toast 显示服务端原因,

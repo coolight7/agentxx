@@ -123,7 +123,7 @@ Element StatusBarComponent::OnRender() {
                 rc.ownerId = entry->shortId;
                 rc.registry = uiReg.get();
                 agentxx::client::UiRenderResult res;
-                // 快照里的文档已求值、已解析（按 rev 与引用值记忆化）：不再逐帧解析文本
+                // 快照里的文档已求值、已解析，按 rev 与引用值记忆化，不再逐帧解析文本
                 agentxx::client::renderItems(content->document->blocks, rc, res);
                 Elements parts;
                 for (auto& row : res.rows) {

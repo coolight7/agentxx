@@ -1287,7 +1287,7 @@ int main(int argn, char** argv) {
         }
     }
 
-    // 界面描述层的客户端定义（本客户端的语义色）：解析插件 UI 之前装好，
+    // 界面描述层的客户端定义，即本客户端的语义色：解析插件 UI 之前装好，
     // 之后 `color` 才认 `tool` / `thinking` 这类会话角色色
     agentxx::plugin::installAgentxxUiDefinition();
 

@@ -4,7 +4,7 @@ set -euo pipefail
 #
 # 产出: {build}/exec 下的 libagentxx.dylib、libagentxx_static.a 与 plugins/ 下各插件
 #   - iOS 上没有 TUI/测试/基准, 默认只编库与插件 (AGENTXX_BUILD_CLIENT/TEST/BENCHMARK=OFF)
-#   - 主程序库供宿主 App 链接; 设备侧签名由宿主 App 负责, 这里只做 strip
+#   - 主程序库供主程序 App 链接; 设备侧签名由主程序 App 负责, 这里只做 strip
 #
 # 依赖:
 #   - Boost: 默认复用 third_party/boost-macos-build-release (只用头文件), 也可 BOOST_ROOT=...
@@ -141,7 +141,7 @@ if [[ $? -ne 0 ]]; then
 fi
 
 # ===== 裁剪符号 =====
-# iOS 库的签名由宿主 App 在集成时完成, 这里只 strip (不重新签名, 设备侧 ad-hoc 无效)
+# iOS 库的签名由主程序 App 在集成时完成, 这里只 strip (不重新签名, 设备侧 ad-hoc 无效)
 if [[ "${AGENTXX_SKIP_STRIP:-0}" != "1" ]]; then
     echo "[strip] strip release artifacts"
     while IFS= read -r _f; do

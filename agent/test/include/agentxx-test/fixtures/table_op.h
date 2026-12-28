@@ -2,14 +2,14 @@
 
 /// 测试专用的「提交一次表调用并同步取结果」
 ///
-/// 生产代码里插件侧不再有同步等待（一律协程 / 回调形态，见 `pluginxx::asyncTableOp`
-/// 与 `pluginxx::tableOpCallback`）。用例里仍有很多同步函数需要"当场拿到结果"，
-/// 这个头提供那个口子：提交 + 完成回调 + 条件变量等待，**只编进测试目标**。
+/// 生产代码里插件侧不再有同步等待，一律协程 / 回调形态，见 `pluginxx::asyncTableOp`
+/// 与 `pluginxx::tableOpCallback`。用例里仍有很多同步函数需要"当场拿到结果"，
+/// 这个头提供同步等待的写法：提交、完成回调、条件变量等待，**只编进测试目标**。
 ///
 /// 用法上的两条约束：
 /// - **不能在插件执行线程上调用**：完成回调要投回那条线程，在那里等就是自己等自己。
 ///   生命周期入口这类跑在插件执行线程上的探针，请写成"提交 + 完成回调里 notify"
-///   （参考 `test_plugin_runtime.cpp` 的 `lifecycleCreateHook`）；
+///   参考 `test_plugin_runtime.cpp` 的 `lifecycleCreateHook`；
 /// - 主程序 IO 线程上可以调用：完成在插件执行线程派发，这边只是等一下通知。
 
 #include "pluginxx/api/abi.h"
@@ -106,7 +106,7 @@ inline bool isPluginExecutorThread() noexcept {
 
 /// 提交一次表调用并等它完成
 ///
-/// - 等超时返回 `accepted() == false`、`startError` 写明是测试等超时（不是主程序拒绝），
+/// - 等超时返回 `accepted() == false`、`startError` 写明是测试等超时，不是主程序拒绝，
 ///   便于把"用例等太久"与"主程序没收"分开定位
 template<typename StartFn>
 pluginxx::detail::TableOpResult tableOpWait(
@@ -148,7 +148,7 @@ pluginxx::detail::TableOpResult tableOpWait(
     return state->result;
 }
 
-/// 同上（从插件实例上下文取 host / cancel / scheduler）
+/// 同上，从插件实例上下文取 host / cancel / scheduler
 template<typename Ctx, typename StartFn>
 pluginxx::detail::TableOpResult tableOpWait(
     const Ctx&                ctx,
@@ -197,7 +197,7 @@ inline PluginxxSubscription* subscribeBroadcastWait(
     return pluginxx::pluginxxSubscriptionFromText(result.text());
 }
 
-/// 提交一次表调用, 完成时调 `done`（不等待）
+/// 提交一次表调用, 完成时调 `done`，不等待
 ///
 /// 插件执行线程上用这个 —— 那里不能等自己的完成回调。实际插件写法是
 /// `tableOpCallback` + 全部完成后回答 `notify`，这里只是把 host/cancel/scheduler

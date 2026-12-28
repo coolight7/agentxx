@@ -29,7 +29,7 @@ struct TrainingModeOptions {
     bool verbose = true;
 };
 
-/// 获取项目根目录（agentxx 源码根目录）
+/// 获取项目根目录，即 agentxx 源码根目录
 /// - `overrideRoot` 非空时把它当作项目根
 /// - 否则从本进程可执行文件所在目录逐级向上找同时含 `agent/` 与 `resource/` 的目录,
 ///   找不到再从当前工作目录向上找; 都没有时返回当前工作目录 (取不到时为空串)

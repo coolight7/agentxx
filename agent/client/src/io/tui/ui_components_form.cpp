@@ -244,7 +244,7 @@ void renderControlBlock(const Item& item, RowSink& sink) {
     const std::string label       = textOf(item.label, ctx);
     const std::string help        = textOf(item.help, ctx);
     const bool        inlineLabel = (item.control == "checkbox" || item.control == "switch");
-    /// 控件本体那一行（表头/说明行不走它）
+    /// 控件本体那一行；表头与说明行不走它
     const auto pushControl
         = [&](Element el, size_t lines, std::vector<UiHitRegion> regions) {
               if (disabled) {

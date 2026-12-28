@@ -7,15 +7,15 @@
 ## 1. 总览
 
 agentxx 是主程序；它使用 cxx_* 库实现的插件框架动态加载插件。插件有两种：
-直接加载的**动态库插件**，以及由 **JS 运行时插件**（`agentxx_javascript_engine`）加载的
-**JS 插件**。（本文档里的"主程序"都指 agentxx；cxx_* 库的文档里同一词是通用含义。）
+直接加载的**动态库插件**，以及由 **JS 运行时插件** `agentxx_javascript_engine` 加载的
+**JS 插件**。本文档里的"主程序"都指 agentxx；cxx_* 库的文档里同一词是通用含义。
 
 Agentxx 插件系统采用 **纯 C ABI + COM 风格接口表查询**：
 
 - **纯 C 边界**：跨边界仅传递纯 C 基本类型、函数指针、不透明句柄与 `PluginxxStringView` (data+size 只读借用，不要求 NUL 结尾)，严禁直接传递 `std::string/vector/function` 或 C++ 异常
 - **跨编译器/标准库/语言兼容**：主程序与插件可由不同编译器、不同 STL (libstdc++/libc++/MSVC STL) 或不同语言独立编译，运行时稳定兼容
 - **内存所有权**：所有跨边界堆内存统一经 `host->alloc/free` (核心 vtable 内存管理操作) 管理，接收方用后 `host->free`；字符串复制采用头文件内联助手 `pluginxx_strdup(host, ...)`
-- **原生协程异步支持**：插件协程一律是 `asio::awaitable`（`pluginxx::sleepAsync` / `pluginxx::offloadAsync` / `co_await *Async(...)` 表调用），在**插件执行线程**上推进，挂起让出、完成经同一条线程回调唤醒，主程序与插件的协程执行可互相交错切换，且运行于同一线程无锁、无私有事件循环（没有配插件执行线程时就是 io 线程，见 §15.3）
+- **原生协程异步支持**：插件协程一律是 `asio::awaitable`，由 `pluginxx::sleepAsync` / `pluginxx::offloadAsync` / `co_await *Async(...)` 这类表调用返回，在**插件执行线程**上推进，挂起让出、完成经同一条线程回调唤醒，主程序与插件的协程执行可互相交错切换，且运行于同一线程无锁、无私有事件循环；没有配插件执行线程时就是 io 线程，见 §15.3
 - **单线程会话**：主程序会话可变状态仅在主 IO 线程串行访问；插件代码只在插件执行线程上跑（见 §15.3），插件注册/状态访问由主程序内部投递回 IO 线程，插件无感
 
 ---
@@ -44,10 +44,10 @@ Agentxx 插件系统采用 **纯 C ABI + COM 风格接口表查询**：
   - C++ 辅助便捷层：`PluginxxStringView` 与 `PluginxxString` 内置 `operator const T*()` 隐式取址转换与 `empty()` 方法，文件尾部提供值传兼容重载与 `pluginxx_string_free` 重载
 - **接口表独立演进**：每张表首字段 `int32_t version` 独立版本号；表内函数指针可能为 `NULL` (主程序未实现该子能力，调用前判空)
 - **版本限制**：全局 `PLUGINXX_API_VERSION` 当前 **9**、`AGENTXX_CLIENT_PLUGIN_API_VERSION` 当前 **9**；加载时要求 `>=` 主程序版本否则拒绝；新增能力 = 新增接口表或表内追加成员并递增该表版本，全局版本号不动
-- **v8/v9 约定的实施方式（不改库）**: `cxx_pluginxx` 的 `abi.h` 里 `PLUGINXX_API_VERSION` / `PLUGINXX_MIN_API_VERSION` 默认**恒为 1**（该库被多个主程序共用，默认值不跟随任一主程序的约定）；agentxx 在 `agent/CMakeLists.txt` 用选项 `AGENTXX_PLUGIN_API_VERSION`（当前 9）向全局 `CMAKE_C_FLAGS/CMAKE_CXX_FLAGS` **宏覆盖**，并同时传给 `cxx_pluginxx` 的嵌套构建（它的 PUBLIC `INTERFACE_COMPILE_DEFINITIONS` 也跟着变成 9），嵌套构建（插件 / 测试 / 客户端）继承同一份 FLAGS，因此框架、使用方与插件看到的值一致；插件不链接框架库也能拿到（只用头文件）。覆盖时**先剔除旧值再追加**，否则缓存里的上一代 `-DPLUGINXX_API_VERSION=3` 会一直留着，插件与主程序编译到不同代次；改完需要让嵌套工程重新配置
-- **加载与挂载分离**：`AgentHost` 持有插件管理器（进程一份，一次 `create`/`start`），每个 agent 在 `init` 的 `plugin_mount` 步骤 `mountAgentAsync` 挂载；加载表见 yaml `plugin.list`，本会话挂哪些由 `plugin.mount` 决定 (`policy: all|none|listed` + `list` + 每插件 `args`)，子代理与插件自己创建的根默认 `none`
-- **线程约定**：`query_interface/alloc` 任意线程；注册类与 session/config/prompt 等 IO 约束操作由主程序内部投递到 IO 线程；操作 `start/cancel` 与 `start/stop/mount/unmount` 由主程序驱动（在插件执行线程上调用，见 §15.3）；`PluginxxOperatorNotify.done` 可任意线程回调；主程序派发给插件的完成回调 (`AgentxxOpCb`/sleep/offload done) 一律经 `dispatchToPlugin` 投到插件执行线程
-- **实例生命周期、Operation 终态与租约**：见第 15 节（实例生命周期约定，所有插件必须遵守）
+- **v8/v9 约定的实施方式，不改库**: `cxx_pluginxx` 的 `abi.h` 里 `PLUGINXX_API_VERSION` / `PLUGINXX_MIN_API_VERSION` 默认**恒为 1**，因为该库被多个主程序共用，默认值不跟随任一主程序的约定；agentxx 在 `agent/CMakeLists.txt` 用选项 `AGENTXX_PLUGIN_API_VERSION`（当前 9）向全局 `CMAKE_C_FLAGS/CMAKE_CXX_FLAGS` **宏覆盖**，并同时传给 `cxx_pluginxx` 的嵌套构建，它的 PUBLIC `INTERFACE_COMPILE_DEFINITIONS` 也跟着变成 9；插件、测试与客户端这几种嵌套构建继承同一份 FLAGS，因此框架、使用方与插件看到的值一致；插件不链接框架库也能拿到，只用头文件即可。覆盖时**先剔除旧值再追加**，否则缓存里的上一代 `-DPLUGINXX_API_VERSION=3` 会一直留着，插件与主程序编译到不同代次；改完需要让嵌套工程重新配置
+- **加载与挂载分离**：`AgentHost` 持有插件管理器，进程一份，一次 `create`/`start`；每个 agent 在 `init` 的 `plugin_mount` 步骤 `mountAgentAsync` 挂载；加载表见 yaml `plugin.list`，本会话挂哪些由 `plugin.mount` 决定 (`policy: all|none|listed` + `list` + 每插件 `args`)，子代理与插件自己创建的根默认 `none`
+- **线程约定**：`query_interface/alloc` 任意线程；注册类与 session/config/prompt 等 IO 约束操作由主程序内部投递到 IO 线程；操作 `start/cancel` 与 `start/stop/mount/unmount` 由主程序驱动，在插件执行线程上调用，见 §15.3；`PluginxxOperatorNotify.done` 可任意线程回调；主程序派发给插件的完成回调 (`AgentxxOpCb`/sleep/offload done) 一律经 `dispatchToPlugin` 投到插件执行线程
+- **实例生命周期、Operation 终态与租约**：见第 15 节，所有插件必须遵守那里的实例生命周期约定
 
 ---
 
@@ -83,18 +83,18 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_destroy(
     void* plugin_ctx, const PluginxxOperatorNotify* notify, PluginxxString* error_out);
 ```
 
-- **入口符号集**（四个都是必备的；挂载是两个可选符号）
+- **入口符号集**：四个都是必备的，挂载是两个可选符号
   - Agent 侧：`agentxx_agent_plugin_get_info` / `_create` / `_stop` / `_destroy`
     (+ 可选的 `agentxx_agent_plugin_mount` / `_unmount`)
   - Client 侧 (双端/纯 UI)：`agentxx_client_plugin_get_info` / `_create` / `_stop` / `_destroy`
-- **入口协议**（元信息以外的三个都是“调用 → 恰好一次完成通知”）
-  - `get_info` 是唯一的同步入口: 框架把 `PluginxxInfo` 递进来（已填 `api_version` /
-    `struct_size`），插件只写 `name` / `version` / `description` / `min_api_version`；
-  - `create` = 构造上下文 + 注册事务（旧版的 `create` 与 `start` 合并）: 上下文经
-    `void** plugin_ctx` 出参交回（必须同步写出），注册完成（或失败）时调一次 `notify->done`；
+- **入口协议**：元信息以外的三个都是“调用 → 恰好一次完成通知”
+  - `get_info` 是唯一的同步入口: 框架把 `PluginxxInfo` 递进来，其中已填好 `api_version` /
+    `struct_size`，插件只写 `name` / `version` / `description` / `min_api_version`；
+  - `create` = 构造上下文 + 注册事务，旧版的 `create` 与 `start` 合并在一起: 上下文经
+    `void** plugin_ctx` 出参交回，必须同步写出；注册完成或失败时调一次 `notify->done`；
     **可重入** —— 禁用后重新启用会再调一次 `create`，此时 `*plugin_ctx` 已是上次的上下文，
     插件只重新注册、不重建对象；
-  - `stop` 撤销注册与自管资源（线程/定时器/订阅），保留上下文，可重复调用；
+  - `stop` 撤销注册与自管资源，包括线程、定时器与订阅，保留上下文，可重复调用；
   - `destroy` 释放本地对象，可以慢；完成后主程序才在自己的工作线程上 `dlclose`。
 - **构建侧自动化**：`plugins/CMakeLists.txt` 统一配置 ELF `-fvisibility=hidden` + version script 白名单 (通配符 `agentxx_agent_plugin_*`/`agentxx_client_plugin_*`，兼容单端插件在 Android lld 下链接)，macOS `-exported_symbols_list`，MSVC `dllexport`；第三方静态库符号自动隐藏
 - **校验脚本**：`agent/script/check_plugin_exports.sh [plugin-dir]` 用 `nm -D --defined-only`
@@ -191,7 +191,7 @@ auto b64 = utilxx_base::base64Encode(data);
 - **SDK 分层**: 通用部分 (`pluginxx/kit/kit.h` / `guard.h`) 在 `cxx_pluginxx`，业务 helper 按端
   分成三个头 (`agentxx/plugin/api/`)：`plugin_kit.h` 两端共用 (框架名引入、广播 / 网络便捷入口、
   生命周期入口公共实现 `createCtxEntry` / `destroyCtxEntry`、`agentxx::ui` 别名)、
-  `agent_plugin_kit.h` (工具注册 `toolAsync`（体一律 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池）、
+  `agent_plugin_kit.h` (工具注册 `toolAsync`，体一律是 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池、
   `ToolSchemaBuilder`、`providePoint`、图节点、工具权限声明、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`) 与
   `client_plugin_kit.h` (client 六张表调用、界面组件、`ClientPluginBase`)；三者都把通用名以逐条
   `using` 引入 `agentxx::plugin`，双端插件两个端头都包含。`plugin_guard.h` 是边界异常守卫；
@@ -249,7 +249,7 @@ client 侧插件包含 `client_plugin_kit.h`，双端插件两个都包含 (两�
 |---|---|---|
 | 通用 (与主程序业务无关) | `pluginxx/kit/kit.h`、`pluginxx/kit/guard.h` | `PluginStringView`/`PluginString`、通用接口表查询与聚合 `PluginIfaceCore`、`Logger`、asio 协程驱动桥 (`PollOneBridge`/`PolledRoot`)、`CancelRegistry`/`OpCtl`/`ArgReader`、后台任务 `spawn`、实例上下文基类 `PluginBaseT<IfacesT>`、通用导出宏、边界异常守卫 |
 | agentxx 业务 (两端共用) | `agentxx/plugin/api/plugin_kit.h` | 框架通用名引入、阻塞工作 `offloadAsync`、广播 / 网络便捷入口、生命周期入口公共实现 (`createCtxEntry` / `destroyCtxEntry`)、`agentxx::ui` 别名 |
-| agentxx 业务 (agent 侧) | `agentxx/plugin/api/agent_plugin_kit.h` | 接口表聚合 `AgentIfaces`、工具注册 `toolAsync`（体一律 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池）、`ToolSchemaBuilder`、`providePoint`、图节点、工具权限声明、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`、`AGENTXX_AGENT_PLUGIN_*_EXPORT` |
+| agentxx 业务 (agent 侧) | `agentxx/plugin/api/agent_plugin_kit.h` | 接口表聚合 `AgentIfaces`、工具注册 `toolAsync`，体一律是 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池、`ToolSchemaBuilder`、`providePoint`、图节点、工具权限声明、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`、`AGENTXX_AGENT_PLUGIN_*_EXPORT` |
 | agentxx 业务 (client 侧) | `agentxx/plugin/api/client_plugin_kit.h` + `plugin_guard.h` | 接口表聚合 `ClientIfaces`、client 六张表调用、界面组件与 `ClientPluginBase`、`ActionController`、工具行内容 (`clientRegisterToolRowAsync` / `ToolRow`)、`AGENTXX_CLIENT_PLUGIN_*_EXPORT` |
 
 `agentxx::plugin::PluginBase` 即 `pluginxx::PluginBaseT<AgentIfaces>` 的 agentxx 派生类
@@ -354,20 +354,20 @@ co_await toolAsync(
    - 自动从主程序 `toolPrompt` 中提取当前语言下的参数说明并优先覆盖默认注释，最后调用 `.build()` 输出标准 JSON Schema 字符串
 3. **强类型参数提取器 (`ArgReader`)**:
    - 只做读取：按调用方要的类型取值，读不到就是“缺参数/类型不对”，不猜也不取一部分 ——
-     字符串转数值要求**整串**都是数值（`" 42 "` → 42，`"100 lines"`/`"0x10"` 读不到），整数还要落在目标类型范围内；
-     JSON 浮点值转整数取“相近整数”（与向上取整相差不超过 1e-6 时向上，否则向下：`3.7` → 3、`4.999999999` → 5、`-3.7` → -4）；
+     字符串转数值要求**整串**都是数值，`" 42 "` → 42，`"100 lines"`/`"0x10"` 读不到；整数还要落在目标类型范围内；
+     JSON 浮点值转整数取“相近整数”：与向上取整相差不超过 1e-6 时向上，否则向下，例如 `3.7` → 3、`4.999999999` → 5、`-3.7` → -4；
      字符串转布尔忽略大小写，`true`/`yes`/`y`/`on`/`enable`/`enabled`/`1` 为真，
-     `false`/`no`/`n`/`off`/`disable`/`disabled`/`0` 为假（其它文本读不到，不会静默成 false）
-   - 提供 `args.require<T>("key")`（缺参数或转换失败时置错误标记）、`args.get<T>("key")`（返回 `std::optional<T>`）
+     `false`/`no`/`n`/`off`/`disable`/`disabled`/`0` 为假；其它文本都读不到，不会静默成 false
+   - 提供 `args.require<T>("key")`，缺参数或转换失败时置错误标记；另有 `args.get<T>("key")`，返回 `std::optional<T>`
    - `args.ok()` 与 `args.errorMessage()` 方便快速校验和返回参数错误；读取不会抛异常出 SDK 边界
    - 参数名与形态的修正不归它管：工具被调用前，主程序已按工具 JSON Schema 把参数名改正过
      (忽略大小写与下划线: 声明 `delayMs` 而传入 `delayms`/`delay_ms` 时改成 `delayMs`) 并按声明类型修正过
      (`agentxx::util::autoFixToolArgsTypes`)，插件读到的就是工具实际要用的名字与类型
 4. **事件驱动取消注册中心 (`CancelRegistry`)**:
-   - 已提升至插件开发框架通用基础设施（`agentxx::plugin::CancelRegistry`），各实例独立持有 `ctx.cancelRegistry`
+   - 已提升至插件开发框架通用基础设施 `agentxx::plugin::CancelRegistry`，各实例独立持有 `ctx.cancelRegistry`
    - `ctx.init()` 自动订阅 `plugin.agentxx.round_start` 事件，新轮次开始时自动清除对应会话的历史已取消标记
    - 支持 `registerCallback(key, cb)` 注册基于会话标识的取消回调，支持 RAII `ScopedRegistration` 守卫，提供排他互斥与防悬挂锁保护，避免回调访问已析构的局部资源
-   - 适用于长时间运行的外部进程或底层阻塞 IO（如 `agentxx_execute_command`），一旦主程序发起取消即可毫秒级即时终止子进程组，无需等待轮询间隔
+   - 适用于长时间运行的外部进程或底层阻塞 IO，`agentxx_execute_command` 就是一例；一旦主程序发起取消即可毫秒级即时终止子进程组，无需等待轮询间隔
 5. **统一异步操作模型 (操作 start/cancel)**：
    - 工具/能力均为 `start` (IO 线程非阻塞启动) + `cancel` (协作式) 操作，终结经完成通知器恰好一次上报: 能力/图节点/lifecycle 用 `PluginxxOperatorNotify.done(status,payload)`; 工具用 `AgentxxPluginToolNotify` 的三个入口 (`done` 两段 / `done_text` 只有正文 / `done_frame` 整帧, 见 §8.4)
    - 协程帧由 asio 管理 (`asio::co_spawn` 到桥的本地执行器)，`PolledRoot` 只做终态上报与
@@ -423,39 +423,38 @@ co_await toolAsync(
 1. **按端划分 (插件清单 `sides`)**：
 
    插件在 `plugin.yaml` 的 `sides` 列表里把支持的端逐项列出：`[agent]` / `[client]` /
-   `[agent, client]`（双端插件）。取值只认 `agent` 与 `client`（不区分大小写），没有 `both`；
-   写成标量（如 `sides: agent`）或写了不认识的取值时记警告并忽略。清单不写 `sides`
-   （或一项都没认出）时按未声明处理，加载时看动态库导出了哪一套入口符号。
+   `[agent, client]`，也就是双端插件。取值只认 `agent` 与 `client`，不区分大小写，没有 `both`；
+   写成标量，例如 `sides: agent`，或写了不认识的取值时记警告并忽略。清单不写 `sides`
+   或一项都没认出时按未声明处理，加载时看动态库导出了哪一套入口符号。
 
    | 类型 | `sides` | 入口符号 | 加载在哪一侧 |
    |---|---|---|---|
-   | Agent 插件 | `[agent]` | `agentxx_agent_plugin_*` | 只在 agent 侧，扩展会话执行流（Tool / Broadcast / Event / Capability / Resources） |
-   | Client 插件 | `[client]` | `agentxx_client_plugin_*` | 只在 client 侧，扩展 TUI/CLI 界面（状态栏项 / 面板 / Info 段落 / 工具行都是插槽上的内容；另有命令与工具装饰） |
-   | 双端插件 | `[agent, client]` | 两套都有 | 两端各加载一份；同一进程（tui 本地模式）里是两份独立实例 |
+   | Agent 插件 | `[agent]` | `agentxx_agent_plugin_*` | 只在 agent 侧，扩展会话执行流，含 Tool / Broadcast / Event / Capability / Resources |
+   | Client 插件 | `[client]` | `agentxx_client_plugin_*` | 只在 client 侧，扩展 TUI/CLI 界面：状态栏项、面板、Info 段落与工具行都是插槽上的内容，另有命令与工具装饰 |
+   | 双端插件 | `[agent, client]` | 两套都有 | 两端各加载一份；同一进程中，如 tui 本地模式，是两份独立实例 |
 
-   - **加载规则（生效的端 = 三者交集）**：插件在哪一端挂载由三件事的交集决定：
-     当前主程序支持的端（agent 主程序管 agent 端，client 主程序管 client 端）、
-     插件清单 `sides` 声明的端（清单不写就看导出的入口符号）、配置声明的端。
-     配置 `plugin.list[].sides`（FFI `config_json` 的 `plugins[].sides` 同义）也是列表：
+   - **加载规则，生效的端取三者交集**：插件在哪一端挂载由三件事的交集决定：
+     当前主程序支持的端，其中 agent 主程序管 agent 端，client 主程序管 client 端；
+     插件清单 `sides` 声明的端，清单不写就看导出的入口符号；以及配置声明的端。
+     配置 `plugin.list[].sides` 也是列表，与 FFI `config_json` 的 `plugins[].sides` 同义：
      `[agent]` / `[client]` / `[agent, client]`，只挂列出的那一端；不写 = 未声明，视为
-     两端都允许（挂载所有端）。写成标量或写了不认识的取值时记警告并忽略。配置不含本端或
+     两端都允许，挂载所有端。写成标量或写了不认识的取值时记警告并忽略。配置不含本端或
      清单不含本端时，这一端直接跳过，不再打开动态库。
    - **双端插件**：一份动态库写两套入口，两端各用自己的上下文，注册也分开做 —— agent 侧
-     只在 agent 入口（`start` / `mount`）里注册工具、权限、提示词、埋点、订阅与能力；
-     client 侧只在 client 入口（`create`）里注册界面内容、命令、装饰、动作、定时器与快捷键。
-     两端注册的是同名的两份独立实例，互不串用；跨端通信统一走广播频道与 Wire
-     （`PluginData` agent→client / `PluginDataUp` client→agent，见 §20）。
-   - **两端登记的能力**：能力本身就是“能力名 + JSON 载荷”的本地 RPC，与端无关的适合两端都用
-     （媒体处理（`agentxx_mediaxx` 的 ffmpeg / ffprobe / 分析 8 条）、OCR（`agentxx_paddle_ocr.ocr`）、
-     系统负担（`agentxx.system_usage`）、示例（`example.demo`））：插件两端入口各自按同一个名字登记
-     一份实现行（client 侧经 `ClientIfaces::capabilities` 走同一张通用能力表），client 进程里加载
-     插件时就登记在 client 主程序的能力表里（进程级作用域）；工具、权限、提示词、功能埋点
-     仍只在 agent 侧登记。官方 id（`agentxx.*`）由两端主程序各自先声明（`declareAppCapabilities`）。
+     只在 agent 入口 `start` / `mount` 里注册工具、权限、提示词、埋点、订阅与能力；
+     client 侧只在 client 入口 `create` 里注册界面内容、命令、装饰、动作、定时器与快捷键。
+     两端注册的是同名的两份独立实例，互不串用；跨端通信统一走广播频道与 Wire：`PluginData` 由 agent 发往 client，`PluginDataUp` 由 client 发往 agent，见 §20。
+   - **两端登记的能力**：能力本身就是“能力名 + JSON 载荷”的本地 RPC，与端无关的适合两端都用，
+     例如媒体处理 `agentxx_mediaxx` 的 ffmpeg / ffprobe / 分析 8 条、OCR `agentxx_paddle_ocr.ocr`、
+     系统负担 `agentxx.system_usage` 与示例 `example.demo`。这类能力由插件两端入口各自按同一个名字登记
+     一份实现行，client 侧经 `ClientIfaces::capabilities` 走同一张通用能力表；client 进程里加载
+     插件时就登记在 client 主程序的能力表里，作用域是进程级。工具、权限、提示词、功能埋点
+     仍只在 agent 侧登记。官方 id，形如 `agentxx.*`，由两端主程序各自先声明，用 `declareAppCapabilities`。
    - **声明与入口对不上**：清单声明了某一端却没有导出那一端的入口符号时，那一侧拒绝加载
      并报原因；插件在某一端加载成功后，若清单同时声明了另一端而库里没有对应入口，只记
-     一条警告（以动态库为准）。
-   - **脚本插件**（`kind: js`）同样用 `sides` 声明服务哪端，脚本在运行期用
-     `agentxx.side` 取自己这一端（见 §12）。
+     一条警告，以动态库为准。
+   - **脚本插件**，清单里写 `kind: js`，同样用 `sides` 声明服务哪端；脚本在运行期用
+     `agentxx.side` 取自己这一端，见 §12。
 
 2. **编译与分发模式**：
    - **独立动态库 (默认)**：编译为独立动态库，经 `agentxx-config.yaml` 的 `plugins` 字段按 `path` 动态加载 (支持插件目录含 `plugin.yaml` 清单分派)
@@ -559,7 +558,7 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 > 当前进度: 阶段 A 的框架与 `agentxx_agent_session3` (v1), 阶段 B 的
 > `agentxx_agent_tools` (v5) / `permission` (v3) / `context` (v3) / `model` (v3) /
 > `prompt` (v4) / `resources` (v3) / `graph` (v3) / `mount` (v2), 阶段 C 的
-> `agentxx_agent_runtime` (v3), 以及阶段 C2 的通用表 `agentxx.config` (v4) /
+> `agentxx_agent_runtime` (v3), 以及后来加入的通用表 `agentxx.config` (v4) /
 > `agentxx.plugins` (v2) / `agentxx.broadcasts` (v4) / `agentxx.capabilities` (v10)
 > 已切到这套约定; 剩下的通用表 `net.call` 与 `agentxx.client.*` 六张仍是一条条同步签名,
 > 迁移按 `resource/history/plugin-api-async/plan.md` 的阶段推进。
@@ -1033,9 +1032,9 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
 
 | 频道 | cache | 载荷 |
 |------|-------|------|
-| `agentxx.session.id` | latest | 当前会话 id 字符串（界面绑定直接取，不再包一层对象） |
-| `agentxx.model.name` | latest | 当前模型名字符串（空串 = 还没从服务端拿到模型信息） |
-| `agentxx.ui.theme` | latest | 当前界面主题：`dark` / `light`（设置里切主题后重发） |
+| `agentxx.session.id` | latest | 当前会话 id 字符串，界面绑定直接取，不再包一层对象 |
+| `agentxx.model.name` | latest | 当前模型名字符串，空串表示还没从服务端拿到模型信息 |
+| `agentxx.ui.theme` | latest | 当前界面主题：`dark` / `light`，设置里切主题后重发 |
 | `agentxx.client.ready` | latest | `{"interfaces":[...],"sessionId":"…"}` |
 | `agentxx.client.state` | latest | `{"sessionId","connState","startupProgress"}` |
 | `agentxx.client.session_switch` | latest | `{"sessionId"}` |
@@ -1077,60 +1076,60 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
   名字会被两侧一起核对, 而 client 主程序的支持集只有 `agentxx.client.*` 能力名,
   写成 `pluginxx.config` 之类会在加载时被报成"不支持的可选接口"。
 
-### 9.1 客户端 UI 组件描述（界面描述层 `cxx_pluginxx_ui`）
+### 9.1 客户端 UI 组件描述：界面描述层 `cxx_pluginxx_ui`
 
 状态栏 / 面板 / Info 段落的内容 (`push_content` / 生成结果)、工具行内容、工具装饰 (`update_tool_decor`)、
 自定义 overlay (`open_overlay(CUSTOM)` 的 payload) 与中断描述的
-内容块都使用同一套组件描述：**界面描述层 `cxx_pluginxx_ui`**（命名空间 `pluginxx::ui`，
-本项目里也可写 `agentxx::ui`）。文档形态是 `{title, blocks:[…]}` 或裸块数组
+内容块都使用同一套组件描述：**界面描述层 `cxx_pluginxx_ui`**，命名空间是 `pluginxx::ui`，
+本项目里也可写 `agentxx::ui`。文档形态是 `{title, blocks:[…]}` 或裸块数组
 (`{"blocks":[…]}` 包装等价)，每项一个组件。
 
 - 组件全集、字段、枚举与适配规则：库生成的 `docs/ui-schema.md`；
 - 本项目的分层、能力段、kit 与 **GUI 接入指引**：[ui-layer.md](ui-layer.md)。
 
-本项目 (TUI) 实际支持的组件（`ui_components.cpp` 的 `kTuiBlockNames`）:
+本项目 (TUI) 实际支持的组件，见 `ui_components.cpp` 的 `kTuiBlockNames`:
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
 `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
 `Badge` / `Control` / `Markdown` / `Icon` / `Sparkline` / `ListViewBase` / `ListView` /
-`agentxx.Diff` / `agentxx.Diagram`（后两个是本客户端的专属块，见 [ui-layer.md](ui-layer.md) §2.1）。
-本端没实现的可选块（`Stack` / `Image` / `ThemeScope` / `UISlot` / `musicxx.Shader`）
-**不列进去**，由适配自动降级（`Stack` → 最后一个子节点、`Image` → `alt` 文本、
-`ThemeScope` → 展开子节点、`UISlot` → 跳过、专属块 → 跳过）。
+`agentxx.Diff` / `agentxx.Diagram`。后两个是本客户端的专属块，见 [ui-layer.md](ui-layer.md) §2.1。
+本端没实现的可选块，`Stack` / `Image` / `ThemeScope` / `UISlot` / `musicxx.Shader`，
+**不列进去**，由适配自动降级：`Stack` → 最后一个子节点、`Image` → `alt` 文本、
+`ThemeScope` → 展开子节点、`UISlot` → 跳过、专属块 → 跳过。
 
-列表块（`ListViewBase` / `ListView`）在终端的形态（详见 [ui-layer.md](ui-layer.md) §2）:
+列表块 `ListViewBase` / `ListView` 在终端的形态，详见 [ui-layer.md](ui-layer.md) §2:
 
-- `items` 里一项一行（或网格里一格），点它派发该项的 `action`（没写就用 `itemAction`），
-  参数里额外带 `index` 与 `itemId`（= 该项的 `id`）；
-- `layout` = `list` / `grid` / `multiList` / `auto`；`variant` = `card`（带边框）/ `plain`；
+- `items` 里一项一行，网格里是一格，点它派发该项的 `action`，没写就用 `itemAction`，
+  参数里额外带 `index` 与 `itemId`，后者等于该项的 `id`；
+- `layout` = `list` / `grid` / `multiList` / `auto`；`variant` 取 `card` 带边框或 `plain`；
 - `menu` 是列表上方的一排按钮；`itemMenu` 只在 `selected` 的项下面展开；
-  编辑/加删/定位/刷新/加载更多是列表下方的一排按钮（声明了才出现）；
+  编辑/加删/定位/刷新/加载更多是列表下方的一排按钮，声明了才出现；
 - 封面 `image` / 图标 `icon` 终端不画；`height` 限高，超出补一行 “还有 N 项”。
 
-写法要点（完整字段见库文档）:
+写法要点，完整字段见库文档:
 
-- 文本：`text`（`TextValue`：字符串或 `{key, fallback, args}`）/ `type`（`body`/`caption`/`title`）/
-  `color`（语义色，旧名 `tone` 已被库删除）/ `bold` / `dim` / `mono` / `wrap` / `maxLines` /
+- 文本：`text`，`TextValue` 是字符串或 `{key, fallback, args}`；`type` 取 `body`/`caption`/`title`；
+  `color` 是语义色，旧名 `tone` 已被库删除；还有 `bold` / `dim` / `mono` / `wrap` / `maxLines` /
   `align` / `action`；
-- 尺寸：**一个数值单位 u**（GUI 1u = 1 逻辑像素；终端按能力段的 `cell` 换算成列/行）、
-  `{"percent": n}`、`"auto"`；`padding` / `margin` 用 `Edges`（数值 / `{horizontal,vertical}` /
-  单边对象），不允许负值；
-- 单内容容器（`Block` / `Collapse` / `Expanded` / `SizedBox` / `Padding` / `Align` / `ThemeScope`）：
-  子块字段是 `child`（一个对象），多块内容包一层 `Column`；旧写法的 `children` 会被当未知字段忽略；
+- 尺寸：**一个数值单位 u**，GUI 1u = 1 逻辑像素，终端按能力段的 `cell` 换算成列/行；
+  另有 `{"percent": n}` 与 `"auto"`；`padding` / `margin` 用 `Edges`，取数值、`{horizontal,vertical}`
+  或单边对象，不允许负值；
+- 单内容容器 `Block` / `Collapse` / `Expanded` / `SizedBox` / `Padding` / `Align` / `ThemeScope`：
+  子块字段是 `child`，放一个对象，多块内容包一层 `Column`；旧写法的 `children` 会被当未知字段忽略；
 - 按钮：`variant` = `normal` / `full` / `simple`，选中态 `highlight`，高度 `size`，
-  `label` 可省（纯图标按钮，终端用 `glyph` 当文字）；
-- 布局：`Row` / `Column` 的 `main`（含 `spaceBetween`）与 `cross`、`Expanded` / `Spacer` 的 `flex`；
-- 动作：字符串短写 = `call`；对象形式 `{"kind":"call"|"route"|"none", …}`
-  （旧名 `dispatch` / `command` 已被库删除，写了也当 `none`）；
-- 进行中：`Spinner`（`active` / `intervalMs` / `color`）是单独的加载动画；`Collapse.loading`
-  为真时行首的 `+` / `-` 换成加载动画。帧由客户端推进（90ms 一帧），插件只说“是否在运行”；
-- 属性绑定：内容可带 `broadcasts`（名字 → 广播 id），属性值写成 `{"$bind": "<表达式>"}`；
+  `label` 可省，此时是纯图标按钮，终端用 `glyph` 当文字；
+- 布局：`Row` / `Column` 的 `main` 与 `cross`，`main` 可取 `spaceBetween`；`Expanded` / `Spacer` 的 `flex`；
+- 动作：字符串短写 = `call`；对象形式 `{"kind":"call"|"route"|"none", …}`，
+  旧名 `dispatch` / `command` 已被库删除，写了也当 `none`；
+- 进行中：`Spinner` 是单独的加载动画，字段有 `active` / `intervalMs` / `color`；`Collapse.loading`
+  为真时行首的 `+` / `-` 换成加载动画。帧由客户端推进，90ms 一帧，插件只说“是否在运行”；
+- 属性绑定：内容可带 `broadcasts`，是名字到广播 id 的映射，属性值写成 `{"$bind": "<表达式>"}`；
   插件发广播后客户端自动重新求值并重画，不必重发界面 JSON。内容 / 弹窗 / 工具装饰 /
   工具行四种界面同一套写法，写法与表达式见 [ui-layer.md](ui-layer.md) §8。
 
 约束与降级:
 
-- 解析规模**不设上限**（早期版本的嵌套深度/元素数/表格行列/文本字节点数等限制已移除）；
-  只有结构性错误（JSON 非法、字段类型不符、组件不认识）才按规则跳过或降级
+- 解析规模**不设上限**，早期版本的嵌套深度/元素数/表格行列/文本字节点数等限制已移除；
+  只有结构性错误，即 JSON 非法、字段类型不符、组件不认识，才按规则跳过或降级
 - **单条描述体积上限 1 MiB** (`agentxx::plugin::kUiJsonMaxBytes`): 面板/Info/状态栏/
   装饰/overlay/工具渲染结果的入口在越界时**拒绝整条更新** (返回非 0) 并记日志 ——
   注册表保持上一次成功内容, 不会留下半截状态
@@ -1138,11 +1137,11 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
   缓存同理), 供缓存 key 与诊断使用
 - 未知 kind: 渲染 `fallback` 文本 (无 `fallback` 则跳过)；插件推送新组件时应带 `fallback`,
   并按 `get_client_state().ui` 的能力段判断主程序支持哪些组件
-- **适配**: 客户端在渲染前统一调用库的 `adapt(caps)`（`ui_components.cpp` 的 `adaptItems`），
+- **适配**: 客户端在渲染前统一调用库的 `adapt(caps)`，由 `ui_components.cpp` 的 `adaptItems` 实现，
   结果只含本客户端声明支持的组件，最多降到 `Text`；渲染层不写"我不支持谁"的判断
 - 行式前端 (CLI / 日志 / FFI 文本主程序) 走库的 `plainText`: 表格转列对齐文本、
   树转连接线前缀、趋势图转块字符 + 末值、`Progress` 转 `[####----] 72%`, 控件转
-  "标签: 候选项/值 (形态)"；`Gap` 与 `Padding` 的左留白都保留（缩进折算成列）；
+  "标签: 候选项/值 (形态)"；`Gap` 与 `Padding` 的左留白都保留，缩进折算成列；
   中断描述里的扩展组件块同样经该路径输出
 - 中断描述与组件层之间只有一份映射: `agentxx::middleware::itemOf(block)` /
   `blockOf(item)`(+ `preset::blocksOf(ui)` 用构建器拼中断块), 中断的域内词汇
@@ -1167,40 +1166,40 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
   ```
 
 - `ClientPluginBase` 继承 `pluginxx::PluginBaseT<ClientIfaces>`，因此插件能拿到
-  协程驱动（`ctx.bridge()` / `ctx.spawn(...)`）。`start` 里的注册事务写成协程：
+  协程驱动 `ctx.bridge()` / `ctx.spawn(...)`。`start` 里的注册事务写成协程：
   `finishLater(notify)` + `ctx.spawn(...)` + 逐条 `co_await clientTableOpAsync(ctx, ...)`，
   全部成功才 `later.ok()`。`example_plugin` / `agentxx_filesystem` /
   `agentxx_system_monitor` / `agentxx_codegraph` / `agentxx_chatbot` 的 client start 都是
-  这么写的；频道回调里的展示更新走提交即返回助手（见 §9 的三种写法表）。
+  这么写的；频道回调里的展示更新走提交即返回助手，见 §9 的三种写法表。
 
 
-### 9.2 控件与结果回传（本项目的域内约定）
+### 9.2 控件与结果回传：本项目的域内约定
 
-- 控件是描述层的 `Control`（形态 `buttons`/`select`/`checkbox`/`switch`/`text`/`number`/`password`），
+- 控件是描述层的 `Control`，形态取 `buttons`/`select`/`checkbox`/`switch`/`text`/`number`/`password`，
   面板 / Info 段落 / 自定义 overlay / 工具装饰里都能放；
-  **控件状态由主程序维护**（值、勾选、选中项、校验提示、焦点），插件代码不进入 UI 线程。
+  **控件状态由主程序维护**，包括值、勾选、选中项、校验提示与焦点，插件代码不进入 UI 线程。
 - **值变化即派发**：勾选、输入完成、候选项点击都会派发控件自己的 `action`，
-  客户端把 `{id, value}` 合并进参数（插件写的 `args` 保留）；需要"一组值一起提交"时，
-  用下面的域内约定（描述层不提供表单提交语义）。
-- 结果经既有的动作通道回传（`bind_action_handler` 绑定的回调）：
+  客户端把 `{id, value}` 合并进参数，插件写的 `args` 保留；需要"一组值一起提交"时，
+  用下面的域内约定，描述层本身不提供表单提交语义。
+- 结果经既有的动作通道回传，即 `bind_action_handler` 绑定的回调：
   - 提交：`action_id = "__submit"`，`action_args = {"values": {控件 id: 值}}`
     (checkbox/switch→布尔 / select|buttons→候选项 `value` / number→数值 /
     text|password→字符串; password 的明文只出现在提交值里, 界面上始终打码)
-  - 取消：`action_id = "__cancel"`（无参数）
-  - 点击候选项即提交（`UiRenderCtx::commitOnPick`，域内上下文提供）：`action_id = 控件 id`，参数同上
-- 交互：点击控件即聚焦（字符键进入输入框），`Tab`/`Shift+Tab` 在控件间移动，
-  `Esc` 释放焦点，回车提交；数值控件提交前校验 `min/max/integer`（失败显示提示且不提交）
-- 键盘（焦点控件上的按键，面板/Info/overlay 与中断表单完全一致）：
+  - 取消：`action_id = "__cancel"`，无参数
+  - 点击候选项即提交，由域内上下文的 `UiRenderCtx::commitOnPick` 提供：`action_id = 控件 id`，参数同上
+- 交互：点击控件即聚焦，字符键进入输入框；`Tab`/`Shift+Tab` 在控件间移动，
+  `Esc` 释放焦点，回车提交；数值控件提交前校验 `min/max/integer`，失败时显示提示且不提交
+- 键盘：焦点控件上的按键，面板 / Info / overlay 与中断表单完全一致：
   - `buttons`：`←`/`→` 循环切换选中项；`select`：`↑`/`↓` 移动选中项；
-    `number`：`↑`/`↓` 按 `step` 步进（受 `min`/`max` 约束）；`checkbox`：空格翻转
-  - 输入框（`text`/`number`/`password`）：首次输入替换缺省值，`Backspace` 删除一个字符，
-    `Delete` 清空；数值框只接受数字与小数点/正负号（其余按键处理但不改动）；
-    密码框与文本框行为一致，只是显示成圆点（`help` 仍作为空值时的占位说明）
-- 中断表单（`interrupt_ui.h`）使用同一套控件语义与外观，只是结果去向不同
-  （回传中断结果 `{"values":{...}}`，由 agent 侧中间件处理）：描述里的控件与提交行
-  由 `ui_components` 渲染（标签/说明的 i18n 键在转换时解析），点击/键盘/校验/取值
-  全部复用同一实现；命中为"行元素框 + 行内区域"两级判定
-  （提交行缺省文案沿用中断词表 `确认` / `✕`，与插件表单的 `提交` / `取消` 区分）
+    `number`：`↑`/`↓` 按 `step` 步进，受 `min`/`max` 约束；`checkbox`：空格翻转
+  - 输入框，`text`/`number`/`password` 三种：首次输入替换缺省值，`Backspace` 删除一个字符，
+    `Delete` 清空；数值框只接受数字与小数点/正负号，其余按键处理但不改动；
+    密码框与文本框行为一致，只是显示成圆点，`help` 仍作为空值时的占位说明
+- 中断表单 `interrupt_ui.h` 使用同一套控件语义与外观，只是结果去向不同：
+  回传中断结果 `{"values":{...}}`，由 agent 侧中间件处理。描述里的控件与提交行
+  由 `ui_components` 渲染，标签/说明的 i18n 键在转换时解析，点击/键盘/校验/取值
+  全部复用同一实现；命中为"行元素框 + 行内区域"两级判定。提交行缺省文案沿用中断词表
+  `确认` / `✕`，与插件表单的 `提交` / `取消` 区分
 
 ### 9.3 通用 overlay (`open_overlay`)
 
@@ -1338,8 +1337,8 @@ typedef struct AgentxxClientKeybindIface {
 
 ### 9.7 状态栏项的内容 (一行高度)
 
-状态栏项就是 `status` 插槽上的一份内容，文档是 `{"blocks":[…]}`（状态栏高度固定一行，
-所以插件写一块 `Row` 或一块 `Text` 就够）:
+状态栏项就是 `status` 插槽上的一份内容，文档是 `{"blocks":[…]}`。状态栏高度固定一行，
+所以插件写一块 `Row` 或一块 `Text` 就够:
 
 ```jsonc
 {"blocks":[{"kind":"Row","gap":8,"children":[
@@ -1350,9 +1349,9 @@ typedef struct AgentxxClientKeybindIface {
 ]}]}
 ```
 
-- 位置来自声明项的 `data` = `{"align":0|1,"order":n}`（`0` = 左、`1` = 右）;
-- 文档里的换行由 TUI 按一行裁掉（状态栏不放第二行）;
-- 纯文本项写一块 `Text`（`dim: true` 是减淡色）。
+- 位置来自声明项的 `data` = `{"align":0|1,"order":n}`，`0` 表示左、`1` 表示右;
+- 文档里的换行由 TUI 按一行裁掉，状态栏不放第二行;
+- 纯文本项写一块 `Text`，`dim: true` 是减淡色。
 
 ### 工具特化渲染架构 (Tool Rendering & Decor)
 
@@ -1409,7 +1408,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      按路径从 `args_json` 取值) —— 它只能拼一行、拿不到结果, 与另一条路径行为不一致
      (未就绪帧/参数类型/结果依赖都不同)。现在只有内容一条路径 (短到一行的内容就在生成函数里
      返回一块 `Text`), 模版机制已删除。
-   - **通用 Diff 渲染**：展开体组件项支持 `{"kind":"agentxx.Diff","path":"...","oldStr":"...","newStr":"..."}`（或直接用扩展 kit 的 `agentxx::ui::kit::pathDiffRow`），TUI 会通用化渲染为自适应屏幕宽度的 side-by-side 或统一差异对比，任何插件均可自由复用。
+   - **通用 Diff 渲染**：展开体组件项支持 `{"kind":"agentxx.Diff","path":"...","oldStr":"...","newStr":"..."}`，也可以直接用扩展 kit 的 `agentxx::ui::kit::pathDiffRow`；TUI 会通用化渲染为自适应屏幕宽度的 side-by-side 或统一差异对比，任何插件均可自由复用。
 2. **主程序内置工具行 (lib 内置工具, 无对应插件)**：
    - 少数工具由 **lib 内置实现**提供、没有对应插件 (当前为 `agentxx_share_store` 会话共享存储
      与 `agentxx_subagent` 子代理委派)，其工具行同样登记成 `agentxx.client.tool` 上的
@@ -1425,8 +1424,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      内置项与进程同生命周期，不随插件禁用/卸载失效。
    - 当前覆盖：`agentxx_share_store` → `Store`，折叠内容形态 `[start, end] opt #id`
      (前面的 ` · ` 由 TUI 统一加)，
-     其中**区间只有 `get` 展示**（`offset`/`limit` 只对它生效，如 `[0, 100] get #12` /
-     仅给 offset 时 `[40, ~] get #12`），`new`/`update` 为 `opt #id`（`new #7` / `update #3`；
+     其中**区间只有 `get` 展示**，`offset`/`limit` 只对它生效，如 `[0, 100] get #12` /
+     仅给 offset 时 `[40, ~] get #12`；`new`/`update` 为 `opt #id`，如 `new #7` / `update #3`；
      `new` 的 id 取自结果 JSON，完成后才有，运行中只有 `new`）、`agentxx_subagent` →
      `Subagent` (`explorer · <任务首行>` / `4 tasks: explorer, coder, planner, ...`)；
      两者都只给折叠头一行, 展开体走主程序通用展示。
@@ -1450,12 +1449,12 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 5. **items 渲染与中断内容的复用边界 (重构后)**：
    - **同一份描述层**：插件的 `items` (面板/Info 段/工具装饰/overlay) 与中断描述
      的内容块 (`agent/lib/include/agentxx/ui_desc/interrupt_ui.h`) 都是
-     `cxx_pluginxx_ui` 的组件项（`pluginxx::ui::Item`），在 TUI 侧共用同一套渲染实现
-     ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)，
-     渲染产出"行模型"，渲染与高度估算同源）；`color` 取色 / 按钮配色 / `Diff` 渲染
-     在客户端自己的映射表里（[plugin_ui_items.h](/agent/client/include/agentxx-client/io/tui/plugin_ui_items.h)）。
+     `cxx_pluginxx_ui` 的组件项 `pluginxx::ui::Item`，在 TUI 侧共用同一套渲染实现
+     [ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)，
+     渲染产出"行模型"，渲染与高度估算同源；`color` 取色 / 按钮配色 / `Diff` 渲染
+     在客户端自己的映射表里，见 [plugin_ui_items.h](/agent/client/include/agentxx-client/io/tui/plugin_ui_items.h)。
      两者区别只在**谁定义动作去处**：插件的 `call` 回到 `bind_action_handler`，
-     中断的 `__submit`/`__cancel` 是域内约定（见 9.2）。
+     中断的 `__submit`/`__cancel` 是域内约定，见 9.2。
    - **中断描述由生产者用预设模板生成** (权限卡片 `preset::permissionCard` /
      类型化输入表单 `preset::inputForm` / 确认卡片 `preset::confirmCard`,
      见 [interrupt_presets.h](/agent/lib/include/agentxx/ui_desc/interrupt_presets.h));
@@ -1464,15 +1463,15 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      **暂不支持插件自带的中断 UI**。
    - **协议内没有"参数类型"概念** (bool/int/enum 等已删除): 需要类型化输入时由
      生产者调用预设模板生成描述 (类型→控件的映射只存在于预设内)。
-   - **已丢弃的旧写法**（不留解析分支）：`indent`（用 `Padding`）/ `tone`（用 `color`）/
-     `box`（`Block`）/ `separator`（`Divider`）/ `meter`（`Progress`）/ 单内容容器的 `children`
-     （用 `child`）/ 动作旧 kind（`dispatch`→`call`, `command` 已删）/ 按钮旧变体
-     （`primary`/`secondary`/`ghost` → `normal`/`full`/`simple`）/ `custom` / `canvas` / `when` /
-     单边 margin·padding（统一 `Edges`）。详见库文档与 [ui-layer.md](ui-layer.md)。
+   - **已丢弃的旧写法**，不留解析分支：`indent` 改用 `Padding`，`tone` 改用 `color`，
+     `box` 改用 `Block`，`separator` 改用 `Divider`，`meter` 改用 `Progress`，单内容容器的 `children`
+     改用 `child`；动作旧 kind 中 `dispatch` 改为 `call`，`command` 已删；按钮旧变体
+     `primary`/`secondary`/`ghost` 改为 `normal`/`full`/`simple`；`custom` / `canvas` / `when` 与
+     单边 margin·padding 也已丢弃，统一用 `Edges`。详见库文档与 [ui-layer.md](ui-layer.md)。
    - 结果约定: 中断结果恒为 `{"values": {"<控件 id>": 值}}` (空对象 = 未应答)。
 
 6. **语义渲染缓存**：
-   - 内容的生成函数**只在插件执行线程执行**（client 侧自动起，见 §15.3）：UI 线程按部分提交 `ClientToolRenderRequest`
+   - 内容的生成函数**只在插件执行线程执行**，client 侧也会自动起这条线程，见 §15.3：UI 线程按部分提交 `ClientToolRenderRequest`
      (tool_call_id / tool_name / args / result / 宽度等拥有型拷贝, 带 `part` = 折叠/展开)，
      主程序在 IO 线程复查内容绑定、实例 `enabled` 与可注册状态后调用生成函数,
      把纯文本或 `blocks` 拷成主程序对象写入 `ClientToolRenderCache`；

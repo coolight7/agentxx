@@ -36,7 +36,7 @@
    (Dart `NativeCallable.listener`、Node threadsafe function、Python queue 等)。
 5. **交互参考 client**: FFI 层实现一个自定义 client 端点 (`FfiClientAgentIO`,
    派生自 `EmbeddedClientAgentIO`), 经进程内 `ChannelAgentIOTransport` 接到
-   `AgentHost` 的 `HostEndpoint`（一条连接、关注默认会话）—— 与 TUI/CLI client
+   `AgentHost` 的 `HostEndpoint`，一条连接、关注默认会话 —— 与 TUI/CLI client
    **完全同构**, agent 核心零改动。
 
 ## 2. 总体架构与线程结构
@@ -76,15 +76,15 @@
 1. `LocalHostRuntime::create(agent_, clientIO_, cfg)` 建进程内 channel 对并给
    `clientIO_` 绑上客户端一侧的 transport；`start()` 里由运行壳统一组织下面几步
 2. **在 client 线程**: `co_spawn(clientIO->runTransportLoop())` 并发出 `hello` 与
-   `session_focus{agentId:"root", sessionId, historyTail, language}`（服务端一侧
-   transport 已建好, init 期间的消息不会丢）
-3. **在 server 线程**: `AgentHost::create`（复用传入的 host）→ `agent->init()` →
-   `attachRoot`（子代理委派）→ `host->endpoint()->serveTransport` 接入连接 →
-   `onServerReady`（`EVT_READY`）
-4. `session_focus` 的应答带 `workDir` / `title`, 随后服务端按关注推送 `sync`
-   （尾窗 `syncTailCount`）/ `model_list` / `model_info` / `permission_state` /
-   `context_stats` 等（`EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_PERMISSION_STATE` …）；
-   启动组件信息由运行壳（配置 `autoRequestComponents`）自动拉一次 → `EVT_COMPONENTS`
+   `session_focus{agentId:"root", sessionId, historyTail, language}`，服务端一侧的
+   transport 已建好，init 期间的消息不会丢
+3. **在 server 线程**: `AgentHost::create` → `agent->init()` → `attachRoot` →
+   `host->endpoint()->serveTransport` 接入连接 → `onServerReady`。其中 `create` 复用传入的 host，
+   `attachRoot` 负责子代理委派，`onServerReady` 发出 `EVT_READY`
+4. `session_focus` 的应答带 `workDir` / `title`, 随后服务端按关注推送 `sync` / `model_list` /
+   `model_info` / `permission_state` / `context_stats` 等，其中 `sync` 带尾窗 `syncTailCount`。
+   推送的事件有 `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_PERMISSION_STATE` 等；启动组件信息由
+   运行壳自动拉一次，对应配置 `autoRequestComponents`，结果走 `EVT_COMPONENTS`
 
 停止时序 (`stopInternal`, 收尾线程执行):
 
@@ -291,8 +291,8 @@ emitHostToolResult`), 不会出现两边行为不一致。
 | `plugin.data_up` | `topic` / `data` | `reply` | 10s | 应答表示已发布到 agent 总线 |
 | `delta.set_batch` | `maxDelayMs` | 本地 | – | `{maxDelayMs}`; `0` 关闭合批 |
 | `language.get` | – | 本地 | – | `{language}` |
-| `language.set` | `language` | 本地 | – | `{language}` (规范化后); 投递到 host io 设会话语言 |
-| `cli.exec` | `cmd` / `args?` / `sessionId?` | 本地 | – | 控制面命令结果, 与命令行同一信封（`{ok,cmd,runtimeId,elapsedMs,data\|error}`）；命令本身失败也是 `ok:true` 的应答 |
+| `language.set` | `language` | 本地 | – | `{language}`，取值已规范化; 投递到 host io 设会话语言 |
+| `cli.exec` | `cmd` / `args?` / `sessionId?` | 本地 | – | 控制面命令结果, 与命令行同一信封 `{ok,cmd,runtimeId,elapsedMs,data\|error}`；命令本身失败也是 `ok:true` 的应答 |
 | `client_ui.activate` | `slot` / `ids?` / `args?` / `values?` / `parent?` | 本地 | – | `{handle,slot,valid,slotVersion,items[]}`; 挂载点创建时调一次, 之后的变化走 `slot_changed` (见 4.13) |
 | `client_ui.deactivate` | `handle` | 本地 | – | `{slot}` (句柄未知时为空串); 同一句柄重复调用安全 |
 | `client_ui.update_scope` | `handle` / `args?` / `values?` | 本地 | – | `{valid}`; 没给的段保留原值 |
@@ -856,28 +856,28 @@ await client.dispose();                                // destroy + 释放回调
 ## 8. 与 `musicxx_extern_plugin` 共用的规则
 
 四条约定由 musicxx 仓库的 `docs/history/plugin-framework-compare/plan.md` 定稿，两边文档互相引用；
-通用实现下沉在子模块 `cxx_pluginxx`（`host/ffi_bridge.h`、`api/ui.h`、`host/ui_content.h`、
-`host/ui_slots.h`、`host/kind_registry.h`、`host/manifest_targets.h`）。
+通用实现放在子模块 `cxx_pluginxx`，涉及 `host/ffi_bridge.h`、`api/ui.h`、`host/ui_content.h`、
+`host/ui_slots.h`、`host/kind_registry.h`、`host/manifest_targets.h`。
 
 ### 8.1 事件 `type` 与 `seq`
 
-`AgentxxFFIEventType` 枚举保留（现有绑定不破），但**新事件的判定以 payload 里的 `type` 字符串为准**：
+`AgentxxFFIEventType` 枚举保留，保证现有绑定不破，但**新事件的判定以 payload 里的 `type` 字符串为准**：
 主程序按名字路由，不认识的忽略；`seq` 单调递增，用来发现丢事件。老主程序不认识新事件也不会崩。
 
 ### 8.2 超时与取消
 
 - 超时归调用方：`agentxx_ffi_call(..., timeoutMs <= 0)` = 不限，op 表的默认值只是默认；
   到点由 `CallRegistry` 产生一条 `timeout` 应答。
-- `agentxx_ffi_call_cancel(reqId)` 立刻以 `canceled` 收尾，晚到应答丢弃；`reqId` 不存在返回 OK（幂等）。
-- 停机时先结算全部未完成请求（`canceled`），**然后**才发 `EVT_STOPPED`。
+- `agentxx_ffi_call_cancel(reqId)` 立刻以 `canceled` 收尾，晚到应答丢弃；`reqId` 不存在时返回 OK，该操作幂等。
+- 停机时先以 `canceled` 结算全部未完成请求，**然后**才发 `EVT_STOPPED`。
 - 不变量：受理成功 ⇒ 恰好一条应答；不受理 ⇒ 不推应答；事件队列满要显式回 `busy`，不静默丢。
 
 ### 8.3 日志英文
 
-运行期字符串（日志、错误原因、事件里的 `message` / `reason`）一律英文；中文只在代码注释与本地化表里。
+运行期字符串一律英文，包括日志、错误原因、事件里的 `message` / `reason`；中文只在代码注释与本地化表里。
 检查脚本 `agent/script/check_log_language.sh`。
 
 ### 8.4 界面
 
-client 侧界面改成“注册声明项 + 注册内容生成函数”，渲染线程只读缓存；块树 / 插槽约定与 musicxx 共用
-（`cxx_pluginxx/api/ui.h`、`host/ui_content.h`、`host/ui_slots.h`）。渲染器各写各的（FTXUI / Flutter）。
+client 侧界面改成“注册声明项 + 注册内容生成函数”，渲染线程只读缓存；块树 / 插槽约定与 musicxx 共用，
+见 `cxx_pluginxx/api/ui.h`、`host/ui_content.h`、`host/ui_slots.h`。渲染器各写各的，如 FTXUI 与 Flutter。

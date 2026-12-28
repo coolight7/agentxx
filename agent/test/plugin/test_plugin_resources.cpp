@@ -1,13 +1,13 @@
 /// test_plugin_resources —— 插件会话资源扩展测试 (plugin_api v8)
 ///
 /// 覆盖:
-/// - T1 清单资源段解析 (plugin.yaml skill/memory/mcp; 相对路径解析)
-/// - T2 主配置 yaml 优先 (skill/memory/mcp 冲突拒绝)
-/// - T3 运行时注册 (vtable register/unregister_skill_dir + get_own_resources
-///   快照) 与 MCP 注册/冲突/幂等注销
-/// - T4 声明式资源: entry 成功后应用 → 中间件列表/componentInfo/所有权快照;
-///   disable 摘生效留记录 → enable 恢复; 卸载全部清除
-/// - T5 加载失败 → 声明资源不生效 ("失败不生效"语义)
+/// - 清单资源段解析: plugin.yaml 的 skill / memory / mcp 段, 相对路径解析
+/// - 主配置 yaml 优先: skill / memory / mcp 冲突时拒绝
+/// - 运行时注册: vtable register/unregister_skill_dir 与 get_own_resources
+///   快照, 以及 MCP 注册 / 冲突 / 幂等注销
+/// - 声明式资源: entry 成功后应用 → 中间件列表 / componentInfo / 所有权快照;
+///   disable 移除生效状态但留下记录 → enable 恢复; 卸载全部清除
+/// - 加载失败 → 声明资源不生效 ("失败不生效"语义)
 #include "agentxx-test/plugin/test_plugin_resources.h"
 #include "agentxx-test/fixtures/plugin_thread_fixture.h"
 #include "agentxx-test/fixtures/table_op.h"
@@ -194,8 +194,8 @@ asio::awaitable<TestResult> run_plugin_resource_tests() {
     /// 实例名由插件 get_info 决定 (manifest name 仅用于依赖检查/排序)
     const std::string ownerName = "example_plugin";
 
-    // ================= T1. 清单资源段解析 =================
-    TEST_INFO << "[T1] manifest resources parsing" << std::endl;
+    // ================= 清单资源段解析 =================
+    TEST_INFO << "manifest resources parsing" << std::endl;
     {
         auto dir = tmpRoot / "manifest_ok";
         fs::create_directories(dir / "skills", ec);
@@ -457,8 +457,8 @@ mcp:
         }
     }
 
-    // ================= T2. 主配置 yaml 优先 =================
-    TEST_INFO << "[T2] main yaml priority on conflicts" << std::endl;
+    // ================= 主配置 yaml 优先 =================
+    TEST_INFO << "main yaml priority on conflicts" << std::endl;
     {
         auto conflictDir = tmpRoot / "yaml_conflict";
         fs::create_directories(conflictDir, ec);
@@ -483,9 +483,9 @@ mcp:
         ctx->agentConfig->mcpServerUrls.clear();
     }
 
-    // ================= T3. 运行时注册 (agentxx.agent.resources 接口表) + MCP 注册/冲突/注销
+    // ================= 运行时注册: agentxx.agent.resources 接口表 + MCP 注册/冲突/注销
     // =================
-    TEST_INFO << "[T3] runtime registration via agentxx.agent.resources iface + mcp lifecycle"
+    TEST_INFO << "runtime registration via agentxx.agent.resources iface + mcp lifecycle"
               << std::endl;
     {
         auto hostDir = tmpRoot / "hostplug";
@@ -684,8 +684,8 @@ mcp:
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find(ownerName) == nullptr);
     }
 
-    // ================= T4. 声明式资源: 应用/disable-enable/卸载清理 =================
-    TEST_INFO << "[T4] declarative resources apply/disable/enable/unload" << std::endl;
+    // ================= 声明式资源: 应用/disable-enable/卸载清理 =================
+    TEST_INFO << "declarative resources apply/disable/enable/unload" << std::endl;
     {
         auto declDir = tmpRoot / "declplug";
         fs::create_directories(declDir / "skills/hello", ec);
@@ -763,8 +763,8 @@ mcp:
         XX_TEST_EXPECT_FALSE(contains(ctx->appendComponentInfo.memoryFiles, absMem));
     }
 
-    // ================= T5. 加载失败 → 声明资源不生效 =================
-    TEST_INFO << "[T5] load failure keeps declared resources unapplied" << std::endl;
+    // ================= 加载失败 → 声明资源不生效 =================
+    TEST_INFO << "load failure keeps declared resources unapplied" << std::endl;
     {
         auto failDir = tmpRoot / "failplug";
         fs::create_directories(failDir / "skills", ec);
@@ -792,10 +792,10 @@ mcp:
         XX_TEST_EXPECT_TRUE(skillMw->skillDirPathList() == beforeSkills); // 未被污染
     }
 
-    // ================= T6. 记忆文件过大警告 (不截断、不改变注入方式) =================
+    // ================= 记忆文件过大警告: 不截断, 不改变注入方式 =================
     // 记忆文件每轮整份注入系统提示词, 超出阈值时只告警提示用户精简:
     // 内容照原样注入, 中间件不截断也不换注入方式
-    TEST_INFO << "[T6] oversize memory file warning" << std::endl;
+    TEST_INFO << "oversize memory file warning" << std::endl;
     {
         const auto limit     = agentxx::middleware::MemoryFileMiddlewareHandle::kOversizeWarnChars;
         auto       bigPath   = tmpRoot / "big_memory.md";

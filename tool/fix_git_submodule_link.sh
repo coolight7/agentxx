@@ -5,7 +5,7 @@ while read name; do
     path=$(git config -f .gitmodules --get "submodule.$name.path")
     url=$(git config -f .gitmodules --get "submodule.$name.url")
     
-    # 检查该路径是否已经作为子模块被索引（是否有 gitlink）
+    # 检查该路径是否已经作为子模块被索引，看有没有 gitlink
     if ! git ls-files --stage | grep -q "160000.*$path"; then
         echo "正在修复子模块: $name -> $path"
         # --force 会强制覆盖可能存在的空文件夹或未跟踪文件

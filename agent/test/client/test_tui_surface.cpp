@@ -787,7 +787,7 @@ TestResult testTuiSurface() {
         auto third = fx.probe(comp);
         XX_TEST_EXPECT_TRUE(third.text.find("新内容") == std::string::npos);
 
-        // 内容没变时不换（同一个块数组重复上报不产生额外变化）
+        // 内容没变时不换: 同一个块数组重复上报不产生额外变化
         comp->setDocument(utilxx_base::Json::parse(R"JSON([{"kind": "Text", "text": "重复"}])JSON"));
         auto fourth = fx.probe(comp);
         XX_TEST_EXPECT_TRUE(fourth.text.find("重复") != std::string::npos);

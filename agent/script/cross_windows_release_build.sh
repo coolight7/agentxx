@@ -862,7 +862,7 @@ if [[ "${AGENTXX_SKIP_BUNDLE_RUNTIME:-0}" != "1" && -n "${toolchain_dir:-}" ]]; 
         done
     done
     unset _dll _d
-    # 兜底: 解析产物实际依赖的 DLL 名 (objdump)，缺啥补啥
+    # 兜底: 解析产物实际依赖的 DLL 名 (objdump)，缺的 DLL 在这里补拷
     _objdump=""
     if [[ -x "$toolchain_dir/bin/x86_64-w64-mingw32-objdump" ]]; then
         _objdump="$toolchain_dir/bin/x86_64-w64-mingw32-objdump"

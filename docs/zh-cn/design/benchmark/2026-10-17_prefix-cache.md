@@ -79,7 +79,7 @@ Windows Debug + ASan, 临时 `data_dir` (会话库 `{data}/sqlite/sessions/<sess
   当时的最可疑项是压缩请求多出的 `tool_choice: "none"`. 该猜测在第三轮被证伪, 见下节。
 - 压缩后父会话第一条: `5248 / 5720 = 0.917` —— 上下文已换成
   `system | [Please describe previous conversation] | 摘要 | [Please continue]`,
-  命中的 5248 token 就是 system + 工具定义, 说明压缩没有破坏后续请求的前缀对齐 (A5/A7)。
+  命中的 5248 token 就是 system + 工具定义, 说明压缩没有破坏后续请求的前缀对齐。
 
 #### 压缩请求缓存不命中: 定位与修复 (第三轮)
 
@@ -110,7 +110,7 @@ Windows Debug + ASan, 临时 `data_dir` (会话库 `{data}/sqlite/sessions/<sess
    `agentxx_share_store`, 共 1 个)。工具段因此从请求开头就与父请求不一致, 整段前缀命中不了。
    实测指纹: 父请求 `tools=a84e86f99e5bc928(8)`, 压缩请求 `tools=e3cbf1e7b0d61e04(1)`。
    修复: 工具侧解析并原样写回中断参数 (缺省不写 = false, 保持旧行为), 回归用例见
-   `subagent_tool` 的 S3.C。
+   `subagent_tool` 测试的中断参数传递部分。
 2. **压缩载荷裁剪阈值过紧** (第二个原因)。压缩请求载荷 = 父会话刚发成功的同一批消息 +
    末尾一条指令, 但裁剪判断用 `countTokens(...) > modelMaxToken * 0.95`, 而本项目的 token
    估算在这类中英混排负载上比上游实际计费**高约 25%**: 自动压缩在 75% 上限处触发时,

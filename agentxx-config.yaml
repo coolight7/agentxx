@@ -18,7 +18,7 @@
 #   - AGENTXX_EXEC_DIR: agentxx 可执行程序所在目录 (正斜杠格式)
 #     例如: 插件/数据相对 exe 目录: data_dir: ${AGENTXX_EXEC_DIR}/.agentxx-data
 #
-# 可选的 .env 文件（--env 指定文件/当前目录/配置文件同目录）:
+# 可选的 .env 文件，--env 指定文件、当前目录或配置文件同目录:
 #   LLM_API_KEY=sk-your-key-here
 #
 # === 分层配置 (base + overlay)
@@ -310,7 +310,7 @@ model:
         reasoning_effort: "xhigh"
         preserve_thinking: true 
 
-  # 指定各模式下使用的模型名称（对应上面 model.list 中的 name）
+  # 指定各模式下使用的模型名称，对应上面 model.list 中的 name
   use:
     # default: local
     # default: gemini-3.8-flash-high-responses
@@ -339,7 +339,7 @@ mcp:
     #   url: "https://mcp.exa.ai"
 
 # Skill 文件夹路径列表 (skill.list; 支持 overwrite 策略: mode: merge/replace, remove 按路径剔除)
-# - 支持绝对路径或相对路径（相对路径按程序工作目录解析）
+# - 支持绝对路径或相对路径，相对路径按程序工作目录解析
 # - 每个文件夹下可包含多个 skill 子目录，每个子目录包含 SKILL.md
 skill:
   list:
@@ -348,9 +348,9 @@ skill:
     - "isolation/skills/"
 
 # 上下文文件路径列表 (memory.list; 支持 overwrite 策略: mode: merge/replace, remove 按路径剔除)
-# - 支持绝对路径或相对路径（相对路径按程序工作目录解析）
-# - 文件内容拼接到 system 消息末尾（稳定前缀，可命中上游 KV/前缀缓存；文件改动需新会话或重载后生效）
-# - 建议保持简略、索引式（写清"有哪些信息、放在哪里、怎么取"），详细内容按需读取
+# - 支持绝对路径或相对路径，相对路径按程序工作目录解析
+# - 文件内容拼接到 system 消息末尾，属于稳定前缀，可命中上游 KV/前缀缓存；文件改动需新会话或重载后生效
+# - 建议保持简略、索引式，写清"有哪些信息、放在哪里、怎么取"，详细内容按需读取
 memory:
   list:
     # - "/absolute/path/to/context.md"

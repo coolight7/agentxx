@@ -2,14 +2,14 @@
 $counters = Get-Counter "\GPU Engine(*)\Utilization Percentage"
 $samples = $counters.CounterSamples
 
-# ---- 提取完整 LUID（两个 32 位部分）作为分组键 ----
+# ---- 用完整 LUID 作为分组键，它由两个 32 位部分组成 ----
 $luidGroups = $samples | Group-Object {
     if ($_.InstanceName -match "luid_(0x[0-9A-Fa-f]+_0x[0-9A-Fa-f]+)") {
         "$($matches[1])"   # 合并为完整 LUID，如 "0x00000000_0x000108F6"
     }
 } | Where-Object { $_.Name -ne $null }
 
-# ---- 获取系统中实际的视频控制器（用于名称和顺序） ----
+# ---- 获取系统中实际的视频控制器，用于名称和顺序的对应 ----
 $gpuControllers = Get-CimInstance -ClassName Win32_VideoController |
 Where-Object { $_.Name -notmatch "Microsoft|Remote|Virtual|Hyper-V" } |
 Sort-Object DeviceID
@@ -17,7 +17,7 @@ Sort-Object DeviceID
 # ---- 准备结果容器 ----
 $result = @()
 
-# ---- 按完整 LUID 排序（先按第一部分，再按第二部分） ----
+# ---- 按完整 LUID 排序，先按第一部分，再按第二部分 ----
 $luidSorted = $luidGroups | Sort-Object {
     $parts = $_.Name -split '_'
     [Convert]::ToInt64($parts[0], 16) * 1e9 + [Convert]::ToInt64($parts[1], 16)
@@ -54,13 +54,13 @@ foreach ($group in $luidSorted) {
         elseif ($ctrlName -match "AMD|Radeon|ATI") { $vendor = "AMD" }
     }
 
-    # ---- 获取控制器名称（按顺序对应，可手动调整） ----
+    # ---- 获取控制器名称，按顺序对应，可手动调整 ----
     $controllerName = if ($index -lt $gpuControllers.Count) { $gpuControllers[$index].Name } else { "未知设备" }
     # 额外校准：如果名称包含 NVIDIA/AMD，但 vendor 仍未知，则纠正
     if ($controllerName -match "NVIDIA" -and $vendor -eq "未知") { $vendor = "NVIDIA" }
     if ($controllerName -match "AMD|Radeon|ATI" -and $vendor -eq "未知") { $vendor = "AMD" }
 
-    # ---- 显存占用（专用显存） ----
+    # ---- 显存占用，只算专用显存 ----
     $memTotalMB = $null
     if ($memCounter) {
         $memSamples = $memCounter.CounterSamples | Where-Object {

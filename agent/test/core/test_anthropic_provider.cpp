@@ -2153,7 +2153,7 @@ void test_anthropic_send_timeout_calculation() {
 void test_anthropic_sse_parsing_edge_cases() {
     using server::AnthropicProvider;
 
-    // B2: "data:" / "event:" 冒号后无单个空格也必须解析
+    // "data:" / "event:" 冒号后无单个空格也必须解析
     {
         std::string buf
             = "event:content_block_delta\n"
@@ -2179,7 +2179,7 @@ void test_anthropic_sse_parsing_edge_cases() {
         XX_TEST_EXPECT_EQ(content, "Hi");
     }
 
-    // B1: 同一事件的多个 data: 行应按 SSE 规范以 "\n" 拼接后再解析
+    // 同一事件的多个 data: 行应按 SSE 规范以 "\n" 拼接后再解析
     {
         std::string                       buf = "event: content_block_delta\n"
                                                 "data: {\"type\":\"content_block_delta\",\"index\":0,\n"
@@ -2205,7 +2205,7 @@ void test_anthropic_sse_parsing_edge_cases() {
         XX_TEST_EXPECT_EQ(content, "AB");
     }
 
-    // B3: 连接关闭时末尾未以 "\n\n" 结尾的事件, finalFlush=true 时应补解析
+    // 连接关闭时末尾未以 "\n\n" 结尾的事件, finalFlush=true 时应补解析
     {
         std::string buf
             = "event: content_block_delta\n"

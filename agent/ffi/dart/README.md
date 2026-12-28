@@ -21,10 +21,10 @@ void main() {
 所有业务操作都走一个入口: 提交 `{"op":..,"args":..}` 拿回 `reqId`, 结果经
 `on_event` 的 `AGENTXX_FFI_EVT_RESULT` (`{reqId, op, ok, result?|error?}`) 回来。
 事件 payload 归回调所有: 结构体与正文是库分配的**一块**堆内存, 取完正文后用
-`agentxx_ffi_free(payload)` 释放整块 (`agentxx_ffi_string_free` 只用于出参式接口的字符串内容)。
+`agentxx_ffi_free(payload)` 释放整块，`agentxx_ffi_string_free` 只用于出参式接口的字符串内容。
 因为结构体也在那块内存上, 用 `NativeCallable.listener` 把回调延后到调用方 isolate 处理也不会悬垂。
 
-高层封装见 `agent/example/ffi/dart`（提交 + `Future` 应答、取消令牌、事件流）。
+高层封装见 `agent/example/ffi/dart`，包含提交 + `Future` 应答、取消令牌与事件流。
 
 ## Regenerating Bindings
 
@@ -38,10 +38,10 @@ pwsh -NoProfile -File agent/script/gen_ffi_dart_bindings.ps1 -LlmPath D:/LLVM
 
 说明:
 
-- `ffigen.yaml` 不写死本机的 LLVM 路径 (`boundaries` 规则 19 会检查)；脚本按
+- `ffigen.yaml` 不写死本机的 LLVM 路径，`boundaries` 规则 19 会检查；脚本按
   `-LlmPath` → 环境变量 `LLVM_PATH` → PATH 里的 `clang` 找到 LLVM 目录，写一份临时配置
-  `ffigen.local.yaml`（原配置 + `llvm-path`）再调 `dart run ffigen`，跑完删掉临时配置；
+  `ffigen.local.yaml`，内容为原配置加 `llvm-path`，再调 `dart run ffigen`，跑完删掉临时配置；
 - 也可以自己复制 `ffigen.yaml` 加 `llvm-path` 后 `dart run ffigen --config ffigen.local.yaml`
-  （本目录先 `dart pub get`）；
-- ffigen 19 从 `--config` 指定的文件读配置 (旧版从 `pubspec.yaml` 的 `ffigen:` 段读, 不再使用)；
+  先在本目录跑 `dart pub get`；
+- ffigen 19 从 `--config` 指定的文件读配置；旧版从 `pubspec.yaml` 的 `ffigen:` 段读, 不再使用；
 - 生成物要随 `ffi_api.h` 的改动一起提交，规则 19 会比对导出符号与 `AGENTXX_FFI_API_VERSION`。

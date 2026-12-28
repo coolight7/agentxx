@@ -1550,7 +1550,7 @@ private:
 
         boost::beast::flat_buffer buf;
         // Complete* / DelayedTail 模式支持一条连接上连续多个请求 (keep-alive);
-        // 其余模式处理完一个请求就返回（连接随之关闭）
+        // 其余模式处理完一个请求就返回，连接随之关闭
         while (!stopped.load()) {
             http::request<http::string_body> req;
             http::read(sock, buf, req, ec);

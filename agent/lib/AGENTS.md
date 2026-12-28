@@ -5,14 +5,13 @@
 
 ## 目录职责
 
-- `include/agentxx/**`：公开头（其他目录、嵌入方、插件 SDK 都能引用）。
-- `src/**`：私有实现，`agent/client` 与 `agent/plugins` 一律不得引用
-  （边界检查见测试模块 `boundaries`）。
-- 子目录分工：`agent/`（会话生命周期、BaseAgent/CodeAgent、持久化框架）、
-  `io/`（端点与 wire 协议）、`nodes/`（图节点）、`middlewares/`、`protocol/`
-  （provider 与对外协议）、`tools/`、`plugins/`（插件主程序实现）、`util/`（主程序
-  专用工具：异常、sqlite、settings_db）。
-- 三个自研工具库（`cxx_utilxx_base`/`cxx_utilxx`/`cxx_pluginxx`）在
+- `include/agentxx/**`：公开头，其他目录、嵌入方、插件 SDK 都能引用。
+- `src/**`：私有实现，`agent/client` 与 `agent/plugins` 一律不得引用，
+  边界检查见测试模块 `boundaries`。
+- 子目录分工：`agent/` 放会话生命周期、BaseAgent/CodeAgent 与持久化框架；`io/` 放端点与
+  wire 协议；`nodes/` 放图节点；`middlewares/`；`protocol/` 放 provider 与对外协议；
+  `tools/`；`plugins/` 放插件主程序实现；`util/` 放主程序专用工具，如异常、sqlite、settings_db。
+- 三个自研工具库 `cxx_utilxx_base` / `cxx_utilxx` / `cxx_pluginxx` 在
   `agent/third_party/`，按独立工程维护，本目录不复制它们的实现。
 
 ## 新增能力的位置
@@ -30,7 +29,7 @@
 - **取消是控制流**：用 `agentxx::util::catchError*` 系列，不要用 `catch (...)`
   把取消/中断吞成普通工具结果。
 - **公开头自包含**：只包含自己需要的头，不假设包含者先包含别的头；不得引用
-  `agentxx-client/*`（边界检查会失败）。
+  `agentxx-client/*`，边界检查会失败。
 - **持久化改动必须走 schema 迁移**：`SessionStore` 的表结构变更写成相邻迁移
   步骤并记录版本，禁止直接改老表结构。
 - 中间件/节点返回值与工具结果文本形态是协议的一部分，改动要同步测试与文档。

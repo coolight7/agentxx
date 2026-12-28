@@ -5,12 +5,12 @@
     {
       "kind": "agentxx.Diff",
       "adapt": "plainTextMono",
-      "doc": "差异对比：路径 + 旧内容 + 新内容。渲染形态由本客户端决定（整行统一视图；行太长时按宽度折行），其它客户端不实现这个块",
+      "doc": "差异对比：路径 + 旧内容 + 新内容。渲染形态由本客户端决定：整行统一视图，行太长时按宽度折行；其它客户端不实现这个块",
       "fields": [
         {
           "name": "path",
           "type": "string",
-          "doc": "文件路径（可为空，为空时不画路径行）"
+          "doc": "文件路径，可为空，为空时不画路径行"
         },
         {
           "name": "oldStr",
@@ -35,7 +35,7 @@
     {
       "kind": "agentxx.Diagram",
       "adapt": "plainTextMono",
-      "doc": "状态图：mermaid 文本（本客户端只认 stateDiagram-v2 的子集，认不出的行按源码显示）",
+      "doc": "状态图：mermaid 文本，本客户端只认 stateDiagram-v2 的子集，认不出的行按源码显示",
       "fields": [
         {
           "name": "mermaid",

@@ -207,7 +207,7 @@ void TUIClientAgentIO::setPendingModel(std::string model) {
         st.cachedModelName             = model;
         st.pendingModel                = std::move(model);
     }
-    // 锁外推值广播（推值会进插件广播登记表，不占 sharedState 锁）
+    // 锁外推值广播: 推值会进插件广播登记表，不占 sharedState 锁
     publishModelNameValue();
 }
 

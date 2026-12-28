@@ -270,7 +270,7 @@ static ToolVisual toolVisualOf(const agentxx::agent::ViewMessage& msg) {
 }
 
 /// 多模态附件大小文本 (文件顶部匿名命名空间内，供 buildMessageBlock 的附件列表使用)
-/// - 提前声明：定义在文件尾部匿名命名空间（与写入磁盘/打开辅助同处）
+/// - 提前声明：定义在文件尾部匿名命名空间，与写入磁盘/打开辅助同处
 std::string attachmentSizeText(uint64_t bytes);
 
 /// 附件数量文本 ("3个附件" / "3 attachments"; 单数单独一条文案)

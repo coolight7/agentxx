@@ -58,7 +58,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 - **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (库里的历史按 append-only 追加, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
   - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `get_context` / 插件查询等边界按需惰性生成
   - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session3`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
-  - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
+  - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖核对"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
 - **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑; 提示行与中断表单行也由服务端写入并以 insert_message / update_message 下发, 客户端不造本地行 (见下文 "展示历史 (viewMessages) 与客户端副本")
 - **多模型支持**: 运行时按会话 (sessionId) 动态切换模型，支持 OpenAI Chat Completions、Anthropic Messages、OpenAI Responses (Codex) 三种 Provider 协议
@@ -79,7 +79,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | 分类 | 工具 | 说明 |
 |------|------|------|
 | **文件系统** | `agentxx_filesystem_list` | 列出文件/文件夹信息 (大小、类型、修改时间)，支持递归与 `path` 通配 (`*` / `?` / `[...]` / `**`：含通配符时展开模式并列出匹配条目本身，`recursive` 再逐层展开匹配到的目录) |
-| | `agentxx_filesystem_read` | 按行读取文本文件，支持 `offset`/`limit`；单次调用输出上限 2000 行 / 256 KiB，超过直接报错（不截断，读大文件用分页或先 grep 定位） |
+| | `agentxx_filesystem_read` | 按行读取文本文件，支持 `offset`/`limit`；单次调用输出上限 2000 行 / 256 KiB，超过直接报错，不截断；读大文件用分页或先 grep 定位 |
 | | `agentxx_filesystem_write` | 创建/覆盖文本文件 |
 | | `agentxx_filesystem_edit` | 精确字符串替换编辑文本文件 (一次性改多处: `edits` 数组按顺序生效, 每段只替换第一处匹配; 任一段匹配不到则整次调用不写盘; 某段 `old_str` 与 `new_str` 相同只在结果里给警告并跳过该段, 不当作错误) |
 | | `agentxx_filesystem_glob` | 按 glob 模式搜索文件 (`type` 可按文件类型过滤，取值为字符串或字符串数组) |
@@ -104,10 +104,10 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
 | **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入 / `event:` 事件值与后台任务结果), 各命名空间的 id 在同一会话里独立编号; 存储只属于会话 |
 | **事件/后台** | `agentxx_async_emit` | 发布值 / 结束事件流 (`value` + `end`)；能不能发由事件创建时声明的发布者决定 |
-| | `agentxx_async_run` | 把**一次工具调用或子代理任务**放后台跑, `notify`（默认 true）开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
+| | `agentxx_async_run` | 把**一次工具调用或子代理任务**放后台跑, `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
 | | `agentxx_async_query` | 查本会话的后台任务 (`group` 六档 / `id` 单条, 含结果正文; 延时中的项开头 `*`) |
 | | `agentxx_async_await` | 阻塞本轮等某条任务 (`timeoutMs` 默认 30s, 上限 5min) |
-| | `agentxx_async_manager` | `opt`=`cancel`（取消）或 `delay`（改起跑延时, `0` = 去掉）; `id` 是 id 数组 |
+| | `agentxx_async_manager` | `opt`=`cancel` 取消任务, `opt`=`delay` 改起跑延时, `0` = 去掉; `id` 是 id 数组 |
 | | `agentxx_string_html_to_markdown` | HTML 转 Markdown |
 | | `agentxx_string_regexp` | 正则搜索/替换/移除 |
 | **系统** | `agentxx_get_current_datetime` | 获取当前日期时间 |
@@ -133,7 +133,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   结果始终按原始 `tool_call_id` 顺序写回，完成顺序不影响提交顺序；取消时已完成结果保留、
   未完成的补 `[Canceled]` 占位
 - **去重机制**: 文件读写等工具支持 SummarizationToolHandle，重复调用时截断旧结果
-- **上下文修复优化**: `ModelCallWrapNode::repairMessages` 在调用 LLM 前自动检查和修复上下文结构（合并连续同角色消息、规范化 tool_call 与 tool_result 配对），采用按需验证与最小拷贝优化，显著降低深轮次对话的开销
+- **上下文修复优化**: `ModelCallWrapNode::repairMessages` 在调用 LLM 前自动检查和修复上下文结构，包括合并连续同角色消息、规范化 tool_call 与 tool_result 配对；同时采用按需验证与最小拷贝优化，显著降低深轮次对话的开销
 - **事件驱动取消**: 命令执行等重型工具接入插件开发框架通用设施 `CancelRegistry`，支持跨线程排他防悬挂锁与即时回调通知，在 Windows 与 Linux/POSIX 下毫秒级即时终止子进程组与管道，而非单纯依赖休眠轮询
 - **MCP 扩展与容错**: 通过 MCP Client 连接外部 MCP Server，动态注册远程工具 (支持 HTTP SSE 和 stdio 传输, 命名空间前缀隔离, 工具调用整体超时默认 120s — 可由 yaml `mcp.list[].timeout` 配置; 内部固定超时: 单请求 60s / 初始化 10s)；初始化失败的组件统一记录于 `appendComponentInfo.failedComponents`，供 UI 集中查看和统计
 
@@ -180,7 +180,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 |--------|------|
 | **PermissionMiddleware** | 工具调用权限控制，经事件总线向用户请求授权 (HIL)。**工具权限限制由工具来源方声明**: 插件在注册工具后经 `agentxx_agent_permission` 接口表声明 (作用域 读/写、目标参数名、目标类型 路径/文本/无, 见 [plugins.md](plugins.md) §8)，未声明的工具不参与权限判定 (直接放行)；中间件内不再硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归中间件所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
-| **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾（稳定前缀，可被上游 KV/前缀缓存命中） |
+| **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
 | **SubagentManagerMiddleware** | 子代理委派管理: 持有 `SubAgentManagerTool` 单实例 (`agentxx_subagent`), 按 yaml `subagent.enable` 决定是否注入给模型; 事件总线服务 `service.subagent.execute` 始终注册 (供上下文压缩等内部路径调用) |
 | **AgentHost** | 进程级 agent 主程序: 主 agent 与子代理平等注册 (AgentNode), 派生独立 agent 运行子代理, 在根与每个子代理的全局总线上 serve service.subagent (委派扁平化: 嵌套委派与根委派同路径), 强制深度/并发预算, HostBus 跨 agent 消息路由, 生命周期回收 |
@@ -200,53 +200,53 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 总线只传递“通知”，不保存“值”：一次工具调用必须同步返回，所以“现在没有结果、有了再继续”只能靠反复查询。
 `agentxx::events::EventHub` 在总线之上补一层**有状态的记录 + 等待句柄 + 投递**：
 
-- 每个根一份事件中心（`AgentContext::eventHub`，`BaseAgent::init` 的 `event_hub` 步骤建），
-  根与它的子代理共用这一份（子代理在 `init` 前继承父/根的 `eventHub`，只标记借用），
-  不同根各自一份、互相隔离；只订阅总线 `plugin.` 前缀（插件往总线发自己那一族的值就等于
-  往事件中心发值；内置源不走总线，直接 `publishValue`）—— `EventHub` 不保存 `AgentContext`，
-  等待登记时附带登记方给的目标回调 `EventTarget`，会话侧规则（找会话/忙闲/投递模式/起轮）
-  在 `makeSessionEventTarget`；命名规则见 [events.md](events.md) 第 1 节与
+- 每个根一份事件中心，即 `AgentContext::eventHub`，在 `BaseAgent::init` 的 `event_hub` 步骤建；
+  根与它的子代理共用这一份：子代理在 `init` 前继承父/根的 `eventHub`，只标记借用；
+  不同根各自一份、互相隔离；只订阅总线 `plugin.` 前缀，插件往总线发自己那一族的值就等于
+  往事件中心发值；内置源不走总线，直接 `publishValue`。`EventHub` 不保存 `AgentContext`，
+  等待登记时附带登记方给的目标回调 `EventTarget`；会话侧的规则都写在
+  `makeSessionEventTarget` 里，包括找会话、忙闲、投递模式与起轮；命名规则见 [events.md](events.md) 第 1 节与
   [plugins.md](plugins.md) §21；
 - 等待分组标签 `groupKey` 不参与投递路由，只用于按组查询/取消：主程序 agent 约定
-  `session:<sessionId>`（`makeSessionEventTarget` 自动填，借用共享 hub 的 agent 关停时按它取消
-  自己会话的等待），插件可用 `plugin:<插件名>:<子分组>` 或沿用同一格式；
-- 模型侧的工具族：`agentxx_async_run`（开始一条后台任务，`tool` + `args` + `notify` +
-  `delayMs` / `queueTimeoutMs` / `runTimeoutMs`）、`agentxx_async_query` / `_await` /
-  `_manager`（查 / 阻塞等 / 取消与改延时），以及只管发布侧的
-  `agentxx_async_emit`（`value` / `end`）；`notify` 默认 `true` —— 提交时就替会话登记一条
+  `session:<sessionId>`，由 `makeSessionEventTarget` 自动填；借用共享 hub 的 agent 关停时按它取消
+  自己会话的等待；插件可用 `plugin:<插件名>:<子分组>` 或沿用同一格式；
+- 模型侧的工具族：`agentxx_async_run` 开始一条后台任务，参数为 `tool` + `args` + `notify` +
+  `delayMs` / `queueTimeoutMs` / `runTimeoutMs`；`agentxx_async_query` / `_await` /
+  `_manager` 分别用来查、阻塞等、取消与改延时，以及只管发布侧的
+  `agentxx_async_emit`，参数为 `value` / `end`；`notify` 默认 `true` —— 提交时就替会话登记一条
   `next-step` 等待，值到达时空闲开新一轮、在跑则插到下一次模型调用前；
-- “往会话塞一轮输入”统一经 `SessionInputSink`（由会话运行时 `SessionRuntime` 实现，
-  弱引用登记在 `Session::inputSink`），保证一个会话同一时刻只有一个驱动者；
+- “往会话塞一轮输入”统一经 `SessionInputSink`，由会话运行时 `SessionRuntime` 实现，
+  弱引用登记在 `Session::inputSink`，保证一个会话同一时刻只有一个驱动者；
 - 内置事件源：`agentxx.agent.event.turn.start` / `.turn.end` / `.tool.end.<工具名>` /
   `.timer.<名字>`，只在有人等时发布；
-- 后台任务的结果统一发 `agentxx.agent.async.done`（唯一落在 `agentxx.agent.event.` 段外的
-  内置值事件），值里用 `asyncId` 区分是哪一条。
+- 后台任务的结果统一发 `agentxx.agent.async.done`，它是唯一落在 `agentxx.agent.event.` 段外的
+  内置值事件，值里用 `asyncId` 区分是哪一条。
 
-后台任务由 `agentxx::agent::AsyncWorkManager`（`AgentHost` 的 `AsyncWorkService` 持有，见
-`agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`）管：任务表 + 每队列 FIFO + 额度
-（`async_work.max_concurrent`，默认 3，队列 = 创建者 agentId），不设排队条数/嵌套深度/
+后台任务由 `agentxx::agent::AsyncWorkManager` 管，它由 `AgentHost` 的 `AsyncWorkService` 持有，见
+`agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`：任务表 + 每队列 FIFO + 额度，
+额度由 `async_work.max_concurrent` 控制，默认 3，队列 = 创建者 agentId；不设排队条数/嵌套深度/
 全局上限。`agentxx_async_run {tool:"agentxx_subagent", args:{subagent, message, ...}}`
-把子代理放后台（参数与直接调用完全一致；`agentxx_subagent` 自己已回到同步语义），
+把子代理放后台，参数与直接调用完全一致；`agentxx_subagent` 自己已回到同步语义；
 返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
-`asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`
-（`opt` = `cancel` / `delay`，`id` 可以是数组），agent 关停走
+`asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`，
+其中 `opt` = `cancel` / `delay`，`id` 可以是数组；agent 关停走
 `AsyncWorkService::cancelByCreator`。
 
-`kind` 两种：`agent`（起一个 agent 跑任务）与 `tool`（把**一次工具调用**放到后台，
-工具在创建者的**工具注册表**里查（插件与动态注册的工具）、参数原样转交，权限在提交时
+`kind` 两种：`agent` 起一个 agent 跑任务，`tool` 把**一次工具调用**放到后台，
+工具在创建者的**工具注册表**里查，表里有插件与动态注册的工具；参数原样转交，权限在提交时
 按目标工具问一次；插件侧走 `submit_async_work` 的
-`tool_name` / `tool_args_json`）。三个时限各管一段：`queueTimeoutMs`（延时结束→起跑，
-超时出队）、`runTimeoutMs`（起跑→结束，两种任务都算数）、`agentxx_async_await` 的
-`timeoutMs`（只结束这次等待）。等待与取消都是通知式的（`AsyncWake`），不再轮询。
+`tool_name` / `tool_args_json`。三个时限各管一段：`queueTimeoutMs` 管延时结束到起跑，
+超时出队；`runTimeoutMs` 管起跑到结束，两种任务都算数；`agentxx_async_await` 的
+`timeoutMs` 只管这次等待。等待与取消都是通知式的，靠 `AsyncWake`，不再轮询。
 **结果回到会话只有一条路径**：任务收尾时 `AsyncWorkManager::finishEntry` 直接交给
-会话（调用 `makeSessionEventTarget` 的投递回调，规则同 [events.md](events.md) 第 4 节，
-`source` 仍是 `event:agentxx.agent.async.done`）；`agentxx_async_await` 在任务未结束时先挂一张
-等待登记（`AsyncResultTicket`，与任务表同一把锁），收尾时正文交给等待方、本次不再投递；
-任务早已结束时 await 直接读任务表（再给一份是工具语义）。事件本身只做广播，
+会话，走 `makeSessionEventTarget` 的投递回调，规则同 [events.md](events.md) 第 4 节，
+`source` 仍是 `event:agentxx.agent.async.done`；`agentxx_async_await` 在任务未结束时先挂一张
+等待登记 `AsyncResultTicket`，与任务表用同一把锁，收尾时正文交给等待方、本次不再投递；
+任务早已结束时 await 直接读任务表，再给一份是工具语义。事件本身只做广播，
 不再负责会话投递。
-事件中心**常驻**（早期 `event.enable` 开关已删）。
+事件中心**常驻**，早期 `event.enable` 开关已删。
 
-细节（状态机、投递决策表、文本格式、预算、诊断、配置项）见 [events.md](events.md) 第 8 节；
+细节如状态机、投递决策表、文本格式、预算、诊断与配置项见 [events.md](events.md) 第 8 节；
 配置键 `event.*` / `async_work.*` 见 [config-keys.md](config-keys.md)。
 
 ### 多会话与并发
@@ -486,11 +486,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (单任务返回纯文本, 多任务返回 json 数组)
 ```
 
-- `agentxx_subagent` 工具（模型侧）不接受 `system_prompt` / `tools` /
-  `enable_summarization` 三个参数: 工具自己填成调用会话当前的系统提示词（并要求子代理
-  原样保留，`keep_provided_system`）、`tools=["*"]`（继承调用会话的工具）、
-  `enable_summarization=true`; 代码调用（总线服务 `service.subagent.execute`，上下文
-  压缩走这条）仍按参数取值，见 `executeInternalAsync`
+- `agentxx_subagent` 工具在模型侧不接受 `system_prompt` / `tools` /
+  `enable_summarization` 三个参数: 工具自己填成调用会话当前的系统提示词，并要求子代理
+  原样保留，对应参数 `keep_provided_system`；`tools=["*"]` 继承调用会话的工具；
+  `enable_summarization=true`; 代码调用 (总线服务 `service.subagent.execute`，上下文
+  压缩走这条) 仍按参数取值，见 `executeInternalAsync`
 - 子代理是独立 agent: 与根 agent 同构 (AgentNode), 消息上下文完全隔离
 - 中断处理循环唯一实现 (AgentRunner): 主 agent 与子代理共用, 差异统一为
   hooks (checkpoint 持久化 / 中断头消息 / 事件回调 / resume 前后处理);
@@ -513,38 +513,38 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 ### 远程通信
 
 - **WebSocket 服务**: `AgentServer` 提供 WS 服务，支持 token 鉴权；鉴权通过后把连接交给
-  `host->endpoint()->serveTransport(transport)`（进程内连接走同一入口）
-- **连接属于进程 (`HostEndpoint`)**: 每个 `AgentHost` 一个 `HostEndpoint`（host io 线程，
-  单线程无锁），连接不绑定会话；每个根在端点里有一个 `AgentEndpoint`（根挂载/卸载时创建/移除），
-  每个会话一个按需创建的 `SessionRuntime`（轮次驱动、发布与关注状态；队列在 `SessionInbox`、
+  `host->endpoint()->serveTransport(transport)`；进程内连接也走同一入口
+- **连接属于进程 (`HostEndpoint`)**: 每个 `AgentHost` 一个 `HostEndpoint`，跑在 host io 线程，
+  单线程无锁；连接不绑定会话；每个根在端点里有一个 `AgentEndpoint`，在根挂载/卸载时创建/移除；
+  每个会话一个按需创建的 `SessionRuntime`，负责轮次驱动、发布与关注状态；队列在 `SessionInbox`、
   delta 重放在 `DeltaReplayBuffer`、同步载荷在 `sync_builder`、中断与压缩应答在
-  `InterruptBroker`、断线宽限在 `GraceTimer`、输入记录在 `InputLedger`，见 `agent/io/` 下的同名头）。
+  `InterruptBroker`、断线宽限在 `GraceTimer`、输入记录在 `InputLedger`，见 `agent/io/` 下的同名头。
   端点内部按职责拆成成员对象: `HostEndpoint` 持连接表 (`ConnectionTable`)、关注集合
   (`FocusTable`)、广播订阅 (`BroadcastWatchTable`) 与出站分发/会话观察者 (`SessionEventFanout`);
   `AgentEndpoint` 持会话目录 (`AgentSessionDirectory`)、模型与权限状态 (`AgentModelPermissions`)
   与 host tool 桥 (`AgentHostToolBridge`)。数据归属不变：权限中间件、会话表、会话总线、
   事件中心仍留在 `AgentContext`
 - **寻址**: 会话地址是 `(agentId, sessionId)`，agent 级消息带 `agentId`，连接级消息不带地址。
-  `agentId` 取自 `AgentHost::roots()` 的 `MountedRoot::agentId`（内置根固定 `root`，插件根用
-  插件指定的 `rootId`）；只有根可寻址，子代理不对外。客户端从 `hello_ack.agents` 取
+  `agentId` 取自 `AgentHost::roots()` 的 `MountedRoot::agentId`：内置根固定 `root`，插件根用
+  插件指定的 `rootId`。只有根可寻址，子代理不对外。客户端从 `hello_ack.agents` 取
   `primary=true` 的根作为默认根；根挂载/卸载/改名后向全部连接广播 `agent_list`
-- **关注集合 (`session_focus` / `session_unfocus`)**: 一条连接可以同时关注多个会话（可跨根）。
+- **关注集合 (`session_focus` / `session_unfocus`)**: 一条连接可以同时关注多个会话，可跨根。
   `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` 把该会话
-  加入关注集合（已在集合里则刷新）：先回 `reply`（`data: {workDir, title}`），再只向这条连接
-  推该会话的状态——`sync`（完整 / 尾窗 / 增量补拉 / delta 重放）、`model_info`、`context_stats`、
-  `async_works`、`queue_update`（能力允许时）、未解决的 `interrupt_request`；这是该根第一个被
+  加入关注集合，已在集合里则刷新：先回 `reply`，`data: {workDir, title}`，再只向这条连接
+  推该会话的状态，包括 `sync` 的完整 / 尾窗 / 增量补拉 / delta 重放，以及 `model_info`、`context_stats`、
+  `async_works`、能力允许时的 `queue_update`、未解决的 `interrupt_request`；这是该根第一个被
   本连接关注的会话时再补 `model_list` 与 `permission_state`。会话对象还没加载时先等它从会话
-  库读出来再推（不能把“还没读出来”当成空会话）；会话还没有展示历史时（新建会话、或还没
-  写入消息）同样回一份零条消息的完整同步：客户端切换会话时靠它把上一会话的展示历史整体
+  库读出来再推，不能把“还没读出来”当成空会话；会话还没有展示历史时，比如新建会话、或还没
+  写入消息，同样回一份零条消息的完整同步：客户端切换会话时靠它把上一会话的展示历史整体
   替换掉。关注只决定收哪些会话消息；请求按
-  地址路由，与是否关注无关（应答只回发起连接）。`session_unfocus` 把会话移出关注集合，之后
+  地址路由，与是否关注无关，应答只回发起连接。`session_unfocus` 把会话移出关注集合，之后
   不再收该会话的推送
 - **Wire Protocol (v6)**: 双向 JSON 消息协议。**完整消息类型与字段表以
-  [wire-protocol-fields.md](wire-protocol-fields.md) 为准**（生成物，由测试模块 `wire_schema`
-  逐字节校验）。约定：`{"type": "<类型>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`；
-  请求必带 `reqId` 且必回一条 `reply{reqId, ok, reason?, error?, data?}`（失败原因取
+  [wire-protocol-fields.md](wire-protocol-fields.md) 为准**，这份表是生成物，由测试模块 `wire_schema`
+  逐字节校验。约定：`{"type": "<类型>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`；
+  请求必带 `reqId` 且必回一条 `reply{reqId, ok, reason?, error?, data?}`，失败原因取
   `WireReplyReason`，如 `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`；
-  连接级错误走 `error{code, message}`），推送不带 `reqId`。消息目录：
+  连接级错误走 `error{code, message}`；推送不带 `reqId`。消息目录：
   - 连接级：`hello` / `hello_ack` / `reply` / `error` / `log` / `broadcast_watch` /
     `broadcast_value` / `agent_list`
   - 关注：`session_focus` / `session_unfocus`
@@ -561,10 +561,10 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (`remove_queue_item`) / 清空队列 (`clear_message_queue`) / 打断当前轮次立即执行队列首条
     (`interrupt_and_run_next`); 插件事件经 `plugin_data` (agent→client 下行) /
     `plugin_data_up` (client→agent 上行) 原样转发
-  - 带数据的应答统一放 `reply.data`（编解码见 `replyData*ToJson` / `replyData*FromJson`）：
+  - 带数据的应答统一放 `reply.data`，编解码见 `replyData*ToJson` / `replyData*FromJson`：
     `session_focus` 回 `{workDir, title}`；`select_model` 回 `{model}`；`user_input` 回
-    `{status, delivery, itemId?, reason?, detail?}`（`status=rejected` 时 `ok=false`，`reason` 取
-    `InputRejectReason`）；`list_sessions` 回 `{sessions[], totalCount, hasMore, totalBytes}`；
+    `{status, delivery, itemId?, reason?, detail?}`，其中 `status=rejected` 时 `ok=false`，`reason` 取
+    `InputRejectReason`；`list_sessions` 回 `{sessions[], totalCount, hasMore, totalBytes}`；
     `rename_session` 回 `{title}`；`model_add` / `model_remove` 回 `{name}`；`permission_set` 回
     `{fullAuth}`；`host_tool_register` 回 `{registered[], failed[]}`；`host_tool_unregister` 回
     `{removed[]}`；`get_append_component_info` 回 `{notifications[]}`；`get_context` 回
@@ -573,14 +573,14 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - **客户端注册工具 (反向调用)**: 客户端经 `host_tool_register` / `host_tool_unregister`
   在服务端注册/注销本机工具 (名称/描述/JSON Schema/超时), 模型调用该工具时服务端从注册了该
   工具的连接里选一条发 `host_tool_call{agentId, sessionId, name, argsJson, timeoutSec, reqId}`,
-  客户端执行后回 `reply{reqId, ok, data: {result}}` 或 `ok=false`（`reason=tool_failed`）;
+  客户端执行后回 `reply{reqId, ok, data: {result}}` 或 `ok=false`，此时 `reason=tool_failed`;
   服务端侧以 `HostTool` (继承 XXToolBase, 见 `agentxx/tools/host_tool.h`) 接入统一工具调度。
   FFI 外部注册工具走同一套结构 (见 [ffi.md](ffi.md))
 - **上行多模态附件**: `user_input.attachments` 携带附件列表 (字段见
   [wire-protocol-fields.md](wire-protocol-fields.md)); 服务端受理前校验大小
-  (图片 10MB / 音频 25MB / 视频 50MB) 与条数 (单条 ≤5), 超限回 `reply`（`ok=false`,
+  (图片 10MB / 音频 25MB / 视频 50MB) 与条数 (单条 ≤5), 超限回 `reply`：`ok=false`,
   `data.status="rejected"`, `data.reason="attachment_too_large"|"too_many_attachments"`,
-  `reason` 归 `invalid_args`）; 附件的 `dataUrl` 直接可用, 只给 `pathOrUrl` 时由服务端
+  `reason` 归 `invalid_args`; 附件的 `dataUrl` 直接可用, 只给 `pathOrUrl` 时由服务端
   自行读取编码 (跨设备选服务端文件的情形)
 - **附件格式处理交给插件**: 本体只做三件事: 读本地文件转 Base64、按模型开关
   (`image_input` 一类) 过滤、把没投递的附件与原因写进模型看到的正文。格式判断与转换由
@@ -590,11 +590,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   历史会话里的旧格式附件不再自动修复
 - **附件类型识别**: MIME 为空 (后缀认不出) 时问一次 `agentxx.agent.media.detect`,
   插件按内容给出类型与 MIME; 没插件时该附件按“无法判断文件类型”跳过
-- **断线重连**: 客户端自动重连; 传输层重连后重发 `hello`（只带鉴权与版本/能力），会话续传
+- **断线重连**: 客户端自动重连; 传输层重连后重发 `hello`，只带鉴权与版本/能力；会话续传
   由客户端端点在收到 `hello_ack` 后重发 `session_focus` 完成：`lastSeq` 供增量 delta 重放
-  （seq 不连续、`lastSeq` 早于重放缓冲、或客户端记录的序号高于服务端当前 seq（服务端进程重启/
-  会话重建后 seq 从 0 重新计数）时回退完整 `sync`），`afterViewSeq` 供展示历史增量补拉；
-  `sync.deltaSeq` 携带快照序号（快照已含 seq <= deltaSeq 的全部增量），客户端据此重置去重序号。
+  其中 seq 不连续、`lastSeq` 早于重放缓冲、或客户端记录的序号高于服务端当前 seq 时回退完整 `sync`，
+  服务端进程重启或会话重建后 seq 从 0 重新计数；`afterViewSeq` 供展示历史增量补拉；
+  `sync.deltaSeq` 携带快照序号，快照已含 seq <= deltaSeq 的全部增量，客户端据此重置去重序号。
   新连接在端点眼里是一条新连接——旧连接的关注集合、广播订阅与 host tool 注册随断开清掉，
   所以重连后要重新关注会话
 - **历史分页 (viewMessages 尾窗同步)**: 长会话恢复时服务端仅同步末尾窗口, 条数取自
@@ -603,7 +603,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   由 `AgentServer::Config` / `LocalHostRuntime::Config` 传给 host 端点配置);
   `sync.fromIndex` 携带窗口起始绝对下标、`sync.totalMessages` 携带会话总消息数。
   客户端 (TUI) 向上滚动接近窗口顶部时发送 `get_view_messages(beforeIndex, count)` 分页拉取更早历史,
-  服务端以 `reply`（`data: {startIndex, totalCount, messages[]}`）回应; 分页只由上滚
+  服务端以 `reply` 回应，`data: {startIndex, totalCount, messages[]}`; 分页只由上滚
   触发 (下滚是在离开顶部), 且请求在飞与请求结束后的短时间 (300ms) 内滚轮一律
   丢弃: 这两段时间里攒的行数按"新增区高度尚未补齐"的列表算, 落实下来会一路
   穿过刚加载出来的那一段。展示历史为
@@ -625,8 +625,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   上滚到窗口顶部时仍按页拉回。历史分页前插与整体同步不触发清理; 分页请求进行中
   推迟清理, 请求结束后 (页未应用 / 失败 / 超时) 补做; 只限条数不按字节
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
-  `EndpointConfig::stopWhenAllClientsDisconnected`（由 `AgentServer::Config` /
-  `LocalHostRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`; 控制面不建连接,
+  `EndpointConfig::stopWhenAllClientsDisconnected` 后，它由 `AgentServer::Config` /
+  `LocalHostRuntime::Config` 的同名项传入，全部界面连接 (角色 `Ui`; 控制面不建连接,
   不参与这个判断) 断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无界面连接则取消轮次并
   结束挂起的中断
 - **多个 client-io 接入同一 host 端点 (1:N)**: `HostEndpoint` 可以同时接入多个 client-io
@@ -662,25 +662,26 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   内容块使用同一套组件描述 (JSON 组件树), 由客户端**唯一渲染实现**
   ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)) 统一渲染
   (测量与渲染同源, 行数估算与真实布局一致)。各能力如下:
-  - 组件描述由**独立库 `cxx_pluginxx_ui`**（界面描述层，`agent/third_party/` 子模块）定义，
-    与渲染器无关: 同一份 JSON 经 `parse` → `resolve`（属性绑定按广播值求值）→ `adapt(caps)`
-    后既能画在终端也能画在 GUI（详见 [ui-layer.md](ui-layer.md)）；组件全集见库生成的 `docs/ui-schema.md`
+  - 组件描述由**独立库 `cxx_pluginxx_ui`** 定义，它就是界面描述层，位于 `agent/third_party/` 子模块，
+    与渲染器无关: 同一份 JSON 经 `parse` → `resolve` → `adapt(caps)` 处理，其中 `resolve`
+    按广播值对属性绑定求值，之后既能画在终端也能画在 GUI，详见 [ui-layer.md](ui-layer.md)；
+    组件全集见库生成的 `docs/ui-schema.md`
   - 本项目 TUI 支持的组件: `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` /
     `Expanded` / `Spacer` / `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` /
     `Table` / `Tree` / `Progress` / `Badge` / `Control` / `Markdown` / `Icon` / `Diff` /
-    `Sparkline` / `Diagram` / `ListViewBase` / `ListView`；未实现的可选块（`Stack` / `Image` /
-    `musicxx.Shader`）由适配降级；控件形态支持 `buttons` / `select` / `checkbox` /
-    `switch` / `text` / `number` / `password`（password 与 text 同一套输入与派发,
-    界面打码、提交值仍为明文）
-  - 列表块 (`ListViewBase` / `ListView`) 在终端按项渲染（`list`/`grid`/`multiList` 三种布局,
-    项点击参数带 `index`/`itemId`，`menu`/`itemMenu` 与编辑动作排成按钮行，`height` 限高并提示剩余项）
-  - 尺寸只有一个单位 u（GUI 1u = 1 逻辑像素；终端按能力段的 `cell` 换算成列/行），
-    另有 `{"percent": n}` 与 `"auto"`；文本可带 i18n（`TextValue{key,fallback,args}`）
+    `Sparkline` / `Diagram` / `ListViewBase` / `ListView`；未实现的可选块有 `Stack` / `Image` /
+    `musicxx.Shader`，由适配降级；控件形态支持 `buttons` / `select` / `checkbox` /
+    `switch` / `text` / `number` / `password`，其中 password 与 text 同一套输入与派发,
+    界面打码、提交值仍为明文
+  - 列表块 (`ListViewBase` / `ListView`) 在终端按项渲染，布局有 `list`/`grid`/`multiList` 三种,
+    项点击参数带 `index`/`itemId`，`menu`/`itemMenu` 与编辑动作排成按钮行，`height` 限高并提示剩余项
+  - 尺寸只有一个单位 u：GUI 1u = 1 逻辑像素，终端按能力段的 `cell` 换算成列/行；
+    另有 `{"percent": n}` 与 `"auto"`；文本可带 i18n，取值为 `TextValue{key,fallback,args}`
   - 降级: 未知 kind 渲染 `fallback`；行式前端 (CLI/日志) 用描述层的 `plainText` 输出纯文本
-  - 插件侧用描述层构建器与 kit 配合生成（`agentxx::ui::build` / `agentxx::ui::kit::…`，
-    扩展 kit 在产品 [agentxx_ui_kit.g.h](/agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h) 里），
+  - 插件侧用描述层构建器与 kit 配合生成，用到 `agentxx::ui::build` / `agentxx::ui::kit::…`，
+    扩展 kit 在产品 [agentxx_ui_kit.g.h](/agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h) 里；
     经 `Content::publish` (内容) 与 `showItemsOverlay`/`setToolDecor` 提交;
-    能力协商用客户端状态快照的 `ui` 段（`uiCapabilities()` / `supportsBlock()`）
+    能力协商用客户端状态快照的 `ui` 段，经 `uiCapabilities()` / `supportsBlock()` 判断
 - **插件表单**: 面板/Info 段落/overlay 内的控件由**主程序维护状态** (值/勾选/选中/焦点/校验),
   插件不进入 UI 线程; 结果经动作通道回传 (`__submit` + `{"values":{...}}` / `__cancel`),
   `commitOnPick` 的候选项点击即提交
@@ -928,7 +929,7 @@ AGENTXX_LOG_MODULES="plugin.=warn,plugin.agentxx_codegraph=debug" agentxx tui
 | **AudioStream** | 系统音频/麦克风/程序音频流捕获 (插件 `agentxx_audio_stream`, 全平台跳过构建: 实现未启用) |
 | **TextSelectionMonitor** | 系统级文本选择事件监听 (插件 `agentxx_text_selection_monitor`, 仅 Windows UI Automation) |
 | **CpuGpuMonitor** | CPU/内存/GPU 使用率查询 (插件 `agentxx_system_monitor`, Windows 经 PDH/DXGI、Linux/Android 解析 `/proc`+sysfs、macOS 经 mach `host_statistics` + IOKit `IOAccelerator`; 工具 + 周期采集 + client 侧渲染; 能力 `agentxx.system_usage` 给出当前系统负担快照 —— CPU/GPU 占用、内存与显存的占用率与**可用量/总量**) |
-| **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`（即 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`，深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不写入磁盘） |
+| **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`，也就是 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`；深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不写入磁盘 |
 
 
 
@@ -971,16 +972,16 @@ bash agent/script/cross_android_release_build.sh
 共用这份清单；下载内容按清单校验，缺失或校验不符直接报错。
 
 测试与基准程序不再直接编译 `client/src` 或插件源码，改为链接构建时安装到安装前缀的静态库
-（测试/基准以安装前缀为包含根，不再把 `plugins/` 源码目录当包含根）：
-- `agentxx_client_static`（`agent/client/CMakeLists.txt`，导出包 `agentxx_client`）：客户端实现；
+它们的包含根都是安装前缀，不再把 `plugins/` 源码目录当包含根：
+- `agentxx_client_static` 在 `agent/client/CMakeLists.txt` 里定义，导出包 `agentxx_client`，内容是客户端实现；
   `agentxx` 可执行程序与测试/基准链接同一份。测试需要的 `AGENTXX_TUI_TEST_ACCESS` 辅助方法
   集中在 `agent/client/src/io/tui/tui_test_access.cpp`，只对该文件打开宏；正式程序不引用这些
   符号，链接静态库时不会带入它的目标文件。
-- `agentxx_chatbot_logic` / `agentxx_paddle_ocr_logic` / `agentxx_ggml_logic`
-  （`agent/plugins/CMakeLists.txt`，导出包 `agentxx_plugin_logic`）：三个插件的纯逻辑实现，
+- `agentxx_chatbot_logic` / `agentxx_paddle_ocr_logic` / `agentxx_ggml_logic` 三个目标在
+  `agent/plugins/CMakeLists.txt` 里定义，导出包 `agentxx_plugin_logic`，内容是三个插件的纯逻辑实现，
   插件动态库与测试链接同一份。
-- 测试直接包含的插件 `*_impl.h` 与纯逻辑头（`filesystem` / `execute_command` / `system` /
-  `websearch` / `rag_search` / `string` / `math` / `chatbot` / `paddle_ocr` / `ggml`）由 lib
+- 测试直接包含的插件 `*_impl.h` 与纯逻辑头，涉及 `filesystem` / `execute_command` / `system` /
+  `websearch` / `rag_search` / `string` / `math` / `chatbot` / `paddle_ocr` / `ggml`，由 lib
   构建装到安装前缀的 `include/` 下。
 
 ### 运行测试
@@ -1020,7 +1021,7 @@ path/to/agentxx_test string_util regex agent
 配置文件为 YAML 格式 (默认 `{程序运行目录}/agentxx-config.yaml`, 支持 agentxx --config 指定文件路径)，
 按 base + overlay 两层加载 (见下方"分层配置"; base 为数据目录下的 `agentxx-config.yaml`, overlay 覆盖 base)，
 其中部分变量支持 `${VAR}` 环境变量替换：
-> 每条键**由哪一侧读**（跑 agent 的服务端 / 只做界面的客户端 / 两侧各自读自己那份）见 [configuration.md](configuration.md) 第 5 节, 键清单与归属列见 [config-keys.md](config-keys.md)。
+> 每条键**由哪一侧读**见 [configuration.md](configuration.md) 第 5 节，可能是跑 agent 的服务端、只做界面的客户端，或两侧各自读自己那份；键清单与归属列见 [config-keys.md](config-keys.md)。
 
 ```yaml
 model:
@@ -1346,7 +1347,7 @@ plugin:
 ```
 
 启动日志会输出实际生效的两层路径与 `.env` 合并统计，并逐个给出 `model.use.*`
-的来源层（便于确认“改的是哪一层生效了”）:
+的来源层，便于确认“改的是哪一层生效了”:
 
 ```
 [Config] Loaded layered config: base=~/.agentxx/agentxx-config.yaml + overlay=agentxx-config.yaml (overlay overrides base)
@@ -1439,14 +1440,14 @@ stderr : 日志与诊断 (不混进 stdout, 保证 stdout 可逐行解析)
 
 约定:
 
-- **地址由对端填写**: 消息带 `agentId`（内置根 `root`）与 `sessionId`（任意字符串；第一次
-  `session_focus` 时服务端按需建出会话运行时）。握手后先发
-  `session_focus{agentId, sessionId, historyTail: 0}` 关注要用的会话（`historyTail: 0` = 完整同步）,
-  服务端回 `reply`（`data` 带 `workDir` / `title`）并推该会话的 `sync` 等状态
-- **响应不等于轮次完成**: `user_input` 的应答（`reply`，`data.status` = `started` / `queued` /
-  `steered` 等）只表示输入已受理, 轮次结束以 `turn_result` 为准 (`hasError` / `interrupted` /
+- **地址由对端填写**: 消息带 `agentId` 与 `sessionId`。`agentId` 内置根固定为 `root`;
+  `sessionId` 是任意字符串, 第一次 `session_focus` 时服务端按需建出会话运行时。握手后先发
+  `session_focus{agentId, sessionId, historyTail: 0}` 关注要用的会话，其中 `historyTail: 0` 表示完整同步,
+  服务端回 `reply`，`data` 带 `workDir` / `title`，并推该会话的 `sync` 等状态
+- **响应不等于轮次完成**: `user_input` 的应答是 `reply`，`data.status` 为 `started` / `queued` /
+  `steered` 等只表示输入已受理, 轮次结束以 `turn_result` 为准 (`hasError` / `interrupted` /
   `errorMessage`); 进程退出码只表示"是否正常跑完", 不表示轮次结果
-- **一次性运行**: stdin EOF 后不再受理新输入, 但连接保留（进行中的轮次与排队输入的推送照常写出），
+- **一次性运行**: stdin EOF 后不再受理新输入, 但连接保留，进行中的轮次与排队输入的推送照常写出，
   等它们跑完 (默认最多 300 秒) 再退出; 收到 `SIGINT`/`SIGTERM` 时同样收尾, 但等待时限很短
   (5 秒, 不等长轮次跑完)
 - 非法行不会中断会话: 本端回一条 `{"type":"error","code":"bad_frame","message":...}`
@@ -1454,10 +1455,10 @@ stderr : 日志与诊断 (不混进 stdout, 保证 stdout 可逐行解析)
 - **支持携带多模态附件 (attachments)**: `user_input` 可携带附件列表 (每个附件包含 `type`:
   image|audio|video, `display_name`, `mime_type`, `size_bytes`, `data_url` 或 `path_or_url`)。
   服务端受理前校验: 超过大小限制 (图片 10MB, 音频 25MB, 视频 50MB) 以 `attachment_too_large`
-  拒绝, 单条消息超过 5 个附件以 `too_many_attachments` 拒绝（应答 `reply` 的 `ok=false`,
-  `data.status="rejected"`, `data.reason` 为上述原因）
-- 连接阶段与 WS 一致: 未握手前只接受 `hello`（其余带 `reqId` 的请求回 `reply`
-  `reason="invalid_state"`, 并推一条 `error{code:"not_handshaken"}`）
+  拒绝, 单条消息超过 5 个附件以 `too_many_attachments` 拒绝，应答 `reply` 的 `ok=false`,
+  `data.status="rejected"`, `data.reason` 为上述原因
+- 连接阶段与 WS 一致: 未握手前只接受 `hello`；其余带 `reqId` 的请求回 `reply`
+  `reason="invalid_state"`, 并推一条 `error{code:"not_handshaken"}`
 
 最小示例:
 
@@ -1661,23 +1662,23 @@ __start__ → agent_start → llm → [conditional: xx_has_tool_calls?]
 - **agent_start**: 初始化会话状态、注入 system prompt、刷新临时数据
 - **llm (ModelCallWrapNode)**: 调用 LLM API，支持动态模型切换、消息修复、重试
   - 重试策略见 `nodes/llm_error.h`：**任何失败都重试**，`llm.max_retry` 是次数上限的
-    唯一来源（取消除外）；错误分类只决定退避等待（网络 1s / 超时与未知 2s / 服务端 3s /
-    限流 5s，`retry-after` 优先），**不参与"值不值得重试"的判断**
+    唯一来源，取消除外；错误分类只决定退避等待，例如网络 1s / 超时与未知 2s / 服务端 3s /
+    限流 5s，`retry-after` 优先；它**不参与"值不值得重试"的判断**
   - 网络/传输层故障单列一类，判在所有状态码规则之前，只为拿最短退避：连接/读写、域名
     解析、TLS 与证书、代理与隧道、HTTP/2 流控、平台 socket 错误码、响应流没走完的
     `| stream: ...` 诊断后缀；这类文本里同时出现的 `401`/`403`/`400` 状态码或鉴权字样
     不会改变分类
   - 不要按错误文本或网络响应做"这类不重试"、"上下文超限 → 先压缩再重试"的判断：
-    前者会把本来重试一次就能过去的失败直接结束本轮；后者经常误判（400/413 与
-    `context length` 一类字样并不等于真超限），误判的代价是白压缩一次历史（信息真的
-    丢了）。上下文长度只由自动压缩处理 —— 超过模型上限 75% 时触发
-    （`SummarizationMiddlewareHandle`）
+    前者会把本来重试一次就能过去的失败直接结束本轮；后者经常误判，因为 400/413 与
+    `context length` 一类字样并不等于真超限，误判的代价是白压缩一次历史，信息真的
+    丢了。上下文长度只由自动压缩处理，超过模型上限 75% 时由
+    `SummarizationMiddlewareHandle` 触发
   - 本轮循环路由由节点按"是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end)
-    给出（默认图只用静态默认边，不声明条件边）；`xx_autoRoute=false` 可关闭该行为，
+    给出；默认图只用静态默认边，不声明条件边，`xx_autoRoute=false` 可关闭该行为，
     交给图定义的条件边接管
-  - 图定义用条件边时请使用 `xx_has_tool_calls`（读会话上下文影子通道
-    `xx_messagesMeta.last_assistant_tool_calls`），**不要**用内置 `has_tool_calls`
-    （它读图状态的 `messages` 通道，而 agentxx 的上下文由会话持有，恒为 false）
+  - 图定义用条件边时请使用 `xx_has_tool_calls`，它读会话上下文影子通道
+    `xx_messagesMeta.last_assistant_tool_calls`，**不要**用内置 `has_tool_calls`，
+    它读图状态的 `messages` 通道，而 agentxx 的上下文由会话持有，恒为 false
 - **tools (ToolcallWrapNode)**: 分发执行工具调用，支持自动压缩输出
 - **agent_end**: 清理临时数据、保存状态
 - **Node events**: 每个节点执行时发出 NodeStart/NodeEnd 事件，传递节点名称
@@ -1735,7 +1736,7 @@ end1  ←   end2  ←   end3
   轮询令牌, 取消时置位 cancelFlag, 使 "会话取消 -> 工作线程轮询退出" 的通知生效
   (filesystem_list/glob/grep 已接入)
 - **插件事件驱动取消 (`CancelRegistry`)**: 针对跨进程命令执行 (如 `agentxx_execute_command` 的 bash/PowerShell 子进程) 与长耗时插件任务，单纯休眠轮询无法及时打断阻塞中的子进程。框架在 `plugin_kit.h` 提供了实例级 `CancelRegistry` 机制：
-  - 任务启动时通过 `registerCallback(sessionKey, cb)` 注册取消动作（如向子进程组发送 `SIGKILL` / `TerminateProcess` 并关闭输出管道），获取 `ScopedRegistration` RAII 守卫；
+  - 任务启动时通过 `registerCallback(sessionKey, cb)` 注册取消动作，例如向子进程组发送 `SIGKILL` / `TerminateProcess` 并关闭输出管道，同时获取 `ScopedRegistration` RAII 守卫；
   - 主程序触发取消或重置时，即时调用已注册的取消动作，内部通过排他互斥锁与生命周期状态标记保证即使任务正在退出也不会发生回调访问已悬挂对象的竞争；
   - 若注册时会话已处于取消态，立即在锁外同步执行取消回调，避免错过时机；新轮次开始时由 `PluginBase` 自动监听 `plugin.agentxx.round_start` 清空会话取消标记。
 
@@ -1885,8 +1886,8 @@ neograph GraphEngine (run_stream_async)
   `stream/event_bridge_rows.h`)、tps 统计 (`EventBridgeTps`,
   `stream/event_bridge_tps.h`)、总线事件发布器 (`EventBridgePublisher`,
   `stream/event_bridge_publisher.h`); `EventBridge` 只做事件分派与增量下发
-- 消息级增量（`InsertMessage` / `UpdateMessage`）不由这里直接发: 展示历史写入生效后
-  由 `ViewHistory` 经 `Session` 的增量回调发出（持久化模式下写库成功才发）；需要客户端
+- 消息级增量，即 `InsertMessage` / `UpdateMessage`，不由这里直接发: 展示历史写入生效后
+  由 `ViewHistory` 经 `Session` 的增量回调发出，持久化模式下写库成功才发；需要客户端
   立即看到的写入随后调 `flushViewMessages()` 提交。流式 token、节点起止等瞬时增量仍由
   `EventBridge::emitDelta` 即时发出
 
@@ -2944,7 +2945,7 @@ EventBus (事件总线)
   不占持久化序号、不写入磁盘、不参与分页); 定稿时用预留 id 走正常 `appendViewMessage`, 所以重连补拉/
   分页语义零改动; `WireSyncPayload.streaming` 把直播槽一并下发, 中途接入的客户端不会丢半截内容
   - 交错返回时直播槽可能是正文行, 而思考的后一段直接追加到已定稿的思考行 (客户端按 id 追加)
-- **定稿对账**: `messages` 通道写入时, 若该角色在本步骤只有一条行, 就把定稿文本/耗时
+- **定稿核对**: `messages` 通道写入时, 若该角色在本步骤只有一条行, 就把定稿文本/耗时
   对齐到同一 id 的行, 但**只增不减** —— 定稿文本完整包含行文本 (上游补发尾部) 才整条替换,
   其它不一致保留行文本 (流式中断后重试时定稿文本只含最后一次尝试的内容, 覆盖等于把用户
   已看到的内容抹掉, 无论 LLM 上下文丢掉还是保留那次半截输出); 文本一致就不发增量。

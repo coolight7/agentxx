@@ -285,7 +285,7 @@ void renderCollapseBlock(const Item& item, RowSink& sink) {
         expanded = ctx.collapseExpanded(item.id, item.expanded);
     }
     const std::string title = textOf(item.title, ctx);
-    // 正在跑（loading）时前导标记换成加载动画；仍然可点开/合上。
+    // item.loading 为真时前导标记换成加载动画；仍然可点开/合上。
     // 动画帧后补一个空格，与 `+ ` / `- ` 同宽，标题不会左右跳
     // (动画帧在绘制阶段取, 元素被缓存复用时也继续转)
     Element marker = item.loading
