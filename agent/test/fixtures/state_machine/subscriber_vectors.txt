@@ -1,7 +1,7 @@
-# M6 SubscriberModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# SubscriberModule 的测试向量，由 agent/test/lean/GenVectors.lean 生成，勿手改
 # 每行: <op> <参数...> | <预期结果>
-# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::SubscriberModule，逐行比对）
-# 向量段 1（种子 12345）
+# 回放: agentxx_test state_machine，C++ 侧按同一顺序调用 verify::SubscriberModule，逐行比对
+# 向量段 1，种子 12345
 reset | ok
 replay 1 2 | stale
 expireGrace 2 0 | unknown
@@ -603,7 +603,7 @@ replay 1 19 | range 20 29
 publish 1 31 | ok
 ack 1 30 | ok
 expireGrace 1 0 | stale
-# 向量段 2（种子 987654321）
+# 向量段 2，种子 987654321
 reset | ok
 attach 2 2 | ok
 replay 2 1 | stale

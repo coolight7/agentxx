@@ -214,7 +214,7 @@ int PluginManager::publishBroadcastFrom(
 namespace {
 
 /// 广播回调的租约包装：每次回调在插件执行线程上取一个受检扩展模块的租约，
-/// 回调返回时归还。取不到（未挂载 / 已开始卸载）不阻止回调执行
+/// 回调返回时归还。取不到租约时不阻止回调执行，未挂载或已开始卸载时取不到
 void PLUGINXX_CALL broadcastLeaseHandler(
     const PluginxxStringView* payloadJson,
     void*                     ud
@@ -227,7 +227,7 @@ void PLUGINXX_CALL broadcastLeaseHandler(
     ctx->handler(payloadJson, ctx->ud);
 }
 
-/// 广播结束回调的租约包装（同 [broadcastLeaseHandler]）
+/// 广播结束回调的租约包装，同 [broadcastLeaseHandler]
 void PLUGINXX_CALL broadcastLeaseOnEnd(const PluginxxStringView* reasonJson, void* ud) {
     auto* ctx = static_cast<BroadcastLeaseContext*>(ud);
     if (ctx == nullptr || ctx->onEnd == nullptr) {
@@ -255,7 +255,7 @@ PluginxxSubscription* PluginManager::subscribeBroadcast(
     // 其他名字不代劳 (订阅会带原因失败)。
     ensureTopicBroadcast(broadcastId);
 
-    // 受检扩展模块（M5 租约）：作用域落在某个挂载上时，包装回调，每次回调期间记一个租约
+    // 受检扩展模块的租约：作用域落在某个挂载上时包装回调，每次回调期间持有一个租约
     uint64_t recordId = 0;
     if (inst != nullptr && scope != nullptr) {
         if (const auto* mount = mountOf(scope); mount != nullptr) {
@@ -295,7 +295,7 @@ PluginxxSubscription* PluginManager::subscribeBroadcast(
         // 订阅失败：回调没有登记，上下文随共享指针释放
         return nullptr;
     }
-    // 上下文与订阅句柄一样由实例保活到实例销毁（回调可能随时在插件线程上执行）
+    // 上下文与订阅句柄一样由实例保活到实例销毁，回调可能随时在插件线程上执行
     inst->broadcastLeaseContexts.push_back(std::move(ctx));
     return sub;
 }

@@ -1,7 +1,7 @@
 /-
 测试向量生成器：把受检模块的转移序列写成文本，供 C++ 测试回放比对。
 
-用法（由 `agent/script/lean_check.ps1` / `.sh` 调用）：
+用法，由 `agent/script/lean_check.ps1` 与 `.sh` 调用：
 
     lake exe gen_vectors <输出目录>
 
@@ -11,21 +11,21 @@
 
 - token 写成 `位置:代次`
 - 取消返回的待处理调用写成 `标记:位置:代次:路由`，路由为 keep / aborted / abortedBefore
-- 事件序列由固定种子的伪随机数生成，跨平台可复现（C++ 测试逐行回放）
+- 事件序列由固定种子的伪随机数生成，跨平台可复现，C++ 测试逐行回放
 
-每个受检模块一份文件（M1 / M2 / M3 / M4 / M5 / M6）。M3 / M4 / M5 / M6 的模型是单个
-记录，C++ 侧是一张容量 4 的记录表：表语义由 `AgentxxVerify.Table` 定义、表级操作由
-`M3Table` / `M4Table` / `M5Table` / `M6Table` 提供（`TableOps.lean`），生成器只负责
-挑键与写出结果。
+每个受检模块一份文件，分别是 Session、Tool、Task、Event、Extension、Subscriber。
+Task、Event、Extension、Subscriber 的模型是单个记录，C++ 侧是一张容量 4 的记录表。
+表的定义在 `AgentxxVerify.Table`，表级操作由 `TaskTable`、`EventTable`、`ExtensionTable`、
+`SubscriberTable` 提供，见 `TableOps.lean`；生成器只负责挑键与写出结果。
 -/
 import AgentxxVerify
 
 namespace AgentxxVerify.Gen
 
 open AgentxxVerify
-open AgentxxVerify.M2
+open AgentxxVerify.Tool
 
-/-- 伪随机数发生器（线性同余，固定种子可复现） -/
+/-- 伪随机数发生器，线性同余，固定种子可复现 -/
 def lcg (s : Nat) : Nat := (s * 1103515245 + 12345) % 2147483648
 
 def codeName : Code → String
@@ -80,7 +80,7 @@ def outcomeText (o : Outcome) : String :=
 def report (op : String) (o : Outcome) : String :=
   s!"{op} | {outcomeText o}"
 
-/-- 取消返回的条目文本：`ok`，后面每条形如 `tag:token:route`（结果没有 token 时写 `-`）
+/-- 取消返回的条目文本：`ok`，后面每条形如 `tag:token:route`；结果没有 token 时写 `-`
 
 向量生成与 `--expects` 共用这一个写法，结果列表为空时不会多出行尾空格。 -/
 def cancelText (outs : List Outcome) : String :=
@@ -100,7 +100,7 @@ structure GenState where
   pool : List Token
   tag : Nat
 
-/-- 从池子里取一个凭据（池子为空时给一个必然失效的凭据） -/
+/-- 从池子里取一个凭据，池子为空时给一个必然失效的凭据 -/
 def pick (r : Nat) (pool : List Token) : Token :=
   if pool.isEmpty then { idx := 9, gen := 9 }
   else pool.getD (r % pool.length) { idx := 9, gen := 9 }
@@ -179,8 +179,8 @@ def nextOp (g : GenState) : GenState × String :=
   else if sel < 95 then stepCancel g1
   else stepEndStep g1
 
-/-- 生成 M2 的一段随机转移序列 -/
-def runM2 (seed : Nat) (steps : Nat) : List String :=
+/-- 生成 Tool 的一段随机转移序列 -/
+def runTool (seed : Nat) (steps : Nat) : List String :=
   let init : GenState := { st := State.init, rng := seed, pool := [], tag := 0 }
   let rec go (g : GenState) : Nat → List String
     | 0 => []
@@ -190,10 +190,10 @@ def runM2 (seed : Nat) (steps : Nat) : List String :=
   go init steps
 
 -- ---------------------------------------------------------------------------
--- 记录表（M3 / M4 / M5 / M6）
+-- 记录表：Task / Event / Extension / Subscriber
 -- ---------------------------------------------------------------------------
 
-/-- 选一个键：多数时候从表里已有的键里挑，偶尔给一个新键（走登记 / 加载的路径） -/
+/-- 选一个键：多数时候从表里已有的键里挑，偶尔给一个新键，用来走登记或加载的路径 -/
 def pickKey {S : Type} (t : Table S) (r : Nat) (maxKey : Nat) : Nat :=
   if r % 5 == 0 then 1 + (r / 3) % maxKey
   else
@@ -201,7 +201,7 @@ def pickKey {S : Type} (t : Table S) (r : Nat) (maxKey : Nat) : Nat :=
     | some p => p.1
     | none => 1 + (r / 3) % maxKey
 
-/-- 选一个不在表里的键（表满的时候试登记 / 加载，走到「表满」分支） -/
+/-- 选一个不在表里的键；表满的时候试登记或加载，走到「表满」分支 -/
 def freshKey {S : Type} (t : Table S) (r : Nat) (maxKey : Nat) : Nat :=
   let start := r % maxKey
   match (List.range maxKey).find? (fun i => !t.has (1 + (start + i) % maxKey)) with
@@ -209,19 +209,19 @@ def freshKey {S : Type} (t : Table S) (r : Nat) (maxKey : Nat) : Nat :=
   | none => 1 + start
 
 -- ---------------------------------------------------------------------------
--- M1 SessionModule：单个会话的状态机
+-- SessionModule：单个会话的状态机
 -- ---------------------------------------------------------------------------
 
-/-- M1 生成器状态：模型状态与随机数 -/
-structure M1Gen where
-  st  : M1.State
+/-- Session 生成器状态：模型状态与随机数 -/
+structure SessionGen where
+  st  : Session.State
   rng : Nat
 
 /-- 记录一次转移：更新模型状态并写出「操作 | 判定码」 -/
-def m1Out (g : M1Gen) (label : String) (res : M1.State × Code) : M1Gen × String :=
+def sessionOut (g : SessionGen) (label : String) (res : Session.State × Code) : SessionGen × String :=
   ({ g with st := res.1 }, s!"{label} | {codeName res.2}")
 
-def m1Run (g : M1Gen) (op : Nat) : M1Gen × String :=
+def sessionRun (g : SessionGen) (op : Nat) : SessionGen × String :=
   let r := g.rng
   let s := g.st
   let ep := if r % 6 == 0 then s.writerEpoch + 1 else s.writerEpoch
@@ -230,54 +230,54 @@ def m1Run (g : M1Gen) (op : Nat) : M1Gen × String :=
     let committed := r % 5
     let last := committed + r % 4
     let epoch := r % 4
-    m1Out g s!"open {epoch} {last} {committed}" (M1.openSession s epoch last committed)
+    sessionOut g s!"open {epoch} {last} {committed}" (Session.openSession s epoch last committed)
   | 1 =>
     let count := 1 + (r / 3) % 3
-    m1Out g s!"prepare {count}" (M1.prepare s count)
+    sessionOut g s!"prepare {count}" (Session.prepare s count)
   | 2 =>
     let count := if r % 3 == 0 then s.pendingCount + 1 else s.pendingCount
-    m1Out g s!"commit {count}" (M1.commit s count)
-  | 3 => m1Out g "release" (M1.release s)
-  | 4 => ({ g with st := M1.cancel s }, "cancel | ok")
-  | 5 => m1Out g s!"beginTurn {ep}" (M1.beginTurn s ep)
-  | 6 => m1Out g s!"startStep {ep}" (M1.startStep s ep)
-  | 7 => m1Out g s!"endStep {ep}" (M1.endStep s ep)
-  | 8 => m1Out g s!"endTurn {ep}" (M1.endTurn s ep)
-  | 9 => m1Out g s!"declareTool {ep}" (M1.declareTool s ep)
-  | 10 => m1Out g s!"settleTool {ep}" (M1.settleTool s ep)
+    sessionOut g s!"commit {count}" (Session.commit s count)
+  | 3 => sessionOut g "release" (Session.release s)
+  | 4 => ({ g with st := Session.cancel s }, "cancel | ok")
+  | 5 => sessionOut g s!"beginTurn {ep}" (Session.beginTurn s ep)
+  | 6 => sessionOut g s!"startStep {ep}" (Session.startStep s ep)
+  | 7 => sessionOut g s!"endStep {ep}" (Session.endStep s ep)
+  | 8 => sessionOut g s!"endTurn {ep}" (Session.endTurn s ep)
+  | 9 => sessionOut g s!"declareTool {ep}" (Session.declareTool s ep)
+  | 10 => sessionOut g s!"settleTool {ep}" (Session.settleTool s ep)
   | 11 =>
     -- 有未配对调用时 cut 取在它的位置前后，方便走到「cut 切开未配对调用」的拒绝分支
     let cut :=
       if s.hasOpenPair then (if r % 5 == 0 then s.openPairAt else s.openPairAt + 1)
       else 1 + r % 4
     let spanEnd := cut + 1
-    m1Out g s!"compactBegin {cut} {spanEnd}" (M1.compactionBegin s cut spanEnd)
+    sessionOut g s!"compactBegin {cut} {spanEnd}" (Session.compactionBegin s cut spanEnd)
   | 12 =>
     let cut := if r % 4 == 0 then s.compactCut + 1 else s.compactCut
     let spanEnd := if r % 5 == 0 then s.compactSpan + 1 else s.compactSpan
     let usage := r % 1000
-    m1Out g s!"compactCommit {cut} {spanEnd} {usage}"
-      (M1.compactionCommit s cut spanEnd usage)
-  | 13 => m1Out g "compactAbort" (M1.compactionAbort s)
-  | 14 => m1Out g "streamBegin" (M1.streamBegin s)
-  | 15 => m1Out g "streamChunk" (M1.streamChunk s)
-  | 16 => m1Out g "streamFinalize" (M1.streamFinalize s)
-  | 17 => m1Out g "streamAbort" (M1.streamAbort s)
+    sessionOut g s!"compactCommit {cut} {spanEnd} {usage}"
+      (Session.compactionCommit s cut spanEnd usage)
+  | 13 => sessionOut g "compactAbort" (Session.compactionAbort s)
+  | 14 => sessionOut g "streamBegin" (Session.streamBegin s)
+  | 15 => sessionOut g "streamChunk" (Session.streamChunk s)
+  | 16 => sessionOut g "streamFinalize" (Session.streamFinalize s)
+  | 17 => sessionOut g "streamAbort" (Session.streamAbort s)
   | 18 =>
     let count := 1 + (r / 5) % 3
-    m1Out g s!"enqueue {count}" (M1.enqueueInput s count)
-  | 19 => m1Out g "claimInput" (M1.claimInput s)
-  | 20 => m1Out g "commitClaim" (M1.commitClaim s)
-  | 21 => m1Out g "dropClaim" (M1.dropClaim s)
+    sessionOut g s!"enqueue {count}" (Session.enqueueInput s count)
+  | 19 => sessionOut g "claimInput" (Session.claimInput s)
+  | 20 => sessionOut g "commitClaim" (Session.commitClaim s)
+  | 21 => sessionOut g "dropClaim" (Session.dropClaim s)
   | 22 =>
     let id := 1 + r % 3
-    m1Out g s!"openInterrupt {id} {ep}" (M1.openInterrupt s id ep)
+    sessionOut g s!"openInterrupt {id} {ep}" (Session.openInterrupt s id ep)
   | _ =>
     let id := if r %3 == 0 then s.interruptId + 1 else s.interruptId
-    m1Out g s!"resolveInterrupt {id} {ep}" (M1.resolveInterrupt s id ep)
+    sessionOut g s!"resolveInterrupt {id} {ep}" (Session.resolveInterrupt s id ep)
 
 /-- 按当前状态挑下一个操作：让轮次、步骤、流式与压缩的转移能走得更深 -/
-def m1Choose (g : M1Gen) : Nat :=
+def sessionChoose (g : SessionGen) : Nat :=
   let r := g.rng
   let s := g.st
   let sel := r % 100
@@ -300,66 +300,66 @@ def m1Choose (g : M1Gen) : Nat :=
   else
     if sel < 30 then 9 else if sel < 50 then 7 else if sel < 58 then 10 else other
 
-/-- 生成 M1 的一段随机转移序列 -/
-def runM1 (seed : Nat) (steps : Nat) : List String :=
-  let rec go (g : M1Gen) : Nat → List String
+/-- 生成 Session 的一段随机转移序列 -/
+def runSession (seed : Nat) (steps : Nat) : List String :=
+  let rec go (g : SessionGen) : Nat → List String
     | 0 => []
     | n + 1 =>
       let g1 := { g with rng := lcg g.rng }
-      let (g2, line) := m1Run g1 (m1Choose g1)
+      let (g2, line) := sessionRun g1 (sessionChoose g1)
       line :: go g2 n
-  go { st := M1.State.init, rng := seed } steps
+  go { st := Session.State.init, rng := seed } steps
 
 -- ---------------------------------------------------------------------------
--- M3 TaskModule：多条记录的表
+-- TaskModule：多条记录的表
 -- ---------------------------------------------------------------------------
 
-structure M3Gen where
-  tbl : Table M3.State
+structure TaskGen where
+  tbl : Table Task.State
   rng : Nat
 
-/-- 对一个已有记录做转移；记录不在表里时判定码是 unknown（C++ 侧查找不到记录） -/
-def m3Out (g : M3Gen) (id : Nat) (label : String)
-    (f : M3.State → M3.State × Code) : M3Gen × String :=
+/-- 对一个已有记录做转移；记录不在表里时判定码是 unknown，C++ 侧也查找不到记录 -/
+def taskOut (g : TaskGen) (id : Nat) (label : String)
+    (f : Task.State → Task.State × Code) : TaskGen × String :=
   let (tbl2, code) := Table.step g.tbl id f
   ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
-def m3Submit (g : M3Gen) (id : Nat) : M3Gen × String :=
-  let (tbl2, code) := M3Table.submit g.tbl id
+def taskSubmit (g : TaskGen) (id : Nat) : TaskGen × String :=
+  let (tbl2, code) := TaskTable.submit g.tbl id
   ({ g with tbl := tbl2 }, s!"submit {id} | {codeName code}")
 
-def m3Forget (g : M3Gen) (id : Nat) : M3Gen × String :=
-  let (tbl2, gone) := M3Table.forget g.tbl id
+def taskForget (g : TaskGen) (id : Nat) : TaskGen × String :=
+  let (tbl2, gone) := TaskTable.forget g.tbl id
   ({ g with tbl := tbl2 }, s!"forget {id} | {gone}")
 
-def m3RouteText (s : M3.State) : String :=
-  match M3.deliverRoute s with
+def taskRouteText (s : Task.State) : String :=
+  match Task.deliverRoute s with
   | .toWaiter => "toWaiter"
   | .toSession => "toSession"
   | .eventOnly => "eventOnly"
 
-def m3Run (g : M3Gen) (op : Nat) (id : Nat) : M3Gen × String :=
+def taskRun (g : TaskGen) (op : Nat) (id : Nat) : TaskGen × String :=
   let r := g.rng
   match op with
-  | 0 => m3Submit g id
-  | 1 => m3Out g id s!"admit {id}" M3.admit
-  | 2 => m3Out g id s!"start {id}" M3.start
+  | 0 => taskSubmit g id
+  | 1 => taskOut g id s!"admit {id}" Task.admit
+  | 2 => taskOut g id s!"start {id}" Task.start
   | 3 =>
     let ok := r % 2 == 0
-    m3Out g id s!"finish {id} {if ok then (1 : Nat) else 0}" (fun s => M3.finish s ok)
-  | 4 => m3Out g id s!"cancel {id}" M3.cancel
-  | 5 => m3Out g id s!"waiter {id}" M3.registerWaiter
-  | 6 => m3Out g id s!"deliver {id}" M3.deliver
-  | 7 => m3Out g id s!"claim {id}" M3.claimResult
-  | 8 => m3Out g id s!"prune {id}" M3.prune
-  | 9 => m3Forget g id
+    taskOut g id s!"finish {id} {if ok then (1 : Nat) else 0}" (fun s => Task.finish s ok)
+  | 4 => taskOut g id s!"cancel {id}" Task.cancel
+  | 5 => taskOut g id s!"waiter {id}" Task.registerWaiter
+  | 6 => taskOut g id s!"deliver {id}" Task.deliver
+  | 7 => taskOut g id s!"claim {id}" Task.claimResult
+  | 8 => taskOut g id s!"prune {id}" Task.prune
+  | 9 => taskForget g id
   | _ =>
     match g.tbl.get id with
-    | some s => (g, s!"route {id} | {m3RouteText s}")
+    | some s => (g, s!"route {id} | {taskRouteText s}")
     | none => (g, s!"route {id} | eventOnly")
 
-/-- M3 选键与操作：按记录所处的阶段偏向下一步能推进的操作 -/
-def m3Choose (g : M3Gen) (r : Nat) : Nat × Nat :=
+/-- Task 选键与操作：按记录所处的阶段偏向下一步能推进的操作 -/
+def taskChoose (g : TaskGen) (r : Nat) : Nat × Nat :=
   let id := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 11
@@ -384,71 +384,71 @@ def m3Choose (g : M3Gen) (r : Nat) : Nat × Nat :=
         | .failed => if sel < 30 then 6 else if sel < 58 then 8 else other
       (id, op)
 
-def runM3 (seed : Nat) (steps : Nat) : List String :=
-  let rec go (g : M3Gen) : Nat → List String
+def runTask (seed : Nat) (steps : Nat) : List String :=
+  let rec go (g : TaskGen) : Nat → List String
     | 0 => []
     | n + 1 =>
       let g1 := { g with rng := lcg g.rng }
-      let (id, op) := m3Choose g1 g1.rng
-      let (g2, line) := m3Run g1 op id
+      let (id, op) := taskChoose g1 g1.rng
+      let (g2, line) := taskRun g1 op id
       line :: go g2 n
   go { tbl := Table.empty, rng := seed } steps
 
 -- ---------------------------------------------------------------------------
--- M4 EventModule：多条记录的表
+-- EventModule：多条记录的表
 -- ---------------------------------------------------------------------------
 
-structure M4Gen where
-  tbl : Table M4.State
+structure EventGen where
+  tbl : Table Event.State
   rng : Nat
 
-def m4Out (g : M4Gen) (key : Nat) (label : String)
-    (f : M4.State → M4.State × Code) : M4Gen × String :=
+def eventOut (g : EventGen) (key : Nat) (label : String)
+    (f : Event.State → Event.State × Code) : EventGen × String :=
   let (tbl2, code) := Table.step g.tbl key f
   ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
-def m4Define (g : M4Gen) (key : Nat) : M4Gen × String :=
+def eventDefine (g : EventGen) (key : Nat) : EventGen × String :=
   let r := g.rng
   let owner := if r % 2 == 0 then 10 else 11
   let mask := if r % 4 == 0 then (2 : Nat) else 0
   let label := s!"define {key} {owner} {mask}"
-  let (tbl2, code) := M4Table.define g.tbl key owner mask
+  let (tbl2, code) := EventTable.define g.tbl key owner mask
   ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
-def m4Forget (g : M4Gen) (key : Nat) : M4Gen × String :=
-  let (tbl2, gone) := M4Table.forget g.tbl key
+def eventForget (g : EventGen) (key : Nat) : EventGen × String :=
+  let (tbl2, gone) := EventTable.forget g.tbl key
   ({ g with tbl := tbl2 }, s!"forget {key} | {gone}")
 
 /-- 发布/结束/移除的调用者：多数时候用记录里的 owner，偶尔给其他订阅者 -/
-def m4Who (r : Nat) : Nat :=
+def eventWho (r : Nat) : Nat :=
   match (r / 3) % 4 with
   | 0 => 10
   | 1 => 11
   | 2 => 1
   | _ => 2
 
-def m4Run (g : M4Gen) (op : Nat) (key : Nat) : M4Gen × String :=
+def eventRun (g : EventGen) (op : Nat) (key : Nat) : EventGen × String :=
   let r := g.rng
   let who : Nat :=
     match g.tbl.get key with
-    | some s => if r % 4 == 0 then m4Who r else s.owner
-    | none => m4Who r
+    | some s => if r % 4 == 0 then eventWho r else s.owner
+    | none => eventWho r
   match op with
-  | 0 => m4Define g key
-  | 1 => m4Out g key s!"publish {key} {who}" (fun s => M4.publish s who)
-  | 2 => m4Out g key s!"end {key} {who}" (fun s => M4.endEvent s who)
-  | 3 => m4Out g key s!"remove {key} {who}" (fun s => M4.remove s who)
-  | 4 => m4Forget g key
-  | 5 => m4Out g key s!"watch {key}" M4.watch
-  | 6 => m4Out g key s!"fulfill {key}" M4.fulfill
-  | 7 => m4Out g key s!"expire {key}" M4.expire
-  | 8 => m4Out g key s!"cancelWait {key}" M4.cancelWait
-  | 9 => m4Out g key s!"armTimer {key}" M4.armTimer
-  | 10 => m4Out g key s!"fireTimer {key}" M4.fireTimer
-  | _ => m4Out g key s!"cancelTimer {key}" M4.cancelTimer
+  | 0 => eventDefine g key
+  | 1 => eventOut g key s!"publish {key} {who}" (fun s => Event.publish s who)
+  | 2 => eventOut g key s!"end {key} {who}" (fun s => Event.endEvent s who)
+  | 3 => eventOut g key s!"remove {key} {who}" (fun s => Event.remove s who)
+  | 4 => eventForget g key
+  | 5 => eventOut g key s!"watch {key}" Event.watch
+  | 6 => eventOut g key s!"fulfill {key}" Event.fulfill
+  | 7 => eventOut g key s!"expire {key}" Event.expire
+  | 8 => eventOut g key s!"cancelWait {key}" Event.cancelWait
+  | 9 => eventOut g key s!"armTimer {key}" Event.armTimer
+  | 10 => eventOut g key s!"fireTimer {key}" Event.fireTimer
+  | _ => eventOut g key s!"cancelTimer {key}" Event.cancelTimer
 
-/-- M4 选键与操作：按事件现状偏向能推进一步的操作 -/
-def m4Choose (g : M4Gen) (r : Nat) : Nat × Nat :=
+/-- Event 选键与操作：按事件现状偏向能推进一步的操作 -/
+def eventChoose (g : EventGen) (r : Nat) : Nat × Nat :=
   let key := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 12
@@ -458,8 +458,8 @@ def m4Choose (g : M4Gen) (r : Nat) : Nat × Nat :=
   match g.tbl.get key with
   | none => (key, if sel < 55 then 0 else other)
   | some s =>
-    if s.ev == M4.EvState.removed then (key, if sel < 55 then 4 else other)
-    else if s.wait == M4.WaitState.pending then
+    if s.ev == Event.EvState.removed then (key, if sel < 55 then 4 else other)
+    else if s.wait == Event.WaitState.pending then
       (key, if sel < 35 then 6 else if sel < 55 then 7 else if sel < 70 then 8 else other)
     else if s.timerArmed then
       (key, if sel < 30 then 10 else if sel < 45 then 11 else other)
@@ -470,33 +470,33 @@ def m4Choose (g : M4Gen) (r : Nat) : Nat × Nat :=
     else if sel < 67 then (key, 3)
     else (key, other)
 
-def runM4 (seed : Nat) (steps : Nat) : List String :=
-  let rec go (g : M4Gen) : Nat → List String
+def runEvent (seed : Nat) (steps : Nat) : List String :=
+  let rec go (g : EventGen) : Nat → List String
     | 0 => []
     | n + 1 =>
       let g1 := { g with rng := lcg g.rng }
-      let (key, op) := m4Choose g1 g1.rng
-      let (g2, line) := m4Run g1 op key
+      let (key, op) := eventChoose g1 g1.rng
+      let (g2, line) := eventRun g1 op key
       line :: go g2 n
   go { tbl := Table.empty, rng := seed } steps
 
 -- ---------------------------------------------------------------------------
--- M5 ExtensionModule：多条记录的表 + 分发计划
+-- ExtensionModule：多条记录的表和分发计划
 -- ---------------------------------------------------------------------------
 
-structure M5Gen where
-  tbl  : Table M5.State
-  plan : M5.Plan
+structure ExtensionGen where
+  tbl  : Table Extension.State
+  plan : Extension.Plan
   rng  : Nat
 
-def m5Out (g : M5Gen) (id : Nat) (label : String)
-    (f : M5.State → M5.State × Code) : M5Gen × String :=
+def extensionOut (g : ExtensionGen) (id : Nat) (label : String)
+    (f : Extension.State → Extension.State × Code) : ExtensionGen × String :=
   let (tbl2, code) := Table.step g.tbl id f
   ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
 /-- 带代次参数的操作：代次由记录状态与随机数决定 -/
-def m5GenOp (g : M5Gen) (id : Nat) (opName : String) (genOf : M5.State → Nat)
-    (f : M5.State → Nat → M5.State × Code) : M5Gen × String :=
+def extensionGenOp (g : ExtensionGen) (id : Nat) (opName : String) (genOf : Extension.State → Nat)
+    (f : Extension.State → Nat → Extension.State × Code) : ExtensionGen × String :=
   match g.tbl.get id with
   | none => (g, s!"{opName} {id} 0 | unknown")
   | some s =>
@@ -504,59 +504,59 @@ def m5GenOp (g : M5Gen) (id : Nat) (opName : String) (genOf : M5.State → Nat)
     let (s2, code) := f s gen
     ({ g with tbl := g.tbl.put id s2 }, s!"{opName} {id} {gen} | {codeName code}")
 
-def m5Load (g : M5Gen) (id : Nat) : M5Gen × String :=
-  let (tbl2, code) := M5Table.load g.tbl id
+def extensionLoad (g : ExtensionGen) (id : Nat) : ExtensionGen × String :=
+  let (tbl2, code) := ExtensionTable.load g.tbl id
   ({ g with tbl := tbl2 }, s!"load {id} | {codeName code}")
 
-def m5Forget (g : M5Gen) (id : Nat) : M5Gen × String :=
-  let (tbl2, gone) := M5Table.forget g.tbl id
+def extensionForget (g : ExtensionGen) (id : Nat) : ExtensionGen × String :=
+  let (tbl2, gone) := ExtensionTable.forget g.tbl id
   ({ g with tbl := tbl2 }, s!"forget {id} | {gone}")
 
-def m5PlanOpen (g : M5Gen) : M5Gen × String :=
+def extensionPlanOpen (g : ExtensionGen) : ExtensionGen × String :=
   let r := g.rng
   let listeners : List Nat :=
     if r % 3 == 0 then [] else if r % 2 == 0 then [101, 102] else [101, 102, 103]
   let argText := listeners.foldl (fun acc l => acc ++ " " ++ toString l) ""
-  let (p2, code) := M5.planDispatch g.plan listeners
+  let (p2, code) := Extension.planDispatch g.plan listeners
   ({ g with plan := p2 }, s!"planOpen{argText} | {codeName code}")
 
-def m5PlanNext (g : M5Gen) : M5Gen × String :=
-  let (p2, l?, code) := M5.nextListener g.plan
+def extensionPlanNext (g : ExtensionGen) : ExtensionGen × String :=
+  let (p2, l?, code) := Extension.nextListener g.plan
   let l := match l? with
     | some x => toString x
     | none => "-"
   ({ g with plan := p2 }, s!"planNext | {codeName code} {l}")
 
-def m5Run (g : M5Gen) (op : Nat) (id : Nat) : M5Gen × String :=
+def extensionRun (g : ExtensionGen) (op : Nat) (id : Nat) : ExtensionGen × String :=
   let r := g.rng
-  let tokGen : M5.State → Nat := fun s => if r % 4 == 0 then s.gen + 1 else s.gen
+  let tokGen : Extension.State → Nat := fun s => if r % 4 == 0 then s.gen + 1 else s.gen
   match op with
-  | 0 => m5Load g id
-  | 1 => m5Out g id s!"stop {id}" M5.stopInstance
-  | 2 => m5Out g id s!"destroy {id}" M5.destroyInstance
-  | 3 => m5Forget g id
-  | 4 => m5GenOp g id "beginMount" (fun s => if r % 3 == 0 then s.gen else s.gen + 1)
-           (fun s n => M5.beginMount s n)
-  | 5 => m5GenOp g id "register" tokGen (fun s n => M5.registerItem s n)
-  | 6 => m5GenOp g id "seal" tokGen (fun s n => M5.sealMount s n)
-  | 7 => m5GenOp g id "unmountBegin" tokGen (fun s n => M5.unmountBegin s n)
-  | 8 => m5GenOp g id "acquireLease" tokGen (fun s n => M5.acquireLease s n)
-  | 9 => m5Out g id s!"releaseLease {id}" M5.releaseLease
-  | 10 => m5Out g id s!"cleanupComplete {id}" M5.cleanupComplete
-  | 11 => m5Out g id s!"cleanupTimeout {id}" M5.cleanupTimeout
-  | 12 => m5Out g id s!"receiveReceipt {id}" M5.receiveReceipt
-  | 13 => m5PlanOpen g
-  | 14 => m5PlanNext g
+  | 0 => extensionLoad g id
+  | 1 => extensionOut g id s!"stop {id}" Extension.stopInstance
+  | 2 => extensionOut g id s!"destroy {id}" Extension.destroyInstance
+  | 3 => extensionForget g id
+  | 4 => extensionGenOp g id "beginMount" (fun s => if r % 3 == 0 then s.gen else s.gen + 1)
+           (fun s n => Extension.beginMount s n)
+  | 5 => extensionGenOp g id "register" tokGen (fun s n => Extension.registerItem s n)
+  | 6 => extensionGenOp g id "seal" tokGen (fun s n => Extension.sealMount s n)
+  | 7 => extensionGenOp g id "unmountBegin" tokGen (fun s n => Extension.unmountBegin s n)
+  | 8 => extensionGenOp g id "acquireLease" tokGen (fun s n => Extension.acquireLease s n)
+  | 9 => extensionOut g id s!"releaseLease {id}" Extension.releaseLease
+  | 10 => extensionOut g id s!"cleanupComplete {id}" Extension.cleanupComplete
+  | 11 => extensionOut g id s!"cleanupTimeout {id}" Extension.cleanupTimeout
+  | 12 => extensionOut g id s!"receiveReceipt {id}" Extension.receiveReceipt
+  | 13 => extensionPlanOpen g
+  | 14 => extensionPlanNext g
   | 15 =>
     let l : Nat := if r % 2 == 0 then 101 else 102
-    let (p2, code) := M5.leaveListener g.plan l
+    let (p2, code) := Extension.leaveListener g.plan l
     ({ g with plan := p2 }, s!"planLeave {l} | {codeName code}")
   | _ =>
-    let (p2, code) := M5.closePlan g.plan
+    let (p2, code) := Extension.closePlan g.plan
     ({ g with plan := p2 }, s!"planClose | {codeName code}")
 
-/-- M5 选键与操作：按实例与挂载状态偏向能推进一步的操作；少量盘子留给分发计划 -/
-def m5Choose (g : M5Gen) (r : Nat) : Nat × Nat :=
+/-- Extension 选键与操作：按实例与挂载状态偏向能推进一步的操作；少量盘子留给分发计划 -/
+def extensionChoose (g : ExtensionGen) (r : Nat) : Nat × Nat :=
   let id := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 17
@@ -580,32 +580,32 @@ def m5Choose (g : M5Gen) (r : Nat) : Nat × Nat :=
         | .quarantined => (id, if sel < 50 then 12 else other)
         | _ => (id, if sel < 40 then 4 else if sel < 60 then 1 else other)
 
-def runM5 (seed : Nat) (steps : Nat) : List String :=
-  let rec go (g : M5Gen) : Nat → List String
+def runExtension (seed : Nat) (steps : Nat) : List String :=
+  let rec go (g : ExtensionGen) : Nat → List String
     | 0 => []
     | n + 1 =>
       let g1 := { g with rng := lcg g.rng }
-      let (id, op) := m5Choose g1 g1.rng
-      let (g2, line) := m5Run g1 op id
+      let (id, op) := extensionChoose g1 g1.rng
+      let (g2, line) := extensionRun g1 op id
       line :: go g2 n
-  go { tbl := Table.empty, plan := ({} : M5.Plan), rng := seed } steps
+  go { tbl := Table.empty, plan := ({} : Extension.Plan), rng := seed } steps
 
 -- ---------------------------------------------------------------------------
--- M6 SubscriberModule：多条记录的表
+-- SubscriberModule：多条记录的表
 -- ---------------------------------------------------------------------------
 
-structure M6Gen where
-  tbl : Table M6.State
+structure SubscriberGen where
+  tbl : Table Subscriber.State
   rng : Nat
 
-def m6Out (g : M6Gen) (id : Nat) (label : String)
-    (f : M6.State → M6.State × Code) : M6Gen × String :=
+def subscriberOut (g : SubscriberGen) (id : Nat) (label : String)
+    (f : Subscriber.State → Subscriber.State × Code) : SubscriberGen × String :=
   let (tbl2, code) := Table.step g.tbl id f
   ({ g with tbl := tbl2 }, s!"{label} | {codeName code}")
 
-/-- 参数由记录状态决定的操作（发布序号、确认序号） -/
-def m6ArgOp (g : M6Gen) (id : Nat) (opName : String) (argOf : M6.State → Nat)
-    (f : M6.State → Nat → M6.State × Code) : M6Gen × String :=
+/-- 参数由记录状态决定的操作：发布序号与确认序号 -/
+def subscriberArgOp (g : SubscriberGen) (id : Nat) (opName : String) (argOf : Subscriber.State → Nat)
+    (f : Subscriber.State → Nat → Subscriber.State × Code) : SubscriberGen × String :=
   match g.tbl.get id with
   | none => (g, s!"{opName} {id} 0 | unknown")
   | some s =>
@@ -613,57 +613,57 @@ def m6ArgOp (g : M6Gen) (id : Nat) (opName : String) (argOf : M6.State → Nat)
     let (s2, code) := f s a
     ({ g with tbl := g.tbl.put id s2 }, s!"{opName} {id} {a} | {codeName code}")
 
-def m6Attach (g : M6Gen) (id : Nat) : M6Gen × String :=
+def subscriberAttach (g : SubscriberGen) (id : Nat) : SubscriberGen × String :=
   let r := g.rng
   let seq := r % 4
-  let (tbl2, code) := M6Table.attach g.tbl id seq
+  let (tbl2, code) := SubscriberTable.attach g.tbl id seq
   ({ g with tbl := tbl2 }, s!"attach {id} {seq} | {codeName code}")
 
-def m6Forget (g : M6Gen) (id : Nat) : M6Gen × String :=
-  let (tbl2, gone) := M6Table.forget g.tbl id
+def subscriberForget (g : SubscriberGen) (id : Nat) : SubscriberGen × String :=
+  let (tbl2, gone) := SubscriberTable.forget g.tbl id
   ({ g with tbl := tbl2 }, s!"forget {id} | {gone}")
 
-def m6ReplayText (s : M6.State) (afterSeq : Nat) : String :=
-  match M6.replayRequest s afterSeq with
+def subscriberReplayText (s : Subscriber.State) (afterSeq : Nat) : String :=
+  match Subscriber.replayRequest s afterSeq with
   | .range lo hi => s!"range {lo} {hi}"
   | .fullSync => "fullSync"
   | .stale => "stale"
 
-def m6Run (g : M6Gen) (op : Nat) (id : Nat) : M6Gen × String :=
+def subscriberRun (g : SubscriberGen) (op : Nat) (id : Nat) : SubscriberGen × String :=
   let r := g.rng
   match op with
-  | 0 => m6Attach g id
-  | 1 => m6Out g id s!"detach {id}" M6.detach
-  | 2 => m6Forget g id
-  | 3 => m6ArgOp g id "publish"
+  | 0 => subscriberAttach g id
+  | 1 => subscriberOut g id s!"detach {id}" Subscriber.detach
+  | 2 => subscriberForget g id
+  | 3 => subscriberArgOp g id "publish"
            (fun s => if r % 5 == 0 then s.publishedSeq else s.publishedSeq + 1 + r % 2)
-           (fun s a => M6.publish s a)
-  | 4 => m6ArgOp g id "ack"
+           (fun s a => Subscriber.publish s a)
+  | 4 => subscriberArgOp g id "ack"
            (fun s =>
              if r % 5 == 0 then s.watermark - 1
              else
                let span := if s.publishedSeq > s.watermark then s.publishedSeq - s.watermark + 1 else 1
                s.watermark + r % span)
-           (fun s a => M6.ack s a)
+           (fun s a => Subscriber.ack s a)
   | 5 =>
     match g.tbl.get id with
     | none => (g, s!"replay {id} {r % 4} | stale")
     | some s =>
       let after := r % (s.publishedSeq + 2)
-      (g, s!"replay {id} {after} | {m6ReplayText s after}")
+      (g, s!"replay {id} {after} | {subscriberReplayText s after}")
   | 6 =>
     let seq := r % 3
-    let (tbl2, code) := M6Table.setRetainedFrom g.tbl id seq
+    let (tbl2, code) := SubscriberTable.setRetainedFrom g.tbl id seq
     ({ g with tbl := tbl2 }, s!"retain {id} {seq} | {codeName code}")
-  | 7 => m6Out g id s!"beginGrace {id}" M6.beginGrace
+  | 7 => subscriberOut g id s!"beginGrace {id}" Subscriber.beginGrace
   | 8 =>
     let all := r % 2 == 0
-    m6Out g id s!"expireGrace {id} {if all then (1 : Nat) else 0}"
-      (fun s => M6.expireGrace s all)
-  | _ => m6Out g id s!"reconnected {id}" M6.reconnected
+    subscriberOut g id s!"expireGrace {id} {if all then (1 : Nat) else 0}"
+      (fun s => Subscriber.expireGrace s all)
+  | _ => subscriberOut g id s!"reconnected {id}" Subscriber.reconnected
 
-/-- M6 选键与操作：按是否关注偏向发布/确认/重放，或重新关注 -/
-def m6Choose (g : M6Gen) (r : Nat) : Nat × Nat :=
+/-- Subscriber 选键与操作：按是否关注偏向发布/确认/重放，或重新关注 -/
+def subscriberChoose (g : SubscriberGen) (r : Nat) : Nat × Nat :=
   let id := pickKey g.tbl r 5
   let sel := (r / 7) % 100
   let other := (r / 13) % 10
@@ -684,13 +684,13 @@ def m6Choose (g : M6Gen) (r : Nat) : Nat × Nat :=
     else
       if sel < 45 then (id, 0) else if sel < 60 then (id, 2) else (id, other)
 
-def runM6 (seed : Nat) (steps : Nat) : List String :=
-  let rec go (g : M6Gen) : Nat → List String
+def runSubscriber (seed : Nat) (steps : Nat) : List String :=
+  let rec go (g : SubscriberGen) : Nat → List String
     | 0 => []
     | n + 1 =>
       let g1 := { g with rng := lcg g.rng }
-      let (id, op) := m6Choose g1 g1.rng
-      let (g2, line) := m6Run g1 op id
+      let (id, op) := subscriberChoose g1 g1.rng
+      let (g2, line) := subscriberRun g1 op id
       line :: go g2 n
   go { tbl := Table.empty, rng := seed } steps
 
@@ -702,9 +702,9 @@ def runM6 (seed : Nat) (steps : Nat) : List String :=
 def writeVectors (outDir fileName title note : String) (run : Nat → List String)
     (seeds : List Nat) : IO Nat := do
   let header : List String :=
-    [ s!"# {title}（由 agent/test/lean/GenVectors.lean 生成，勿手改）"
+    [ s!"# {title}，由 agent/test/lean/GenVectors.lean 生成，勿手改"
     , "# 每行: <op> <参数...> | <预期结果>"
-    , s!"# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 {note}，逐行比对）"
+    , s!"# 回放: agentxx_test state_machine，C++ 侧按同一顺序调用 {note}，逐行比对"
     ]
   let mut lines := header
   let mut total := 0
@@ -712,7 +712,7 @@ def writeVectors (outDir fileName title note : String) (run : Nat → List Strin
   for seed in seeds do
     seg := seg + 1
     let body := run seed
-    lines := lines ++ [ s!"# 向量段 {seg}（种子 {seed}）", "reset | ok" ] ++ body
+    lines := lines ++ [ s!"# 向量段 {seg}，种子 {seed}", "reset | ok" ] ++ body
     total := total + body.length
   IO.FS.writeFile (System.FilePath.mk (outDir ++ "/" ++ fileName))
     (String.intercalate "\n" lines ++ "\n")
@@ -720,11 +720,11 @@ def writeVectors (outDir fileName title note : String) (run : Nat → List Strin
   return total
 
 -- ---------------------------------------------------------------------------
--- 操作序列求值（`--expects`）：按给定的操作行跑模型，写出「操作 | 预期结果」
+-- 操作序列求值，用于 `--expects`：按给定的操作行跑模型，写出「操作 | 预期结果」
 -- 给 `agentxx_test --verify-eval` 与 `agent/script/verify_shrink` 用
 -- ---------------------------------------------------------------------------
 
-/-- 只认十进制数字（`String.toNat?` 对符号、空串太宽松） -/
+/-- 只认十进制数字；`String.toNat?` 对符号和空串太宽松 -/
 def parseNat (s : String) : Option Nat :=
   if s.isEmpty || !s.all (fun c => '0' ≤ c && c ≤ '9') then none
   else some (s.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0)
@@ -733,7 +733,7 @@ private def dropHeadWs : List Char → List Char
   | c :: rest => if c = ' ' || c = '\t' || c = '\r' then dropHeadWs rest else c :: rest
   | [] => []
 
-/-- 去掉首尾空白（空格、制表符、回车） -/
+/-- 去掉首尾空白，包括空格、制表符与回车 -/
 def trimWs (s : String) : String :=
   String.ofList ((dropHeadWs s.toList).reverse |> dropHeadWs |> List.reverse)
 
@@ -746,7 +746,7 @@ private def splitWsGo (acc : List String) (cur : List Char) : List Char → List
     else
       splitWsGo acc (c :: cur) rest
 
-/-- 按空白切分一行（与 C++ 侧 `splitSpaces` 一致：连续的空白算一个分隔，不收空项） -/
+/-- 按空白切分一行，与 C++ 侧 `splitSpaces` 一致：连续的空白算一个分隔，不收空项 -/
 def splitWs (s : String) : List String :=
   splitWsGo [] [] (s.toList ++ [' '])
 
@@ -772,74 +772,74 @@ private def tableStep {S : Type} (tbl : Table S) (id : Nat)
   let (tbl2, code) := Table.step tbl id f
   (tbl2, codeName code)
 
-/-- M1 操作行求值 -/
-def m1Eval (st : M1.State) (parts : List String) : Option (M1.State × String) :=
-  let codeOut (r : M1.State × Code) : Option (M1.State × String) := some (r.1, codeName r.2)
+/-- Session 操作行求值 -/
+def sessionEval (st : Session.State) (parts : List String) : Option (Session.State × String) :=
+  let codeOut (r : Session.State × Code) : Option (Session.State × String) := some (r.1, codeName r.2)
   match parts with
-  | ["reset"] => some (M1.State.init, "ok")
-  | ["cancel"] => some (M1.cancel st, "ok")
-  | ["release"] => codeOut (M1.release st)
-  | ["streamBegin"] => codeOut (M1.streamBegin st)
-  | ["streamChunk"] => codeOut (M1.streamChunk st)
-  | ["streamFinalize"] => codeOut (M1.streamFinalize st)
-  | ["streamAbort"] => codeOut (M1.streamAbort st)
-  | ["compactAbort"] => codeOut (M1.compactionAbort st)
-  | ["claimInput"] => codeOut (M1.claimInput st)
-  | ["commitClaim"] => codeOut (M1.commitClaim st)
-  | ["dropClaim"] => codeOut (M1.dropClaim st)
+  | ["reset"] => some (Session.State.init, "ok")
+  | ["cancel"] => some (Session.cancel st, "ok")
+  | ["release"] => codeOut (Session.release st)
+  | ["streamBegin"] => codeOut (Session.streamBegin st)
+  | ["streamChunk"] => codeOut (Session.streamChunk st)
+  | ["streamFinalize"] => codeOut (Session.streamFinalize st)
+  | ["streamAbort"] => codeOut (Session.streamAbort st)
+  | ["compactAbort"] => codeOut (Session.compactionAbort st)
+  | ["claimInput"] => codeOut (Session.claimInput st)
+  | ["commitClaim"] => codeOut (Session.commitClaim st)
+  | ["dropClaim"] => codeOut (Session.dropClaim st)
   | ["open", a, b, c] => do
     let ep ← parseNat a
     let last ← parseNat b
     let committed ← parseNat c
-    codeOut (M1.openSession st ep last committed)
+    codeOut (Session.openSession st ep last committed)
   | ["prepare", a] => do
     let n ← parseNat a
-    codeOut (M1.prepare st n)
+    codeOut (Session.prepare st n)
   | ["commit", a] => do
     let n ← parseNat a
-    codeOut (M1.commit st n)
+    codeOut (Session.commit st n)
   | ["enqueue", a] => do
     let n ← parseNat a
-    codeOut (M1.enqueueInput st n)
+    codeOut (Session.enqueueInput st n)
   | ["beginTurn", a] => do
     let ep ← parseNat a
-    codeOut (M1.beginTurn st ep)
+    codeOut (Session.beginTurn st ep)
   | ["startStep", a] => do
     let ep ← parseNat a
-    codeOut (M1.startStep st ep)
+    codeOut (Session.startStep st ep)
   | ["endStep", a] => do
     let ep ← parseNat a
-    codeOut (M1.endStep st ep)
+    codeOut (Session.endStep st ep)
   | ["endTurn", a] => do
     let ep ← parseNat a
-    codeOut (M1.endTurn st ep)
+    codeOut (Session.endTurn st ep)
   | ["declareTool", a] => do
     let ep ← parseNat a
-    codeOut (M1.declareTool st ep)
+    codeOut (Session.declareTool st ep)
   | ["settleTool", a] => do
     let ep ← parseNat a
-    codeOut (M1.settleTool st ep)
+    codeOut (Session.settleTool st ep)
   | ["compactBegin", a, b] => do
     let cut ← parseNat a
     let spanEnd ← parseNat b
-    codeOut (M1.compactionBegin st cut spanEnd)
+    codeOut (Session.compactionBegin st cut spanEnd)
   | ["compactCommit", a, b, c] => do
     let cut ← parseNat a
     let spanEnd ← parseNat b
     let usage ← parseNat c
-    codeOut (M1.compactionCommit st cut spanEnd usage)
+    codeOut (Session.compactionCommit st cut spanEnd usage)
   | ["openInterrupt", a, b] => do
     let id ← parseNat a
     let ep ← parseNat b
-    codeOut (M1.openInterrupt st id ep)
+    codeOut (Session.openInterrupt st id ep)
   | ["resolveInterrupt", a, b] => do
     let id ← parseNat a
     let ep ← parseNat b
-    codeOut (M1.resolveInterrupt st id ep)
+    codeOut (Session.resolveInterrupt st id ep)
   | _ => none
 
-/-- M2 操作行求值 -/
-def m2Eval (st : State) (parts : List String) : Option (State × String) :=
+/-- Tool 操作行求值 -/
+def toolEval (st : State) (parts : List String) : Option (State × String) :=
   match parts with
   | ["reset"] => some (State.init, "ok")
   | ["declare", a, b] => do
@@ -893,229 +893,229 @@ def m2Eval (st : State) (parts : List String) : Option (State × String) :=
   | _ => none
 
 -- ---------------------------------------------------------------------------
--- 各模块的操作行求值（M3 / M4 / M5 / M6）
+-- 各模块的操作行求值：Task / Event / Extension / Subscriber
 -- ---------------------------------------------------------------------------
 
-/-- M3 操作行求值（表按容量 4、键为任务号） -/
-def m3Eval (tbl : Table M3.State) (parts : List String) :
-    Option (Table M3.State × String) :=
+/-- Task 操作行求值，表容量 4，键为任务号 -/
+def taskEval (tbl : Table Task.State) (parts : List String) :
+    Option (Table Task.State × String) :=
   match parts with
   | ["reset"] => some (Table.empty, "ok")
   | ["submit", a] => do
     let id ← parseNat a
-    let (tbl2, code) := M3Table.submit tbl id
+    let (tbl2, code) := TaskTable.submit tbl id
     some (tbl2, codeName code)
   | ["admit", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.admit)
+    some (tableStep tbl id Task.admit)
   | ["start", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.start)
+    some (tableStep tbl id Task.start)
   | ["finish", a, b] => do
     let id ← parseNat a
     let ok ← parseNat b
-    some (tableStep tbl id (fun s => M3.finish s (ok != 0)))
+    some (tableStep tbl id (fun s => Task.finish s (ok != 0)))
   | ["cancel", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.cancel)
+    some (tableStep tbl id Task.cancel)
   | ["waiter", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.registerWaiter)
+    some (tableStep tbl id Task.registerWaiter)
   | ["deliver", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.deliver)
+    some (tableStep tbl id Task.deliver)
   | ["claim", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.claimResult)
+    some (tableStep tbl id Task.claimResult)
   | ["prune", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M3.prune)
+    some (tableStep tbl id Task.prune)
   | ["forget", a] => do
     let id ← parseNat a
-    let (tbl2, gone) := M3Table.forget tbl id
+    let (tbl2, gone) := TaskTable.forget tbl id
     some (tbl2, if gone then "true" else "false")
   | ["route", a] => do
     let id ← parseNat a
     match tbl.get id with
-    | some s => some (tbl, m3RouteText s)
+    | some s => some (tbl, taskRouteText s)
     | none => some (tbl, "eventOnly")
   | _ => none
 
-/-- M4 操作行求值（表按容量 4、键为事件号） -/
-def m4Eval (tbl : Table M4.State) (parts : List String) :
-    Option (Table M4.State × String) :=
+/-- Event 操作行求值，表容量 4，键为事件号 -/
+def eventEval (tbl : Table Event.State) (parts : List String) :
+    Option (Table Event.State × String) :=
   match parts with
   | ["reset"] => some (Table.empty, "ok")
   | ["define", k, a, b] => do
     let key ← parseNat k
     let owner ← parseNat a
     let mask ← parseNat b
-    let (tbl2, code) := M4Table.define tbl key owner mask
+    let (tbl2, code) := EventTable.define tbl key owner mask
     some (tbl2, codeName code)
   | ["publish", k, a] => do
     let key ← parseNat k
     let who ← parseNat a
-    some (tableStep tbl key (fun s => M4.publish s who))
+    some (tableStep tbl key (fun s => Event.publish s who))
   | ["end", k, a] => do
     let key ← parseNat k
     let who ← parseNat a
-    some (tableStep tbl key (fun s => M4.endEvent s who))
+    some (tableStep tbl key (fun s => Event.endEvent s who))
   | ["remove", k, a] => do
     let key ← parseNat k
     let who ← parseNat a
-    some (tableStep tbl key (fun s => M4.remove s who))
+    some (tableStep tbl key (fun s => Event.remove s who))
   | ["forget", k] => do
     let key ← parseNat k
-    let (tbl2, gone) := M4Table.forget tbl key
+    let (tbl2, gone) := EventTable.forget tbl key
     some (tbl2, if gone then "true" else "false")
   | ["watch", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.watch)
+    some (tableStep tbl key Event.watch)
   | ["fulfill", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.fulfill)
+    some (tableStep tbl key Event.fulfill)
   | ["expire", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.expire)
+    some (tableStep tbl key Event.expire)
   | ["cancelWait", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.cancelWait)
+    some (tableStep tbl key Event.cancelWait)
   | ["armTimer", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.armTimer)
+    some (tableStep tbl key Event.armTimer)
   | ["fireTimer", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.fireTimer)
+    some (tableStep tbl key Event.fireTimer)
   | ["cancelTimer", k] => do
     let key ← parseNat k
-    some (tableStep tbl key M4.cancelTimer)
+    some (tableStep tbl key Event.cancelTimer)
   | _ => none
 
-/-- M5 求值状态：记录表 + 分发计划 -/
-structure M5EvalState where
-  tbl  : Table M5.State
-  plan : M5.Plan
+/-- Extension 求值状态：记录表 + 分发计划 -/
+structure ExtensionEvalState where
+  tbl  : Table Extension.State
+  plan : Extension.Plan
 
-/-- M5 表内记录的转移（带上分发计划不变） -/
-private def m5TableStep (st : M5EvalState) (id : Nat) (f : M5.State → M5.State × Code) :
-    M5EvalState × String :=
+/-- Extension 表内记录的转移，分发计划保持不变 -/
+private def extensionTableStep (st : ExtensionEvalState) (id : Nat) (f : Extension.State → Extension.State × Code) :
+    ExtensionEvalState × String :=
   let (tbl2, out) := tableStep st.tbl id f
   ({ st with tbl := tbl2 }, out)
 
-/-- M5 操作行求值 -/
-def m5Eval (st : M5EvalState) (parts : List String) : Option (M5EvalState × String) :=
+/-- Extension 操作行求值 -/
+def extensionEval (st : ExtensionEvalState) (parts : List String) : Option (ExtensionEvalState × String) :=
   match parts with
   | ["reset"] => some ({ tbl := Table.empty, plan := {} }, "ok")
   | ["load", a] => do
     let id ← parseNat a
-    let (tbl2, code) := M5Table.load st.tbl id
+    let (tbl2, code) := ExtensionTable.load st.tbl id
     some ({ st with tbl := tbl2 }, codeName code)
   | ["stop", a] => do
     let id ← parseNat a
-    some (m5TableStep st id M5.stopInstance)
+    some (extensionTableStep st id Extension.stopInstance)
   | ["destroy", a] => do
     let id ← parseNat a
-    some (m5TableStep st id M5.destroyInstance)
+    some (extensionTableStep st id Extension.destroyInstance)
   | ["forget", a] => do
     let id ← parseNat a
-    let (tbl2, gone) := M5Table.forget st.tbl id
+    let (tbl2, gone) := ExtensionTable.forget st.tbl id
     some ({ st with tbl := tbl2 }, if gone then "true" else "false")
   | ["releaseLease", a] => do
     let id ← parseNat a
-    some (m5TableStep st id M5.releaseLease)
+    some (extensionTableStep st id Extension.releaseLease)
   | ["cleanupComplete", a] => do
     let id ← parseNat a
-    some (m5TableStep st id M5.cleanupComplete)
+    some (extensionTableStep st id Extension.cleanupComplete)
   | ["cleanupTimeout", a] => do
     let id ← parseNat a
-    some (m5TableStep st id M5.cleanupTimeout)
+    some (extensionTableStep st id Extension.cleanupTimeout)
   | ["receiveReceipt", a] => do
     let id ← parseNat a
-    some (m5TableStep st id M5.receiveReceipt)
+    some (extensionTableStep st id Extension.receiveReceipt)
   | ["beginMount", a, g] => do
     let id ← parseNat a
     let gen ← parseNat g
-    some (m5TableStep st id (fun s => M5.beginMount s gen))
+    some (extensionTableStep st id (fun s => Extension.beginMount s gen))
   | ["register", a, g] => do
     let id ← parseNat a
     let gen ← parseNat g
-    some (m5TableStep st id (fun s => M5.registerItem s gen))
+    some (extensionTableStep st id (fun s => Extension.registerItem s gen))
   | ["seal", a, g] => do
     let id ← parseNat a
     let gen ← parseNat g
-    some (m5TableStep st id (fun s => M5.sealMount s gen))
+    some (extensionTableStep st id (fun s => Extension.sealMount s gen))
   | ["unmountBegin", a, g] => do
     let id ← parseNat a
     let gen ← parseNat g
-    some (m5TableStep st id (fun s => M5.unmountBegin s gen))
+    some (extensionTableStep st id (fun s => Extension.unmountBegin s gen))
   | ["acquireLease", a, g] => do
     let id ← parseNat a
     let gen ← parseNat g
-    some (m5TableStep st id (fun s => M5.acquireLease s gen))
+    some (extensionTableStep st id (fun s => Extension.acquireLease s gen))
   | ["planNext"] =>
-    let (p2, l?, code) := M5.nextListener st.plan
+    let (p2, l?, code) := Extension.nextListener st.plan
     let l := match l? with
       | some x => toString x
       | none => "-"
     some ({ st with plan := p2 }, s!"{codeName code} {l}")
   | ["planLeave", a] => do
     let l ← parseNat a
-    let (p2, code) := M5.leaveListener st.plan l
+    let (p2, code) := Extension.leaveListener st.plan l
     some ({ st with plan := p2 }, codeName code)
   | ["planClose"] =>
-    let (p2, code) := M5.closePlan st.plan
+    let (p2, code) := Extension.closePlan st.plan
     some ({ st with plan := p2 }, codeName code)
   | "planOpen" :: rest => do
     let ls ← parseNats rest
-    let (p2, code) := M5.planDispatch st.plan ls
+    let (p2, code) := Extension.planDispatch st.plan ls
     some ({ st with plan := p2 }, codeName code)
   | _ => none
 
-/-- M6 操作行求值（表按容量 4、键为订阅号） -/
-def m6Eval (tbl : Table M6.State) (parts : List String) :
-    Option (Table M6.State × String) :=
+/-- Subscriber 操作行求值，表容量 4，键为订阅号 -/
+def subscriberEval (tbl : Table Subscriber.State) (parts : List String) :
+    Option (Table Subscriber.State × String) :=
   match parts with
   | ["reset"] => some (Table.empty, "ok")
   | ["attach", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    let (tbl2, code) := M6Table.attach tbl id seq
+    let (tbl2, code) := SubscriberTable.attach tbl id seq
     some (tbl2, codeName code)
   | ["detach", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M6.detach)
+    some (tableStep tbl id Subscriber.detach)
   | ["forget", a] => do
     let id ← parseNat a
-    let (tbl2, gone) := M6Table.forget tbl id
+    let (tbl2, gone) := SubscriberTable.forget tbl id
     some (tbl2, if gone then "true" else "false")
   | ["publish", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    some (tableStep tbl id (fun s => M6.publish s seq))
+    some (tableStep tbl id (fun s => Subscriber.publish s seq))
   | ["ack", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    some (tableStep tbl id (fun s => M6.ack s seq))
+    some (tableStep tbl id (fun s => Subscriber.ack s seq))
   | ["replay", a, b] => do
     let id ← parseNat a
     let after ← parseNat b
     match tbl.get id with
     | none => some (tbl, "stale")
-    | some s => some (tbl, m6ReplayText s after)
+    | some s => some (tbl, subscriberReplayText s after)
   | ["retain", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    some (tableStep tbl id (fun s => M6.setRetainedFrom s seq))
+    some (tableStep tbl id (fun s => Subscriber.setRetainedFrom s seq))
   | ["beginGrace", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M6.beginGrace)
+    some (tableStep tbl id Subscriber.beginGrace)
   | ["expireGrace", a, b] => do
     let id ← parseNat a
     let all ← parseNat b
-    some (tableStep tbl id (fun s => M6.expireGrace s (all != 0)))
+    some (tableStep tbl id (fun s => Subscriber.expireGrace s (all != 0)))
   | ["reconnected", a] => do
     let id ← parseNat a
-    some (tableStep tbl id M6.reconnected)
+    some (tableStep tbl id Subscriber.reconnected)
   | _ => none
 
 /-- 依次跑完操作行，返回「操作 | 预期结果」各行 -/
@@ -1133,16 +1133,16 @@ private def runEval {S : Type} (init : S) (step : S → List String → Option (
         | .ok tail => .ok ((s!"{String.intercalate " " parts} | {out}") :: tail)
   go init lines
 
-/-- 按模块名（m1..m6）求值整段操作序列 -/
+/-- 按模块名求值整段操作序列，模块名是 session、tool、task、event、extension、subscriber -/
 def evalOps (moduleName : String) (opLines : List String) : Except String (List String) :=
   match moduleName with
-  | "m1" => runEval M1.State.init m1Eval opLines
-  | "m2" => runEval (State.init : State) m2Eval opLines
-  | "m3" => runEval (Table.empty : Table M3.State) m3Eval opLines
-  | "m4" => runEval (Table.empty : Table M4.State) m4Eval opLines
-  | "m5" => runEval ({ tbl := Table.empty, plan := {} } : M5EvalState) m5Eval opLines
-  | "m6" => runEval (Table.empty : Table M6.State) m6Eval opLines
-  | _ => .error s!"未知模块 `{moduleName}`（可用 m1..m6）"
+  | "session" => runEval Session.State.init sessionEval opLines
+  | "tool" => runEval (State.init : State) toolEval opLines
+  | "task" => runEval (Table.empty : Table Task.State) taskEval opLines
+  | "event" => runEval (Table.empty : Table Event.State) eventEval opLines
+  | "extension" => runEval ({ tbl := Table.empty, plan := {} } : ExtensionEvalState) extensionEval opLines
+  | "subscriber" => runEval (Table.empty : Table Subscriber.State) subscriberEval opLines
+  | _ => .error s!"未知模块 `{moduleName}`，可用 session、tool、task、event、extension、subscriber"
 
 end AgentxxVerify.Gen
 
@@ -1151,7 +1151,7 @@ structure GenOptions where
   outDir  : Option String := none
   seeds   : List Nat := []
   steps   : Nat := 600
-  m2Steps : Nat := 400
+  toolSteps : Nat := 400
   expects : Option String := none
 
 private def needNat (flag v : String) : Except String Nat :=
@@ -1170,14 +1170,14 @@ private def parseGenOptions : List String → Except String GenOptions
     let n ← needNat "--steps" v
     let o ← parseGenOptions rest
     return { o with steps := n }
-  | "--m2-steps" :: v :: rest => do
-    let n ← needNat "--m2-steps" v
+  | "--tool-steps" :: v :: rest => do
+    let n ← needNat "--tool-steps" v
     let o ← parseGenOptions rest
-    return { o with m2Steps := n }
+    return { o with toolSteps := n }
   | "--expects" :: v :: rest => do
     let o ← parseGenOptions rest
     return { o with expects := some v }
-  | "--seed" :: [] | "--steps" :: [] | "--m2-steps" :: [] | "--expects" :: [] =>
+  | "--seed" :: [] | "--steps" :: [] | "--tool-steps" :: [] | "--expects" :: [] =>
     .error "选项后面缺少参数"
   | a :: rest =>
     if a.toList.head? == some '-' then .error s!"未知选项 `{a}`"
@@ -1200,7 +1200,7 @@ private def runExpects (outDir opsPath : String) : IO UInt32 := do
   let m ← match modName? with
     | some m => pure m
     | none => do
-      IO.eprintln s!"[gen_vectors] {opsPath} 第一行应是 `module m1..m6`"
+      IO.eprintln s!"[gen_vectors] {opsPath} 第一行应是 `module <模块名>`，模块名是 session、tool、task、event、extension、subscriber"
       return 1
   match AgentxxVerify.Gen.evalOps m body with
   | .error e =>
@@ -1208,7 +1208,7 @@ private def runExpects (outDir opsPath : String) : IO UInt32 := do
     return 1
   | .ok outs =>
     let header :=
-      [ "# 操作序列的模型预期结果（gen_vectors --expects 生成，给 verify_shrink 用）"
+      [ "# 操作序列的模型预期结果，由 gen_vectors --expects 生成，给 verify_shrink 用"
       , "# 每行: <op> <参数...> | <预期结果>" ]
     IO.FS.writeFile (System.FilePath.mk (outDir ++ "/expects.txt"))
       (String.intercalate "\n" (header ++ outs) ++ "\n")
@@ -1217,7 +1217,7 @@ private def runExpects (outDir opsPath : String) : IO UInt32 := do
 
 /-- 默认模式：写模型清单与各模块的测试向量 -/
 private def runGenerate (outDir : String) (opts : GenOptions) : IO UInt32 := do
-  -- 模型清单（判定码、枚举、结构字段、操作名）：读 AgentxxVerify 的 olean 环境导出
+  -- 模型清单：判定码、枚举、结构字段与操作名，读 AgentxxVerify 的 olean 环境导出
   Lean.initSearchPath (← Lean.findSysroot)
     (sp := [(← IO.currentDir) / ".lake" / "build" / "lib" / "lean"])
   let env ← Lean.importModules #[{ module := `AgentxxVerify }] {}
@@ -1230,38 +1230,38 @@ private def runGenerate (outDir : String) (opts : GenOptions) : IO UInt32 := do
   IO.println s!"wrote {outDir}/schema.txt"
   let seeds := if opts.seeds.isEmpty then [12345, 987654321] else opts.seeds
   let header :=
-    [ "# M2 ToolModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）"
+    [ "# ToolModule 的测试向量，由 agent/test/lean/GenVectors.lean 生成，勿手改"
     , "# 每行: <op> <参数...> | <判定码> [token] [缺失列表]"
-    , "# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::ToolModule，逐行比对）"
+    , "# 回放: agentxx_test state_machine，C++ 侧按同一顺序调用 verify::ToolModule，逐行比对"
     ]
-  -- 每段以 `reset` 开头：C++ 侧重建模块（初始状态）
+  -- 每段以 `reset` 开头：C++ 侧据此重建模块的初始状态
   let mut seg := 0
-  let mut m2Lines := header
-  let mut m2Total := 0
+  let mut toolLines := header
+  let mut toolTotal := 0
   for seed in seeds do
     seg := seg + 1
-    let body := AgentxxVerify.Gen.runM2 seed opts.m2Steps
-    m2Lines := m2Lines ++ [ s!"# 向量段 {seg}（种子 {seed}）", "reset | ok" ] ++ body
-    m2Total := m2Total + body.length
-  IO.FS.writeFile (System.FilePath.mk (outDir ++ "/m2_tool_vectors.txt"))
-    (String.intercalate "\n" m2Lines ++ "\n")
-  IO.println s!"wrote {outDir}/m2_tool_vectors.txt ({m2Total} steps)"
+    let body := AgentxxVerify.Gen.runTool seed opts.toolSteps
+    toolLines := toolLines ++ [ s!"# 向量段 {seg}，种子 {seed}", "reset | ok" ] ++ body
+    toolTotal := toolTotal + body.length
+  IO.FS.writeFile (System.FilePath.mk (outDir ++ "/tool_vectors.txt"))
+    (String.intercalate "\n" toolLines ++ "\n")
+  IO.println s!"wrote {outDir}/tool_vectors.txt ({toolTotal} steps)"
   -- 其它受检模块：每份文件按种子分段的转移序列
-  let _ ← AgentxxVerify.Gen.writeVectors outDir "m1_session_vectors.txt"
-    "M1 SessionModule 的测试向量" "verify::SessionModule"
-    (fun s => AgentxxVerify.Gen.runM1 s opts.steps) seeds
-  let _ ← AgentxxVerify.Gen.writeVectors outDir "m3_task_vectors.txt"
-    "M3 TaskModule 的测试向量" "verify::TaskModule"
-    (fun s => AgentxxVerify.Gen.runM3 s opts.steps) seeds
-  let _ ← AgentxxVerify.Gen.writeVectors outDir "m4_event_vectors.txt"
-    "M4 EventModule 的测试向量" "verify::EventModule"
-    (fun s => AgentxxVerify.Gen.runM4 s opts.steps) seeds
-  let _ ← AgentxxVerify.Gen.writeVectors outDir "m5_extension_vectors.txt"
-    "M5 ExtensionModule 的测试向量" "verify::ExtensionModule / verify::DispatchPlan"
-    (fun s => AgentxxVerify.Gen.runM5 s opts.steps) seeds
-  let _ ← AgentxxVerify.Gen.writeVectors outDir "m6_subscriber_vectors.txt"
-    "M6 SubscriberModule 的测试向量" "verify::SubscriberModule"
-    (fun s => AgentxxVerify.Gen.runM6 s opts.steps) seeds
+  let _ ← AgentxxVerify.Gen.writeVectors outDir "session_vectors.txt"
+    "SessionModule 的测试向量" "verify::SessionModule"
+    (fun s => AgentxxVerify.Gen.runSession s opts.steps) seeds
+  let _ ← AgentxxVerify.Gen.writeVectors outDir "task_vectors.txt"
+    "TaskModule 的测试向量" "verify::TaskModule"
+    (fun s => AgentxxVerify.Gen.runTask s opts.steps) seeds
+  let _ ← AgentxxVerify.Gen.writeVectors outDir "event_vectors.txt"
+    "EventModule 的测试向量" "verify::EventModule"
+    (fun s => AgentxxVerify.Gen.runEvent s opts.steps) seeds
+  let _ ← AgentxxVerify.Gen.writeVectors outDir "extension_vectors.txt"
+    "ExtensionModule 的测试向量" "verify::ExtensionModule / verify::DispatchPlan"
+    (fun s => AgentxxVerify.Gen.runExtension s opts.steps) seeds
+  let _ ← AgentxxVerify.Gen.writeVectors outDir "subscriber_vectors.txt"
+    "SubscriberModule 的测试向量" "verify::SubscriberModule"
+    (fun s => AgentxxVerify.Gen.runSubscriber s opts.steps) seeds
   return 0
 
 def main (args : List String) : IO UInt32 := do
@@ -1269,7 +1269,7 @@ def main (args : List String) : IO UInt32 := do
     | .ok o => pure o
     | .error e =>
       IO.eprintln s!"[gen_vectors] {e}"
-      IO.eprintln "用法: gen_vectors <输出目录> [--seed N]... [--steps N] [--m2-steps N] [--expects <操作文件>]"
+      IO.eprintln "用法: gen_vectors <输出目录> [--seed N]... [--steps N] [--tool-steps N] [--expects <操作文件>]"
       return 1
   let outDir : String := opts.outDir.getD "fixtures"
   IO.FS.createDirAll (System.FilePath.mk outDir)

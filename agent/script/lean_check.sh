@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Lean 4 模型证明与测试向量生成（独立脚本；不进普通构建，也不进 CI）
+# Lean 4 模型证明与测试向量生成。独立脚本，不进普通构建，也不进 CI
 #
 # 做什么：
-#   1. lake build 机检 agent/test/lean 下的全部模型与证明（0 error 0 warning）
+#   1. lake build 检查 agent/test/lean 下的全部模型与证明，要求 0 error 0 warning
 #   2. lake exe gen_vectors 重新生成 agent/test/fixtures/state_machine/*.txt
-#      （C++ 测试 agentxx_test state_machine 回放这些向量）
+#      C++ 测试 agentxx_test state_machine 回放这些向量
 #   3. -c/--check 模式下不覆盖仓库里的文件，只比对是否一致
 #
 # 用法：
@@ -35,9 +35,9 @@ while [ $# -gt 0 ]; do
     --steps)
       need_value "$1" "${2:-}"
       gen_args+=(--steps "$2"); shift 2 ;;
-    --m2-steps)
+    --tool-steps)
       need_value "$1" "${2:-}"
-      gen_args+=(--m2-steps "$2"); shift 2 ;;
+      gen_args+=(--tool-steps "$2"); shift 2 ;;
     *)
       echo "[lean_check] 未知参数: $1" >&2
       exit 2
@@ -45,7 +45,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$CHECK" = "1" ] && [ ${#gen_args[@]} -gt 0 ]; then
-  echo "[lean_check] --check 只比对默认参数生成的向量，不能同时给 --seed / --steps / --m2-steps" >&2
+  echo "[lean_check] --check 只比对默认参数生成的向量，不能同时给 --seed / --steps / --tool-steps" >&2
   exit 2
 fi
 
@@ -68,7 +68,7 @@ do
 done
 
 if [ -z "$lake" ]; then
-  echo "[lean_check] 找不到 lake（Lean 4 工具链）: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH" >&2
+  echo "[lean_check] 找不到 lake，需要 Lean 4 工具链: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH" >&2
   exit 1
 fi
 echo "[lean_check] lake = $lake"

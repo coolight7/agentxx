@@ -5,7 +5,7 @@
 namespace agentxx::verify {
 
 namespace {
-/// 当前挂载状态是否允许开始新的一代（与 Lean `canBeginFrom` 一致）
+/// 当前挂载状态是否允许开始新的一代，与 Lean `canBeginFrom` 一致
 [[nodiscard]] bool canBeginFrom(const ExtensionRecord& rec) noexcept {
     if (rec.mnt == MountState::Idle || rec.mnt == MountState::Released) {
         return true;

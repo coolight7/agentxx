@@ -10,7 +10,7 @@ PolicyModule::PolicyModule(uint32_t modeCapacity) noexcept {
         modeCapacity = kMaxModeCapacity;
     }
     modes_.resize(modeCapacity);
-    // 初始状态：内置模式 0（按规则表判定）已登记
+    // 初始状态：内置模式 0 已登记，按规则表判定
     modes_[0]       = ModeSlot{};
     modes_[0].id    = kBuiltinRulesMode;
     modes_[0].used  = true;

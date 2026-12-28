@@ -180,11 +180,11 @@ The control state machines live in `agent/lib/include/agentxx/verify/` and
 `agent/test/lean/AgentxxVerify/`; see [design/verification.md](design/verification.md).
 
 - Changing the state or a transition of a checked module: change the Lean model and proofs too,
-  then run `agent/script/lean_check.ps1` (Linux / macOS: `lean_check.sh`) to regenerate the
-  test vectors; add `-Check` to only verify them.
+  then run `agent/script/lean_check.ps1` to regenerate the test vectors, or `lean_check.sh` on
+  Linux and macOS; add `-Check` to verify them without writing files.
 - `agentxx_test state_machine` replays the test vectors and runs the targeted cases;
   `agentxx_test boundaries` checks module boundaries and that the token factory stays out of
   product code.
-- ESBMC bounded check: `agent/script/esbmc_check.ps1` (exit code 2 when ESBMC is not installed).
-- Integration points (`Session`, `PluginManager`, `EventHub`, ...) call a checked module and only
-  log when the result code is not `Ok`; existing behaviour does not change.
+- ESBMC bounded check: `agent/script/esbmc_check.ps1`, exit code 2 when ESBMC is not installed.
+- Integration points such as `Session`, `PluginManager` and `EventHub` call a checked module and
+  only log when the result code is not `Ok`; existing behaviour does not change.

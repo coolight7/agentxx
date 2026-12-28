@@ -2,20 +2,20 @@
 # 受检模块多种子随机扫描：每个种子生成一套随机操作序列，Lean 模型与 C++ 实现各算一遍再逐行比对
 #
 # 做什么：
-#   1. 用 lake exe gen_vectors 按种子生成各模块的向量文件（内容是随机操作序列）
-#   2. 去掉每行的 `| 预期结果`，写成操作文件（首行 `module m1..m6`，格式见 gen_vectors --expects）
+#   1. 用 lake exe gen_vectors 按种子生成各模块的向量文件，内容是随机操作序列
+#   2. 去掉每行的 `| 预期结果`，写成操作文件。首行是 `module <模块名>`，写法见 gen_vectors --expects
 #   3. Lean 模型跑 `gen_vectors --expects`，C++ 实现跑 `agentxx_test --verify-eval`，逐行比对
 #   4. 不一致的序列存到 --out 目录，并调用 verify_shrink.sh 缩到最短
 #
 # 用法：
 #   agent/script/verify_scan.sh
-#   agent/script/verify_scan.sh --seed 1,2,3 --steps 300 --m2-steps 200
+#   agent/script/verify_scan.sh --seed 1,2,3 --steps 300 --tool-steps 200
 #   agent/script/verify_scan.sh --test-exe <agentxx_test 路径> --out <目录>
 set -euo pipefail
 
 seeds="1,2,3,4,5"
 steps=600
-m2_steps=400
+tool_steps=400
 test_exe=""
 out=""
 max_shrink=200
@@ -25,13 +25,13 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --seed) seeds="${2:-}"; shift 2 ;;
     --steps) steps="${2:-}"; shift 2 ;;
-    --m2-steps) m2_steps="${2:-}"; shift 2 ;;
+    --tool-steps) tool_steps="${2:-}"; shift 2 ;;
     --test-exe) test_exe="${2:-}"; shift 2 ;;
     --out) out="${2:-}"; shift 2 ;;
     --max-shrink) max_shrink="${2:-}"; shift 2 ;;
     --no-shrink) no_shrink=1; shift ;;
     -h|--help)
-      echo "用法: verify_scan.sh [--seed 1,2,3] [--steps N] [--m2-steps N] [--test-exe <agentxx_test>] [--out <目录>] [--max-shrink N] [--no-shrink]"
+      echo "用法: verify_scan.sh [--seed 1,2,3] [--steps N] [--tool-steps N] [--test-exe <agentxx_test>] [--out <目录>] [--max-shrink N] [--no-shrink]"
       exit 0
       ;;
     *)
@@ -58,7 +58,7 @@ do
   fi
 done
 if [ -z "$lake" ]; then
-  echo "[verify_scan] 找不到 lake（Lean 4 工具链）: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH" >&2
+  echo "[verify_scan] 找不到 lake，需要 Lean 4 工具链: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH" >&2
   exit 1
 fi
 
@@ -76,7 +76,7 @@ if [ -z "$test_exe" ]; then
   done
 fi
 if [ -z "$test_exe" ] || [ ! -x "$test_exe" ]; then
-  echo "[verify_scan] 找不到 agentxx_test（先编译，或用 --test-exe 指定）" >&2
+  echo "[verify_scan] 找不到 agentxx_test，先编译，或用 --test-exe 指定" >&2
   exit 1
 fi
 
@@ -85,14 +85,14 @@ if [ -z "$out" ]; then
 fi
 mkdir -p "$out"
 
-modules=(m1 m2 m3 m4 m5 m6)
+modules=(session tool task event extension subscriber)
 declare -A module_files=(
-  [m1]=m1_session_vectors.txt
-  [m2]=m2_tool_vectors.txt
-  [m3]=m3_task_vectors.txt
-  [m4]=m4_event_vectors.txt
-  [m5]=m5_extension_vectors.txt
-  [m6]=m6_subscriber_vectors.txt
+  [session]=session_vectors.txt
+  [tool]=tool_vectors.txt
+  [task]=task_vectors.txt
+  [event]=event_vectors.txt
+  [extension]=extension_vectors.txt
+  [subscriber]=subscriber_vectors.txt
 )
 
 tmp_root="$(mktemp -d)"
@@ -109,7 +109,7 @@ for seed in "${seed_list[@]}"; do
   gen_dir="$tmp_root/gen_$seed"
   mkdir -p "$gen_dir"
   if ! ( cd "$lean_dir" && "$lake" exe gen_vectors "$gen_dir" \
-      --seed "$seed" --steps "$steps" --m2-steps "$m2_steps" > /dev/null ); then
+      --seed "$seed" --steps "$steps" --tool-steps "$tool_steps" > /dev/null ); then
     echo "[verify_scan] 种子 $seed: gen_vectors 失败" >&2
     exit 1
   fi
@@ -162,7 +162,7 @@ for seed in "${seed_list[@]}"; do
       continue
     fi
     failures=$((failures + 1))
-    echo "[verify_scan] 种子 $seed / $module: 不一致（模型 $lean_n 行，实现 $cpp_n 行）"
+    echo "[verify_scan] 种子 $seed / $module: 不一致，模型 $lean_n 行，实现 $cpp_n 行"
     diff -u "$tmp_root/lean.txt" "$tmp_root/cpp.txt" | head -n 20 || true
     repro="$out/scan_${module}_seed${seed}.txt"
     cp "$ops_path" "$repro"
@@ -179,4 +179,4 @@ if [ "$failures" -gt 0 ]; then
   echo "[verify_scan] $compared 组里有 $failures 组不一致"
   exit 1
 fi
-echo "[verify_scan] 全部一致（${#seed_list[@]} 个种子 × ${#modules[@]} 个模块，共比对 $total_steps 步）"
+echo "[verify_scan] 全部一致，${#seed_list[@]} 个种子 × ${#modules[@]} 个模块，共比对 $total_steps 步"

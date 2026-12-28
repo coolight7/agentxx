@@ -1,19 +1,19 @@
 # 受检模块多种子随机扫描：每个种子生成一套随机操作序列，Lean 模型与 C++ 实现各算一遍再逐行比对
 #
 # 做什么：
-#   1. 用 lake exe gen_vectors 按种子生成各模块的向量文件（内容是随机操作序列）
-#   2. 去掉每行的 `| 预期结果`，写成操作文件（首行 `module m1..m6`，格式见 gen_vectors --expects）
+#   1. 用 lake exe gen_vectors 按种子生成各模块的向量文件，内容是随机操作序列
+#   2. 去掉每行的 `| 预期结果`，写成操作文件。首行是 `module <模块名>`，写法见 gen_vectors --expects
 #   3. Lean 模型跑 `gen_vectors --expects`，C++ 实现跑 `agentxx_test --verify-eval`，逐行比对
 #   4. 不一致的序列存到 -Out 目录，并调用 verify_shrink.ps1 缩到最短
 #
 # 用法：
 #   pwsh -NoProfile -File agent/script/verify_scan.ps1
-#   pwsh -NoProfile -File agent/script/verify_scan.ps1 -Seed 1,2,3 -Steps 300 -M2Steps 200
+#   pwsh -NoProfile -File agent/script/verify_scan.ps1 -Seed 1,2,3 -Steps 300 -ToolSteps 200
 #   pwsh -NoProfile -File agent/script/verify_scan.ps1 -TestExe <agentxx_test 路径> -Out <目录>
 param(
     [string]$Seed = '1,2,3,4,5',
     [int]$Steps = 600,
-    [int]$M2Steps = 400,
+    [int]$ToolSteps = 400,
     [string]$TestExe = '',
     [string]$Out = '',
     [int]$MaxShrinkRuns = 200,
@@ -50,14 +50,14 @@ function Find-Lake {
 
 $lake = Find-Lake
 if (-not $lake) {
-    Write-Output '[verify_scan] 找不到 lake（Lean 4 工具链）: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH'
+    Write-Output '[verify_scan] 找不到 lake，需要 Lean 4 工具链: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH'
     exit 1
 }
 if ($TestExe -eq '') {
     $TestExe = Join-Path $agentDir 'build\windows-debug\exec\agentxx_test.exe'
 }
 if (-not (Test-Path $TestExe)) {
-    Write-Output "[verify_scan] 找不到 agentxx_test: $TestExe（先跑 agent/script/windows_debug_build.bat）"
+    Write-Output "[verify_scan] 找不到 agentxx_test: $TestExe，先跑 agent/script/windows_debug_build.bat"
     exit 1
 }
 if ($Out -eq '') {
@@ -67,14 +67,14 @@ if (-not (Test-Path $Out)) {
     New-Item -ItemType Directory -Path $Out | Out-Null
 }
 
-# 向量文件名（gen_vectors 写出来的）与模块名（--expects 的 module 标记）的对应
+# 向量文件名与模块名的对应。向量文件由 gen_vectors 写出，模块名是 --expects 的 module 标记
 $moduleFiles = [ordered]@{
-    'm1' = 'm1_session_vectors.txt'
-    'm2' = 'm2_tool_vectors.txt'
-    'm3' = 'm3_task_vectors.txt'
-    'm4' = 'm4_event_vectors.txt'
-    'm5' = 'm5_extension_vectors.txt'
-    'm6' = 'm6_subscriber_vectors.txt'
+    'session' = 'session_vectors.txt'
+    'tool' = 'tool_vectors.txt'
+    'task' = 'task_vectors.txt'
+    'event' = 'event_vectors.txt'
+    'extension' = 'extension_vectors.txt'
+    'subscriber' = 'subscriber_vectors.txt'
 }
 
 $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ('agentxx_scan_' + [Guid]::NewGuid().ToString('N'))
@@ -92,7 +92,7 @@ foreach ($curSeed in $seedList) {
     New-Item -ItemType Directory -Path $genDir | Out-Null
     Push-Location $leanDir
     try {
-        & $lake exe gen_vectors $genDir --seed ${curSeed} --steps $Steps --m2-steps $M2Steps | Out-Null
+        & $lake exe gen_vectors $genDir --seed ${curSeed} --steps $Steps --tool-steps $ToolSteps | Out-Null
         $genOk = ($LASTEXITCODE -eq 0)
     } finally {
         Pop-Location
@@ -167,7 +167,7 @@ foreach ($curSeed in $seedList) {
         }
         $failures++
         Write-Output ("[verify_scan] 种子 " + ${curSeed} + " / " + $module + ": 第 " +
-            ($badLine + 1) + " 行不一致（模型 " + $lean.Count + " 行，实现 " + $cpp.Count + " 行）")
+            ($badLine + 1) + " 行不一致，模型 " + $lean.Count + " 行，实现 " + $cpp.Count + " 行")
         Write-Output ("  模型: " + $(if ($badLine -lt $lean.Count) { $lean[$badLine] } else { '<无>' }))
         Write-Output ("  实现: " + $(if ($badLine -lt $cpp.Count) { $cpp[$badLine] } else { '<无>' }))
         $repro = Join-Path $Out ("scan_" + $module + "_seed" + ${curSeed} + ".txt")
@@ -187,6 +187,6 @@ if ($failures -gt 0) {
     Write-Output "[verify_scan] $compared 组里有 $failures 组不一致"
     exit 1
 }
-Write-Output ("[verify_scan] 全部一致（" + $seedList.Count + " 个种子 × " + $moduleFiles.Count +
-    " 个模块，共比对 " + $stepsTotal + " 步）")
+Write-Output ("[verify_scan] 全部一致，" + $seedList.Count + " 个种子 × " + $moduleFiles.Count +
+    " 个模块，共比对 " + $stepsTotal + " 步")
 exit 0

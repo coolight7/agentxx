@@ -16,10 +16,10 @@ using ModuleCounters = std::array<std::atomic<uint64_t>, kModuleCount>;
 std::atomic<uint8_t> gCheckLevel{static_cast<uint8_t>(CheckLevel::Medium)};
 std::atomic<uint8_t> gCheckAction{static_cast<uint8_t>(CheckAction::Warn)};
 std::atomic<AssertHandler> gAssertHandler{nullptr};
-/// 上报计数（诊断包用）
+/// 上报计数，诊断包用
 std::atomic<uint64_t> gRefused{0};
 std::atomic<uint64_t> gMismatches{0};
-/// 分模块计数（诊断包按模块分列）
+/// 分模块计数，诊断包按模块分列
 ModuleCounters gRefusedByModule{};
 ModuleCounters gMismatchesByModule{};
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 受检模块失败操作序列的自动缩短（ddmin）
+# 受检模块失败操作序列的自动缩短，算法是 ddmin
 #
-# 做什么：给一份操作文件（首行 `module m1..m6`，其后每行一个操作），反复删掉一段操作，
-# 用 Lean 模型（gen_vectors --expects）与 C++ 模块（agentxx_test --verify-eval）各算一遍，
+# 做什么：给一份操作文件，首行是 `module <模块名>`，其后每行一个操作。脚本反复删掉一段操作，
+# 用 Lean 模型的 gen_vectors --expects 与 C++ 模块的 agentxx_test --verify-eval 各算一遍，
 # 只要两边结果仍然不一致就保留更短的序列，最后打印最短的失败序列与不一致的那一行。
 #
 # 说明：
 #   - 操作文件的写法见 agent/test/lean/GenVectors.lean 的 `--expects`；
-#     agentxx_test state_machine 失败时会把失败段写到临时目录（agentxx_verify_repro_*.txt）
+#     agentxx_test state_machine 失败时会把失败段写到临时目录的 agentxx_verify_repro_*.txt
 #   - 每次求值各调用一次 lake exe 与 agentxx_test，--max-runs 限制最多跑多少次求值
 #
 # 用法：
@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$ops_file" ]; then
-  echo "[verify_shrink] 需要操作文件（--ops <文件>）" >&2
+  echo "[verify_shrink] 需要操作文件，用 --ops <文件> 指定" >&2
   exit 2
 fi
 if [ ! -f "$ops_file" ]; then
@@ -67,7 +67,7 @@ do
   fi
 done
 if [ -z "$lake" ]; then
-  echo "[verify_shrink] 找不到 lake（Lean 4 工具链）: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH" >&2
+  echo "[verify_shrink] 找不到 lake，需要 Lean 4 工具链: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH" >&2
   exit 1
 fi
 
@@ -85,7 +85,7 @@ if [ -z "$test_exe" ]; then
   done
 fi
 if [ -z "$test_exe" ] || [ ! -x "$test_exe" ]; then
-  echo "[verify_shrink] 找不到 agentxx_test（或不可执行），用 --test-exe 指定" >&2
+  echo "[verify_shrink] 找不到 agentxx_test，或它不可执行，用 --test-exe 指定" >&2
   exit 1
 fi
 
@@ -107,7 +107,7 @@ while IFS= read -r raw; do
   ops+=("$t")
 done < "$ops_file"
 if [ -z "$module" ]; then
-  echo "[verify_shrink] $ops_file 缺少首行 'module m1..m6'" >&2
+  echo "[verify_shrink] $ops_file 缺少首行 'module <模块名>'" >&2
   exit 2
 fi
 
@@ -124,7 +124,7 @@ write_ops() {
   } > "$ops_tmp"
 }
 
-# 两边各算一遍：不一致返回 0，一致（或某边算不出来）返回 1
+# 两边各算一遍：不一致返回 0，一致或某一边算不出来时返回 1
 mismatch() {
   runs=$((runs + 1))
   write_ops "$@"
@@ -145,7 +145,7 @@ if ! mismatch "${ops[@]}"; then
 fi
 
 # ddmin：把序列切成 n 段，逐段删除，还能复现就留下更短的，并把 n 减小；
-# 一轮都删不掉时把分块变细（n 翻倍），直到每块只有一步
+# 一轮都删不掉时把分块变细，n 翻倍，直到每块只有一步
 cur=("${ops[@]}")
 n=2
 while [ "${#cur[@]}" -ge 2 ] && [ "$runs" -lt "$max_runs" ]; do
@@ -187,12 +187,12 @@ write_ops "${cur[@]}"
 grep -v '^#' "$out_dir/expects.txt" | sed -e 's/[[:space:]]*$//' > "$tmp_root/lean.txt" || true
 "$test_exe" --verify-eval "$ops_tmp" | sed -e 's/[[:space:]]*$//' > "$tmp_root/cpp.txt"
 
-echo "[verify_shrink] 最短失败序列（${#cur[@]} 步，求值 $runs 次）:"
+echo "[verify_shrink] 最短失败序列，${#cur[@]} 步，求值 $runs 次:"
 echo "module $module"
 if [ "${#cur[@]}" -gt 0 ]; then printf '%s\n' "${cur[@]}"; fi
 diff_out="$(diff "$tmp_root/lean.txt" "$tmp_root/cpp.txt" || true)"
 if [ -n "$diff_out" ]; then
-  echo "[verify_shrink] 两边结果不一致（< 模型  > 实现）:"
+  echo "[verify_shrink] 两边结果不一致，< 是模型，> 是实现:"
   printf '%s\n' "$diff_out"
 fi
 if [ -n "$out_file" ]; then

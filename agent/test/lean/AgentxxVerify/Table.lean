@@ -1,9 +1,9 @@
 /-
-记录表模型：编号 → 记录的表（容量、重复键、满表、按键回收）。
+记录表模型：编号到记录的表，包括容量、重复键、满表和按键回收。
 
-M3 / M4 / M5 / M6 的模型都是单个记录的状态机；C++ 侧是多条记录的表。生成器
-（`GenVectors.lean`）与表级操作共用这里的定义，表语义（容量、键不重复、每条记录
-满足单记录不变式、回收只删一条）在这里证明。
+Task / Event / Extension / Subscriber 的模型都是单个记录的状态机，C++ 侧是多条记录的表。
+生成器 `GenVectors.lean` 与表级操作共用这里的定义，下面证明表级的性质：容量、键不重复、
+每条记录满足单记录不变式、回收只删一条。
 
 表的记录顺序与生成器一致：新增的键放到表头，更新已有键时留在原位。
 -/
@@ -11,7 +11,7 @@ import AgentxxVerify.Common
 
 namespace AgentxxVerify
 
-/-- 记录表：容量 + 键到记录的对应表（线性查找） -/
+/-- 记录表：容量与键到记录的映射，用线性查找 -/
 structure Table (R : Type) where
   cap     : Nat := 4
   records : List (Nat × R) := []
@@ -27,7 +27,7 @@ def empty (cap : Nat := 4) : Table R := { cap := cap, records := [] }
 /-- 表里有多少条记录 -/
 def size (t : Table R) : Nat := t.records.length
 
-/-- 从记录列表里按键找记录（找到第一个就返回） -/
+/-- 从记录列表里按键找记录，找到第一个就返回 -/
 def lookupList (l : List (Nat × R)) (k : Nat) : Option R :=
   match l with
   | [] => none
@@ -52,7 +52,7 @@ def put (t : Table R) (k : Nat) (r : R) : Table R :=
   else
     { t with records := (k, r) :: t.records }
 
-/-- 删掉一条记录（按键） -/
+/-- 按键删掉一条记录 -/
 def del (t : Table R) (k : Nat) : Table R :=
   { t with records := t.records.filter (fun p => p.1 != k) }
 
@@ -62,7 +62,7 @@ def insert (t : Table R) (k : Nat) (r : R) : Table R × Code :=
   else if t.size ≥ t.cap then (t, .full)
   else ({ t with records := (k, r) :: t.records }, .ok)
 
-/-- 表里的键（按记录顺序） -/
+/-- 表里的键，按记录顺序列出 -/
 def keys (t : Table R) : List Nat := t.records.map Prod.fst
 
 /-- 键不重复 -/
@@ -227,7 +227,7 @@ theorem has_insert_ok_false (t : Table R) (k : Nat) (r : R)
   · simp [insert, hh] at h
   · exact Bool.eq_false_iff.mpr hh
 
-/-- 成功登记不会超容量（原来就不超的话） -/
+/-- 成功登记不会超容量，前提是原来就没超 -/
 theorem size_le_cap_of_insert_ok (t : Table R) (k : Nat) (r : R)
     (_hinv : t.size ≤ t.cap) (h : (t.insert k r).2 = .ok) :
     (t.insert k r).1.size ≤ (t.insert k r).1.cap := by
@@ -245,7 +245,7 @@ theorem size_le_cap_of_insert_ok (t : Table R) (k : Nat) (r : R)
       have hsize : t.records.length = t.size := rfl
       omega
 
-/-- 成功登记之后键不重复（原来不重复的话） -/
+/-- 成功登记之后键不重复，前提是原来就不重复 -/
 theorem keys_unique_of_insert_ok (t : Table R) (k : Nat) (r : R)
     (hinv : t.KeysUnique) (h : (t.insert k r).2 = .ok) : (t.insert k r).1.KeysUnique := by
   have hnot : t.has k = false := has_insert_ok_false t k r h
@@ -450,7 +450,7 @@ theorem step_some (t : Table R) (k : Nat) (f : R → R × Code) (s : R)
     (h : t.get k = some s) : step t k f = (t.put k (f s).1, (f s).2) := by
   simp [step, h]
 
-/-- 表内转移保持记录级不变式（转移函数保持时） -/
+/-- 表内转移保持记录级不变式，前提是转移函数保持它 -/
 theorem step_records_inv (t : Table R) (k : Nat) (f : R → R × Code) (inv : R → Prop)
     (hinv : t.RecordsInv inv) (hf : ∀ s, inv s → inv (f s).1) :
     (step t k f).1.RecordsInv inv := by
@@ -473,7 +473,7 @@ theorem step_keys_unique (t : Table R) (k : Nat) (f : R → R × Code) (h : t.Ke
     rw [keys_put_of_has t k (f s).1 hh]
     exact h
 
-/-- 表内转移也不改变记录数（更新的键已经在表里） -/
+/-- 更新已有键时表内转移不改变记录数 -/
 theorem step_size_le_cap (t : Table R) (k : Nat) (f : R → R × Code) (hcap : t.size ≤ t.cap) :
     (step t k f).1.size ≤ (step t k f).1.cap := by
   unfold step
@@ -547,7 +547,7 @@ theorem forgetIf_keeps_other (t : Table R) (k j : Nat) (cond : R → Bool) (h : 
 
 /-! ### 保持三条表级不变式的辅助引理 -/
 
-/-- 登记失败（重复键或满表）时表不变 -/
+/-- 登记失败时表不变，失败原因是重复键或满表 -/
 theorem insert_not_ok_eq (t : Table R) (k : Nat) (r : R)
     (h : (t.insert k r).2 ≠ .ok) : (t.insert k r).1 = t := by
   by_cases hh : t.has k = true
@@ -569,7 +569,7 @@ theorem insert_keeps (t : Table R) (k : Nat) (r : R) (inv : R → Prop)
     rw [heq]
     exact ⟨hcap, hu, hinv⟩
 
-/-- 键已经在表里时写记录保持三条表级不变式（不会多出一条记录） -/
+/-- 键已经在表里时，写记录保持三条表级不变式，不会多出一条记录 -/
 theorem put_keeps (t : Table R) (k : Nat) (r : R) (inv : R → Prop)
     (hcap : t.size ≤ t.cap) (hu : t.KeysUnique) (hinv : t.RecordsInv inv)
     (hr : inv r) (hh : t.has k = true) :
@@ -582,7 +582,7 @@ theorem put_keeps (t : Table R) (k : Nat) (r : R) (inv : R → Prop)
     rw [keys_put_of_has t k r hh]
     exact hu
 
-/-- 表内对一条记录做转移保持三条表级不变式（转移函数保持记录不变式时） -/
+/-- 表内对一条记录做转移保持三条表级不变式，前提是转移函数保持记录不变式 -/
 theorem step_keeps (t : Table R) (k : Nat) (f : R → R × Code) (inv : R → Prop)
     (hcap : t.size ≤ t.cap) (hu : t.KeysUnique) (hinv : t.RecordsInv inv)
     (hf : ∀ s, inv s → inv (f s).1) :

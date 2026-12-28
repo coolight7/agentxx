@@ -133,7 +133,7 @@ Code SessionModule::declare_tool(uint64_t epoch) noexcept {
         return Code::WrongPhase;
     }
     rec_.callsDeclared += 1;
-    // 记下未配对调用的位置（用当前日志序号）
+    // 记录未配对调用的位置，用当前日志序号
     rec_.hasOpenPair = true;
     rec_.openPairAt  = rec_.lastSeq;
     return Code::Ok;

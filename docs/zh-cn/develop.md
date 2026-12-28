@@ -121,9 +121,9 @@ agentxx tui
 [design/verification.md](design/verification.md)。
 
 - 改受检模块的状态或转移：同时改 Lean 模型与证明，跑 `agent/script/lean_check.ps1`
-  （Linux / macOS 用 `lean_check.sh`）重新生成测试向量；只核对不加参数改为 `-Check`。
+  重新生成测试向量，Linux 与 macOS 上使用 `lean_check.sh`；只核对、不改文件时加 `-Check`。
 - `agentxx_test state_machine` 回放测试向量并运行定向用例；`agentxx_test boundaries`
   检查模块边界与凭据工厂不进产品代码。
-- ESBMC 有界检查：`agent/script/esbmc_check.ps1`（未安装时退出码 2）。
-- 接入点（`Session`、`PluginManager`、`EventHub` 等）调受检模块时，判定码不是 `Ok`
-  只记日志，不改现有行为。
+- ESBMC 有界检查用 `agent/script/esbmc_check.ps1`，未安装时退出码 2。
+- 接入点调受检模块时，判定码不是 `Ok` 只记日志，不改现有行为；接入点有 `Session`、
+  `PluginManager`、`EventHub` 等。

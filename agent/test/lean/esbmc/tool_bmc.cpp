@@ -1,21 +1,21 @@
-// ESBMC 有界检查入口：M2 ToolModule 的转移规则副本。
+// ESBMC 有界检查入口：ToolModule 的转移规则副本。
 //
 // 这份文件按 `agent/lib/src/verify/tool_module.cpp` 的转移规则写成不依赖 C++ 标准库的
-// 形式（定长数组 + 整数状态），供 ESBMC 直接解析。检查内容：
-//   - 不变量：位置轮次不超过当前轮次；在用位置的轮次等于当前轮次或已到终态
-//   - 语义性质：满表拒绝、一次授权只能派发一次、结算/发布各一次、取消围栏
-//   - 数组下标不越界（ESBMC 的边界检查）
+// 形式，只用定长数组与整数状态，供 ESBMC 直接解析。检查内容：
+//   - 不变量：位置轮次不超过当前轮次；在用的位置轮次等于当前轮次或已到终态
+//   - 语义性质：满表拒绝、一次授权只能派发一次、结算与发布各一次、取消后旧凭据失效
+//   - 数组下标不越界，这是 ESBMC 的边界检查
 //
-// 它检查的是有界步数内的真实 C++ 规则（不是完整证明）；完整状态机与任意步数的结论由
-// `agent/test/lean/AgentxxVerify/M2Tool.lean` 的 Lean 证明给出。
+// 它检查的是有界步数内的真实 C++ 规则，不是完整证明；完整状态机与任意步数的结论由
+// `agent/test/lean/AgentxxVerify/Tool.lean` 的 Lean 证明给出。
 //
-// 运行：`agent/script/esbmc_check.ps1` / `.sh`（循环 4 步、`--unwind 10`、`--ir`，
-// 耗时与结论见 docs/zh-cn/design/verification.md §4.2）。
+// 运行：`agent/script/esbmc_check.ps1` 与 `.sh`，循环 4 步、`--unwind 10`、`--ir`，
+// 耗时与结论见 docs/zh-cn/design/verification.md §4.2。
 //
 // 不是 ESBMC 时也能编译运行：nondet_uint 换成固定种子的伪随机数，用来复核这份规则副本
-// 自己的断言是否成立（`clang++ m2_tool_bmc.cpp && ./a.out`）。
+// 自己的断言是否成立，例如 `clang++ tool_bmc.cpp && ./a.out`。
 //
-// 判断是不是 ESBMC：8.x 在运行时定义 `__ESBMC_execution`（见发行包的 include/esbmc.h），
+// 判断是不是 ESBMC：8.x 在运行时定义 `__ESBMC_execution`，见发行包的 include/esbmc.h，
 // 不定义 `__ESBMC__`；两个都认。
 
 #if defined(__ESBMC_execution) || defined(__ESBMC__)
@@ -23,7 +23,7 @@ extern "C" unsigned int nondet_uint(void);
 #include <cassert>
 #define BMC_ASSERT(x) assert(x)
 #else
-// 本地复核（非 ESBMC）：用固定种子的伪随机数代替 nondet_uint，不依赖标准库头
+// 本地复核，非 ESBMC：用固定种子的伪随机数代替 nondet_uint，不依赖标准库头
 extern "C" int printf(const char*, ...);
 extern "C" void exit(int);
 #define BMC_ASSERT(x)                                                  \
@@ -41,7 +41,7 @@ unsigned int nondet_uint(void) {
 #endif
 
 // 取一个有界非确定值：ESBMC 下用 assume 限定范围，本地复核用取模。
-// 不直接写 `nondet_uint() % k`：取模会拖慢求解（同一份入口、4 步：取模 82 秒，assume 56 秒）。
+// 不直接写 `nondet_uint() % k`：取模会拖慢求解，同一份入口 4 步时取模要 82 秒，assume 只要 56 秒。
 unsigned int pick(unsigned int k) {
     unsigned int v = nondet_uint();
 #if defined(__ESBMC_execution) || defined(__ESBMC__)
@@ -293,7 +293,7 @@ int main() {
 
     // 有界步数的非确定性转移序列：每步挑一个操作与一个凭据，转移后检查不变量。
     // 步数取 4：Z3 的求解时间随步数增长很快，4 步已覆盖声明 -> 决定 -> 授权 -> 派发 ->
-    // 结算 -> 发布与取消的序列（详见 docs/zh-cn/design/verification.md §4.2）。
+    // 结算、发布与取消的序列，详见 docs/zh-cn/design/verification.md §4.2。
     for (int stepIndex = 0; stepIndex < 4; ++stepIndex) {
         unsigned int op    = pick(9);
         unsigned int slot  = pick(CAP);

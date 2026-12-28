@@ -1,12 +1,12 @@
-# 受检模块失败操作序列的自动缩短（ddmin）
+# 受检模块失败操作序列的自动缩短，算法是 ddmin
 #
-# 做什么：给一份操作文件（首行 `module m1..m6`，其后每行一个操作），反复删掉一段操作，
-# 用 Lean 模型（gen_vectors --expects）与 C++ 模块（agentxx_test --verify-eval）各算一遍，
+# 做什么：给一份操作文件，首行是 `module <模块名>`，其后每行一个操作。脚本反复删掉一段操作，
+# 用 Lean 模型的 gen_vectors --expects 与 C++ 模块的 agentxx_test --verify-eval 各算一遍，
 # 只要两边结果仍然不一致就保留更短的序列，最后打印最短的失败序列与不一致的那一行。
 #
 # 说明：
 #   - 操作文件的写法见 agent/test/lean/GenVectors.lean 的 `--expects`；
-#     agentxx_test state_machine 失败时会把失败段写到临时目录（agentxx_verify_repro_*.txt）
+#     agentxx_test state_machine 失败时会把失败段写到临时目录的 agentxx_verify_repro_*.txt
 #   - 每次求值各调用一次 lake exe 与 agentxx_test，-MaxRuns 限制最多跑多少次求值
 #
 # 用法：
@@ -49,14 +49,14 @@ function Find-Lake {
 
 $lake = Find-Lake
 if (-not $lake) {
-    Write-Output '[verify_shrink] 找不到 lake（Lean 4 工具链）: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH'
+    Write-Output '[verify_shrink] 找不到 lake，需要 Lean 4 工具链: 设置 AGENTXX_LEAN_BIN 或把它放进 PATH'
     exit 1
 }
 if ($TestExe -eq '') {
     $TestExe = Join-Path $agentDir 'build\windows-debug\exec\agentxx_test.exe'
 }
 if (-not (Test-Path $TestExe)) {
-    Write-Output "[verify_shrink] 找不到 agentxx_test: $TestExe（先跑 agent/script/windows_debug_build.bat）"
+    Write-Output "[verify_shrink] 找不到 agentxx_test: $TestExe，先跑 agent/script/windows_debug_build.bat"
     exit 1
 }
 
@@ -73,7 +73,7 @@ foreach ($line in Get-Content -Path $OpsFile) {
     if ($t -ne '') { $list.Add($t) }
 }
 if ($module -eq '') {
-    Write-Output "[verify_shrink] $OpsFile 缺少首行 ``module m1..m6``"
+    Write-Output "[verify_shrink] $OpsFile 缺少首行 ``module <模块名>``"
     exit 2
 }
 
@@ -88,7 +88,7 @@ function Write-Ops([string[]]$lines) {
     [IO.File]::WriteAllText($opsPath, $text + "`n", [Text.UTF8Encoding]::new($false))
 }
 
-# 两边各算一遍：不一致返回 $true，一致（或某边算不出来）返回 $false
+# 两边各算一遍：不一致返回 $true，一致或某一边算不出来时返回 $false
 function Test-Mismatch([string[]]$lines) {
     $script:runs++
     Write-Ops $lines
@@ -121,7 +121,7 @@ if (-not (Test-Mismatch $cur)) {
 }
 
 # ddmin：把序列切成 n 段，逐段删除，还能复现就留下更短的，并把 n 减小；
-# 一轮都删不掉时把分块变细（n 翻倍），直到每块只有一步
+# 一轮都删不掉时把分块变细，n 翻倍，直到每块只有一步
 $n = 2
 while ($cur.Count -ge 2 -and $script:runs -lt $MaxRuns) {
     $chunk   = [int][Math]::Ceiling($cur.Count / [double]$n)
@@ -162,7 +162,7 @@ $lean = @(
 )
 $cpp = @(& $TestExe --verify-eval $opsPath)
 
-Write-Output ("[verify_shrink] 最短失败序列（" + $cur.Count + " 步，求值 " + $script:runs + " 次）:")
+Write-Output ("[verify_shrink] 最短失败序列，" + $cur.Count + " 步，求值 " + $script:runs + " 次:")
 Write-Output ("module " + $module)
 foreach ($l in $cur) { Write-Output $l }
 for ($i = 0; $i -lt [Math]::Min($lean.Count, $cpp.Count); $i++) {

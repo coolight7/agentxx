@@ -15,7 +15,7 @@ C++23 实现的 AI Agent，编译器启用 C++26/C17。可编译为独立可执�
 - [docs/zh-cn/design/ffi.md](docs/zh-cn/design/ffi.md)：FFI 接口
 - [docs/zh-cn/design/configuration.md](docs/zh-cn/design/configuration.md)：配置与设置边界
 - [docs/zh-cn/design/implementation-notes.md](docs/zh-cn/design/implementation-notes.md)：实现注意事项
-- [docs/zh-cn/design/verification.md](docs/zh-cn/design/verification.md)：受检模块与形式化验证（状态机、不变量、怎样跑 Lean 与 ESBMC）
+- [docs/zh-cn/design/verification.md](docs/zh-cn/design/verification.md)：受检模块与形式化验证，含状态机、不变量与怎样跑 Lean 和 ESBMC
 - [docs/zh-cn/develop.md](docs/zh-cn/develop.md)：开发指南（测试、工具、中间件、编译排障）
 
 大幅修改代码时，更新对应设计文档；规则与文档冲突时以本文件为准，并修正文档。
@@ -193,44 +193,45 @@ ui / session / wire / self / timer / keybind）。增删接口表要同时改
 同名 op）；改 FFI 接口时同步改 [ffi.md](docs/zh-cn/design/ffi.md)、
 `agent/ffi/dart/ffigen.yaml` 与示例。
 
-### 3.8 受检模块（verify）
+### 3.8 受检模块 verify
 
 控制类的状态机集中在 `agent/lib/include/agentxx/verify/` 与 `agent/lib/src/verify/`，
 与 `agent/test/lean/AgentxxVerify/` 的 Lean 模型同名同义；说明见
 [verification.md](docs/zh-cn/design/verification.md)。
 
 - 改受检模块的状态或转移时，同时改 Lean 模型与证明，跑 `agent/script/lean_check.ps1`
-  重新生成测试向量（`agent/test/fixtures/state_machine/`），并让 `agentxx_test state_machine`
-  （定向用例与向量回放）通过；
-- Lean 侧文件分工：`Table.lean` / `TableOps.lean` 是记录表、表级操作与表级可达不变量，
-  `Spec.lean` 是每个操作的规范（判定码 `<操作>_code`、取值 `<操作>_spec`），`Reach.lean`
-  是可达状态不变量、单调性、不可达结论与反例；新增或改名模型操作、判定码、枚举、结构字段
-  时同步改 `Schema.lean` 的导出清单（含规范定理与字段默认值），`gen_vectors` 会重写
-  `agent/test/fixtures/state_machine/schema.txt`，由 `agentxx_test state_machine` 的
-  `testVerifySchema` 与 C++ 声明表双向对照：字段顺序要一致，字段默认值要等于 C++ 默认构造
-  的记录（两侧表示不同的字段登记 `kFieldDefaultSkips`），每个模型操作要有规范定理（一组定理给
-  规范的操作登记 `specExemptions` 与 `kSpecExempt`，目前只有 `Tool.cancel`）；
-  模型操作在产品里找不到调用点时要列进 `test_state_machine.cpp` 的 `kNotWired`
-  （`testVerifyCoverage` 检查，现在为空）；
-- 运行时核对：中等级在转移后核对涉及的那条记录，高等级遍历记录表（事件表、任务表、
-  工具位置表、宽限到点的订阅表、插件挂载表），累计计数在诊断包的 `## verify checks` 段
-  （`verify::runtimeStats()`，含按模块分列）；测试可用环境变量
-  `AGENTXX_VERIFY_CHECK_LEVEL` / `AGENTXX_VERIFY_ON_FAIL` 覆盖等级与处理方式（断言模式
-  回归）；开销看 `agentxx_benchmark verify_runtime`；向量以外，`gen_vectors --expects <文件>`
-  与 `agentxx_test --verify-eval <文件>` 按给定操作序列分别跑模型与 C++，
-  `verify_shrink.ps1` / `.sh` 把不一致缩到最短序列，`verify_scan.ps1` / `.sh` 多种子扫描
-  比对两边结果并自动缩短失败的序列；
+  重新生成测试向量到 `agent/test/fixtures/state_machine/`，并让 `agentxx_test state_machine`
+  通过，其中包含定向用例与向量回放；
+- Lean 侧文件分工：`Table.lean` 与 `TableOps.lean` 是记录表、表级操作与表级可达不变量；
+  `Spec.lean` 是每个操作的规范，判定码定理为 `<操作>_code`，取值定理为 `<操作>_spec`；
+  `Reach.lean` 是可达状态不变量、单调性、不可达结论与反例。新增或改名模型操作、判定码、
+  枚举、结构字段时同步改 `Schema.lean` 的导出清单，其中含规范定理与字段默认值；
+  `gen_vectors` 会重写 `agent/test/fixtures/state_machine/schema.txt`，
+  由 `agentxx_test state_machine` 的 `testVerifySchema` 与 C++ 声明表双向对照：
+  字段顺序要一致，字段默认值要等于 C++ 默认构造的记录，两侧表示不同的字段登记在
+  `kFieldDefaultSkips`；每个模型操作要有规范定理，一组定理给规范的操作登记
+  `specExemptions` 与 `kSpecExempt`，目前只有 `Tool.cancel`；模型操作在产品里找不到
+  调用点时要列进 `test_state_machine.cpp` 的 `kNotWired`，`testVerifyCoverage` 会检查，
+  现在为空；
+- 运行时核对：中等级在转移后核对涉及的那条记录，高等级遍历记录表，包括事件表、任务表、
+  工具位置表、宽限到点的订阅表与插件挂载表。累计计数在诊断包的 `## verify checks` 段，
+  来自 `verify::runtimeStats()`，含按模块分列。测试可用环境变量
+  `AGENTXX_VERIFY_CHECK_LEVEL` 与 `AGENTXX_VERIFY_ON_FAIL` 覆盖等级与处理方式，用于断言
+  模式回归。开销看 `agentxx_benchmark verify_runtime`。向量以外，
+  `gen_vectors --expects <文件>` 与 `agentxx_test --verify-eval <文件>` 按给定操作序列
+  分别跑模型与 C++；`verify_shrink.ps1` 与 `.sh` 把不一致缩到最短序列；
+  `verify_scan.ps1` 与 `.sh` 多种子扫描比对两边结果，并自动缩短失败的序列；
 - `verify` 是 lib 的叶子子模块，不引用其它子模块；其它子模块引用它要在 `boundaries` 规则 18
   的清单里登记；
 - 凭据只能由受检模块签发；测试回放用的凭据工厂 `agentxx::verify::TokenReplay` 不得进入
-  产品代码（`boundaries` 会检查）；
-- 接入点调用受检模块时，判定码不是 `Ok` 走 `verify::check` / `verify::checkf` 上报，不改
-  现有行为（处理方式为 `warn` 时只记警告，为 `assert` 时断言失败）；与模型的差异写到
+  产品代码，`boundaries` 会检查；
+- 接入点调用受检模块时，判定码不是 `Ok` 用 `verify::check` 或 `verify::checkf` 上报，
+  不改现有行为：处理方式为 `warn` 时只记警告，为 `assert` 时断言失败。与模型的差异写到
   `verification.md` 的 §2.3 各小节；
-- 接入点整块包在 `if constexpr (verify::kRuntimeChecks)` 里：CMake 选项
-  `AGENTXX_VERIFY_RUNTIME_CHECKS` 控制它（Debug 默认开、Release 默认关），关掉时模块调用
-  与上报都不参与编译；打开的构建里由配置 `verify.check_level`（低 / 中 / 高，默认中）与
-  `verify.on_fail`（警告 / 断言，默认警告）决定查多少、出错怎么处理，见 `verification.md` §3。
+- 接入点整块包在 `if constexpr (verify::kRuntimeChecks)` 里，由 CMake 选项
+  `AGENTXX_VERIFY_RUNTIME_CHECKS` 控制，Debug 默认开，Release 默认关。关掉时模块调用与
+  上报都不参与编译。打开的构建里由配置 `verify.check_level` 与 `verify.on_fail` 决定查多少、
+  出错怎么处理，取值见 `verification.md` §3。
 
 ## 4. 构建与测试
 

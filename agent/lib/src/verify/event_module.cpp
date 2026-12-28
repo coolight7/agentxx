@@ -3,7 +3,7 @@
 namespace agentxx::verify {
 
 namespace {
-/// 订阅者能否发布：owner 或掩码里登记过（与 Lean `canPublish` 一致）
+/// 订阅者能否发布：owner 或掩码里登记过，与 Lean `canPublish` 一致
 [[nodiscard]] bool canPublish(const EventRecord& rec, uint32_t who) noexcept {
     if (who == rec.owner) {
         return true;

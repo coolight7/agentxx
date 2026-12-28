@@ -1,19 +1,19 @@
 import AgentxxVerify.Common
 
 /-!
-M2 ToolModule：一次工具调用的生命周期（声明 → 决策 → 授权 → 派发 → 结算 → 发布）、
-取消围栏与槽位代次。
+ToolModule：一次工具调用的生命周期，从声明、决策、授权、派发、结算到发布；
+取消之后旧凭据失效，位置复用时代次递增。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/tool_module.h`，实现
-`agent/lib/src/verify/tool_module.cpp`）：
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/tool_module.h`，
+实现在 `agent/lib/src/verify/tool_module.cpp`：
 
 | Lean            | C++                                      |
 |-----------------|------------------------------------------|
 | `Phase`         | `verify::CallPhase`                      |
-| `State`         | `verify::ToolModule` 的槽位表与 `epoch_` |
-| `Token`         | `verify::CallToken` / `AskToken` / `ToolGrant` / `DispatchToken` / `SettleToken`（同一个 idx+gen，C++ 用不同类型区分用途） |
+| `State`         | `verify::ToolModule` 的位置表与 `epoch_` |
+| `Token`         | `verify::CallToken` / `AskToken` / `ToolGrant` / `DispatchToken` / `SettleToken`，都是同一个 idx+gen，C++ 用不同类型区分用途 |
 | `declare`       | `ToolModule::declare`                    |
-| `decide`        | `ToolModule::decide`（`ask` 时同时签发 AskToken） |
+| `decide`        | `ToolModule::decide`，`ask` 时同时签发 AskToken |
 | `resolveAsk`    | `ToolModule::resolve_ask`                |
 | `grant`         | `ToolModule::grant`                      |
 | `dispatch`      | `ToolModule::dispatch`                   |
@@ -21,37 +21,37 @@ M2 ToolModule：一次工具调用的生命周期（声明 → 决策 → 授权
 | `publish`       | `ToolModule::publish`                    |
 | `cancel`        | `ToolModule::cancel`                     |
 | `stepEnd`       | `ToolModule::step_end`                   |
-| `Code`          | `verify::Code`（判定码）                 |
+| `Code`          | `verify::Code`，判定码                  |
 
-模型里的容量 `Cap` 固定为 4（见 `Common.lean`）；C++ 侧的槽位表容量可配置，
-满表拒绝的结论不依赖具体容量（`freeSlot_none` 对任意表成立）。
+模型里的容量 `Cap` 固定为 4，见 `Common.lean`。C++ 侧的位置表容量可配置，
+满表拒绝的结论不依赖具体容量，`freeSlot_none` 对任意表成立。
 
-证明的性质（对应 `plan.md` §6.1 的 M2-a、M2-b）：
+证明的性质：
 
 - `inv_*`：不变量在每一步转移后保持；
-- `declare_generation_grows`：槽位复用时新代次严格更大，因此旧 token 被拒；
+- `declare_generation_grows`：位置复用时新代次严格更大，因此旧 token 被拒；
 - `dispatch_once` / `settle_once` / `publish_once`：一次授权只能派发一次，结算与发布各一次；
-- `cancel_fence`：取消之后只有已结算的槽位还能被 token 寻址；决定/询问/签发/派发/结算都失败；
-- `declare_full`：槽位满时声明被拒（不覆盖在用槽位）；
-- `stepEnd_ok_clears`：`stepEnd` 通过后该步的槽位都已回收。
+- `cancel_fence`：取消之后只有已结算的位置还能被 token 寻址；决定、询问、签发、派发、结算都失败；
+- `declare_full`：位置满时声明被拒，不会覆盖在用的位置；
+- `stepEnd_ok_clears`：`stepEnd` 通过后该步的位置都已回收。
 -/
 
-namespace AgentxxVerify.M2
+namespace AgentxxVerify.Tool
 
 /-- 一次工具调用的阶段。 -/
 inductive Phase
-  | free           -- 槽位空闲
+  | free           -- 位置空闲
   | declared       -- 已声明，等待参数修正后的权限判定
-  | denied         -- 判定拒绝（终态）
+  | denied         -- 判定拒绝，终态
   | askPending     -- 已发起询问，等待用户应答
-  | askRejected    -- 询问被拒 / 取消 / 不可用（终态）
+  | askRejected    -- 询问被拒、取消或不可用，终态
   | granted        -- 允许，授权尚未签发
   | grantIssued    -- 授权已签发，等待派发
   | dispatched     -- 执行体已启动
   | settled        -- 结果已知，等待发布
-  | published      -- 结果已发布（终态）
-  | canceledBefore -- 取消发生在派发之前（终态）
-  | canceledAfter  -- 取消发生在派发之后（终态）
+  | published      -- 结果已发布，终态
+  | canceledBefore -- 取消发生在派发之前，终态
+  | canceledAfter  -- 取消发生在派发之后，终态
   deriving DecidableEq, Repr
 
 /-- 终态：不再接受任何 token 转移。 -/
@@ -82,7 +82,7 @@ inductive CancelRoute
   | abortedBeforeDispatch   -- 未派发：直接写取消占位
   deriving DecidableEq, Repr
 
-/-- 一个槽位（只放定长字段：代次、轮次、步骤、调用方的标记、阶段）。 -/
+/-- 一个位置，只放定长字段：代次、轮次、步骤、调用方的标记、阶段 -/
 structure Slot where
   gen : Nat := 0
   epoch : Nat := 0
@@ -91,14 +91,14 @@ structure Slot where
   phase : Phase := .free
   deriving DecidableEq, Repr
 
-/-- 模块状态：当前轮次代次与有界槽位表。 -/
+/-- 模块状态：当前轮次代次与固定容量的位置表 -/
 structure State where
   epoch : Nat
   slots : Fin Cap → Slot
 
 def State.init : State := { epoch := 1, slots := fun _ => {} }
 
-/-- 凭据：槽位下标 + 代次。C++ 用不同的类型区分用途，模型里都用它。 -/
+/-- 凭据：位置下标加代次。C++ 用不同的类型区分用途，模型里都用它 -/
 structure Token where
   idx : Nat
   gen : Nat
@@ -113,7 +113,7 @@ structure Outcome where
   missing : List Token := []
   deriving DecidableEq, Repr
 
-/-- 按 token 取槽位：下标在界内、槽位在用、代次相符、轮次相符才返回。 -/
+/-- 按 token 取位置：下标在界内、位置在用、代次相符、轮次相符才返回 -/
 def tokenSlot (s : State) (tok : Token) : Option (Fin Cap) :=
   if h : tok.idx < Cap then
     if (s.slots ⟨tok.idx, h⟩).phase = .free then none
@@ -122,7 +122,7 @@ def tokenSlot (s : State) (tok : Token) : Option (Fin Cap) :=
     else some ⟨tok.idx, h⟩
   else none
 
-/-- 取不到槽位时的判定码（失败原因）。 -/
+/-- 取不到位置时的判定码，也就是失败原因 -/
 def tokenCode (s : State) (tok : Token) : Code :=
   if h : tok.idx < Cap then
     if (s.slots ⟨tok.idx, h⟩).phase = .free then .staleToken
@@ -131,15 +131,15 @@ def tokenCode (s : State) (tok : Token) : Code :=
     else .ok
   else .staleToken
 
-/-- 改一个槽位的阶段（其余字段不动）。 -/
+/-- 改一个位置的阶段，其余字段不动 -/
 def advance (s : State) (i : Fin Cap) (ph : Phase) : State :=
   { s with slots := upd s.slots i { s.slots i with phase := ph } }
 
-/-- 第一个空闲槽位（下标最小的）。 -/
+/-- 第一个空闲位置，下标最小 -/
 def freeSlot (s : State) : Option (Fin Cap) :=
   (List.finRange Cap).find? fun i => decide ((s.slots i).phase = .free)
 
-/-- 声明：占用一个空闲槽位，代次加一。 -/
+/-- 声明：占用一个空闲位置，代次加一 -/
 def declare (s : State) (step tag : Nat) : State × Outcome :=
   match freeSlot s with
   | none => (s, { code := .full })
@@ -150,7 +150,7 @@ def declare (s : State) (step tag : Nat) : State × Outcome :=
     ({ s with slots := upd s.slots i fresh },
      { code := .ok, token := some { idx := i.val, gen := fresh.gen }, tag := tag })
 
-/-- 权限判定（参数修正之后调用）。`ask` 时在结果里签发 AskToken。 -/
+/-- 权限判定，在参数修正之后调用。`ask` 时在结果里签发 AskToken -/
 def decide (s : State) (tok : Token) (d : Decision) (step : Nat) : State × Outcome :=
   match tokenSlot s tok with
   | none => (s, { code := tokenCode s tok })
@@ -182,7 +182,7 @@ def resolveAsk (s : State) (tok : Token) (o : AskOutcome) : State × Outcome :=
       | _ =>
         (advance s i .askRejected, { code := .ok, tag := sl.tag })
 
-/-- 允许路径签发授权（一次性）。 -/
+/-- 允许路径签发授权，每份授权只能派发一次 -/
 def grant (s : State) (tok : Token) : State × Outcome :=
   match tokenSlot s tok with
   | none => (s, { code := tokenCode s tok })
@@ -224,13 +224,13 @@ def publish (s : State) (tok : Token) : State × Outcome :=
     if sl.phase ≠ .settled then (s, { code := .wrongPhase })
     else (advance s i .published, { code := .ok, tag := sl.tag })
 
-/-- 取消时一次调用的处理方式（未派发 / 已结算保留 / 已派发未结算写取消信封）。 -/
+/-- 取消时一次调用的处理方式：未派发的取消，已结算的保留，已派发未结算的写取消信封 -/
 def cancelRoute : Phase → CancelRoute
   | .settled => .keep
   | .dispatched => .aborted
   | _ => .abortedBeforeDispatch
 
-/-- 取消后一个槽位的新值：在途调用转终态，已结算的保留结果但轮次跟到当前轮次。 -/
+/-- 取消后一个位置的新值：进行中的调用转终态，已结算的保留结果，轮次跟到当前轮次 -/
 def cancelSlot (s : State) (sl : Slot) : Slot :=
   match sl.phase with
   | .declared | .askPending | .granted | .grantIssued => { sl with phase := .canceledBefore }
@@ -238,7 +238,7 @@ def cancelSlot (s : State) (sl : Slot) : Slot :=
   | .settled => { sl with epoch := s.epoch + 1 }
   | _ => sl
 
-/-- 取消时一个槽位对应的一条结果：未空闲且在取消路径上的调用返回一条，终态与空闲的不返回 -/
+/-- 取消时一个位置对应的一条结果：未空闲且在取消路径上的调用返回一条，终态与空闲的不返回 -/
 def cancelOutcome (s : State) (i : Fin Cap) : Option Outcome :=
   let sl := s.slots i
   match sl.phase with
@@ -247,12 +247,12 @@ def cancelOutcome (s : State) (i : Fin Cap) : Option Outcome :=
             route := cancelRoute sl.phase } : Outcome)
   | _ => none
 
-/-- 取消：轮次代次前进，在途调用转入终态；返回需要写占位结果的调用。 -/
+/-- 取消：轮次代次前进，进行中的调用转入终态；返回需要写占位结果的调用 -/
 def cancel (s : State) : State × List Outcome :=
   ({ s with epoch := s.epoch + 1, slots := fun i => cancelSlot s (s.slots i) },
    (List.finRange Cap).filterMap (cancelOutcome s))
 
-/-- 步骤结束：还停留在该步且未到终态的调用（需要调用方补占位）。 -/
+/-- 步骤结束：还停留在该步且未到终态的调用，需要调用方补占位 -/
 def stepPending (s : State) (step : Nat) : List Token :=
   (List.finRange Cap).filterMap fun i =>
     let sl := s.slots i
@@ -260,13 +260,13 @@ def stepPending (s : State) (step : Nat) : List Token :=
       some { idx := i.val, gen := sl.gen }
     else none
 
-/-- 步骤结束通过后回收该步的槽位。 -/
+/-- 步骤结束通过后回收该步的位置 -/
 def stepFree (s : State) (step : Nat) : State :=
   { s with slots := fun i =>
       let sl := s.slots i
       if sl.phase ≠ .free ∧ sl.step = step then { sl with phase := .free } else sl }
 
-/-- 步骤结束：该步的调用全部到终态才通过，通过后回收这些槽位。 -/
+/-- 步骤结束：该步的调用全部到终态才通过，通过后回收这些位置 -/
 def stepEnd (s : State) (step : Nat) : State × Outcome :=
   if (stepPending s step).isEmpty then
     (stepFree s step, { code := .ok })
@@ -275,11 +275,11 @@ def stepEnd (s : State) (step : Nat) : State × Outcome :=
 
 /-! ### 不变量 -/
 
-/-- 单个槽位的不变量：在用槽位的轮次等于当前轮次，或者已到终态。 -/
+/-- 单个位置的不变量：在用的位置轮次等于当前轮次，或者已到终态 -/
 def SlotInv (epoch : Nat) (sl : Slot) : Prop :=
   sl.phase ≠ .free → sl.epoch = epoch ∨ sl.phase.isTerminal = true
 
-/-- 状态不变量：槽位轮次不超过当前轮次；每个槽位满足 `SlotInv`。 -/
+/-- 状态不变量：位置轮次不超过当前轮次；每个位置满足 `SlotInv` -/
 def Inv (s : State) : Prop :=
   (∀ i, (s.slots i).epoch ≤ s.epoch) ∧ (∀ i, SlotInv s.epoch (s.slots i))
 
@@ -288,7 +288,7 @@ theorem inv_init : Inv State.init := by
   · intro i; simp [State.init]
   · intro i; simp [SlotInv, State.init]
 
-/-- 改一个槽位后不变量保持（新槽位自己满足两条条件）。 -/
+/-- 改一个位置后不变量保持：新位置自己满足两条条件 -/
 theorem inv_set (s : State) (i : Fin Cap) (sl : Slot) (hs : Inv s)
     (hepoch : sl.epoch ≤ s.epoch) (hslot : SlotInv s.epoch sl) :
     Inv { s with slots := upd s.slots i sl } := by
@@ -302,14 +302,14 @@ theorem inv_set (s : State) (i : Fin Cap) (sl : Slot) (hs : Inv s)
     · subst hj; simpa [upd] using hslot
     · simpa [upd, hj] using hs.2 j
 
-/-- 只改阶段（`advance`）后不变量保持：原槽位在用时轮次等于当前轮次。 -/
+/-- 用 `advance` 只改阶段后不变量保持：原位置在用时轮次等于当前轮次 -/
 theorem inv_advance (s : State) (i : Fin Cap) (ph : Phase) (hs : Inv s)
     (hsame : (s.slots i).epoch = s.epoch) : Inv (advance s i ph) := by
   apply inv_set _ i _ hs
   · simp [hsame]
   · intro _; left; exact hsame
 
-/-! ### 槽位查找的性质 -/
+/-! ### 位置查找的性质 -/
 
 theorem tokenSlot_sound {s : State} {tok : Token} {i : Fin Cap}
     (h : tokenSlot s tok = some i) :
@@ -332,7 +332,7 @@ theorem tokenSlot_sound {s : State} {tok : Token} {i : Fin Cap}
           exact ⟨h1, by simpa using h2, by simpa using h3, rfl⟩
   · simp at h
 
-/-- 槽位阶段改成另一个非空闲阶段后，同一个 token 仍然指向同一个槽位。 -/
+/-- 位置阶段改成另一个非空闲阶段后，同一个 token 仍然指向同一个位置 -/
 theorem tokenSlot_advance {s : State} {tok : Token} {i : Fin Cap} (ph : Phase)
     (h : tokenSlot s tok = some i) (hne : ph ≠ .free) :
     tokenSlot (advance s i ph) tok = some i := by
@@ -354,7 +354,7 @@ theorem freeSlot_sound {s : State} {i : Fin Cap} (h : freeSlot s = some i) :
   have := List.find?_some h
   simpa using this
 
-/-- 判定码为 `ok` 时一定能取到槽位（两者对同一个 token 是同一套条件）。 -/
+/-- 判定码为 `ok` 时一定能取到位置：两者对同一个 token 是同一套条件 -/
 theorem tokenSlot_of_tokenCode_ok {s : State} {tok : Token} (h : tokenCode s tok = .ok) :
     ∃ i, tokenSlot s tok = some i := by
   unfold tokenCode at h
@@ -371,7 +371,7 @@ theorem tokenSlot_of_tokenCode_ok {s : State} {tok : Token} (h : tokenCode s tok
       · simp [hfree, hgen] at h
   · simp [hidx] at h
 
-/-- 取不到槽位时，判定码不是 `ok`。 -/
+/-- 取不到位置时，判定码不是 `ok` -/
 theorem tokenCode_ne_ok_of_tokenSlot_none {s : State} {tok : Token}
     (h : tokenSlot s tok = none) : tokenCode s tok ≠ .ok := by
   intro hok
@@ -462,14 +462,14 @@ theorem inv_publish (s : State) (tok : Token) (hs : Inv s) : Inv (publish s tok)
     · simpa [h1] using hs
     · simpa [h1] using inv_advance s i _ hs h.2.2.1
 
-/-- 取消后一个槽位的轮次不超过取消后的轮次。 -/
+/-- 取消后一个位置的轮次不超过取消后的轮次 -/
 theorem cancelSlot_epoch (s : State) (sl : Slot) (h : sl.epoch ≤ s.epoch) :
     (cancelSlot s sl).epoch ≤ s.epoch + 1 := by
   unfold cancelSlot
   rcases sl with ⟨gen, epoch, step, tag, phase⟩
   cases phase <;> simp_all <;> omega
 
-/-- 取消后一个槽位满足 `SlotInv`（终态，或轮次已跟到新轮次）。 -/
+/-- 取消后一个位置满足 `SlotInv`：终态，或轮次已跟到新轮次 -/
 theorem cancelSlot_inv (s : State) (sl : Slot) (h : sl.epoch ≤ s.epoch)
     (hi : SlotInv s.epoch sl) : SlotInv (s.epoch + 1) (cancelSlot s sl) := by
   unfold SlotInv cancelSlot
@@ -507,7 +507,7 @@ theorem inv_stepEnd (s : State) (step : Nat) (hs : Inv s) : Inv (stepEnd s step)
 
 /-! ### 安全性质 -/
 
-/-- 槽位复用时新代次严格更大：旧 token 的代次与新槽位不符，因而被拒。 -/
+/-- 位置复用时新代次严格更大：旧 token 的代次与新位置不符，因而被拒 -/
 theorem declare_generation_grows (s : State) (step tag : Nat)
     (hok : (declare s step tag).2.code = .ok) :
     ∃ i : Fin Cap, ∃ tok : Token,
@@ -523,7 +523,7 @@ theorem declare_generation_grows (s : State) (step tag : Nat)
     · simp [declare, hfree]
     · simp [declare, hfree, upd]
 
-/-- 槽位满时声明被拒（不覆盖在用槽位）。 -/
+/-- 位置满时声明被拒，不会覆盖在用的位置 -/
 theorem declare_full (s : State) (step tag : Nat) (h : freeSlot s = none) :
     (declare s step tag).2.code = .full ∧ (declare s step tag).1 = s := by
   unfold declare
@@ -591,20 +591,20 @@ theorem publish_once (s : State) (tok : Token)
       simp only [hl2]
       simp [advance, upd]
 
-/-- 取消后的槽位（若其轮次已跟到新轮次）必是取消前已结算的。 -/
+/-- 取消后的位置，若其轮次已跟到新轮次，一定是取消前已结算的 -/
 theorem cancelSlot_phase_of_epoch {s : State} {sl : Slot} (hle : sl.epoch ≤ s.epoch)
     (hep : (cancelSlot s sl).epoch = s.epoch + 1) : sl.phase = .settled := by
   unfold cancelSlot at hep
   rcases sl with ⟨gen, epoch, step, tag, phase⟩
   cases phase <;> simp_all <;> omega
 
-/-- 取消之后，只有取消前已结算的槽位还能被 token 寻址（用于发布保留的结果）。 -/
+/-- 取消之后，只有取消前已结算的位置还能被 token 寻址，用于发布保留的结果 -/
 theorem tokenSlot_cancel {s : State} (hs : Inv s) {tok : Token} {i : Fin Cap}
     (h : tokenSlot (cancel s).1 tok = some i) : (s.slots i).phase = .settled := by
   have hsound := tokenSlot_sound h
   exact cancelSlot_phase_of_epoch (hs.1 i) hsound.2.2.1
 
-/-- 取消之后，决定/询问/签发/派发/结算都不再可能成功（旧凭据一律被拒）。 -/
+/-- 取消之后，决定、询问、签发、派发、结算都不再可能成功，旧凭据一律被拒 -/
 theorem cancel_fence (s : State) (hs : Inv s) (tok : Token) :
     (decide (cancel s).1 tok .allow 0).2.code ≠ .ok ∧
     (resolveAsk (cancel s).1 tok .allowedOnce).2.code ≠ .ok ∧
@@ -633,7 +633,7 @@ theorem cancel_fence (s : State) (hs : Inv s) (tok : Token) :
     | none => simp [settle, hlook, tokenCode_ne_ok_of_tokenSlot_none hlook]
     | some i => simp [settle, hlook, hsettled hlook]
 
-/-- 步骤结束时，该步的槽位在通过后都已回收（阶段为空闲）。 -/
+/-- 步骤结束时，该步的位置在通过后都已回收，阶段为空闲 -/
 theorem stepEnd_ok_clears (s : State) (step : Nat)
     (hok : (stepEnd s step).2.code = .ok) :
     ∀ i : Fin Cap, (s.slots i).step = step → ((stepEnd s step).1.slots i).phase = .free := by
@@ -650,4 +650,4 @@ theorem stepEnd_ok_clears (s : State) (step : Nat)
       simp [hph]
   · simp [hempty] at hok
 
-end AgentxxVerify.M2
+end AgentxxVerify.Tool

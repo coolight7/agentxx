@@ -123,18 +123,18 @@ const char* routeName(CancelRoute route) {
 // Lean 生成的测试向量回放
 // ---------------------------------------------------------------------------
 
-/// 回放 `test/fixtures/state_machine/m2_tool_vectors.txt`：
+/// 回放 `test/fixtures/state_machine/tool_vectors.txt`：
 /// C++ 侧按同一顺序调用 verify::ToolModule，逐行比对判定码、新签发的凭据与缺失列表。
 /// 任何一行不一致都说明 C++ 转移函数与 Lean 模型出现了偏差。
-/// 一个模块的操作行求值器：把一行（`op 参数...`）交给 verify 模块，写出实际结果文本
+/// 一个模块的操作行求值器：把一行 `op 参数...` 交给 verify 模块，写出实际结果文本
 struct LineEvaluator {
     virtual ~LineEvaluator() = default;
     /// 返回 false 表示该行格式不对或操作未知
     virtual bool step(const std::vector<std::string_view>& parts, std::string* got) = 0;
 };
 
-/// 对 M2 模块（容量 4，与 Lean 侧 Cap 一致）执行一行操作，写出实际结果文本
-bool m2EvalStep(
+/// 对 Tool 模块执行一行操作，写出实际结果文本；容量 4，与 Lean 侧 Cap 一致
+bool toolEvalStep(
     std::unique_ptr<ToolModule>&         mod,
     const std::vector<std::string_view>& parts,
     std::string*                         got
@@ -294,7 +294,7 @@ bool m2EvalStep(
 }
 
 /// 向量回放不一致时，把当前段的操作行写到临时目录，方便交给 verify_shrink 缩短
-/// - 模块标记取自向量文件名（`m3_task_vectors.txt` → `m3`）
+/// - 模块标记取自向量文件名，例如 `task_vectors.txt` 对应 `task`
 struct ReproFile {
     std::string              moduleTag;
     std::vector<std::string> segment;
@@ -306,7 +306,7 @@ struct ReproFile {
     }
     void clear() { segment.clear(); }
     void add(std::string_view line) { segment.emplace_back(line); }
-    /// 写一次就够了；后面的行不是失败点（失败一次后状态已经分叉）
+    /// 写一次就够了；后面的行不是失败点，失败一次后状态已经分叉
     void write() {
         if (written) {
             return;
@@ -322,13 +322,13 @@ struct ReproFile {
         if (!ofs) {
             return;
         }
-        ofs << "# 受检模块测试失败的操作序列（可直接交给 agent/script/verify_shrink）\n";
+        ofs << "# 受检模块测试失败的操作序列，可直接交给 agent/script/verify_shrink\n";
         ofs << "module " << moduleTag << "\n";
         for (const auto& s : segment) {
             ofs << s << "\n";
         }
         ofs.close();
-        TEST_FAIL << "失败段已写到 " << file.string() << "（可用 agent/script/verify_shrink 缩短）"
+        TEST_FAIL << "失败段已写到 " << file.string() << "，可用 agent/script/verify_shrink 缩短"
                   << std::endl;
     }
 };
@@ -342,7 +342,7 @@ template <typename Step> void replayVectorFile(std::string_view relativePath, St
     if (!ifs) {
         ++XX_TEST_FAILED;
         TEST_FAIL << "缺少测试向量文件: " << path.string()
-                  << "（用 agent/script/lean_check 生成）" << std::endl;
+                  << "，可用 agent/script/lean_check 重新生成" << std::endl;
         return;
     }
     std::string line;
@@ -390,34 +390,34 @@ template <typename Step> void replayVectorFile(std::string_view relativePath, St
     XX_TEST_EXPECT_GE(replayed, size_t{100});
 }
 
-/// M2 模块的行求值器（状态在实例里）
-struct M2Eval : LineEvaluator {
+/// Tool 模块的行求值器，状态保存在实例里
+struct ToolEval : LineEvaluator {
     std::unique_ptr<ToolModule> mod = std::make_unique<ToolModule>(4);
     bool                        step(
         const std::vector<std::string_view>& parts, std::string* got
     ) override {
-        return m2EvalStep(mod, parts, got);
+        return toolEvalStep(mod, parts, got);
     }
 };
 
-/// 回放 m2_tool_vectors.txt：逐行调用 verify::ToolModule 并比对判定码、凭据与缺失列表
-void replayM2Vectors() {
-    M2Eval ev;
+/// 回放 tool_vectors.txt：逐行调用 verify::ToolModule 并比对判定码、凭据与缺失列表
+void replayToolVectors() {
+    ToolEval ev;
     replayVectorFile(
-        "test/fixtures/state_machine/m2_tool_vectors.txt",
+        "test/fixtures/state_machine/tool_vectors.txt",
         [&](const std::vector<std::string_view>& parts, std::string* got) {
             return ev.step(parts, got);
         }
     );
 }
 
-/// 取参数列表里第 `idx` 个无符号整数（取不到返回 false）
+/// 取参数列表里第 `idx` 个无符号整数，取不到返回 false
 bool argU32(const std::vector<std::string_view>& parts, size_t idx, uint32_t* out) {
     return idx < parts.size() && parseU32(parts[idx], out);
 }
 
-/// M1 操作行求值器
-struct M1Eval : LineEvaluator {
+/// Session 操作行求值器
+struct SessionEval : LineEvaluator {
     std::unique_ptr<SessionModule> mod = std::make_unique<SessionModule>();
     bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
@@ -539,18 +539,18 @@ struct M1Eval : LineEvaluator {
     }
 };
 
-/// 回放 m1_session_vectors.txt：逐行调用 verify::SessionModule 并比对判定码
-void replayM1Vectors() {
-    M1Eval ev;
+/// 回放 session_vectors.txt：逐行调用 verify::SessionModule 并比对判定码
+void replaySessionVectors() {
+    SessionEval ev;
     replayVectorFile(
-        "test/fixtures/state_machine/m1_session_vectors.txt",
+        "test/fixtures/state_machine/session_vectors.txt",
         [&](const std::vector<std::string_view>& parts, std::string* got) {
             return ev.step(parts, got);
         }
     );
 }
 
-/// 任务投递去向的文本（与 Lean 侧 m3RouteText 一致）
+/// 任务投递去向的文本，与 Lean 侧 taskRouteText 一致
 const char* taskRouteText(TaskRoute route) {
     switch (route) {
         case TaskRoute::ToWaiter:
@@ -562,8 +562,8 @@ const char* taskRouteText(TaskRoute route) {
     }
 }
 
-/// M3 操作行求值器（容量 4）
-struct M3Eval : LineEvaluator {
+/// Task 操作行求值器，容量 4
+struct TaskEval : LineEvaluator {
     std::unique_ptr<TaskModule> mod = std::make_unique<TaskModule>(4);
     bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
@@ -609,19 +609,19 @@ struct M3Eval : LineEvaluator {
     }
 };
 
-/// 回放 m3_task_vectors.txt：逐行调用 verify::TaskModule（容量 4）
-void replayM3Vectors() {
-    M3Eval ev;
+/// 回放 task_vectors.txt：逐行调用 verify::TaskModule，容量 4
+void replayTaskVectors() {
+    TaskEval ev;
     replayVectorFile(
-        "test/fixtures/state_machine/m3_task_vectors.txt",
+        "test/fixtures/state_machine/task_vectors.txt",
         [&](const std::vector<std::string_view>& parts, std::string* got) {
             return ev.step(parts, got);
         }
     );
 }
 
-/// M4 操作行求值器（容量 4）
-struct M4Eval : LineEvaluator {
+/// Event 操作行求值器，容量 4
+struct EventEval : LineEvaluator {
     std::unique_ptr<EventModule> mod = std::make_unique<EventModule>(4);
     bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
@@ -680,19 +680,19 @@ struct M4Eval : LineEvaluator {
     }
 };
 
-/// 回放 m4_event_vectors.txt：逐行调用 verify::EventModule（容量 4）
-void replayM4Vectors() {
-    M4Eval ev;
+/// 回放 event_vectors.txt：逐行调用 verify::EventModule，容量 4
+void replayEventVectors() {
+    EventEval ev;
     replayVectorFile(
-        "test/fixtures/state_machine/m4_event_vectors.txt",
+        "test/fixtures/state_machine/event_vectors.txt",
         [&](const std::vector<std::string_view>& parts, std::string* got) {
             return ev.step(parts, got);
         }
     );
 }
 
-/// M5 操作行求值器（容量 4，带分发计划）
-struct M5Eval : LineEvaluator {
+/// Extension 操作行求值器，容量 4，带分发计划
+struct ExtensionEval : LineEvaluator {
     std::unique_ptr<ExtensionModule> mod  = std::make_unique<ExtensionModule>(4);
     DispatchPlan                     plan = DispatchPlan{};
     bool step(const std::vector<std::string_view>& parts, std::string* got) override {
@@ -778,18 +778,18 @@ struct M5Eval : LineEvaluator {
     }
 };
 
-/// 回放 m5_extension_vectors.txt：逐行调用 verify::ExtensionModule（容量 4）与分发计划
-void replayM5Vectors() {
-    M5Eval ev;
+/// 回放 extension_vectors.txt：逐行调用 verify::ExtensionModule 与分发计划，容量 4
+void replayExtensionVectors() {
+    ExtensionEval ev;
     replayVectorFile(
-        "test/fixtures/state_machine/m5_extension_vectors.txt",
+        "test/fixtures/state_machine/extension_vectors.txt",
         [&](const std::vector<std::string_view>& parts, std::string* got) {
             return ev.step(parts, got);
         }
     );
 }
 
-/// 重放请求结果的文本（与 Lean 侧的 m6ReplayText 一致）
+/// 重放请求结果的文本，与 Lean 侧的 subscriberReplayText 一致
 std::string replayText(const ReplayResult& r) {
     if (r.kind == ReplayKind::Range) {
         return "range " + std::to_string(r.lo) + " " + std::to_string(r.hi);
@@ -800,8 +800,8 @@ std::string replayText(const ReplayResult& r) {
     return "stale";
 }
 
-/// M6 操作行求值器（容量 4）
-struct M6Eval : LineEvaluator {
+/// Subscriber 操作行求值器，容量 4
+struct SubscriberEval : LineEvaluator {
     std::unique_ptr<SubscriberModule> mod = std::make_unique<SubscriberModule>(4);
     bool step(const std::vector<std::string_view>& parts, std::string* got) override {
             const auto& op = parts[0];
@@ -853,11 +853,11 @@ struct M6Eval : LineEvaluator {
     }
 };
 
-/// 回放 m6_subscriber_vectors.txt：逐行调用 verify::SubscriberModule（容量 4）
-void replayM6Vectors() {
-    M6Eval ev;
+/// 回放 subscriber_vectors.txt：逐行调用 verify::SubscriberModule，容量 4
+void replaySubscriberVectors() {
+    SubscriberEval ev;
     replayVectorFile(
-        "test/fixtures/state_machine/m6_subscriber_vectors.txt",
+        "test/fixtures/state_machine/subscriber_vectors.txt",
         [&](const std::vector<std::string_view>& parts, std::string* got) {
             return ev.step(parts, got);
         }
@@ -865,33 +865,33 @@ void replayM6Vectors() {
 }
 
 // ---------------------------------------------------------------------------
-// 隐藏模式：按操作序列打印各模块的实际结果（给 verify_shrink 用）
+// 隐藏模式：按操作序列打印各模块的实际结果，给 verify_shrink 用
 // ---------------------------------------------------------------------------
 
 /// 按模块名建求值器；未知名字返回空
 std::unique_ptr<LineEvaluator> makeEvaluator(std::string_view moduleName) {
-    if (moduleName == "m1") {
-        return std::make_unique<M1Eval>();
+    if (moduleName == "session") {
+        return std::make_unique<SessionEval>();
     }
-    if (moduleName == "m2") {
-        return std::make_unique<M2Eval>();
+    if (moduleName == "tool") {
+        return std::make_unique<ToolEval>();
     }
-    if (moduleName == "m3") {
-        return std::make_unique<M3Eval>();
+    if (moduleName == "task") {
+        return std::make_unique<TaskEval>();
     }
-    if (moduleName == "m4") {
-        return std::make_unique<M4Eval>();
+    if (moduleName == "event") {
+        return std::make_unique<EventEval>();
     }
-    if (moduleName == "m5") {
-        return std::make_unique<M5Eval>();
+    if (moduleName == "extension") {
+        return std::make_unique<ExtensionEval>();
     }
-    if (moduleName == "m6") {
-        return std::make_unique<M6Eval>();
+    if (moduleName == "subscriber") {
+        return std::make_unique<SubscriberEval>();
     }
     return nullptr;
 }
 
-/// 把切开的操作行拼回文本（单空格分隔）
+/// 把切开的操作行拼回文本，用单个空格分隔
 std::string joinParts(const std::vector<std::string_view>& parts) {
     std::string out;
     for (const auto& p : parts) {
@@ -997,7 +997,7 @@ void testSlotReuseAndGeneration() {
     XX_TEST_EXPECT_EQ(call2->slot(), slot);
     XX_TEST_EXPECT_EQ(call2->generation(), gen + 1);
 
-    // 旧凭据被拒（代次不符）：判定、签发、派发都不行
+    // 旧凭据被拒，原因是代次不符：判定、签发、派发都不行
     expectCode(mod.decide(*call, ToolDecision::Allow, 1), Code::StaleToken);
     std::optional<ToolGrant> grant;
     expectCode(mod.grant(*call, &grant), Code::StaleToken);
@@ -1143,7 +1143,7 @@ void testInvalidToken() {
     std::optional<ToolGrant> grant;
     expectCode(mod.grant(TokenReplay::make<CallToken>(1, 1), &grant), Code::StaleToken);
 
-    // 凭据被移动后为无效状态（不参与判定，只表示被拿走）
+    // 凭据被移动后为无效状态，不参与判定，只表示被拿走
     std::optional<CallToken> call;
     expectCode(mod.declare(0, 0, &call), Code::Ok);
     CallToken moved   = std::move(*call);
@@ -1605,7 +1605,7 @@ void testExtensionModule() {
 
 void testSessionModule() {
     SessionModule mod;
-    // 打开会话：按库里的进度对齐代次与序号；代次与进度只能前进
+    // 打开会话：采用库里记录的代次与序号；代次与进度只能前进
     {
         SessionModule opened;
         expectCode(opened.open(3, 10, 10), Code::Ok);
@@ -1619,7 +1619,7 @@ void testSessionModule() {
         XX_TEST_EXPECT_EQ(opened.record().writerEpoch, 4u);
         XX_TEST_EXPECT_EQ(opened.record().lastSeq, 12u);
         XX_TEST_EXPECT_EQ(opened.record().committedSeq, 12u);
-        // 对齐之后接着准备与提交，序号从 12 往后排
+        // 采用记录后接着准备与提交，序号从 12 往后排
         expectCode(opened.prepare_append(1), Code::Ok);
         expectCode(opened.commit(1), Code::Ok);
         XX_TEST_EXPECT_EQ(opened.record().committedSeq, 13u);
@@ -1682,7 +1682,7 @@ void testSessionModule() {
     expectCode(mod.compaction_abort(), Code::Ok);
     expectCode(mod.compaction_abort(), Code::Stale);
 
-    // 压缩的 cut 切开未配对的调用时被拒（pairingBroken）
+    // 压缩的 cut 切开未配对的调用时被拒，判定码为 pairingBroken
     expectCode(mod.begin_turn(0), Code::Ok);
     expectCode(mod.start_step(0), Code::Ok);
     expectCode(mod.declare_tool(0), Code::Ok);
@@ -1775,7 +1775,7 @@ void testSessionModule() {
 
 void testPolicyModule() {
     PolicyModule mod(16);
-    // 初始只有内置模式 0（按规则表判定）
+    // 初始只有内置模式 0，按规则表判定
     const auto* builtin = mod.find_mode(0);
     XX_TEST_EXPECT_TRUE(builtin != nullptr && builtin->used
                         && builtin->source == ModeSource::Builtin);
@@ -1851,14 +1851,14 @@ void testPolicyModule() {
 }
 
 // ---------------------------------------------------------------------------
-// 模型清单对照（Lean 导出 schema.txt）与接入点覆盖
+// 模型清单对照，比较 Lean 导出的 schema.txt，以及接入点覆盖
 // ---------------------------------------------------------------------------
 
-/// C++ 侧声明：结构字段（成员不存在时 offsetof 编译失败）
+/// C++ 侧声明：结构字段。成员不存在时 offsetof 编译失败
 struct FieldDecl {
     const char* name;
     size_t      offset;
-    /// 默认构造出来的记录里该字段的值（与模型导出的默认值对照）
+    /// 默认构造出来的记录里该字段的值，与模型导出的默认值对照
     std::string defaultText;
 };
 struct StructDecl {
@@ -1880,7 +1880,7 @@ struct OpDecl {
     const char* module;
     const char* leanOp;
     const char* cppName;
-    /// 产品代码里的接收者前缀（逗号分隔，含结尾的 `.` 或 `->`）；空串 = 自由函数
+    /// 产品代码里的接收者前缀，逗号分隔，含结尾的 `.` 或 `->`；空串表示自由函数
     const char* receivers;
     bool        present; // 编译期校验：成员函数 / 自由函数存在
 };
@@ -1915,7 +1915,7 @@ std::string defaultTextOf(T v) {
 std::string defaultTextOf(const std::vector<uint32_t>& v) {
     return v.empty() ? "[]" : "non-empty";
 }
-/// 模式来源在模型里是自然数（0 = 内置），按数值对照
+/// 模式来源在模型里是自然数，0 = 内置，按数值对照
 std::string defaultTextOf(ModeSource v) {
     return std::to_string(static_cast<int>(v));
 }
@@ -2051,13 +2051,13 @@ const FieldDecl kSubscriberFields[] = {
 };
 
 const StructDecl kStructs[] = {
-    {"AgentxxVerify.M1.State", kSessionFields, countOf(kSessionFields)},
-    {"AgentxxVerify.M2Policy.ModeSlot", kModeSlotFields, countOf(kModeSlotFields)},
-    {"AgentxxVerify.M3.State", kTaskFields, countOf(kTaskFields)},
-    {"AgentxxVerify.M4.State", kEventFields, countOf(kEventFields)},
-    {"AgentxxVerify.M5.State", kExtensionFields, countOf(kExtensionFields)},
-    {"AgentxxVerify.M5.Plan", kPlanFields, countOf(kPlanFields)},
-    {"AgentxxVerify.M6.State", kSubscriberFields, countOf(kSubscriberFields)},
+    {"AgentxxVerify.Session.State", kSessionFields, countOf(kSessionFields)},
+    {"AgentxxVerify.Policy.ModeSlot", kModeSlotFields, countOf(kModeSlotFields)},
+    {"AgentxxVerify.Task.State", kTaskFields, countOf(kTaskFields)},
+    {"AgentxxVerify.Event.State", kEventFields, countOf(kEventFields)},
+    {"AgentxxVerify.Extension.State", kExtensionFields, countOf(kExtensionFields)},
+    {"AgentxxVerify.Extension.Plan", kPlanFields, countOf(kPlanFields)},
+    {"AgentxxVerify.Subscriber.State", kSubscriberFields, countOf(kSubscriberFields)},
 };
 
 const EnumEntryDecl kAskOutcomeEntries[] = {
@@ -2150,71 +2150,71 @@ const EnumEntryDecl kReplayKindEntries[] = {
 };
 
 const EnumDecl kEnums[] = {
-    {"AgentxxVerify.M2.AskOutcome", kAskOutcomeEntries, countOf(kAskOutcomeEntries)},
-    {"AgentxxVerify.M2.CancelRoute", kCancelRouteEntries, countOf(kCancelRouteEntries)},
-    {"AgentxxVerify.M2.Decision", kToolDecisionEntries, countOf(kToolDecisionEntries)},
-    {"AgentxxVerify.M2.Phase", kCallPhaseEntries, countOf(kCallPhaseEntries)},
-    {"AgentxxVerify.M2Policy.PathVerdict", kPathVerdictEntries, countOf(kPathVerdictEntries)},
-    {"AgentxxVerify.M2Policy.Verdict", kPolicyVerdictEntries, countOf(kPolicyVerdictEntries)},
-    {"AgentxxVerify.M3.Delivery", kTaskDeliveryEntries, countOf(kTaskDeliveryEntries)},
-    {"AgentxxVerify.M3.Route", kTaskRouteEntries, countOf(kTaskRouteEntries)},
-    {"AgentxxVerify.M3.TaskState", kTaskStateEntries, countOf(kTaskStateEntries)},
-    {"AgentxxVerify.M4.EvState", kEventStateEntries, countOf(kEventStateEntries)},
-    {"AgentxxVerify.M4.WaitState", kWaitStateEntries, countOf(kWaitStateEntries)},
-    {"AgentxxVerify.M5.InstState", kInstStateEntries, countOf(kInstStateEntries)},
-    {"AgentxxVerify.M5.MountState", kMountStateEntries, countOf(kMountStateEntries)},
-    {"AgentxxVerify.M6.Replay", kReplayKindEntries, countOf(kReplayKindEntries)},
+    {"AgentxxVerify.Tool.AskOutcome", kAskOutcomeEntries, countOf(kAskOutcomeEntries)},
+    {"AgentxxVerify.Tool.CancelRoute", kCancelRouteEntries, countOf(kCancelRouteEntries)},
+    {"AgentxxVerify.Tool.Decision", kToolDecisionEntries, countOf(kToolDecisionEntries)},
+    {"AgentxxVerify.Tool.Phase", kCallPhaseEntries, countOf(kCallPhaseEntries)},
+    {"AgentxxVerify.Policy.PathVerdict", kPathVerdictEntries, countOf(kPathVerdictEntries)},
+    {"AgentxxVerify.Policy.Verdict", kPolicyVerdictEntries, countOf(kPolicyVerdictEntries)},
+    {"AgentxxVerify.Task.Delivery", kTaskDeliveryEntries, countOf(kTaskDeliveryEntries)},
+    {"AgentxxVerify.Task.Route", kTaskRouteEntries, countOf(kTaskRouteEntries)},
+    {"AgentxxVerify.Task.TaskState", kTaskStateEntries, countOf(kTaskStateEntries)},
+    {"AgentxxVerify.Event.EvState", kEventStateEntries, countOf(kEventStateEntries)},
+    {"AgentxxVerify.Event.WaitState", kWaitStateEntries, countOf(kWaitStateEntries)},
+    {"AgentxxVerify.Extension.InstState", kInstStateEntries, countOf(kInstStateEntries)},
+    {"AgentxxVerify.Extension.MountState", kMountStateEntries, countOf(kMountStateEntries)},
+    {"AgentxxVerify.Subscriber.Replay", kReplayKindEntries, countOf(kReplayKindEntries)},
 };
 
-/// 模型里有、C++ 侧没有对应结构的类型（原因写清楚）
+/// 模型里有、C++ 侧没有对应结构的类型，原因写清楚
 const UnmappedDecl kUnmappedTypes[] = {
-    {"AgentxxVerify.M2.Slot",
-     "ToolModule 的内部数组元素（私有），字段同义但不可见"},
-    {"AgentxxVerify.M2.State",
-     "ToolModule 的内部状态（私有 epoch_ / slots_），字段名与模型不同"},
-    {"AgentxxVerify.M2.Token",
-     "对应 C++ 里的凭据（私有 slot_ / generation_，名字与模型的 idx / gen 不同）"},
-    {"AgentxxVerify.M2.Outcome",
+    {"AgentxxVerify.Tool.Slot",
+     "ToolModule 的内部数组元素，私有，字段同义但不可见"},
+    {"AgentxxVerify.Tool.State",
+     "ToolModule 的内部状态，私有 epoch_ 与 slots_，字段名与模型不同"},
+    {"AgentxxVerify.Tool.Token",
+     "对应 C++ 里的凭据，私有 slot_ 与 generation_，名字与模型的 idx 和 gen 不同"},
+    {"AgentxxVerify.Tool.Outcome",
      "C++ 各转移函数直接返回判定码并检出参，没有 Outcome 结构"},
-    {"AgentxxVerify.M2Policy.State",
-     "PolicyModule 的私有字段（名字带下划线），不对外"},
+    {"AgentxxVerify.Policy.State",
+     "PolicyModule 的私有字段，名字带下划线，不对外"},
 };
 
-/// 模型里有、C++ 枚举里没有的构造子（原因写清楚）
+/// 模型里有、C++ 枚举里没有的构造子，原因写清楚
 const LeanOnlyDecl kLeanOnlyEnumCtors[] = {
-    {"AgentxxVerify.M2.CancelRoute", "none",
+    {"AgentxxVerify.Tool.CancelRoute", "none",
      "取消返回的条目只会是 keep / aborted / abortedBefore；none 是模型里表示「没被取消碰到」的值"},
 };
 
-/// 默认值不做对照的字段（两侧表示不同，原因写清楚）
+/// 默认值不做对照的字段，两侧表示不同，原因写清楚
 struct FieldDefaultSkipDecl {
     const char* leanType;
     const char* field;
     const char* reason;
 };
 const FieldDefaultSkipDecl kFieldDefaultSkips[] = {
-    {"AgentxxVerify.M5.Plan", "active",
+    {"AgentxxVerify.Extension.Plan", "active",
      "C++ 用 hasActive + active 表示模型的 Option Nat，默认 none 对应 active = 0"},
 };
 
-/// 没有单独规范定理的操作（规范由一组定理给出，与 Lean 侧 Schema.lean 的 specExemptions 对应）
+/// 没有单独规范定理的操作：规范由一组定理给出，与 Lean 侧 Schema.lean 的 specExemptions 对应
 struct SpecExemptDecl {
     const char* module;
     const char* leanOp;
     const char* reason;
 };
 const SpecExemptDecl kSpecExempt[] = {
-    {"Tool", "cancel", "取消返回的结果列表由 M2Spec 的 cancel_state / cancel_outs 一组定理给出"},
+    {"Tool", "cancel", "取消返回的结果列表由 ToolSpec 的 cancel_state / cancel_outs 一组定理给出"},
 };
 
-/// 模型有、产品代码里还没有调用点的操作（原因写清楚；接上之后要从这里删掉）
+/// 模型有、产品代码里还没有调用点的操作，原因写清楚；接上之后要从这里删掉
 /// - 现在为空：所有模型操作都在产品代码里有调用点；新增模型操作先接入，
-///   接入前必须登记在这里并写明原因（覆盖检查要求清单与扫描结果完全一致）
+///   接入前必须登记在这里并写明原因，覆盖检查要求清单与扫描结果完全一致
 const std::array<NotWiredDecl, 0> kNotWired{};
 
 constexpr const char* kSessionReceivers
     = "sessionModule_.,model_.,sessionModel.,model.,sessionModule().";
-/// 压缩中止在收尾用的指针上调用（`model->compaction_abort()`），单独给一个前缀
+/// 压缩中止在收尾用的指针上调用，即 `model->compaction_abort()`，单独给一个前缀
 constexpr const char* kSessionAbortReceivers = "model->";
 constexpr const char* kToolReceivers      = "toolModule.";
 constexpr const char* kPolicyReceivers    = "policy_.";
@@ -2224,7 +2224,7 @@ constexpr const char* kExtensionReceivers = "extensionModule_.";
 constexpr const char* kSubscriberReceivers = "subscriberModule_.";
 
 const OpDecl kOps[] = {
-    // Session（M1）：接收者好几个（sessionModule_ / model_ / sessionModel / model / sessionModule()）
+    // Session：接收者有多个，sessionModule_、model_、sessionModel、model、sessionModule()
     XX_OP_MEMBER("Session", "openSession", SessionModule, open, kSessionReceivers),
     XX_OP_MEMBER("Session", "prepare", SessionModule, prepare_append, kSessionReceivers),
     XX_OP_MEMBER("Session", "commit", SessionModule, commit, kSessionReceivers),
@@ -2252,7 +2252,7 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Session", "openInterrupt", SessionModule, open_interrupt, kSessionReceivers),
     XX_OP_MEMBER(
         "Session", "resolveInterrupt", SessionModule, resolve_interrupt, kSessionReceivers),
-    // Tool（M2）
+    // Tool
     XX_OP_MEMBER("Tool", "declare", ToolModule, declare, kToolReceivers),
     XX_OP_MEMBER("Tool", "decide", ToolModule, decide, kToolReceivers),
     XX_OP_MEMBER("Tool", "resolveAsk", ToolModule, resolve_ask, kToolReceivers),
@@ -2262,7 +2262,7 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Tool", "publish", ToolModule, publish, kToolReceivers),
     XX_OP_MEMBER("Tool", "cancel", ToolModule, cancel, kToolReceivers),
     XX_OP_MEMBER("Tool", "stepEnd", ToolModule, step_end, kToolReceivers),
-    // Policy（M2Policy）
+    // Policy
     XX_OP_MEMBER("Policy", "registerMode", PolicyModule, register_mode, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "unregisterMode", PolicyModule, unregister_mode, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "setMode", PolicyModule, set_mode, kPolicyReceivers),
@@ -2273,7 +2273,7 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Policy", "decide", PolicyModule, decide, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "checkDecisionGen", PolicyModule, check_decision, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "checkPath", PolicyModule, check_path, kPolicyReceivers),
-    // Task（M3）
+    // Task
     XX_OP_MEMBER("Task", "admit", TaskModule, admit, kTaskReceivers),
     XX_OP_MEMBER("Task", "start", TaskModule, start, kTaskReceivers),
     XX_OP_MEMBER("Task", "finish", TaskModule, finish, kTaskReceivers),
@@ -2283,7 +2283,7 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Task", "deliver", TaskModule, deliver, kTaskReceivers),
     XX_OP_MEMBER("Task", "claimResult", TaskModule, claim_result, kTaskReceivers),
     XX_OP_MEMBER("Task", "prune", TaskModule, prune, kTaskReceivers),
-    // Event（M4）
+    // Event
     XX_OP_MEMBER("Event", "define", EventModule, define, kEventReceivers),
     XX_OP_MEMBER("Event", "publish", EventModule, publish, kEventReceivers),
     XX_OP_MEMBER("Event", "endEvent", EventModule, end, kEventReceivers),
@@ -2295,7 +2295,7 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Event", "armTimer", EventModule, arm_timer, kEventReceivers),
     XX_OP_MEMBER("Event", "fireTimer", EventModule, fire_timer, kEventReceivers),
     XX_OP_MEMBER("Event", "cancelTimer", EventModule, cancel_timer, kEventReceivers),
-    // Extension（M5）
+    // Extension
     XX_OP_MEMBER("Extension", "loadInstance", ExtensionModule, load_instance, kExtensionReceivers),
     XX_OP_MEMBER("Extension", "stopInstance", ExtensionModule, stop_instance, kExtensionReceivers),
     XX_OP_MEMBER(
@@ -2313,12 +2313,12 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER(
         "Extension", "receiveReceipt", ExtensionModule, receive_receipt, kExtensionReceivers),
     XX_OP_FREE("Extension", "checkDependencies", check_dependencies, ""),
-    // DispatchPlan（M5 分发计划，自由函数）
+    // DispatchPlan：Extension 分发计划，自由函数
     XX_OP_FREE("DispatchPlan", "planDispatch", plan_dispatch, ""),
     XX_OP_FREE("DispatchPlan", "nextListener", next_listener, ""),
     XX_OP_FREE("DispatchPlan", "leaveListener", leave_listener, ""),
     XX_OP_FREE("DispatchPlan", "closePlan", close_plan, ""),
-    // Subscriber（M6）
+    // Subscriber
     XX_OP_MEMBER("Subscriber", "attach", SubscriberModule, attach, kSubscriberReceivers),
     XX_OP_MEMBER("Subscriber", "detach", SubscriberModule, detach, kSubscriberReceivers),
     XX_OP_MEMBER("Subscriber", "publish", SubscriberModule, publish, kSubscriberReceivers),
@@ -2341,7 +2341,7 @@ struct VerifySchema {
     std::vector<std::pair<std::string, std::string>> ops; // (模块, 操作)
     /// (类型, 字段) → 默认值文本
     std::map<std::string, std::map<std::string, std::string>> defaults;
-    /// (模块, 操作) → 规范定理名（普通操作一条，豁免操作一组）
+    /// (模块, 操作) → 规范定理名；普通操作一条，豁免操作一组
     std::map<std::pair<std::string, std::string>, std::vector<std::string>> specs;
 };
 
@@ -2420,13 +2420,13 @@ bool isSpecExempt(std::string_view module, std::string_view leanOp) {
     return false;
 }
 
-/// 模型清单与 C++ 声明逐项对照（判定码、枚举、结构字段与顺序、字段默认值、操作名、规范定理）
+/// 模型清单与 C++ 声明逐项对照，包括判定码、枚举、结构字段与顺序、字段默认值、操作名与规范定理
 void testVerifySchema() {
     VerifySchema schema;
     if (!loadVerifySchema(&schema)) {
         ++XX_TEST_FAILED;
         TEST_FAIL << "缺少模型清单 test/fixtures/state_machine/schema.txt"
-                  << "（用 agent/script/lean_check 生成）" << std::endl;
+                  << "，可用 agent/script/lean_check 重新生成" << std::endl;
         return;
     }
 
@@ -2437,7 +2437,7 @@ void testVerifySchema() {
         XX_TEST_EXPECT_EQ(static_cast<int>(kAllCodes[i]), static_cast<int>(i));
     }
 
-    // 枚举：构造子名与 C++ 枚举量一一对应（按声明表里的 lean 名对上）
+    // 枚举：构造子名与 C++ 枚举量一一对应，按声明表里的 Lean 名匹配
     for (const auto& [leanType, ctors] : schema.enums) {
         const EnumDecl* decl = nullptr;
         for (const auto& d : kEnums) {
@@ -2447,7 +2447,7 @@ void testVerifySchema() {
         }
         if (decl == nullptr) {
             ++XX_TEST_FAILED;
-            TEST_FAIL << "模型枚举 " << leanType << " 没有 C++ 声明（或没登记进未映射清单）"
+            TEST_FAIL << "模型枚举 " << leanType << " 没有 C++ 声明，也没登记进未映射清单"
                       << std::endl;
             continue;
         }
@@ -2464,7 +2464,7 @@ void testVerifySchema() {
             } else {
                 ++XX_TEST_FAILED;
                 TEST_FAIL << "模型枚举 " << leanType << " 的构造子 " << ctor
-                          << " 在 C++ 枚举里没有对应（或没登记进仅模型清单）" << std::endl;
+                          << " 在 C++ 枚举里没有对应，也没登记进仅模型清单" << std::endl;
             }
         }
     }
@@ -2498,7 +2498,7 @@ void testVerifySchema() {
             const auto reason = unmappedReason(leanType);
             if (reason == nullptr) {
                 ++XX_TEST_FAILED;
-                TEST_FAIL << "模型结构 " << leanType << " 没有 C++ 声明（或没登记进未映射清单）"
+                TEST_FAIL << "模型结构 " << leanType << " 没有 C++ 声明，也没登记进未映射清单"
                           << std::endl;
             } else {
                 ++XX_TEST_PASSED;
@@ -2532,7 +2532,7 @@ void testVerifySchema() {
                     ++XX_TEST_FAILED;
                     TEST_FAIL << "C++ 结构声明 " << decl->leanType << " 的第 " << (i + 1)
                               << " 个字段是 " << decl->fields[i].name << "，模型里是 "
-                              << fields[i] << "（顺序要一致）" << std::endl;
+                              << fields[i] << "，字段顺序要一致" << std::endl;
                 }
             }
         }
@@ -2553,7 +2553,7 @@ void testVerifySchema() {
                 || typeIt->second.find(field.name) == typeIt->second.end()) {
                 ++XX_TEST_FAILED;
                 TEST_FAIL << "模型没有导出 " << decl.leanType << " 的字段 " << field.name
-                          << " 的默认值（字段要有默认值，且写得成布尔、自然数、空列表、none 或枚举构造子）"
+                          << " 的默认值；字段要有默认值，且能写成布尔、自然数、空列表、none 或枚举构造子"
                           << std::endl;
                 continue;
             }
@@ -2618,7 +2618,7 @@ void testVerifySchema() {
         if (it == schema.specs.end() || it->second.empty()) {
             ++XX_TEST_FAILED;
             TEST_FAIL << "模型操作 " << item.first << "." << item.second
-                      << " 没有规范定理（也没登记豁免）" << std::endl;
+                      << " 没有规范定理，也没有登记豁免" << std::endl;
             continue;
         }
         if (exempt && it->second.size() < 2) {
@@ -2628,7 +2628,7 @@ void testVerifySchema() {
         } else if (!exempt && it->second.size() != 1) {
             ++XX_TEST_FAILED;
             TEST_FAIL << "模型操作 " << item.first << "." << item.second << " 有 "
-                      << it->second.size() << " 条规范定理（一组定理给规范的操作要登记豁免清单）"
+                      << it->second.size() << " 条规范定理；一组定理给规范的操作要登记到豁免清单"
                       << std::endl;
         } else {
             ++XX_TEST_PASSED;
@@ -2674,7 +2674,7 @@ bool hasCall(std::string_view content, std::string_view receiver, std::string_vi
     return false;
 }
 
-/// 读入产品源码（lib/src 与 lib/include，跳过 verify 自己的实现目录）
+/// 读入产品源码，目录是 lib/src 与 lib/include，跳过 verify 自己的实现目录
 void loadProductSources(std::vector<std::string>* out) {
     const auto root = sourceRootDir();
     for (const auto* sub : {"lib/src", "lib/include"}) {
@@ -2806,7 +2806,8 @@ void testVerifyCoverage() {
 } // namespace
 
 /// 按操作文件逐行打印各模块的实际结果：`<op> <参数...> | <实际结果>`
-/// - 操作文件以 `module m1..m6` 开头（格式见 gen_vectors 的 `--expects`）
+/// - 操作文件的第一行是 `module <模块名>`，模块名取 session、tool、task、event、
+///   extension、subscriber，格式见 gen_vectors 的 `--expects`
 /// - 返回 0 成功；2 文件/模块标记不对；3 某行无法求值
 int runVerifyEval(const std::string& opsPath) {
     std::ifstream ifs(opsPath, std::ios::binary);
@@ -2831,13 +2832,13 @@ int runVerifyEval(const std::string& opsPath) {
             ev = makeEvaluator(parts[1]);
             if (!ev) {
                 std::cerr << "[verify-eval] 第 " << lineNo << " 行: 未知模块 `"
-                          << std::string{parts[1]} << "`（可用 m1..m6）" << std::endl;
+                          << std::string{parts[1]} << "`，可用 session、tool、task、event、extension、subscriber" << std::endl;
                 return 2;
             }
             continue;
         }
         if (!ev) {
-            std::cerr << "[verify-eval] 第 " << lineNo << " 行之前缺少 `module m1..m6`"
+            std::cerr << "[verify-eval] 第 " << lineNo << " 行之前缺少 `module <模块名>`"
                       << std::endl;
             return 2;
         }
@@ -2856,12 +2857,12 @@ int runVerifyEval(const std::string& opsPath) {
 TestResult testStateMachine() {
     testVerifySchema();
     testVerifyCoverage();
-    replayM2Vectors();
-    replayM1Vectors();
-    replayM3Vectors();
-    replayM4Vectors();
-    replayM5Vectors();
-    replayM6Vectors();
+    replayToolVectors();
+    replaySessionVectors();
+    replayTaskVectors();
+    replayEventVectors();
+    replayExtensionVectors();
+    replaySubscriberVectors();
     testHappyPathAndOnce();
     testAskFlow();
     testStepMismatch();

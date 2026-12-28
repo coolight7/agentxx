@@ -1,10 +1,10 @@
 import AgentxxVerify.Common
 
 /-!
-M5 ExtensionModule：扩展实例的加载、挂载代次、注册冻结、卸载吊销、租约与清理，
+ExtensionModule：扩展实例的加载、挂载代次、注册冻结、卸载吊销、租约与清理，
 另外包含依赖图的检查与分发计划的分步取用。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/extension_module.h`）：
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/extension_module.h`：
 
 | Lean                | C++                                         |
 |---------------------|---------------------------------------------|
@@ -30,21 +30,21 @@ M5 ExtensionModule：扩展实例的加载、挂载代次、注册冻结、卸�
 | `leaveListener`     | `verify::leave_listener`                    |
 | `closePlan`         | `verify::close_plan`                        |
 
-证明的性质（`plan.md` §6.1 的 M5-a、M5-b）：
+证明的性质：
 
 - `register_refused_after_seal` / `register_refused_after_unmount`：冻结或开始卸载之后不能再登记；
 - `lease_needs_active`：只有冻结中的挂载能取租约；
 - `lease_refused_after_unmount`：`unmount_begin` 之后旧代次取租约被拒；
 - `cleanup_needs_zero_leases`：租约没归零不能释放；
 - `cleanup_timeout_once`：超时进隔离只生效一次；
-- `quarantine_blocks_generation`：隔离中（没收到清理应答）拒绝新代次挂载；
+- `quarantine_blocks_generation`：还没收到清理应答、处于隔离中时，拒绝新代次挂载；
 - `begin_mount_generation`：每次挂载的代次都比上次大；
 - `checkDependencies_acyclic`：依赖检查接受的边集没有环；
 - `next_listener_once`：取出的监听者要先离开才能取下一位；
 - `closed_plan_no_dispatch`：计划关闭之后不再派发。
 -/
 
-namespace AgentxxVerify.M5
+namespace AgentxxVerify.Extension
 
 /-- 扩展实例的状态 -/
 inductive InstState
@@ -58,19 +58,19 @@ inductive InstState
 inductive MountState
   | idle
   | mounting
-  | active       -- 已冻结（seal 之后）
+  | active       -- 已冻结，seal 之后
   | unmounting
   | released
   | quarantined
   deriving DecidableEq, Repr
 
-/-- 一个扩展实例（加它最近一次挂载）的状态 -/
+/-- 一个扩展实例的状态，含它最近一次挂载 -/
 structure State where
   inst           : InstState := .loading
   mnt            : MountState := .idle
-  /-- 最近一次挂载的代次（从 0 开始，每次挂载递增） -/
+  /-- 最近一次挂载的代次，从 0 开始，每次挂载递增 -/
   gen            : Nat := 0
-  /-- 已登记的条目数（只记数量，条目内容在 C++ 侧的注册表里） -/
+  /-- 已登记的条目数，只记数量，条目内容在 C++ 侧的注册表里 -/
   regs           : Nat := 0
   /-- 进行中的租约数 -/
   leases         : Nat := 0
@@ -149,7 +149,7 @@ def cleanupComplete (s : State) : State × Code :=
     else (s, .notDrained)
   else (s, .wrongPhase)
 
-/-- 清理超时：进入隔离（资源保持隔离，直到收到清理应答） -/
+/-- 清理超时：进入隔离，资源保持隔离直到收到清理应答 -/
 def cleanupTimeout (s : State) : State × Code :=
   if s.mnt = .unmounting then ({ s with mnt := .quarantined }, .ok)
   else (s, .wrongPhase)
@@ -161,7 +161,7 @@ def receiveReceipt (s : State) : State × Code :=
 
 /-! ### 依赖图检查 -/
 
-/-- 一个节点在给定顺序里的位置（不在顺序里时返回顺序长度） -/
+/-- 一个节点在给定顺序里的位置，不在顺序里时返回顺序长度 -/
 def rankIn (order : List Nat) (x : Nat) : Nat := order.idxOf x
 
 /-- 核对一条依赖 `(依赖方, 被依赖方)`：两端都在顺序里，被依赖的一方排在前面 -/
@@ -189,7 +189,7 @@ structure Plan where
   active    : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- 建立分发计划（名单快照）；已有计划时被拒 -/
+/-- 建立分发计划，名单取快照；已有计划时被拒 -/
 def planDispatch (p : Plan) (listeners : List Nat) : Plan × Code :=
   if p.opened then (p, .duplicate)
   else ({ opened := true, listeners := listeners, cursor := 0, active := none }, .ok)
@@ -305,7 +305,7 @@ theorem cleanup_timeout_once (s : State) (h : (cleanupTimeout s).2 = .ok) :
   have hne : ¬ (MountState.quarantined = MountState.unmounting) := by decide
   simp [hne]
 
-/-- 隔离中（没收到清理应答）拒绝新代次挂载。 -/
+/-- 还没收到清理应答、处于隔离中时，拒绝新代次挂载。 -/
 theorem quarantine_blocks_generation (s : State) (gen : Nat)
     (hq : s.mnt = .quarantined) (hr : s.cleanupReceipt = false) :
     (beginMount s gen).2 ≠ .ok := by
@@ -374,7 +374,7 @@ theorem edge_rank_lt (order : List Nat) (edges : List (Nat × Nat))
       exact h1.2
     · exact ih h.2 hrest
 
-/-- 沿路径每走一步，位置（秩）严格变小。 -/
+/-- 沿路径每走一步，节点在顺序里的位置严格靠前，也就是下标更小。 -/
 theorem path_rank_lt (order : List Nat) (edges : List (Nat × Nat))
     (h : edges.all (edgeOk order) = true) {a b : Nat} (hp : Path edges a b) :
     rankIn order b < rankIn order a := by
@@ -516,4 +516,4 @@ theorem plan_dispatch_once (p : Plan) (listeners : List Nat) (h : p.opened = tru
   unfold planDispatch
   simp [h]
 
-end AgentxxVerify.M5
+end AgentxxVerify.Extension

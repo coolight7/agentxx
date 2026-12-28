@@ -1,7 +1,7 @@
-# M5 ExtensionModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# ExtensionModule 的测试向量，由 agent/test/lean/GenVectors.lean 生成，勿手改
 # 每行: <op> <参数...> | <预期结果>
-# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::ExtensionModule / verify::DispatchPlan，逐行比对）
-# 向量段 1（种子 12345）
+# 回放: agentxx_test state_machine，C++ 侧按同一顺序调用 verify::ExtensionModule / verify::DispatchPlan，逐行比对
+# 向量段 1，种子 12345
 reset | ok
 planLeave 101 | unknown
 releaseLease 2 | unknown
@@ -603,7 +603,7 @@ receiveReceipt 2 | ok
 beginMount 2 2 | ok
 seal 2 3 | staleToken
 seal 2 2 | ok
-# 向量段 2（种子 987654321）
+# 向量段 2，种子 987654321
 reset | ok
 load 2 | ok
 planOpen | ok

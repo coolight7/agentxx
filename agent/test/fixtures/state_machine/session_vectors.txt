@@ -1,7 +1,7 @@
-# M1 SessionModule 的测试向量（由 agent/test/lean/GenVectors.lean 生成，勿手改）
+# SessionModule 的测试向量，由 agent/test/lean/GenVectors.lean 生成，勿手改
 # 每行: <op> <参数...> | <预期结果>
-# 回放: agentxx_test state_machine（C++ 侧按同一顺序调用 verify::SessionModule，逐行比对）
-# 向量段 1（种子 12345）
+# 回放: agentxx_test state_machine，C++ 侧按同一顺序调用 verify::SessionModule，逐行比对
+# 向量段 1，种子 12345
 reset | ok
 beginTurn 0 | ok
 resolveInterrupt 0 0 | stale
@@ -603,7 +603,7 @@ streamFinalize | ok
 declareTool 7 | wrongPhase
 beginTurn 7 | ok
 compactBegin 2 3 | wrongPhase
-# 向量段 2（种子 987654321）
+# 向量段 2，种子 987654321
 reset | ok
 compactBegin 3 4 | ok
 streamBegin | ok

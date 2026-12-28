@@ -1,42 +1,43 @@
 /-
 判定码规范：每个模型操作的判定码由哪些条件决定。
 
-每个操作一条 `<操作>_code` 定理：左边是操作的判定码，右边照抄模型里的条件分支
-（守卫成立返回 `.ok`，不成立返回模型里写的拒绝码）。先查凭据、再查阶段这类
-多级守卫按模型的嵌套顺序写出。
+每个操作一条 `<操作>_code` 定理：左边是操作的判定码，右边与模型里的条件分支一致：
+条件成立返回 `.ok`，不成立返回模型里写的拒绝码。先查凭据再查阶段这类多级条件，
+按模型的嵌套顺序写出。
 
 不返回判定码的操作单独说明或写出取值规范：
 
-- `M1.cancel`、`M2.cancel` 只返回新状态（`M2.cancel` 还返回结果列表），没有单一判定码；
-- `M3.deliverRoute`、`M6.replayRequest` 返回各自的结果枚举，用 `*_spec` 写出取值；
-- `M2Policy.checkPath` 返回路径判定枚举，用 `checkPath_spec` 写出取值。
+- `Session.cancel`、`Tool.cancel` 只返回新状态，其中 `Tool.cancel` 还返回结果列表，
+  没有单一判定码；
+- `Task.deliverRoute`、`Subscriber.replayRequest` 返回各自的结果枚举，用 `*_spec` 写出取值；
+- `Policy.checkPath` 返回路径判定枚举，用 `checkPath_spec` 写出取值。
 -/
-import AgentxxVerify.M1Session
-import AgentxxVerify.M2Tool
-import AgentxxVerify.M2Policy
-import AgentxxVerify.M3Task
-import AgentxxVerify.M4Event
-import AgentxxVerify.M5Extension
-import AgentxxVerify.M6Subscriber
+import AgentxxVerify.Session
+import AgentxxVerify.Tool
+import AgentxxVerify.Policy
+import AgentxxVerify.Task
+import AgentxxVerify.Event
+import AgentxxVerify.Extension
+import AgentxxVerify.Subscriber
 
 namespace AgentxxVerify.Spec
 
-/-- 二元结果对（状态 × 判定码）的条件分支：分别取判定码 -/
+/-- 状态 × 判定码的结果对按条件分支取值后，判定码等于对应分支的判定码 -/
 theorem ite_snd {α : Type} (c : Prop) [Decidable c] (a b : α × Code) :
     (if c then a else b).2 = if c then a.2 else b.2 := by
   by_cases h : c <;> simp [h]
 
-/-- 三元结果组（计划 × 监听者 × 判定码）的条件分支：分别取判定码 -/
+/-- 计划 × 监听者 × 判定码的三元组按条件分支取值后，判定码等于对应分支的判定码 -/
 theorem ite_snd2 {α β : Type} (c : Prop) [Decidable c] (a b : α × β × Code) :
     (if c then a else b).2.2 = if c then a.2.2 else b.2.2 := by
   by_cases h : c <;> simp [h]
 
 end AgentxxVerify.Spec
 
-namespace AgentxxVerify.M1Spec
+namespace AgentxxVerify.SessionSpec
 
 open AgentxxVerify
-open AgentxxVerify.M1
+open AgentxxVerify.Session
 open AgentxxVerify.Spec
 
 theorem openSession_code (s : State) (epoch last committed : Nat) :
@@ -73,8 +74,8 @@ theorem release_code (s : State) :
   unfold release
   simp [ite_snd]
 
-/-- 取消的完整状态变化：写入代次加一，轮次、步骤、工具调用计数、流式槽与中断位清掉，
-    其余字段保持原值（模型里逐字段写出，便于与 C++ 的 `SessionModule::cancel` 对照） -/
+/-- 取消的完整状态变化：写入代次加一，轮次、步骤、工具调用计数、流式输出标记与中断标记清掉，
+    其余字段保持原值。模型里逐字段列出变化的字段，便于与 C++ 的 `SessionModule::cancel` 对照 -/
 theorem cancel_spec (s : State) :
     cancel s =
       { s with writerEpoch := s.writerEpoch + 1, turnActive := false, stepOpen := false,
@@ -227,12 +228,12 @@ theorem resolveInterrupt_code (s : State) (id epoch : Nat) :
   unfold resolveInterrupt
   simp [ite_snd]
 
-end AgentxxVerify.M1Spec
+end AgentxxVerify.SessionSpec
 
-namespace AgentxxVerify.M2Spec
+namespace AgentxxVerify.ToolSpec
 
 open AgentxxVerify
-open AgentxxVerify.M2
+open AgentxxVerify.Tool
 open AgentxxVerify.Spec
 
 theorem declare_code (s : State) (step tag : Nat) :
@@ -242,7 +243,7 @@ theorem declare_code (s : State) (step tag : Nat) :
   | some i => simp [declare, hg]
 
 theorem decide_code (s : State) (tok : Token) (d : Decision) (step : Nat) :
-    (AgentxxVerify.M2.decide s tok d step).2.code =
+    (AgentxxVerify.Tool.decide s tok d step).2.code =
       match tokenSlot s tok with
       | none => tokenCode s tok
       | some i =>
@@ -250,7 +251,7 @@ theorem decide_code (s : State) (tok : Token) (d : Decision) (step : Nat) :
         if sl.phase ≠ .declared then .wrongPhase
         else if sl.step ≠ step then .stepMismatch
         else .ok := by
-  unfold AgentxxVerify.M2.decide
+  unfold AgentxxVerify.Tool.decide
   cases tokenSlot s tok with
   | none => rfl
   | some i =>
@@ -334,8 +335,8 @@ theorem stepEnd_code (s : State) (step : Nat) :
 
 /-! ### 完整结果规范：判定码之外的凭据、调用标记、缺失列表与取消去向 -/
 
-/-- `declare` 的完整结果：成功时给出新槽位（下标最小的空闲槽位，代次在旧代次上加一）
-    与调用标记，失败（满表）时只有判定码 -/
+/-- `declare` 的完整结果：成功时给出新位置与调用标记，新位置是下标最小的空闲位置，
+    代次在旧代次上加一；满表失败时只有判定码 -/
 theorem declare_outcome (s : State) (step tag : Nat) :
     (declare s step tag).2 =
       (match freeSlot s with
@@ -347,10 +348,10 @@ theorem declare_outcome (s : State) (step tag : Nat) :
   | none => simp [declare, h]
   | some i => simp [declare, h]
 
-/-- `decide` 的完整结果：成功时 `ask` 把询问凭据（调用方的凭据原样）交回、其余判定不带
-    凭据，调用标记取自槽位；失败时只有判定码 -/
+/-- `decide` 的完整结果：成功时 `ask` 把询问凭据交回，即调用方的凭据原样返回，
+    其余判定不带凭据，调用标记取自位置；失败时只有判定码 -/
 theorem decide_outcome (s : State) (tok : Token) (d : Decision) (step : Nat) :
-    (AgentxxVerify.M2.decide s tok d step).2 =
+    (AgentxxVerify.Tool.decide s tok d step).2 =
       (match tokenSlot s tok with
        | none => ({ code := tokenCode s tok } : Outcome)
        | some i =>
@@ -361,7 +362,7 @@ theorem decide_outcome (s : State) (tok : Token) (d : Decision) (step : Nat) :
            ({ code := .ok,
               token := (match d with | .ask => some tok | _ => none),
               tag := sl.tag } : Outcome)) := by
-  unfold AgentxxVerify.M2.decide
+  unfold AgentxxVerify.Tool.decide
   cases tokenSlot s tok with
   | none => rfl
   | some i =>
@@ -372,8 +373,8 @@ theorem decide_outcome (s : State) (tok : Token) (d : Decision) (step : Nat) :
       · simp [h1, h2]
       · cases d <;> simp [h1, h2]
 
-/-- `resolveAsk` 的完整结果：`allowedOnce` 签发该槽位的凭据，其余询问结果不带凭据；
-    调用标记取自槽位；失败时只有判定码 -/
+/-- `resolveAsk` 的完整结果：`allowedOnce` 签发该位置的凭据，其余询问结果不带凭据；
+    调用标记取自位置；失败时只有判定码 -/
 theorem resolveAsk_outcome (s : State) (tok : Token) (o : AskOutcome) :
     (resolveAsk s tok o).2 =
       (match tokenSlot s tok with
@@ -396,7 +397,7 @@ theorem resolveAsk_outcome (s : State) (tok : Token) (o : AskOutcome) :
     · simp [h]
     · cases o <;> simp [h]
 
-/-- `grant` 的完整结果：成功时签发该槽位的凭据，调用标记取自槽位；失败时只有判定码 -/
+/-- `grant` 的完整结果：成功时签发该位置的凭据，调用标记取自位置；失败时只有判定码 -/
 theorem grant_outcome (s : State) (tok : Token) :
     (grant s tok).2 =
       (match tokenSlot s tok with
@@ -414,7 +415,7 @@ theorem grant_outcome (s : State) (tok : Token) :
     dsimp only
     by_cases h : (s.slots i).phase ≠ .granted <;> simp [h]
 
-/-- `dispatch` 的完整结果：成功时签发该槽位的凭据，调用标记取自槽位；失败时只有判定码 -/
+/-- `dispatch` 的完整结果：成功时签发该位置的凭据，调用标记取自位置；失败时只有判定码 -/
 theorem dispatch_outcome (s : State) (tok : Token) :
     (dispatch s tok).2 =
       (match tokenSlot s tok with
@@ -432,7 +433,7 @@ theorem dispatch_outcome (s : State) (tok : Token) :
     dsimp only
     by_cases h : (s.slots i).phase ≠ .grantIssued <;> simp [h]
 
-/-- `settle` 的完整结果：成功时签发该槽位的凭据，调用标记取自槽位；失败时只有判定码 -/
+/-- `settle` 的完整结果：成功时签发该位置的凭据，调用标记取自位置；失败时只有判定码 -/
 theorem settle_outcome (s : State) (tok : Token) :
     (settle s tok).2 =
       (match tokenSlot s tok with
@@ -450,7 +451,7 @@ theorem settle_outcome (s : State) (tok : Token) :
     dsimp only
     by_cases h : (s.slots i).phase ≠ .dispatched <;> simp [h]
 
-/-- `publish` 的完整结果：成功时不签发新凭据，调用标记取自槽位；失败时只有判定码 -/
+/-- `publish` 的完整结果：成功时不签发新凭据，调用标记取自位置；失败时只有判定码 -/
 theorem publish_outcome (s : State) (tok : Token) :
     (publish s tok).2 =
       (match tokenSlot s tok with
@@ -476,12 +477,12 @@ theorem stepEnd_outcome (s : State) (step : Nat) :
   · simp [h]
   · simp [h]
 
-/-- 取消的状态变化：轮次代次加一，槽位按取消规则改写 -/
+/-- 取消的状态变化：轮次代次加一，位置按取消规则改写 -/
 theorem cancel_state (s : State) :
     (cancel s).1 =
       { s with epoch := s.epoch + 1, slots := fun i => cancelSlot s (s.slots i) } := rfl
 
-/-- 取消返回的结果列表：条目恰好来自未空闲且在取消路径上的槽位，带上该槽位的凭据、
+/-- 取消返回的结果列表：条目恰好来自未空闲且在取消路径上的位置，带上该位置的凭据、
     调用标记与取消去向 -/
 theorem cancel_outs (s : State) (o : Outcome) :
     o ∈ (cancel s).2 ↔
@@ -505,26 +506,26 @@ theorem cancel_outs (s : State) (o : Outcome) :
     unfold cancelOutcome
     rcases hphase with h | h | h | h | h | h <;> simp [h]
 
-/-- 取消列表里的每条结果判定码都是 `ok`，并且带一个界内的槽位凭据 -/
+/-- 取消列表里的每条结果判定码都是 `ok`，并且带一个下标在界内的位置凭据 -/
 theorem cancel_outs_ok (s : State) (o : Outcome) (h : o ∈ (cancel s).2) :
     o.code = .ok ∧ ∃ t, o.token = some t ∧ t.idx < Cap := by
   rw [cancel_outs] at h
   obtain ⟨i, _, rfl⟩ := h
   exact ⟨rfl, _, rfl, i.isLt⟩
 
-/-- 取消列表里的每条结果都有取消去向（不会是 `none`） -/
+/-- 取消列表里的每条结果都有取消去向，不会是 `none` -/
 theorem cancel_outs_route_ne_none (s : State) (o : Outcome) (h : o ∈ (cancel s).2) :
     o.route ≠ .none := by
   rw [cancel_outs] at h
   obtain ⟨i, hph, rfl⟩ := h
   rcases hph with hp | hp | hp | hp | hp | hp <;> simp [cancelRoute, hp]
 
-end AgentxxVerify.M2Spec
+end AgentxxVerify.ToolSpec
 
-namespace AgentxxVerify.M2PolicySpec
+namespace AgentxxVerify.PolicySpec
 
 open AgentxxVerify
-open AgentxxVerify.M2Policy
+open AgentxxVerify.Policy
 open AgentxxVerify.Spec
 
 theorem registerMode_code (s : State) (id source : Nat) (requiresAsk : Bool) :
@@ -561,9 +562,9 @@ theorem rememberRule_code (s : State) : (rememberRule s).2 = .ok := by
   rfl
 
 theorem decide_code (s : State) (fact : Verdict) :
-    (AgentxxVerify.M2Policy.decide s fact).2.2 =
+    (AgentxxVerify.Policy.decide s fact).2.2 =
       if (s.modes s.currentMode).used then .ok else .stale := by
-  unfold AgentxxVerify.M2Policy.decide
+  unfold AgentxxVerify.Policy.decide
   by_cases h : (s.modes s.currentMode).used = true
   · simp [h]
   · simp [h]
@@ -582,12 +583,12 @@ theorem checkPath_spec (blocked inRoot resolvedSame : Bool) :
   unfold checkPath
   rfl
 
-end AgentxxVerify.M2PolicySpec
+end AgentxxVerify.PolicySpec
 
-namespace AgentxxVerify.M3Spec
+namespace AgentxxVerify.TaskSpec
 
 open AgentxxVerify
-open AgentxxVerify.M3
+open AgentxxVerify.Task
 open AgentxxVerify.Spec
 
 theorem admit_code (s : State) :
@@ -643,12 +644,12 @@ theorem prune_code (s : State) :
   unfold prune
   simp [ite_snd]
 
-end AgentxxVerify.M3Spec
+end AgentxxVerify.TaskSpec
 
-namespace AgentxxVerify.M4Spec
+namespace AgentxxVerify.EventSpec
 
 open AgentxxVerify
-open AgentxxVerify.M4
+open AgentxxVerify.Event
 open AgentxxVerify.Spec
 
 theorem define_code (s : State) (owner mask : Nat) :
@@ -719,12 +720,12 @@ theorem cancelTimer_code (s : State) : (cancelTimer s).2 = .ok := by
   unfold cancelTimer
   rfl
 
-end AgentxxVerify.M4Spec
+end AgentxxVerify.EventSpec
 
-namespace AgentxxVerify.M5Spec
+namespace AgentxxVerify.ExtensionSpec
 
 open AgentxxVerify
-open AgentxxVerify.M5
+open AgentxxVerify.Extension
 open AgentxxVerify.Spec
 
 theorem loadInstance_code (s : State) :
@@ -851,12 +852,12 @@ theorem closePlan_code (p : Plan) :
   unfold closePlan
   simp [ite_snd]
 
-end AgentxxVerify.M5Spec
+end AgentxxVerify.ExtensionSpec
 
-namespace AgentxxVerify.M6Spec
+namespace AgentxxVerify.SubscriberSpec
 
 open AgentxxVerify
-open AgentxxVerify.M6
+open AgentxxVerify.Subscriber
 open AgentxxVerify.Spec
 
 theorem attach_code (s : State) (seq : Nat) :
@@ -923,4 +924,4 @@ theorem reconnected_code (s : State) :
   unfold reconnected
   simp [ite_snd]
 
-end AgentxxVerify.M6Spec
+end AgentxxVerify.SubscriberSpec

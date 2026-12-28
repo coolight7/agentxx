@@ -1,10 +1,10 @@
 import AgentxxVerify.Common
 
 /-!
-M1 SessionModule：会话日志的序号与提交、写入代次、轮次/步骤的单车道、工具配对、
+SessionModule：会话日志的序号与提交、写入代次、轮次与步骤的开闭顺序、工具配对、
 压缩事务、流式定稿与收件箱认领。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/session_module.h`）：
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/session_module.h`：
 
 | Lean               | C++                                      |
 |--------------------|------------------------------------------|
@@ -33,12 +33,12 @@ M1 SessionModule：会话日志的序号与提交、写入代次、轮次/步骤
 | `openInterrupt`    | `SessionModule::open_interrupt`          |
 | `resolveInterrupt` | `SessionModule::resolve_interrupt`       |
 
-证明的性质（`plan.md` §6.1 的 M1-a 到 M1-d）：
+证明的性质：
 
 - `prepare_last_seq_mono` / `commit_needs_pending` / `commit_once` /
   `commit_advances`：日志序号只增；只有准备过的区间能提交，而且只提交一次；
-- `cancel_advances_epoch` / `old_epoch_refused`：取消推进写入代次，旧代次的授权全被拒
-  （`wrongEpoch`）；
+- `cancel_advances_epoch` / `old_epoch_refused`：取消推进写入代次，旧代次的授权全部拒绝，
+  判定码为 `wrongEpoch`；
 - `begin_turn_single_lane` / `start_step_needs_open_turn` / `end_step_needs_pairing` /
   `end_turn_needs_closed_step`：同一时刻一轮、一步；步骤结束要求工具配对完整；
 - `settle_needs_declared`：没有声明的调用不能结算；
@@ -53,13 +53,13 @@ M1 SessionModule：会话日志的序号与提交、写入代次、轮次/步骤
   `cancel_stales_interrupt`：中断询问占当前代次的一个位置，同时只有一个；应答要带编号
   与代次而且只成功一次；取消清掉位置并推进代次，迟到的应答被判 `stale`。
 
-说明：待确认输入跨轮次结转等转移不在本模型里（C++ 侧同样只在 `SessionModule` 里放纯状态
-转移，其余留给调用方）。
+说明：待确认输入跨轮次结转等转移不在本模型里。C++ 侧的 `SessionModule` 同样只放纯状态
+转移，其余留给调用方。
 -/
 
-namespace AgentxxVerify.M1
+namespace AgentxxVerify.Session
 
-/-- 一个会话的状态（字段与 C++ 的 `verify::SessionRecord` 同名） -/
+/-- 一个会话的状态，字段与 C++ 的 `verify::SessionRecord` 同名 -/
 structure State where
   /-- 已分配的日志序号上限 -/
   lastSeq       : Nat := 0
@@ -93,7 +93,7 @@ structure State where
   hasOpenPair   : Bool := false
   /-- 未配对调用的位置 -/
   openPairAt    : Nat := 0
-  /-- 当前记录的用量（压缩提交后改写） -/
+  /-- 当前记录的用量，压缩提交后改写 -/
   usage         : Nat := 0
   /-- 是否有一个打开的流式输出 -/
   streamOpen    : Bool := false
@@ -103,11 +103,11 @@ structure State where
   inboxQueued   : Nat := 0
   /-- 已认领、还没提交的条目数 -/
   inboxClaimed  : Nat := 0
-  /-- 已提交（终态）的条目数 -/
+  /-- 已提交的条目数，这些条目已经到终态 -/
   inboxPromoted : Nat := 0
   /-- 是否有一个还没提交的认领 -/
   claimOpen     : Bool := false
-  /-- 认领代次（每认领一次加一） -/
+  /-- 认领代次，每认领一次加一 -/
   claimGen      : Nat := 0
   /-- 是否有一个等着应答的中断询问 -/
   interruptOpen : Bool := false
@@ -120,9 +120,9 @@ structure State where
 /-- 加载完成后的初始状态 -/
 def State.init : State := {}
 
-/-! ### 打开：按库里的进度对齐 -/
+/-! ### 打开：采用库里记录的进度 -/
 
-/-- 打开会话：按库里的进度对齐写入代次、已分配序号与已提交序号。
+/-- 打开会话：采用库里记录的写入代次、已分配序号与已提交序号。
     代次不能倒退、已提交序号不能回退、最后序号不能小于已提交序号。 -/
 def openSession (s : State) (epoch last committed : Nat) : State × Code :=
   if epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq then (s, .wrongEpoch)
@@ -139,7 +139,7 @@ theorem open_adopts (s : State) (epoch last committed : Nat)
   · simp [hbad] at h
   · simp [hbad]
 
-/-- 代次比当前旧时拒绝打开（wrongEpoch）。 -/
+/-- 代次比当前旧时拒绝打开，判定码为 `wrongEpoch`。 -/
 theorem open_refuses_stale_epoch (s : State) (epoch last committed : Nat)
     (h : epoch < s.writerEpoch) : (openSession s epoch last committed).2 = .wrongEpoch := by
   unfold openSession
@@ -147,7 +147,7 @@ theorem open_refuses_stale_epoch (s : State) (epoch last committed : Nat)
     Or.inl h
   simp [hbad]
 
-/-- 最后序号小于已提交序号时拒绝打开（wrongEpoch）。 -/
+/-- 最后序号小于已提交序号时拒绝打开，判定码为 `wrongEpoch`。 -/
 theorem open_refuses_bad_progress (s : State) (epoch last committed : Nat)
     (h : last < committed) : (openSession s epoch last committed).2 = .wrongEpoch := by
   unfold openSession
@@ -155,7 +155,7 @@ theorem open_refuses_bad_progress (s : State) (epoch last committed : Nat)
     Or.inr (Or.inl h)
   simp [hbad]
 
-/-- 已提交序号回退时拒绝打开（wrongEpoch）。 -/
+/-- 已提交序号回退时拒绝打开，判定码为 `wrongEpoch`。 -/
 theorem open_refuses_rewind (s : State) (epoch last committed : Nat)
     (h : committed < s.committedSeq) : (openSession s epoch last committed).2 = .wrongEpoch := by
   unfold openSession
@@ -232,7 +232,7 @@ def endTurn (s : State) (epoch : Nat) : State × Code :=
     else (s, .wrongPhase)
   else (s, .wrongEpoch)
 
-/-- 声明一个工具调用：步骤开着，代次要对；同时记下未配对的调用位置 -/
+/-- 声明一个工具调用：步骤开着，代次要对；同时记录未配对调用的位置 -/
 def declareTool (s : State) (epoch : Nat) : State × Code :=
   if epoch = s.writerEpoch then
     if s.turnActive = true ∧ s.stepOpen = true then
@@ -316,7 +316,7 @@ def claimInput (s : State) : State × Code :=
     ({ s with claimOpen := true, claimGen := s.claimGen + 1,
                inboxClaimed := s.inboxClaimed + s.inboxQueued, inboxQueued := 0 }, .ok)
 
-/-- 提交认领：认领的条目进入终态（已提交） -/
+/-- 提交认领：认领的条目进入已提交的终态 -/
 def commitClaim (s : State) : State × Code :=
   if s.claimOpen then
     ({ s with claimOpen := false, inboxPromoted := s.inboxPromoted + s.inboxClaimed,
@@ -336,7 +336,7 @@ def openInterrupt (s : State) (id epoch : Nat) : State × Code :=
   else if s.interruptOpen then (s, .wrongPhase)
   else ({ s with interruptOpen := true, interruptId := id, interruptEpoch := epoch }, .ok)
 
-/-- 应答一个中断询问：编号与代次都要对，而且只成功一次（取消之后迟到的应答返回 stale） -/
+/-- 应答一个中断询问：编号与代次都要对，而且只成功一次；取消之后迟到的应答返回 stale -/
 def resolveInterrupt (s : State) (id epoch : Nat) : State × Code :=
   if s.interruptOpen = true then
     if id = s.interruptId ∧ epoch = s.writerEpoch ∧ epoch = s.interruptEpoch then
@@ -422,37 +422,37 @@ theorem cancel_clears_turn (s : State) : (cancel s).turnActive = false := by
   unfold cancel
   simp
 
-/-- 取消之后，旧代次开始轮次被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次开始轮次被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_begin_turn (s : State) :
     (beginTurn (cancel s) s.writerEpoch).2 = .wrongEpoch := by
   unfold beginTurn cancel
   simp
 
-/-- 取消之后，旧代次开始步骤被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次开始步骤被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_start_step (s : State) :
     (startStep (cancel s) s.writerEpoch).2 = .wrongEpoch := by
   unfold startStep cancel
   simp
 
-/-- 取消之后，旧代次结束步骤被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次结束步骤被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_end_step (s : State) :
     (endStep (cancel s) s.writerEpoch).2 = .wrongEpoch := by
   unfold endStep cancel
   simp
 
-/-- 取消之后，旧代次结束轮次被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次结束轮次被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_end_turn (s : State) :
     (endTurn (cancel s) s.writerEpoch).2 = .wrongEpoch := by
   unfold endTurn cancel
   simp
 
-/-- 取消之后，旧代次声明工具调用被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次声明工具调用被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_declare_tool (s : State) :
     (declareTool (cancel s) s.writerEpoch).2 = .wrongEpoch := by
   unfold declareTool cancel
   simp
 
-/-- 取消之后，旧代次结算工具调用被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次结算工具调用被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_settle_tool (s : State) :
     (settleTool (cancel s) s.writerEpoch).2 = .wrongEpoch := by
   unfold settleTool cancel
@@ -480,7 +480,7 @@ theorem start_step_needs_open_turn (s : State) (epoch : Nat)
     · simp [he, ha] at h
   · simp [he] at h
 
-/-- 步骤结束时，本步声明的工具调用都已有终态结果（配对完整）。 -/
+/-- 步骤结束时，本步声明的工具调用都已有终态结果，配对完整。 -/
 theorem end_step_needs_pairing (s : State) (epoch : Nat)
     (h : (endStep s epoch).2 = .ok) : s.callsDeclared = s.callsSettled := by
   unfold endStep at h
@@ -502,7 +502,7 @@ theorem end_turn_needs_closed_step (s : State) (epoch : Nat)
     · simp [he, ha] at h
   · simp [he] at h
 
-/-- 没有声明的调用不能结算（本步的结算数不会超过声明数）。 -/
+/-- 没有声明的调用不能结算，本步的结算数不会超过声明数。 -/
 theorem settle_needs_declared (s : State) (epoch : Nat)
     (h : (settleTool s epoch).2 = .ok) : s.callsSettled < s.callsDeclared := by
   unfold settleTool at h
@@ -560,7 +560,7 @@ theorem compaction_begin_single (s : State) (cut spanEnd : Nat)
   unfold compactionBegin
   simp [h]
 
-/-- 声明工具调用之后记下未配对标记。 -/
+/-- 声明工具调用之后记录未配对标记。 -/
 theorem declare_opens_pair (s : State) (epoch : Nat)
     (h : (declareTool s epoch).2 = .ok) : (declareTool s epoch).1.hasOpenPair = true := by
   unfold declareTool at h ⊢
@@ -570,7 +570,7 @@ theorem declare_opens_pair (s : State) (epoch : Nat)
     · simp [he, ha] at h
   · simp [he] at h
 
-/-- 未配对的调用位置晚于 cut 时，压缩提交拒绝（pairingBroken）。 -/
+/-- 未配对的调用位置晚于 cut 时，压缩提交拒绝，判定码为 `pairingBroken`。 -/
 theorem compaction_commit_refuses_unsafe_cut (s : State) (cut spanEnd newUsage : Nat)
     (hm : s.compacting = true ∧ s.compactCut = cut ∧ s.compactSpan = spanEnd)
     (hpair : s.hasOpenPair = true) (hcut : s.openPairAt < cut) :
@@ -606,7 +606,7 @@ theorem stream_finalize_once (s : State) (h : (streamFinalize s).2 = .ok) :
   unfold streamFinalize
   simp [hclosed]
 
-/-- 流式定稿推进（不减少）日志序号。 -/
+/-- 流式定稿推进日志序号，不会减少。 -/
 theorem stream_finalize_advances (s : State) (h : (streamFinalize s).2 = .ok) :
     s.lastSeq ≤ (streamFinalize s).1.lastSeq := by
   unfold streamFinalize at h ⊢
@@ -645,7 +645,7 @@ theorem commit_claim_once (s : State) (h : (commitClaim s).2 = .ok) :
   unfold commitClaim
   simp [hclosed]
 
-/-- 认领本身不改变已提交的条目数（待确认语义）。 -/
+/-- 认领本身不改变已提交的条目数，提交认领才会改变。 -/
 theorem claim_keeps_promoted (s : State) :
     (claimInput s).1.inboxPromoted = s.inboxPromoted := by
   unfold claimInput
@@ -665,7 +665,7 @@ theorem commit_promotes (s : State) (h : (commitClaim s).2 = .ok) :
 
 /-! ### 安全性质：中断询问 -/
 
-/-- 中断询问占当前代次的位置：代次不对开不了（wrongEpoch）。 -/
+/-- 中断询问占用当前代次的位置：代次不对开不了，判定码为 `wrongEpoch`。 -/
 theorem open_interrupt_needs_epoch (s : State) (id epoch : Nat)
     (h : (openInterrupt s id epoch).2 = .ok) : epoch = s.writerEpoch := by
   unfold openInterrupt at h
@@ -705,17 +705,17 @@ theorem resolve_interrupt_once (s : State) (id epoch : Nat)
   unfold resolveInterrupt
   simp [hclosed]
 
-/-- 取消之后，迟到的中断应答被判失效（stale）。 -/
+/-- 取消之后，迟到的中断应答被判失效，判定码为 `stale`。 -/
 theorem cancel_stales_interrupt (s : State) (id epoch : Nat) :
     (resolveInterrupt (cancel s) id epoch).2 = .stale := by
   unfold resolveInterrupt cancel
   simp
 
-/-- 取消之后，旧代次开中断询问被拒（wrongEpoch）。 -/
+/-- 取消之后，旧代次开中断询问被拒，判定码为 `wrongEpoch`。 -/
 theorem old_epoch_refused_open_interrupt (s : State) (id : Nat) :
     (openInterrupt (cancel s) id s.writerEpoch).2 = .wrongEpoch := by
   unfold openInterrupt cancel
   simp
 
-end AgentxxVerify.M1
+end AgentxxVerify.Session
 

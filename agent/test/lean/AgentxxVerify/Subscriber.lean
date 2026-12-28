@@ -1,11 +1,11 @@
 import AgentxxVerify.Common
 
 /-!
-M6 SubscriberModule：连接对一个会话的关注、进度确认、重放范围与断线宽限。
+SubscriberModule：连接对一个会话的关注、进度确认、重放范围与断线宽限。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/subscriber_module.h`）：
-一个连接的关注状态。模块里每个连接一条记录，字段与这里同名；运行时字段
-（已发布序号、缓冲窗口起点）由调用方告知。
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/subscriber_module.h`：
+一个连接的关注状态。模块里每个连接一条记录，字段与这里同名；运行时字段由调用方
+告知，包括已发布序号与缓冲窗口起点。
 
 | Lean            | C++                              |
 |-----------------|----------------------------------|
@@ -20,7 +20,7 @@ M6 SubscriberModule：连接对一个会话的关注、进度确认、重放范�
 | `expireGrace`   | `SubscriberModule::expire_grace` |
 | `reconnected`   | `SubscriberModule::reconnected`  |
 
-证明的性质（`plan.md` §6.1 的 M6-a）：
+证明的性质：
 
 - `replay_range_bounds`：重放区间落在已发布且在缓冲窗口内的范围里；
 - `publish_refused_after_detach`：断开之后不再发布；
@@ -28,7 +28,7 @@ M6 SubscriberModule：连接对一个会话的关注、进度确认、重放范�
 - `grace_once`：宽限过期只取消一次，而且只有全部连接都断开时才生效。
 -/
 
-namespace AgentxxVerify.M6
+namespace AgentxxVerify.Subscriber
 
 /-- 重放请求的结果 -/
 inductive Replay
@@ -37,7 +37,7 @@ inductive Replay
   | stale                -- 没有可重放的内容或连接不合法
   deriving DecidableEq, Repr
 
-/-- 一个连接的关注状态（加上运行时告知的已发布序号与缓冲窗口起点） -/
+/-- 一个连接的关注状态，加上运行时告知的已发布序号与缓冲窗口起点 -/
 structure State where
   attached     : Bool := false
   watermark    : Nat := 0
@@ -58,7 +58,7 @@ def detach (s : State) : State × Code :=
   if !s.attached then (s, .unknown)
   else ({ s with attached := false }, .ok)
 
-/-- 发布一条增量（序号必须前进）：连接断开之后不再发布 -/
+/-- 发布一条增量，序号必须前进；连接断开之后不再发布 -/
 def publish (s : State) (seq : Nat) : State × Code :=
   if !s.attached then (s, .wrongPhase)
   else if seq ≤ s.publishedSeq then (s, .wrongPhase)
@@ -78,7 +78,7 @@ def replayRequest (s : State) (afterSeq : Nat) : Replay :=
   else if afterSeq + 1 < s.retainedFrom then .fullSync
   else .range (afterSeq + 1) s.publishedSeq
 
-/-- 告知缓冲窗口里还留着的最早序号（调用方裁掉旧增量之后更新） -/
+/-- 告知缓冲窗口里还留着的最早序号，调用方裁掉旧增量之后更新 -/
 def setRetainedFrom (s : State) (seq : Nat) : State × Code :=
   ({ s with retainedFrom := seq }, .ok)
 
@@ -93,7 +93,7 @@ def expireGrace (s : State) (allDetached : Bool) : State × Code :=
   else if !allDetached then (s, .wrongPhase)
   else ({ s with graceActive := false, graceDone := true }, .ok)
 
-/-- 重连：宽限作废（不算取消） -/
+/-- 重连：宽限作废，不算取消 -/
 def reconnected (s : State) : State × Code :=
   if !s.graceActive then (s, .stale)
   else ({ s with graceActive := false }, .ok)
@@ -153,7 +153,7 @@ theorem grace_once (s : State) (allDetached : Bool) (h : (expireGrace s allDetac
       · simp [expireGrace, ha, hd, hx] at h
   · simp [expireGrace, ha] at h
 
-/-- 还有连接连着时，宽限到点不取消（返回 wrongPhase）。 -/
+/-- 还有连接连着时，宽限到点不取消，返回 `wrongPhase`。 -/
 theorem grace_needs_all_detached (s : State) (allDetached : Bool)
     (h : (expireGrace s allDetached).2 = .ok) : allDetached = true := by
   by_cases ha : s.graceActive = true
@@ -169,4 +169,4 @@ theorem reconnected_clears_grace (s : State) : (reconnected s).1.graceActive = f
   unfold reconnected
   by_cases h : s.graceActive = true <;> simp_all
 
-end AgentxxVerify.M6
+end AgentxxVerify.Subscriber

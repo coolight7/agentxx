@@ -1,31 +1,32 @@
 /-
 可达状态不变式与单调性。
 
-每个模块定义 `Reachable`（从初始状态经模型操作能到达的状态）与一个状态不变量 `Inv`，
-证明 `reachable_inv : Reachable s → Inv s`。
+每个模块定义 `Reachable`，表示从初始状态经模型操作能到达的状态，并给出一个状态不变量
+`Inv`，证明 `reachable_inv : Reachable s → Inv s`。
 
-单调性（操作之后某个字段不比之前小或之前大）：
+单调性，即操作之后某个字段不会变小或不会变大：
 
-- M1：`writerEpoch` 只增（`openSession` 与 `cancel`，其余操作不改它）；
-- M5：`gen` 只增（`beginMount`，其余操作不改它）；
-- M6：`publishedSeq` 只增（`publish`），其余操作保持它不变（`*_publishedSeq` 定理）。
+- Session：`writerEpoch` 只增，由 `openSession` 与 `cancel` 推进，其余操作不改它；
+- Extension：`gen` 只增，由 `beginMount` 推进，其余操作不改它；
+- Subscriber：`publishedSeq` 只增，由 `publish` 推进，其余操作保持它不变，
+  见 `*_publishedSeq` 定理。
 
-M6 没有在所有操作下都成立的状态字段关系（关注序号、缓冲起点可由调用方任意设置），
+Subscriber 没有在所有操作下都成立的状态字段关系：关注序号与缓冲起点可由调用方任意设置。
 它的 `Inv` 是 `True`，可达状态的约束体现在单调性定理里。
 -/
-import AgentxxVerify.M1Session
-import AgentxxVerify.M2Tool
-import AgentxxVerify.M2Policy
-import AgentxxVerify.M3Task
-import AgentxxVerify.M4Event
-import AgentxxVerify.M5Extension
-import AgentxxVerify.M6Subscriber
+import AgentxxVerify.Session
+import AgentxxVerify.Tool
+import AgentxxVerify.Policy
+import AgentxxVerify.Task
+import AgentxxVerify.Event
+import AgentxxVerify.Extension
+import AgentxxVerify.Subscriber
 import AgentxxVerify.TableOps
 
-namespace AgentxxVerify.M1Reach
+namespace AgentxxVerify.SessionReach
 
 open AgentxxVerify
-open AgentxxVerify.M1
+open AgentxxVerify.Session
 
 /-- 可达状态：从初始状态经模型操作能到达的状态 -/
 inductive Reachable : State → Prop
@@ -728,9 +729,9 @@ theorem unreachable_pending_mismatch (s : State) (h : Reachable s) :
   have hpos : 0 < s.pendingCount := hi.mp hc.1
   omega
 
-/-- 已提交序号超过最后序号的状态在模型里可以到达（`openSession` 可以在有待提交追加时
-    把 `lastSeq` 调低）：说明两条序号之间不设状态不变量，只能靠调用顺序保证
-    （产品在打开会话时还没有待提交的追加）。 -/
+/-- 已提交序号超过最后序号的状态在模型里可以到达：`openSession` 可以在有待提交追加时
+    把 `lastSeq` 调低。这说明两条序号之间不设状态不变量，只能靠调用顺序保证；
+    产品在打开会话时还没有待提交的追加。 -/
 theorem reachable_committed_gt_last_exists :
     ∃ s, Reachable s ∧ s.lastSeq < s.committedSeq := by
   refine ⟨(commit (openSession (prepare State.init 5).1 0 0 0).1 5).1, ?_, ?_⟩
@@ -740,7 +741,7 @@ theorem reachable_committed_gt_last_exists :
 
 /-! ### 单调性 -/
 
-/-- 打开会话（成功时）采用给定代次，代次不比原来小。 -/
+/-- 打开会话成功时采用给定代次，代次不比原来小。 -/
 theorem openSession_epoch_mono (s : State) (epoch last committed : Nat) :
     s.writerEpoch ≤ (openSession s epoch last committed).1.writerEpoch := by
   unfold openSession
@@ -753,19 +754,19 @@ theorem openSession_epoch_mono (s : State) (epoch last committed : Nat) :
 theorem cancel_epoch_mono (s : State) : s.writerEpoch ≤ (cancel s).writerEpoch := by
   simp [cancel]
 
-end AgentxxVerify.M1Reach
+end AgentxxVerify.SessionReach
 
-namespace AgentxxVerify.M2Reach
+namespace AgentxxVerify.ToolReach
 
 open AgentxxVerify
-open AgentxxVerify.M2
+open AgentxxVerify.Tool
 
 /-- 可达状态：从初始状态经模型操作能到达的状态 -/
 inductive Reachable : State → Prop
   | init : Reachable State.init
   | declare (s : State) (step tag : Nat) : Reachable s → Reachable (declare s step tag).1
   | decide (s : State) (tok : Token) (d : Decision) (step : Nat) :
-      Reachable s → Reachable (AgentxxVerify.M2.decide s tok d step).1
+      Reachable s → Reachable (AgentxxVerify.Tool.decide s tok d step).1
   | resolveAsk (s : State) (tok : Token) (o : AskOutcome) :
       Reachable s → Reachable (resolveAsk s tok o).1
   | grant (s : State) (tok : Token) : Reachable s → Reachable (grant s tok).1
@@ -775,7 +776,7 @@ inductive Reachable : State → Prop
   | cancel (s : State) : Reachable s → Reachable (cancel s).1
   | stepEnd (s : State) (step : Nat) : Reachable s → Reachable (stepEnd s step).1
 
-/-- 所有可达状态都满足位置不变量（复用 `M2Tool.lean` 的 `inv_*`） -/
+/-- 所有可达状态都满足位置不变量，复用 `Tool.lean` 的 `inv_*` -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   induction h with
   | init => exact inv_init
@@ -796,8 +797,8 @@ theorem declare_epoch (s : State) (step tag : Nat) :
   cases h : freeSlot s <;> simp [declare, h]
 
 theorem decide_epoch (s : State) (tok : Token) (d : Decision) (step : Nat) :
-    (AgentxxVerify.M2.decide s tok d step).1.epoch = s.epoch := by
-  unfold AgentxxVerify.M2.decide
+    (AgentxxVerify.Tool.decide s tok d step).1.epoch = s.epoch := by
+  unfold AgentxxVerify.Tool.decide
   cases tokenSlot s tok with
   | none => rfl
   | some i =>
@@ -906,12 +907,12 @@ theorem unreachable_epoch_zero (s : State) (h : Reachable s) : s.epoch ≠ 0 := 
   have hge := reachable_epoch_ge_one s h
   omega
 
-end AgentxxVerify.M2Reach
+end AgentxxVerify.ToolReach
 
-namespace AgentxxVerify.M2PolicyReach
+namespace AgentxxVerify.PolicyReach
 
 open AgentxxVerify
-open AgentxxVerify.M2Policy
+open AgentxxVerify.Policy
 
 /-- 可达状态：从初始状态经模型操作能到达的状态 -/
 inductive Reachable : State → Prop
@@ -927,7 +928,7 @@ inductive Reachable : State → Prop
   | disableFullAuth (s : State) : Reachable s → Reachable (disableFullAuth s).1
   | rememberRule (s : State) : Reachable s → Reachable (rememberRule s).1
   | decide (s : State) (fact : Verdict) :
-      Reachable s → Reachable (AgentxxVerify.M2Policy.decide s fact).1
+      Reachable s → Reachable (AgentxxVerify.Policy.decide s fact).1
 
 /-- 状态不变量：完全授权一定来自最近一次已处理的询问；判定代次不超过策略代次 -/
 def Inv (s : State) : Prop :=
@@ -1044,19 +1045,19 @@ theorem rememberRule_inv (s : State) (h : Inv s) : Inv (rememberRule s).1 := by
     omega
 
 theorem decide_inv (s : State) (fact : Verdict) (h : Inv s) :
-    Inv (AgentxxVerify.M2Policy.decide s fact).1 := by
+    Inv (AgentxxVerify.Policy.decide s fact).1 := by
   unfold Inv at h ⊢
   rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes s.currentMode).used = true
-  · have hres : (AgentxxVerify.M2Policy.decide s fact).1
+  · have hres : (AgentxxVerify.Policy.decide s fact).1
         = { s with hasDecision := true, decisionGen := s.policyGen } := by
-      simp [AgentxxVerify.M2Policy.decide, hc]
+      simp [AgentxxVerify.Policy.decide, hc]
     rw [hres]
     refine ⟨?_, ?_⟩
     · intro hf
       exact hfull hf
     · simp
-  · simpa [AgentxxVerify.M2Policy.decide, hc] using And.intro hfull hgen
+  · simpa [AgentxxVerify.Policy.decide, hc] using And.intro hfull hgen
 
 /-- 所有可达状态都满足不变量 -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
@@ -1074,21 +1075,21 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
 
 /-! ### 两个代次只增 -/
 
-/-- 登记模式：策略代次与模式代次都不减（成功时都加一） -/
+/-- 登记模式：策略代次与模式代次都不减，成功时都加一 -/
 theorem registerMode_gen_mono (s : State) (id source : Nat) (requiresAsk : Bool) :
     s.policyGen ≤ (registerMode s id source requiresAsk).1.policyGen ∧
       s.modeGen ≤ (registerMode s id source requiresAsk).1.modeGen := by
   unfold registerMode
   by_cases hc : (s.modes id).used = true <;> simp [hc]
 
-/-- 移除模式：策略代次与模式代次都不减（成功时都加一） -/
+/-- 移除模式：策略代次与模式代次都不减，成功时都加一 -/
 theorem unregisterMode_gen_mono (s : State) (id : Nat) :
     s.policyGen ≤ (unregisterMode s id).1.policyGen ∧
       s.modeGen ≤ (unregisterMode s id).1.modeGen := by
   unfold unregisterMode
   by_cases hc : (s.modes id).used = true <;> simp [hc]
 
-/-- 切换模式：策略代次不减（成功时加一），模式代次不变 -/
+/-- 切换模式：策略代次不减，成功时加一；模式代次不变 -/
 theorem setMode_policyGen_mono (s : State) (id : Nat) :
     s.policyGen ≤ (setMode s id).1.policyGen ∧ (setMode s id).1.modeGen = s.modeGen := by
   unfold setMode
@@ -1100,7 +1101,7 @@ theorem resolveAsk_policyGen (s : State) (askId : Nat) :
       (resolveAsk s askId).1.modeGen = s.modeGen := by
   simp [resolveAsk]
 
-/-- 打开完全授权：策略代次不减（成功时加一），模式代次不变 -/
+/-- 打开完全授权：策略代次不减，成功时加一；模式代次不变 -/
 theorem setFullAuth_policyGen_mono (s : State) (askId : Nat) :
     s.policyGen ≤ (setFullAuth s askId).1.policyGen ∧
       (setFullAuth s askId).1.modeGen = s.modeGen := by
@@ -1120,9 +1121,9 @@ theorem rememberRule_policyGen_mono (s : State) :
 
 /-- 判定：两个代次都不变 -/
 theorem decide_policyGen (s : State) (fact : Verdict) :
-    (AgentxxVerify.M2Policy.decide s fact).1.policyGen = s.policyGen ∧
-      (AgentxxVerify.M2Policy.decide s fact).1.modeGen = s.modeGen := by
-  unfold AgentxxVerify.M2Policy.decide
+    (AgentxxVerify.Policy.decide s fact).1.policyGen = s.policyGen ∧
+      (AgentxxVerify.Policy.decide s fact).1.modeGen = s.modeGen := by
+  unfold AgentxxVerify.Policy.decide
   by_cases hc : (s.modes s.currentMode).used = true <;> simp [hc]
 
 /-- 判定代次超过策略代次的状态不可达 -/
@@ -1131,12 +1132,12 @@ theorem unreachable_decisionGen_gt (s : State) (h : Reachable s) :
   have hi := (reachable_inv s h).2
   omega
 
-end AgentxxVerify.M2PolicyReach
+end AgentxxVerify.PolicyReach
 
-namespace AgentxxVerify.M3Reach
+namespace AgentxxVerify.TaskReach
 
 open AgentxxVerify
-open AgentxxVerify.M3
+open AgentxxVerify.Task
 
 /-- 可达状态：从初始状态经模型操作能到达的状态 -/
 inductive Reachable : State → Prop
@@ -1151,27 +1152,27 @@ inductive Reachable : State → Prop
   | prune (s : State) : Reachable s → Reachable (prune s).1
 
 /-- 状态不变量：已回收的任务一定在终态 -/
-def Inv (s : State) : Prop := M3Table.RecordOk s
+def Inv (s : State) : Prop := TaskTable.RecordOk s
 
 /-- 所有可达状态都满足不变量 -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   induction h with
-  | init => exact M3Table.recordOk_init
-  | admit s _ ih => exact M3Table.admit_recordOk s ih
-  | start s _ ih => exact M3Table.start_recordOk s ih
-  | finish s ok _ ih => exact M3Table.finish_recordOk s ok ih
-  | cancel s _ ih => exact M3Table.cancel_recordOk s ih
-  | registerWaiter s _ ih => exact M3Table.registerWaiter_recordOk s ih
-  | deliver s _ ih => exact M3Table.deliver_recordOk s ih
-  | claimResult s _ ih => exact M3Table.claimResult_recordOk s ih
-  | prune s _ ih => exact M3Table.prune_recordOk s ih
+  | init => exact TaskTable.recordOk_init
+  | admit s _ ih => exact TaskTable.admit_recordOk s ih
+  | start s _ ih => exact TaskTable.start_recordOk s ih
+  | finish s ok _ ih => exact TaskTable.finish_recordOk s ok ih
+  | cancel s _ ih => exact TaskTable.cancel_recordOk s ih
+  | registerWaiter s _ ih => exact TaskTable.registerWaiter_recordOk s ih
+  | deliver s _ ih => exact TaskTable.deliver_recordOk s ih
+  | claimResult s _ ih => exact TaskTable.claimResult_recordOk s ih
+  | prune s _ ih => exact TaskTable.prune_recordOk s ih
 
-end AgentxxVerify.M3Reach
+end AgentxxVerify.TaskReach
 
-namespace AgentxxVerify.M4Reach
+namespace AgentxxVerify.EventReach
 
 open AgentxxVerify
-open AgentxxVerify.M4
+open AgentxxVerify.Event
 
 /-- 可达状态：从初始状态经模型操作能到达的状态 -/
 inductive Reachable : State → Prop
@@ -1190,7 +1191,7 @@ inductive Reachable : State → Prop
 
 /-- 状态不变量：
 - 有等待记录的事件一定登记过；
-- 没有登记过的事件字段都是初始值（事件开着、owner 与发布名单为零）
+- 没有登记过的事件字段都是初始值：事件开着，owner 与发布名单为零
 -/
 def Inv (s : State) : Prop :=
   (s.wait = .none ∨ s.defined = true) ∧
@@ -1361,14 +1362,14 @@ theorem unreachable_owner_of_undefined (s : State) (h : Reachable s)
   have hi := (reachable_inv s h).2 hd
   exact ⟨hi.2.1, hi.2.2, hi.1⟩
 
-end AgentxxVerify.M4Reach
+end AgentxxVerify.EventReach
 
-namespace AgentxxVerify.M5Reach
+namespace AgentxxVerify.ExtensionReach
 
 open AgentxxVerify
-open AgentxxVerify.M5
+open AgentxxVerify.Extension
 
-/-- 可达状态：从初始状态经模型操作能到达的状态（分发计划的操作不改记录，不列出） -/
+/-- 可达状态：从初始状态经模型操作能到达的状态；分发计划的操作不改记录，不列出 -/
 inductive Reachable : State → Prop
   | init : Reachable ({} : State)
   | loadInstance (s : State) : Reachable s → Reachable (loadInstance s).1
@@ -1389,8 +1390,8 @@ inductive Reachable : State → Prop
 
 /-- 状态不变量：
 - 收到清理应答之后挂载处于已释放；
-- 离开闲置状态的挂载一定有代次（挂载代次从 0 开始，只有 `beginMount` 推进）；
-- 没有挂载（闲置）时不会有未归还的租约
+- 离开闲置状态的挂载一定有代次，挂载代次从 0 开始，只有 `beginMount` 推进；
+- 闲置时不会有未归还的租约
 -/
 def Inv (s : State) : Prop :=
   (s.cleanupReceipt = true → s.mnt = .released) ∧
@@ -1652,12 +1653,12 @@ theorem unreachable_leases_on_idle (s : State) (h : Reachable s) :
   intro hc
   exact hi hc.1 hc.2
 
-end AgentxxVerify.M5Reach
+end AgentxxVerify.ExtensionReach
 
-namespace AgentxxVerify.M6Reach
+namespace AgentxxVerify.SubscriberReach
 
 open AgentxxVerify
-open AgentxxVerify.M6
+open AgentxxVerify.Subscriber
 
 /-- 可达状态：从初始状态经模型操作能到达的状态 -/
 inductive Reachable : State → Prop
@@ -1804,7 +1805,7 @@ theorem grace_once_after_restart (s : State) (h : (expireGrace s true).2 = .ok) 
 
 /-! ### 反例：这两个字段关系不是可达状态的不变量 -/
 
-/-- 关注时可以带着比已发布序号更大的水位线，`watermark ≤ publishedSeq` 不成立。 -/
+/-- 关注时可以带着比已发布序号更大的 watermark，`watermark ≤ publishedSeq` 不成立。 -/
 theorem counterexample_watermark_gt_published :
     ∃ s : State, Reachable s ∧ s.publishedSeq < s.watermark := by
   refine ⟨(attach {} 1).1, Reachable.attach {} 1 Reachable.init, ?_⟩
@@ -1820,4 +1821,4 @@ theorem counterexample_grace_active_after_done :
   · simp [State.init, beginGrace, expireGrace]
   · simp [State.init, beginGrace, expireGrace]
 
-end AgentxxVerify.M6Reach
+end AgentxxVerify.SubscriberReach

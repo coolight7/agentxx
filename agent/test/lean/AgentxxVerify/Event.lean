@@ -1,9 +1,9 @@
 import AgentxxVerify.Common
 
 /-!
-M4 EventModule：事件的生命周期、等待与定时器。
+EventModule：事件的生命周期、等待与定时器。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/event_module.h`）：
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/event_module.h`：
 一个事件的状态机。模块里每个事件一条记录，字段与这里同名；判定码用 `verify::Code`。
 
 | Lean            | C++                              |
@@ -23,18 +23,18 @@ M4 EventModule：事件的生命周期、等待与定时器。
 | `fireTimer`     | `EventModule::fire_timer`        |
 | `cancelTimer`   | `EventModule::cancel_timer`      |
 
-证明的性质（`plan.md` §6.1 的 M4-a）：
+证明的性质：
 
-- `publish_reopens_ended`：已结束的事件再发布会重新打开（事件中心在结束之后收到值时会重开事件）；
+- `publish_reopens_ended`：已结束的事件再发布会重新打开，事件中心在结束之后收到值时会重开事件；
 - `publish_refused_after_remove`：事件移除之后不能再发布；
 - `only_owner_can_end`：只有 owner 能结束或移除事件；不是 owner 的调用被拒；
 - `publish_refused_without_right`：发布者不在发布名单里时被拒；
 - `end_after_reopen`：重新打开之后 owner 能再次结束事件；
-- `wait_fulfilled_once`：一个等待最多完成一次（完成、过期、取消之后其他等待转移都被拒）；
+- `wait_fulfilled_once`：一个等待最多完成一次，完成、过期或取消之后其他等待转移都被拒；
 - `timer_stale_after_cancel`：定时器取消之后触发无效。
 -/
 
-namespace AgentxxVerify.M4
+namespace AgentxxVerify.Event
 
 /-- 事件的生命周期 -/
 inductive EvState
@@ -52,12 +52,12 @@ inductive WaitState
   | canceled  -- 已被取消
   deriving DecidableEq, Repr
 
-/-- 一个事件（含等待与定时器）的状态 -/
+/-- 一个事件的状态，含等待与定时器 -/
 structure State where
   defined : Bool := false
   ev : EvState := .open
   owner : Nat := 0
-  -- 位掩码：第 i 位为 1 表示 i 号订阅者可以发布（owner 总是可以）
+  -- 位掩码：第 i 位为 1 表示 i 号订阅者可以发布，owner 总是可以
   publishMask : Nat := 0
   wait : WaitState := .none
   timerArmed : Bool := false
@@ -74,7 +74,7 @@ def define (s : State) (owner : Nat) (mask : Nat) : State × Code :=
   else ({ s with defined := true, owner := owner, publishMask := mask, ev := .open }, .ok)
 
 /-- 发布一个值：事件要已登记、没有被移除、并且发布者有权限。
-已结束的事件再发布时重新打开（插件卸载、挂载之后旧事件可能接着用）。 -/
+已结束的事件再发布时重新打开，插件卸载、挂载之后旧事件可能接着用。 -/
 def publish (s : State) (who : Nat) : State × Code :=
   if !s.defined then (s, .unknown)
   else if s.ev = .removed then (s, .wrongPhase)
@@ -101,7 +101,7 @@ def watch (s : State) : State × Code :=
   else if s.wait ≠ .none then (s, .wrongPhase)
   else ({ s with wait := .pending }, .ok)
 
-/-- 等待完成（事件发布或结束触发）：只能一次 -/
+/-- 等待完成，由事件发布或结束触发，只能一次 -/
 def fulfill (s : State) : State × Code :=
   if s.wait ≠ .pending then (s, .wrongPhase)
   else ({ s with wait := .fulfilled }, .ok)
@@ -120,12 +120,12 @@ def cancelWait (s : State) : State × Code :=
 def armTimer (s : State) : State × Code :=
   ({ s with timerArmed := true }, .ok)
 
-/-- 定时器到点：已取消（或已触发过）之后返回 stale -/
+/-- 定时器到点：已取消或已触发过之后返回 stale -/
 def fireTimer (s : State) : State × Code :=
   if !s.timerArmed then (s, .stale)
   else ({ s with timerArmed := false }, .ok)
 
-/-- 取消定时器（取消之后触发无效） -/
+/-- 取消定时器，取消之后触发无效 -/
 def cancelTimer (s : State) : State × Code :=
   ({ s with timerArmed := false }, .ok)
 
@@ -231,4 +231,4 @@ theorem watch_refused_when_pending (s : State) (h : s.wait ≠ .none) :
   · simp [h1, h]
   · simp [h1]
 
-end AgentxxVerify.M4
+end AgentxxVerify.Event

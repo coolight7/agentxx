@@ -1,9 +1,9 @@
 import AgentxxVerify.Common
 
 /-!
-M3 TaskModule：异步任务的状态、结果投递与回收。
+TaskModule：异步任务的状态、结果投递与回收。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/task_module.h`）：
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/task_module.h`：
 一个任务的状态机。模块里每个任务一条记录，字段与这里同名；判定码用 `verify::Code`。
 
 | Lean         | C++                              |
@@ -19,7 +19,7 @@ M3 TaskModule：异步任务的状态、结果投递与回收。
 | `claimResult`| `TaskModule::claim_result`       |
 | `prune`      | `TaskModule::prune`              |
 
-证明的性质（`plan.md` §6.1 的 M3-a）：
+证明的性质：
 
 - `finish_once` / `cancel_once`：终态一次，终态之后不能改结果或再取消；
 - `deliver_once`：结果只投递一次；
@@ -28,16 +28,16 @@ M3 TaskModule：异步任务的状态、结果投递与回收。
 - `claim_once`：结果只能被取走一次。
 -/
 
-namespace AgentxxVerify.M3
+namespace AgentxxVerify.Task
 
 /-- 任务的状态 -/
 inductive TaskState
   | submitted -- 已提交，等待进入队列
   | queued    -- 排队中
   | running   -- 执行中
-  | finished  -- 完成（终态）
-  | canceled  -- 已取消（终态）
-  | failed    -- 失败（终态）
+  | finished  -- 完成，终态
+  | canceled  -- 已取消，终态
+  | failed    -- 失败，终态
   deriving DecidableEq, Repr
 
 /-- 终态 -/
@@ -78,12 +78,12 @@ def start (s : State) : State × Code :=
   if s.st ≠ .queued then (s, .wrongPhase)
   else ({ s with st := .running }, .ok)
 
-/-- 结束：执行中或排队中的任务可以（排队中是排队超时按失败收尾）；`ok` 决定是完成还是失败 -/
+/-- 结束：执行中或排队中的任务都可以结束，排队中的情况是排队超时按失败收尾；`ok` 决定是完成还是失败 -/
 def finish (s : State) (ok : Bool) : State × Code :=
   if s.st ≠ .running ∧ s.st ≠ .queued then (s, .wrongPhase)
   else ({ s with st := (if ok then .finished else .failed) }, .ok)
 
-/-- 取消：终态之后不能取消（取消与完成只有一个先生效） -/
+/-- 取消：终态之后不能取消，取消与完成只有先到的那个生效 -/
 def cancel (s : State) : State × Code :=
   if s.st.isTerminal then (s, .wrongPhase)
   else ({ s with st := .canceled }, .ok)
@@ -146,7 +146,7 @@ theorem failed_terminal (s : State) (h : (finish s false).2 = .ok) :
     rw [hf]
     simp [cancel, TaskState.isTerminal]
 
-/-- 排队中的任务也能结束（排队超时按失败收尾），结束后是终态。 -/
+/-- 排队中的任务也能结束，排队超时按失败收尾，结束后是终态。 -/
 theorem finish_queued_terminal (s : State) (h : s.st = .queued) :
     (finish s false).1.st = .failed ∧ (finish s false).2 = .ok := by
   simp [finish, h]
@@ -216,4 +216,4 @@ theorem deliver_route_waiter (s : State) (h : s.hasWaiter = true) :
     deliverRoute s = .toWaiter := by
   simp [deliverRoute, h]
 
-end AgentxxVerify.M3
+end AgentxxVerify.Task

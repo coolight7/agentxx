@@ -1,9 +1,9 @@
 import AgentxxVerify.Common
 
 /-!
-M2 PolicyModule：权限模式登记与切换、判定代次、完全授权与路径判定规则。
+PolicyModule：权限模式登记与切换、判定代次、完全授权与路径判定规则。
 
-与 C++ 的对应（`agent/lib/include/agentxx/verify/policy_module.h`）：
+对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/policy_module.h`：
 
 | Lean              | C++                                 |
 |-------------------|-------------------------------------|
@@ -22,7 +22,7 @@ M2 PolicyModule：权限模式登记与切换、判定代次、完全授权与�
 | `checkDecisionGen`| `PolicyModule::check_decision`      |
 | `checkPath`       | `PolicyModule::check_path`          |
 
-证明的性质（`plan.md` §6.1 的 M2-c）：
+证明的性质：
 
 - `decide_binds_generation`：判定记录绑定当前的 policy generation；
 - `set_mode_advances` / `unregister_mode_advances` / `register_mode_advances` /
@@ -31,11 +31,11 @@ M2 PolicyModule：权限模式登记与切换、判定代次、完全授权与�
 - `set_full_auth_needs_source` / `set_full_auth_other_refused` / `disable_full_auth_advances`：
   完全授权保留，置位要有一次已处理的询问作来源，随时可以关闭；
 - `decide_stale_when_mode_removed`：当前模式被移除之后，判定返回过期并按拒绝处理；
-- `check_path_*`：路径判定的先后顺序（拒绝优先，其次根外拒绝，再其次解析结果不一致
-  要求批准，最后放行）。
+- `check_path_*`：路径判定的先后顺序是拒绝优先，其次是根外拒绝，再其次是解析结果
+  不一致时要求批准，最后放行。
 -/
 
-namespace AgentxxVerify.M2Policy
+namespace AgentxxVerify.Policy
 
 /-- 权限模式表里的一项 -/
 structure ModeSlot where
@@ -46,7 +46,7 @@ structure ModeSlot where
   requiresAsk : Bool := false
   deriving DecidableEq, Repr
 
-/-- 权限策略状态（一个会话一份） -/
+/-- 权限策略状态，一个会话一份 -/
 structure State where
   /-- 判定代次：规则、模式、完全授权有变化就加一 -/
   policyGen    : Nat := 0
@@ -58,14 +58,14 @@ structure State where
   modes        : Nat → ModeSlot := fun _ => {}
   /-- 是否完全授权 -/
   fullAuth     : Bool := false
-  /-- 最近一次已处理的询问编号（完全授权的来源） -/
+  /-- 最近一次已处理的询问编号，完全授权由它而来 -/
   resolvedAsk  : Option Nat := none
   /-- 最近一次判定绑定的代次 -/
   decisionGen  : Nat := 0
   /-- 是否做过判定 -/
   hasDecision  : Bool := false
 
-/-- 初始状态：内置模式 0（按规则表判定）已登记 -/
+/-- 初始状态：内置模式 0 已登记，按规则表判定 -/
 def State.init : State :=
   { currentMode := 0
     modes := fun i => if i = 0 then { used := true, source := 0, requiresAsk := false } else {} }
@@ -90,7 +90,7 @@ def setMode (s : State) (id : Nat) : State × Code :=
     ({ s with currentMode := id, policyGen := s.policyGen + 1 }, .ok)
   else (s, .unknown)
 
-/-- 记下一次已经处理完的询问（完全授权的来源） -/
+/-- 记录一次已经处理完的询问，完全授权由它而来 -/
 def resolveAsk (s : State) (askId : Nat) : State × Code :=
   ({ s with resolvedAsk := some askId }, .ok)
 
@@ -104,7 +104,7 @@ def setFullAuth (s : State) (askId : Nat) : State × Code :=
 def disableFullAuth (s : State) : State × Code :=
   ({ s with fullAuth := false, policyGen := s.policyGen + 1 }, .ok)
 
-/-- 规则变更（记住或忘掉一条规则） -/
+/-- 规则变更：记住或忘掉一条规则 -/
 def rememberRule (s : State) : State × Code :=
   ({ s with policyGen := s.policyGen + 1 }, .ok)
 
@@ -125,7 +125,7 @@ def decide (s : State) (fact : Verdict) : State × Verdict × Code :=
     ({ s with hasDecision := true, decisionGen := s.policyGen }, effective s fact, .ok)
   else (s, .deny, .stale)
 
-/-- 判定代次是否还是当前的代次（授权派发前校验） -/
+/-- 判定代次是否还是当前的代次，授权派发前校验 -/
 def checkDecisionGen (s : State) (gen : Nat) : Code :=
   if gen = s.policyGen then .ok else .stale
 
@@ -338,4 +338,4 @@ theorem check_path_differs_not_allow (blocked inRoot : Bool) :
     checkPath blocked inRoot false ≠ .allow := by
   cases blocked <;> cases inRoot <;> simp [checkPath]
 
-end AgentxxVerify.M2Policy
+end AgentxxVerify.Policy

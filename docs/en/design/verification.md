@@ -31,15 +31,15 @@ network and disk I/O) is not formally verified and belongs to the trusted base.
 
 | Module | C++ implementation | Lean model | Status |
 |---|---|---|---|
-| M2 tool call `ToolModule` | `verify/tool_module.h`, `verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/M2Tool.lean` | modelled and machine-checked; tests replay vectors; the tool call path tracks lifecycle and cancel (see 2.2) |
-| M2 permission policy `PolicyModule` | `verify/policy_module.h`, `verify/policy_module.cpp` | `agent/test/lean/AgentxxVerify/M2Policy.lean` | modelled and machine-checked; used by the permission middleware (see 2.2) |
-| M1 session `SessionModule` | `verify/session_module.h`, `verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/M1Session.lean` | modelled and machine-checked; interrupt slot, log writes, turn and step, tool pairing, compaction, streaming output and inbox claim are connected (see 2.2.3, 2.3.1) |
-| M3 task `TaskModule` | `verify/task_module.h`, `verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/M3Task.lean` | modelled and machine-checked; used by `AsyncWorkManager` (see 2.3) |
-| M4 event `EventModule` | `verify/event_module.h`, `verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/M4Event.lean` | modelled and machine-checked; used by `EventHub` (see 2.3) |
-| M5 extension `ExtensionModule` | `verify/extension_module.h`, `verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/M5Extension.lean` | modelled and machine-checked; mount lifecycle, dependency check and event dispatch are connected (see 2.3.2) |
-| M6 subscriber `SubscriberModule` | `verify/subscriber_module.h`, `verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/M6Subscriber.lean` | modelled and machine-checked; used by `SessionRuntime` / `HostEndpoint` (see 2.3) |
+| `ToolModule` | `verify/tool_module.h`, `verify/tool_module.cpp` | `agent/test/lean/AgentxxVerify/Tool.lean` | modelled and proved in Lean; tests replay vectors; the tool call path tracks lifecycle and cancel (see 2.1) |
+| `PolicyModule` | `verify/policy_module.h`, `verify/policy_module.cpp` | `agent/test/lean/AgentxxVerify/Policy.lean` | modelled and proved in Lean; used by the permission middleware (see 2.2.1) |
+| `SessionModule` | `verify/session_module.h`, `verify/session_module.cpp` | `agent/test/lean/AgentxxVerify/Session.lean` | modelled and proved in Lean; interrupt slot, log writes, turn and step, tool pairing, compaction, streaming output and inbox claim are connected (see 2.2.3, 2.3.1) |
+| `TaskModule` | `verify/task_module.h`, `verify/task_module.cpp` | `agent/test/lean/AgentxxVerify/Task.lean` | modelled and proved in Lean; used by `AsyncWorkManager` (see 2.3) |
+| `EventModule` | `verify/event_module.h`, `verify/event_module.cpp` | `agent/test/lean/AgentxxVerify/Event.lean` | modelled and proved in Lean; used by `EventHub` (see 2.3) |
+| `ExtensionModule` | `verify/extension_module.h`, `verify/extension_module.cpp` | `agent/test/lean/AgentxxVerify/Extension.lean` | modelled and proved in Lean; mount lifecycle, dependency check and event dispatch are connected (see 2.3.2) |
+| `SubscriberModule` | `verify/subscriber_module.h`, `verify/subscriber_module.cpp` | `agent/test/lean/AgentxxVerify/Subscriber.lean` | modelled and proved in Lean; used by `SessionRuntime` / `HostEndpoint` (see 2.3) |
 
-### 2.1 M2 `ToolModule`
+### 2.1 `ToolModule`
 
 Lifecycle of one tool call, one-time grants, cancel fence and slot generations.
 
@@ -58,7 +58,7 @@ Lifecycle of one tool call, one-time grants, cancel fence and slot generations.
   `Unknown`, `Stale`, `NoSuchItem`, `NotAllowed`, `Canceled`, `Cycle`, `NotDrained`,
   `PairingBroken`.
 
-Properties machine-checked in Lean (`M2Tool.lean`):
+Properties proved in Lean, in `Tool.lean`:
 
 | Theorem | Meaning |
 |---|---|
@@ -73,10 +73,10 @@ Properties machine-checked in Lean (`M2Tool.lean`):
 The proofs use only the Lean core library and add no axioms; `#print axioms` reports `propext`,
 `Quot.sound` (standard axioms) or no axioms.
 
-### 2.2 Integration point: tool call (`ToolcallWrapNode::baseRun`)
+### 2.2 Integration point: tool call `ToolcallWrapNode::baseRun`
 
-Each turn the toolcall node builds one `verify::ToolModule` inside `baseRun` (capacity = number
-of calls declared in this turn):
+Each turn the toolcall node builds one `verify::ToolModule` inside `baseRun`, with capacity equal
+to the number of calls declared in this turn:
 
 - in the prepare loop it calls `declare(step=0, tag=call index)` and writes that index into
   `PreparedToolCall::declaredIndex`;
@@ -95,10 +95,10 @@ A result code other than `Ok` only logs and does not change behaviour (no grant 
 is simply not tracked). Tokens are kept in a local table inside `baseRun`: `PreparedToolCall` is
 copied into concurrent batches, so it cannot hold move-only tokens.
 
-### 2.2.1 Permission policy (`PolicyModule`)
+### 2.2.1 Permission policy `PolicyModule`
 
 `PermissionMiddlewareHandle` (`agent/lib/include/agentxx/middlewares/permission.h`) holds one
-`verify::PolicyModule` (16 modes by default, at most 256):
+`verify::PolicyModule`: 16 modes by default, at most 256:
 
 - the constructor registers built-in mode 0 (decides by the rule table); after
   `setFilesystemPermission` records rules it calls `remember_rule`; `setFullAuthorized(true)`
@@ -135,32 +135,34 @@ call; cancel and interrupt are rethrown as usual.
 - the runner calls `resolve_interrupt` with the request's own id and epoch, so a responder
   that leaves the echo at 0 (a server registered directly in tests) is accepted too.
 
-### 2.3 Other checked modules (M1, M3, M4, M5, M6)
+### 2.3 Other checked modules
 
-The C++ implementations of these five modules have the same names and meaning as the Lean
-models; a model is the state machine of one record, and the C++ side is either one such state
-(`SessionModule`) or a table indexed by number (`TaskModule`, `EventModule`, `ExtensionModule`,
-`SubscriberModule`; 64 entries by default, at most 4096; a missing entry returns `Code::Unknown`).
+The C++ implementations of `SessionModule`, `TaskModule`, `EventModule`, `ExtensionModule` and
+`SubscriberModule` have the same names and meaning as the Lean models. A model is the state
+machine of one record, and the C++ side is either one such state (`SessionModule`) or a table
+indexed by number (`TaskModule`, `EventModule`, `ExtensionModule`, `SubscriberModule`; 64
+entries by default, at most 4096; a missing entry returns `Code::Unknown`).
 The table semantics (capacity, duplicate keys, full table, per-key removal, per-record
 invariant) are modelled and proved in Lean by `AgentxxVerify/Table.lean` (`Table`, `insert`,
 `put`, `del`, `forgetIf`, `step` and their theorems) and `AgentxxVerify/TableOps.lean`
-(`submit` / `define` / `load` / `attach` / `forget` of `M3Table` / `M4Table` / `M5Table` /
-`M6Table`); the generator and the C++ side share the same semantics. Tests are the targeted
-cases in `agentxx_test state_machine`.
+(`submit` / `define` / `load` / `attach` / `forget` of `TaskTable` / `EventTable` /
+`ExtensionTable` / `SubscriberTable`); the generator and the C++ side share the same semantics.
+Tests are the targeted cases in `agentxx_test state_machine`.
 
 Where they are connected:
 
 | Module | Integration point | Notes |
 |---|---|---|
-| M1 | `AgentRunner`, `BaseAgent::runInternalAsync`, `Session`, `session_store_hooks`, `toolcall`, `summarization`, `session_endpoint` | see 2.2.3 and 2.3.1 |
-| M3 | `AsyncWorkManager` (`async_work.h/.cpp`) | inside the same lock as the task table: submit/admit, start, finish/cancel, deliver, claim_result, register_waiter, prune + forget (reuse an entry). A queue timeout ends the task from the queue with `finish(id, false)` (the model allows finishing from the queue) |
-| M4 | `EventHub` (`event/hub.h/.cpp`) | each record has a numeric id in the module; define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer stay in sync. One record tracks one wait (the model has one wait state). Publishing after end reopens the event; the module and the product agree (`publish_reopens_ended`) |
-| M5 | `PluginManager`, `PluginMount`, `PluginTool`, `EventStream` (event bus) | see 2.3.2 |
-| M6 | `SessionRuntime`, `HostEndpoint` | attach / reconnected / retained_from / replay_request inside `sendFocusState` (reconciled with what is actually sent; replayed deltas are recorded as published for that connection too); publish in `publishFromSession`; detach from `unfocusSession` and `onDisconnect`; begin_grace in `startGraceTimer`; expire_grace then forget in `onGraceExpired`. The published sequence of the module only follows the deltas sent to that connection, while the session keeps producing deltas while the connection is away: the replay range is only compared when the published sequence equals the newest sequence in the replay buffer (otherwise the comparison is skipped) |
+| `SessionModule` | `AgentRunner`, `BaseAgent::runInternalAsync`, `Session`, `session_store_hooks`, `toolcall`, `summarization`, `session_endpoint` | see 2.2.3 and 2.3.1 |
+| `TaskModule` | `AsyncWorkManager` (`async_work.h/.cpp`) | inside the same lock as the task table: submit/admit, start, finish/cancel, deliver, claim_result, register_waiter, prune + forget (reuse an entry). A queue timeout ends the task from the queue with `finish(id, false)`; the model allows finishing from the queue |
+| `EventModule` | `EventHub` (`event/hub.h/.cpp`) | each record has a numeric id in the module; define/publish/end/remove/watch/fulfill/expire/cancel_wait/arm_timer/fire_timer/cancel_timer stay in sync. One record tracks one wait, and the model has one wait state. Publishing after end reopens the event; the module and the product agree, see `publish_reopens_ended` |
+| `ExtensionModule` | `PluginManager`, `PluginMount`, `PluginTool`, `EventStream`, the event bus | see 2.3.2 |
+| `SubscriberModule` | `SessionRuntime`, `HostEndpoint` | attach / reconnected / retained_from / replay_request inside `sendFocusState`, checked against what is actually sent; replayed deltas are recorded as published for that connection too. Publish in `publishFromSession`; detach from `unfocusSession` and `onDisconnect`; begin_grace in `startGraceTimer`; expire_grace then forget in `onGraceExpired`. The published sequence of the module only follows the deltas sent to that connection, while the session keeps producing deltas while the connection is away: the replay range is only compared when the published sequence equals the newest sequence in the replay buffer, and the comparison is skipped otherwise |
 
-The M5 integration is described in 2.3.2.
+The `ExtensionModule` integration is described in 2.3.2.
 
-Two places where the product and the model differ for M4 (the integration point reports both):
+Two places where the product and the model differ for `EventModule`, both reported by the
+integration point:
 
 - Re-definition: `EventHub::define` can change the owner and widen the publish mask (only ever
   widened) when the same event is defined again, while the model `define` cannot change an
@@ -170,7 +172,7 @@ Two places where the product and the model differ for M4 (the integration point 
   only allows the owner (`only_owner_can_end`); the integration point calls `end` with the record
   owner and checks the state transition (ending only takes effect while open).
 
-### 2.3.1 Session log, turns and inbox (M1 integration)
+### 2.3.1 Session log, turns and inbox
 
 `Session` (`context.h`) holds one `verify::SessionModule`; a code other than `Ok` only logs and
 does not change behaviour.
@@ -246,7 +248,7 @@ Known differences:
   memory only and does not write; the real repair happens the next time a write connection
   opens.
 
-### 2.3.2 Plugin mounts, dependencies and dispatch (M5 integration)
+### 2.3.2 Plugin mounts, dependencies and dispatch
 
 `PluginManager` (`plugin_manager.h`) holds one `verify::ExtensionModule`; one module record is
 **one plugin mount** (one instance mounted on one agent), and its id is stored in
@@ -305,26 +307,27 @@ Known differences:
 - The dispatch plan is only used for event bus listeners; middleware chains and broadcast
   subscriptions (inside `agent/third_party/cxx_pluginxx`) are dispatched as before.
 
-| Module | Transitions handled by the module | Main theorems (machine-checked in Lean) |
+| Module | Transitions handled by the module | Main theorems, proved in Lean |
 |---|---|---|
-| M1 `SessionModule` | open alignment, log prepare/commit/release, cancel advances the writer generation, turns and steps, tool declare and settle, compaction, streaming chunks and finalize, inbox claim/commit/drop | `open_adopts`, `open_refuses_stale_epoch`, `open_refuses_bad_progress`, `open_refuses_rewind`; `prepare_last_seq_mono`, `commit_needs_pending`, `commit_once`, `commit_advances`; `cancel_advances_epoch`, `old_epoch_refused_*` (six transitions); `begin_turn_single_lane`, `start_step_needs_open_turn`, `end_step_needs_pairing`, `end_turn_needs_closed_step`, `settle_needs_declared`; `compaction_commit_needs_safe_cut`, `compaction_commit_refuses_unsafe_cut`, `compaction_commit_rewrites_usage`, `compaction_commit_once`, `compaction_begin_single`; `stream_chunk_keeps_seq`, `stream_finalize_once`, `stream_finalize_advances`; `claim_once`, `commit_claim_once`, `claim_keeps_promoted`, `commit_promotes` |
-| M3 `TaskModule` | submit, queue, start, finish/fail, cancel, register waiter, deliver and claim result, prune | `finish_once`, `cancel_once`, `failed_terminal`, `deliver_once`, `deliver_only_terminal`, `prune_only_terminal`, `prune_once`, `claim_once`, `claim_only_finished`, `deliver_route_waiter`, `deliver_route_session` |
-| M4 `EventModule` | define, publish, end, remove, wait (fulfilled/expired/canceled), timers (arm/fire/cancel) | `publish_reopens_ended`, `publish_refused_after_remove`, `only_owner_can_end`, `only_owner_can_remove`, `publish_refused_without_right`, `end_after_reopen`, `wait_fulfilled_once`, `wait_expired_once`, `wait_canceled_once`, `timer_stale_after_cancel`, `timer_fire_once`, `watch_refused_when_pending` |
-| M5 `ExtensionModule` | load/stop/destroy instance, mount generations, register/seal/unmount, leases and cleanup, quarantine and cleanup receipt; dependency check; dispatch plan | `register_refused_after_seal`, `register_refused_after_unmount`, `lease_needs_active`, `lease_refused_after_unmount`, `cleanup_needs_zero_leases`, `cleanup_timeout_once`, `quarantine_blocks_generation`, `receipt_allows_new_generation`, `begin_mount_generation`, `begin_mount_not_while_open`; `checkDependencies_acyclic`; `next_listener_once`, `plan_listeners_fixed`, `leave_only_active`, `closed_plan_no_dispatch`, `plan_dispatch_once` |
-| M6 `SubscriberModule` | attach/detach, publish, ack progress, replay request, buffer window start, disconnect grace and reconnect | `replay_range_bounds`, `publish_refused_after_detach`, `ack_no_backwards`, `ack_not_past_published`, `grace_once`, `grace_needs_all_detached`, `reconnected_clears_grace` |
+| `SessionModule` | opening adopts the stored progress, log prepare/commit/release, cancel advances the writer generation, turns and steps, tool declare and settle, compaction, streaming chunks and finalize, inbox claim/commit/drop | `open_adopts`, `open_refuses_stale_epoch`, `open_refuses_bad_progress`, `open_refuses_rewind`; `prepare_last_seq_mono`, `commit_needs_pending`, `commit_once`, `commit_advances`; `cancel_advances_epoch`, `old_epoch_refused_*` (six transitions); `begin_turn_single_lane`, `start_step_needs_open_turn`, `end_step_needs_pairing`, `end_turn_needs_closed_step`, `settle_needs_declared`; `compaction_commit_needs_safe_cut`, `compaction_commit_refuses_unsafe_cut`, `compaction_commit_rewrites_usage`, `compaction_commit_once`, `compaction_begin_single`; `stream_chunk_keeps_seq`, `stream_finalize_once`, `stream_finalize_advances`; `claim_once`, `commit_claim_once`, `claim_keeps_promoted`, `commit_promotes` |
+| `TaskModule` | submit, queue, start, finish/fail, cancel, register waiter, deliver and claim result, prune | `finish_once`, `cancel_once`, `failed_terminal`, `deliver_once`, `deliver_only_terminal`, `prune_only_terminal`, `prune_once`, `claim_once`, `claim_only_finished`, `deliver_route_waiter`, `deliver_route_session` |
+| `EventModule` | define, publish, end, remove, wait fulfilled/expired/canceled, timer arm/fire/cancel | `publish_reopens_ended`, `publish_refused_after_remove`, `only_owner_can_end`, `only_owner_can_remove`, `publish_refused_without_right`, `end_after_reopen`, `wait_fulfilled_once`, `wait_expired_once`, `wait_canceled_once`, `timer_stale_after_cancel`, `timer_fire_once`, `watch_refused_when_pending` |
+| `ExtensionModule` | load/stop/destroy instance, mount generations, register/seal/unmount, leases and cleanup, quarantine and cleanup receipt; dependency check; dispatch plan | `register_refused_after_seal`, `register_refused_after_unmount`, `lease_needs_active`, `lease_refused_after_unmount`, `cleanup_needs_zero_leases`, `cleanup_timeout_once`, `quarantine_blocks_generation`, `receipt_allows_new_generation`, `begin_mount_generation`, `begin_mount_not_while_open`; `checkDependencies_acyclic`; `next_listener_once`, `plan_listeners_fixed`, `leave_only_active`, `closed_plan_no_dispatch`, `plan_dispatch_once` |
+| `SubscriberModule` | attach/detach, publish, ack progress, replay request, buffer window start, disconnect grace and reconnect | `replay_range_bounds`, `publish_refused_after_detach`, `ack_no_backwards`, `ack_not_past_published`, `grace_once`, `grace_needs_all_detached`, `reconnected_clears_grace` |
 
-A few simplifications (the same in C++ and Lean, visible in the tests):
+A few simplifications, the same in C++ and Lean and visible in the tests:
 
-- M1's interrupt slot only records "open or not, request id, generation"; carrying pending
-  inputs across turns is not in the model;
-- one M5 record is one mount (one instance mounted on one agent); an instance can be mounted on
-  several agents at the same time; `forget` frees an entry after its record is destroyed (the
-  same entry recycling as `TaskModule` / `SubscriberModule`);
-- M5's dependency check takes the order from the caller and checks every dependency (both ends
-  present, the dependency first); `checkDependencies_acyclic` proves that an accepted edge set
-  has no cycle; `ExtensionRecord` stores only the number of registered items, not their content;
-- M6's published sequence and buffer window start are told to the module by the caller
-  (`publish` and `set_retained_from`).
+- the interrupt slot of `SessionModule` only records "open or not, request id, generation";
+  carrying pending inputs across turns is not in the model;
+- one `ExtensionModule` record is one mount, that is one instance mounted on one agent; an
+  instance can be mounted on several agents at the same time; `forget` frees an entry after its
+  record is destroyed, the same entry recycling as `TaskModule` and `SubscriberModule`;
+- the `ExtensionModule` dependency check takes the order from the caller and checks every
+  dependency: both ends are present and the dependency comes first. `checkDependencies_acyclic`
+  proves that an accepted edge set has no cycle. `ExtensionRecord` stores only the number of
+  registered items, not their content;
+- the published sequence and buffer window start of `SubscriberModule` are told to the module
+  by the caller, through `publish` and `set_retained_from`.
 
 ### 2.4 Lean files and checks
 
@@ -334,22 +337,22 @@ Files under `agent/test/lean/AgentxxVerify/` besides the module models:
 |---|---|
 | `Common.lean` | result code `Code` |
 | `Table.lean` | parameterised record table `Table R`: capacity, keys, records; `get` / `has` / `put` / `del` / `insert` / `keys` / `KeysUnique` / `RecordsInv` / `forgetIf` / `step`; proves that after a successful insert the record count stays within capacity, keys stay unique and every record satisfies its invariant, that removal only deletes the target record when the condition holds and leaves other keys alone, and that a table transition keeps these properties; also the helper lemmas that keep the three table invariants (`insert_keeps` / `put_keeps` / `step_keeps` / `forgetIf_keeps`) and `insert_not_ok_eq` (the table is unchanged when an insert is refused) |
-| `TableOps.lean` | table-level operations and per-record invariants of M3 / M4 / M5 / M6 (`M3Table.submit` / `forget`, `M4Table.define` / `forget`, `M5Table.load` / `forget`, `M6Table.attach` / `forget` / `setRetainedFrom`), the lemmas that every single-record operation keeps the per-record invariant (`*_recordOk`), and table-level reachability: `Reachable` (tables reachable from the empty table through registration, single-record transitions that keep the record invariant, and removal) with `reachable_inv` (a reachable table stays within capacity, keeps unique keys and every record satisfies the record invariant) |
-| `Spec.lean` | specification theorems: 84 result code theorems `<op>_code` (the right side copied from the model's condition branches) and 5 value specs `<op>_spec` (`M1.cancel`, `M2Policy.checkPath`, `M3.deliverRoute`, `M6.replayRequest`, `M6.setRetainedFrom`); the 8 M2 operations also have a full outcome spec `*_outcome` (result code, newly issued token, tag, missing list, cancel route); M2 `cancel` has no single result code and is specified by the group `cancel_state` / `cancel_outs` / `cancel_outs_ok` / `cancel_outs_route_ne_none` (each entry of the returned list matches a slot still in an active phase, with its token, tag and cancel route) |
-| `Reach.lean` | `Reachable` (states reachable from the initial state through model operations) and the invariants of each module, `reachable_inv : Reachable s → Inv s`; also a second group of invariants (M1 `Inv2`), monotonicity (M1 `writerEpoch`, M2 `epoch`, the M2Policy generations, M5 `gen`, M6 `publishedSeq` and `graceDone`), unreachable conclusions and counterexamples showing that some field relations are not invariants (see the table below) |
+| `TableOps.lean` | table-level operations and per-record invariants of `Task`, `Event`, `Extension` and `Subscriber` (`TaskTable.submit` / `forget`, `EventTable.define` / `forget`, `ExtensionTable.load` / `forget`, `SubscriberTable.attach` / `forget` / `setRetainedFrom`), the lemmas that every single-record operation keeps the per-record invariant (`*_recordOk`), and table-level reachability: `Reachable` (tables reachable from the empty table through registration, single-record transitions that keep the record invariant, and removal) with `reachable_inv` (a reachable table stays within capacity, keeps unique keys and every record satisfies the record invariant) |
+| `Spec.lean` | specification theorems: 84 result code theorems `<op>_code`, matching the model's condition branches, and 5 value specs `<op>_spec` (`Session.cancel`, `Policy.checkPath`, `Task.deliverRoute`, `Subscriber.replayRequest`, `Subscriber.setRetainedFrom`); the 8 `Tool` operations also have a full outcome spec `*_outcome` (result code, newly issued token, tag, missing list, cancel route); `Tool.cancel` has no single result code and is specified by the group `cancel_state` / `cancel_outs` / `cancel_outs_ok` / `cancel_outs_route_ne_none`, where each entry of the returned list matches a slot still in an active phase, with its token, tag and cancel route |
+| `Reach.lean` | `Reachable` (states reachable from the initial state through model operations) and the invariants of each module, `reachable_inv : Reachable s → Inv s`; also a second group of invariants `Inv2`, monotonicity (`writerEpoch` in `Session`, `epoch` in `Tool`, the `Policy` generations, `gen` in `Extension`, `publishedSeq` and `graceDone` in `Subscriber`), unreachable conclusions and counterexamples showing that some field relations are not invariants; see the table below |
 | `Schema.lean` | exports result codes, enum constructors, struct fields and defaults, model operation names and specification theorem names from the Lean environment (`spec` lines: every operation has an `<op>_code` or `<op>_spec` theorem, operations without one are listed in `specExemptions` with a group of theorems; export fails when neither exists); `gen_vectors` writes `agent/test/fixtures/state_machine/schema.txt` |
 
 Invariants and monotonicity (`Reach.lean`):
 
 | Module | `Inv` | Notes |
 |---|---|---|
-| M1 | while `stepOpen` is true a turn is active; while `inboxClaimed > 0` a claim is open. Second group `Inv2`: `turnEpoch ≤ writerEpoch`; `pending = true` iff `0 < pendingCount`; `callsSettled ≤ callsDeclared`; while a claim is open the claim generation is greater than 0 | also `openSession` never lowers `writerEpoch` when it succeeds and `cancel` does not lower `writerEpoch`; unreachable conclusions `unreachable_step_open_without_turn`, `unreachable_claim_without_gen`, `unreachable_turnEpoch_gt`, `unreachable_pending_mismatch`; the counterexample `reachable_committed_gt_last_exists` shows that `committedSeq ≤ lastSeq` is not an invariant |
-| M2 | reuses `Inv` from `M2Tool.lean` (slot turn never exceeds the current turn, used slots satisfy `SlotInv`) | `reachable_inv` applies `inv_*` per operation; `epoch` starts at 1 and only grows: `cancel_epoch_advances`, `cancel_epoch_mono`, the other 8 operations keep it (`*_epoch`), `reachable_epoch_ge_one`, unreachable conclusion `unreachable_epoch_zero` |
-| M2Policy | when `fullAuth = true`, `resolvedAsk` records some ask id; `decisionGen ≤ policyGen` | generations only grow: `registerMode_gen_mono`, `unregisterMode_gen_mono`, `setMode_policyGen_mono`, `resolveAsk_policyGen`, `setFullAuth_policyGen_mono`, `disableFullAuth_policyGen_mono`, `rememberRule_policyGen_mono`, `decide_policyGen`; unreachable conclusion `unreachable_decisionGen_gt` |
-| M3 | a pruned task is in a final state (`M3Table.RecordOk`) | reuses `*_recordOk` from `TableOps.lean` |
-| M4 | `wait = .none` or `defined = true`; a record never defined stays at `ev = open`, `owner = 0`, `publishMask = 0` | unreachable conclusions `unreachable_wait_without_defined`, `unreachable_owner_of_undefined` |
-| M5 | after the cleanup receipt the mount is released (`cleanupReceipt = true → mnt = .released`); a mount that is not idle has a generation greater than 0; leases never exist on an idle mount | also `beginMount_gen_mono`: `gen` only grows; unreachable conclusions `unreachable_mount_without_gen`, `unreachable_leases_on_idle` |
-| M6 | `True` (the caller may set published sequence and buffer start freely; no field relation holds for every operation) | `publish_publishedSeq_mono` grows, the other operations (including `setRetainedFrom`) keep `publishedSeq` unchanged (`*_publishedSeq`); `graceDone` only grows (`*_graceDone`, `expireGrace_graceDone`), and once the grace was canceled a new grace round is not canceled again (`grace_once_after_restart`); two counterexamples show that `watermark ≤ publishedSeq` and `graceDone → ¬graceActive` are not invariants (`counterexample_watermark_gt_published`, `counterexample_grace_active_after_done`) |
+| `Session` | while `stepOpen` is true a turn is active; while `inboxClaimed > 0` a claim is open. Second group `Inv2`: `turnEpoch ≤ writerEpoch`; `pending = true` iff `0 < pendingCount`; `callsSettled ≤ callsDeclared`; while a claim is open the claim generation is greater than 0 | also `openSession` never lowers `writerEpoch` when it succeeds and `cancel` does not lower `writerEpoch`; unreachable conclusions `unreachable_step_open_without_turn`, `unreachable_claim_without_gen`, `unreachable_turnEpoch_gt`, `unreachable_pending_mismatch`; the counterexample `reachable_committed_gt_last_exists` shows that `committedSeq ≤ lastSeq` is not an invariant |
+| `Tool` | reuses `Inv` from `Tool.lean`: a slot's turn never exceeds the current turn, used slots satisfy `SlotInv` | `reachable_inv` applies `inv_*` per operation; `epoch` starts at 1 and only grows: `cancel_epoch_advances`, `cancel_epoch_mono`, the other 8 operations keep it (`*_epoch`), `reachable_epoch_ge_one`, unreachable conclusion `unreachable_epoch_zero` |
+| `Policy` | when `fullAuth = true`, `resolvedAsk` records some ask id; `decisionGen ≤ policyGen` | generations only grow: `registerMode_gen_mono`, `unregisterMode_gen_mono`, `setMode_policyGen_mono`, `resolveAsk_policyGen`, `setFullAuth_policyGen_mono`, `disableFullAuth_policyGen_mono`, `rememberRule_policyGen_mono`, `decide_policyGen`; unreachable conclusion `unreachable_decisionGen_gt` |
+| `Task` | a pruned task is in a final state (`TaskTable.RecordOk`) | reuses `*_recordOk` from `TableOps.lean` |
+| `Event` | `wait = .none` or `defined = true`; a record never defined stays at `ev = open`, `owner = 0`, `publishMask = 0` | unreachable conclusions `unreachable_wait_without_defined`, `unreachable_owner_of_undefined` |
+| `Extension` | after the cleanup receipt the mount is released (`cleanupReceipt = true → mnt = .released`); a mount that is not idle has a generation greater than 0; leases never exist on an idle mount | also `beginMount_gen_mono`: `gen` only grows; unreachable conclusions `unreachable_mount_without_gen`, `unreachable_leases_on_idle` |
+| `Subscriber` | `True`: the caller may set published sequence and buffer start freely, so no field relation holds for every operation | `publish_publishedSeq_mono` grows, the other operations (including `setRetainedFrom`) keep `publishedSeq` unchanged (`*_publishedSeq`); `graceDone` only grows (`*_graceDone`, `expireGrace_graceDone`), and once the grace was canceled a new grace round is not canceled again (`grace_once_after_restart`); two counterexamples show that `watermark ≤ publishedSeq` and `graceDone → ¬graceActive` are not invariants (`counterexample_watermark_gt_published`, `counterexample_grace_active_after_done`) |
 
 Model schema and call-site coverage tests (`agentxx_test state_machine`):
 
@@ -359,7 +362,7 @@ Model schema and call-site coverage tests (`agentxx_test state_machine`):
   order of a struct must match the model; the defaults exported by the model must equal the
   values of a default-constructed C++ record (fields whose two sides use different
   representations are listed in `kFieldDefaultSkips` with a reason; currently only
-  `M5.Plan.active`); every model operation needs at least one specification theorem: exactly
+  `Extension.Plan.active`); every model operation needs at least one specification theorem: exactly
   one for normal operations, a group for operations listed in the exemption list `kSpecExempt`
   (which corresponds to `specExemptions` on the Lean side; currently only `Tool.cancel`);
 - `testVerifyCoverage`: scans `agent/lib/{src,include}` (skipping `verify/`) for a call site
@@ -467,7 +470,7 @@ is actually made.
 ## 4. C++ and Lean correspondence
 
 The types of `verify/tool_module.h` have the same names and meaning as the definitions in
-`M2Tool.lean`:
+`Tool.lean`:
 
 | Lean | C++ |
 |---|---|
@@ -499,11 +502,11 @@ pwsh -NoProfile -File agent/script/lean_check.ps1
 # Only check that the vectors in the repo match the model (does not overwrite files)
 pwsh -NoProfile -File agent/script/lean_check.ps1 -Check
 # Regenerate with other seeds and step counts (-Seed may be repeated)
-pwsh -NoProfile -File agent/script/lean_check.ps1 -Seed 7 -Seed 99 -Steps 400 -M2Steps 300
+pwsh -NoProfile -File agent/script/lean_check.ps1 -Seed 7 -Seed 99 -Steps 400 -ToolSteps 300
 # Multi-seed random scan: each seed yields one operation sequence, which the Lean model and the
 # C++ implementation both run and compare line by line
 pwsh -NoProfile -File agent/script/verify_scan.ps1
-pwsh -NoProfile -File agent/script/verify_scan.ps1 -Seed 1,2,3 -Steps 300 -M2Steps 200
+pwsh -NoProfile -File agent/script/verify_scan.ps1 -Seed 1,2,3 -Steps 300 -ToolSteps 200
 # ESBMC bounded check (exit code 2 when ESBMC is not installed)
 pwsh -NoProfile -File agent/script/esbmc_check.ps1
 # Run both; when ESBMC is missing it only reports a skip
@@ -512,8 +515,8 @@ pwsh -NoProfile -File agent/script/verify_check.ps1
 
 ```bash
 # Same script names on Linux / macOS (same arguments)
-agent/script/lean_check.sh [--check] [--seed N]... [--steps N] [--m2-steps N]
-agent/script/verify_scan.sh [--seed 1,2,3] [--steps N] [--m2-steps N] [--test-exe <path>] [--out <dir>]
+agent/script/lean_check.sh [--check] [--seed N]... [--steps N] [--tool-steps N]
+agent/script/verify_scan.sh [--seed 1,2,3] [--steps N] [--tool-steps N] [--test-exe <path>] [--out <dir>]
 agent/script/esbmc_check.sh
 agent/script/verify_check.sh [--check]
 ```
@@ -546,20 +549,20 @@ There is one file per checked module:
 
 | File | Module replayed | What each line compares |
 |---|---|---|
-| `m1_session_vectors.txt` | `verify::SessionModule` | result codes (open, log writes, turns and steps, compaction, streaming, inbox, interrupt) |
-| `m2_tool_vectors.txt` | `verify::ToolModule` | result codes, newly issued tokens (slot:generation), missing lists, cancel routes |
-| `m3_task_vectors.txt` | `verify::TaskModule` | result codes, `forget` result, delivery route |
-| `m4_event_vectors.txt` | `verify::EventModule` | result codes, `forget` result |
-| `m5_extension_vectors.txt` | `verify::ExtensionModule` and the dispatch plan | result codes, `forget` result, the listener taken |
-| `m6_subscriber_vectors.txt` | `verify::SubscriberModule` | result codes, `forget` result, replay result (`range lo hi` / `fullSync` / `stale`) |
+| `session_vectors.txt` | `verify::SessionModule` | result codes: open, log writes, turns and steps, compaction, streaming, inbox, interrupt |
+| `tool_vectors.txt` | `verify::ToolModule` | result codes, newly issued tokens written as slot:generation, missing lists, cancel routes |
+| `task_vectors.txt` | `verify::TaskModule` | result codes, `forget` result, delivery route |
+| `event_vectors.txt` | `verify::EventModule` | result codes, `forget` result |
+| `extension_vectors.txt` | `verify::ExtensionModule` and the dispatch plan | result codes, `forget` result, the listener taken |
+| `subscriber_vectors.txt` | `verify::SubscriberModule` | result codes, `forget` result, replay result: `range lo hi`, `fullSync` or `stale` |
 
-The M3 / M4 / M5 / M6 models describe a single record while the C++ side is a table of capacity
-4: the table semantics and table-level operations are defined and proved in Lean
-(`Table.lean`, `TableOps.lean`), and the generator only picks keys and writes results. Each
-file has two fixed seeds (12345, 987654321) of 600 steps each (400 for M2); seeds and step
-counts can be changed with the script arguments or the `gen_vectors` options `--seed` /
-`--steps` / `--m2-steps`. Every segment starts with `reset | ok`, which makes the C++ side build
-a fresh module.
+The `TaskModule`, `EventModule`, `ExtensionModule` and `SubscriberModule` models describe a
+single record while the C++ side is a table of capacity 4: the table semantics and
+table-level operations are defined and proved in Lean (`Table.lean`, `TableOps.lean`), and the
+generator only picks keys and writes results. Each file has two fixed seeds, 12345 and
+987654321, of 600 steps each, 400 for tool calls; seeds and step counts can be changed with the
+script arguments or the `gen_vectors` options `--seed` / `--steps` / `--tool-steps`. Every
+segment starts with `reset | ok`, which makes the C++ side build a fresh module.
 
 `gen_vectors <out dir> --expects <ops file>` runs the Lean model over the given operation
 sequence and writes `expects.txt`; `agentxx_test --verify-eval <ops file>` (hidden mode) runs the
@@ -572,7 +575,7 @@ seed it runs `gen_vectors` to produce the vector files, strips the expected resu
 line to get an operation sequence, then runs the Lean model (`--expects`) and the C++
 implementation (`--verify-eval`) over it and compares the results line by line. A mismatching
 sequence is stored in the output directory and shortened with `verify_shrink`. By default it
-scans 5 seeds (1..5) with 600 steps (400 for M2).
+scans 5 seeds, 1 to 5, with 600 steps, 400 for tool calls.
 
 `agentxx_test state_machine` replays these vectors line by line (calling the matching C++ module
 in the same order) and compares the expected result on the right of `|`. Any line that differs
@@ -580,7 +583,7 @@ means the C++ implementation has drifted from the Lean model.
 
 ### 5.2 ESBMC bounded check
 
-`agent/test/lean/esbmc/m2_tool_bmc.cpp` is a copy of the M2 transition rules without the
+`agent/test/lean/esbmc/tool_bmc.cpp` is a copy of the `ToolModule` transition rules without the
 standard library (fixed-size arrays and integer state), with assertions for invariants and
 semantic properties. The script runs ESBMC with
 `--function main --unwind 10 --ir --quiet`; the main loop is unrolled for 4 steps. It checks
@@ -603,14 +606,14 @@ the copy of the rules for a bounded number of steps and does not replace the Lea
   of modulo: modulo was slower at the same depth (82 s for 4 steps).
 - Whether the frontend runs under ESBMC is decided by `__ESBMC_execution` (8.x defines it, not
   `__ESBMC__`). The non-ESBMC branch replaces `nondet_uint` with fixed-seed pseudo random
-  numbers; `clang++ m2_tool_bmc.cpp` builds and runs with all assertions holding.
+  numbers; `clang++ tool_bmc.cpp` builds and runs with all assertions holding.
 
 ## 6. Proof coverage and trusted base
 
-- **Proved**: the state machines and invariants in the Lean models (machine-checked by
-  `lake build`), including the record table semantics and table-level reachable invariants
+- **Proved**: the state machines and invariants in the Lean models are checked by
+  `lake build`, including the record table semantics and table-level reachable invariants
   (`Table.lean` / `TableOps.lean`), the specification of every operation (`Spec.lean`: the
-  `<op>_code` / `<op>_spec` theorems, the full outcome specs of M2 and the cancel result list
+  `<op>_code` / `<op>_spec` theorems, the full outcome specs of `Tool` and the cancel result list
   spec), and the reachable-state invariant, second invariant group, monotonicity, unreachable
   conclusions and counterexamples of every module (`Reach.lean`).
 - **Model versus C++**: the two-way check of `schema.txt` against the C++ declaration tables

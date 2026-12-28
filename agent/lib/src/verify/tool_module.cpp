@@ -5,7 +5,7 @@
 namespace agentxx::verify {
 
 namespace {
-/// 把一个位置的阶段映射成"取消后"的阶段（与 Lean `cancelSlot` 一致）
+/// 把一个位置的阶段映射成取消后的阶段，与 Lean `cancelSlot` 一致
 [[nodiscard]] CallPhase canceledPhase(CallPhase phase) noexcept {
     switch (phase) {
         case CallPhase::Declared:
@@ -247,7 +247,7 @@ uint32_t ToolModule::cancel(CanceledCall* out, uint32_t outCap, bool* outTruncat
                 s.phase = CallPhase::CanceledAfter;
                 break;
             case CallPhase::Settled:
-                // 已结算：保留结果，轮次跟到当前轮次（还能发布）
+                // 已结算：保留结果，轮次跟到当前轮次，还能发布
                 s.epoch = epoch_;
                 break;
             default:
@@ -303,7 +303,7 @@ Code ToolModule::step_end(
     if (pending != 0) {
         return Code::MissingCalls;
     }
-    // 该步的调用都到终态：回收这些位置（代次不变，下次 declare 时再加一）
+    // 该步的调用都到终态：回收这些位置，代次不变，下次 declare 时再加一
     for (uint32_t i = 0; i < slots_.size(); ++i) {
         auto& s = slots_[i];
         if (s.phase != CallPhase::Free && s.step == step) {
