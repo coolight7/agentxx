@@ -2073,8 +2073,6 @@ const NotWiredDecl kNotWired[] = {
     {"Policy", "checkDecisionGen", "产品不保存判定代次（decide 只取结论）"},
     {"Policy", "checkPath", "路径判定在产品里有自己的实现，还没接模块结论"},
     {"Tool", "resolveAsk", "询问结果由权限中间件处理，还没有单独喂给模块"},
-    {"Task", "deliverRoute", "产品自己算投递去向，还没接模块结论"},
-    {"Subscriber", "ack", "客户端只在关注时带 lastSeq，还没有单独的确认"},
 };
 
 constexpr const char* kSessionReceivers

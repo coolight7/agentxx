@@ -319,6 +319,36 @@ void verifySubscriberAttached(
     }
 }
 
+/// 受检订阅模块与连接核对（中等）: 确认进度要写进模型记录
+void verifySubscriberAck(
+    const verify::SubscriberModule& mod, uint64_t subId, uint64_t lastSeq
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto* rec = mod.find(subId);
+        if (rec == nullptr) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "subscriber model record",
+                fmt::format("conn={} lastSeq={}", subId, lastSeq),
+                "missing in model"
+            );
+            return;
+        }
+        if (!rec->attached || rec->watermark != lastSeq) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "subscriber model record",
+                fmt::format("conn={} lastSeq={}", subId, lastSeq),
+                fmt::format(
+                    "model attached={} watermark={}",
+                    rec->attached,
+                    rec->watermark
+                )
+            );
+        }
+    }
+}
+
 } // namespace
 
 uint64_t SessionRuntime::subscriberIdFor(const std::shared_ptr<AgentIOTransportBase>& transport) {
@@ -549,6 +579,23 @@ void SessionRuntime::sendFocusState(
                     "conn={}",
                     subId
                 );
+            }
+            // 已关注的连接再次关注: 客户端报的 lastSeq 是它已经收到的位置 (确认进度)
+            // - 只在模块的已发布序号之内时记: 重连后模块的已发布序号从 0 起算, 客户端
+            //   带着上个连接的位置进来, 这一段模型里没有发布过, 确认不了
+            if (focus.lastSeq > 0 && focus.lastSeq <= subRec->publishedSeq) {
+                const auto code = subscriberModule_.ack(subId, focus.lastSeq);
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "subscriber model ack",
+                    code,
+                    "conn={} lastSeq={}",
+                    subId,
+                    focus.lastSeq
+                );
+                if (code == verify::Code::Ok) {
+                    verifySubscriberAck(subscriberModule_, subId, focus.lastSeq);
+                }
             }
         } else {
             const bool rejoining = subRec != nullptr && subRec->graceActive;

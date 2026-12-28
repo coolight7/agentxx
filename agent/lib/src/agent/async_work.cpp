@@ -184,6 +184,60 @@ void verifyTaskAll(
         }
     }
 }
+
+/// 投递去向的名字（核对不一致时写进日志）
+const char* taskRouteName(verify::TaskRoute route) {
+    switch (route) {
+        case verify::TaskRoute::ToWaiter:
+            return "toWaiter";
+        case verify::TaskRoute::ToSession:
+            return "toSession";
+        case verify::TaskRoute::EventOnly:
+            return "eventOnly";
+    }
+    return "?";
+}
+
+/// 受检任务模块与结果去向核对（中等）
+/// - 产品按「有活着的等待方 → 交给等待方；结果被调用方接管 → 只发事件；否则写回会话」决定去向
+/// - 模型按 `deliver_route`（`hasWaiter` / `claimed`）给出结论，两处已知差异不算不一致：
+///   1. 模型的 `hasWaiter` 一旦登记就不清除（产品里等待方超时或取消后会离开）；
+///   2. 取消的任务被调用方接管时不调 `claim_result`（模型只允许对完成的任务登记取走），
+///      模型里这条仍是未取走
+void verifyTaskRoute(
+    const verify::TaskModule& mod,
+    uint64_t                  taskId,
+    verify::TaskRoute         modelRoute,
+    size_t                    woken,
+    bool                      resultClaimed
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto productRoute = woken > 0            ? verify::TaskRoute::ToWaiter
+                                  : resultClaimed      ? verify::TaskRoute::EventOnly
+                                                       : verify::TaskRoute::ToSession;
+        if (modelRoute == productRoute) {
+            return;
+        }
+        if (modelRoute == verify::TaskRoute::ToWaiter && woken == 0) {
+            return; // 等待方已经离开（模型没有清除等待者的转移）
+        }
+        if (productRoute == verify::TaskRoute::EventOnly && resultClaimed) {
+            return; // 取消的任务被调用方接管（模型只允许对完成的任务登记取走）
+        }
+        verify::reportMismatch(
+            verify::CheckLevel::Medium,
+            "task model route",
+            fmt::format("id={}", taskId),
+            fmt::format(
+                "model={} product={} woken={} claimed={}",
+                taskRouteName(modelRoute),
+                taskRouteName(productRoute),
+                woken,
+                resultClaimed
+            )
+        );
+    }
+}
 int64_t systemNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch()
@@ -1461,6 +1515,16 @@ void AsyncWorkManager::finishEntry(
             }
             // 中等核对: 这一条的状态与投递标记要和模型记录一致
             verifyTaskRecord(taskModule_, taskId, it->second);
+            // 中等核对: 结果去向（交给等待方 / 写回会话 / 只发事件）与模型结论一致
+            if constexpr (verify::kRuntimeChecks) {
+                verifyTaskRoute(
+                    taskModule_,
+                    taskId,
+                    taskModule_.deliver_route(taskId),
+                    delivery.woken,
+                    resultClaimed
+                );
+            }
         }
         pruneFinishedEntriesLocked();
         // 高等级核对: 任务表整表过一遍
