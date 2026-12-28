@@ -2,6 +2,8 @@
 
 #include "agentxx/verify/code.h"
 #include "fmt/format.h"
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -35,6 +37,27 @@ enum class CheckAction : uint8_t {
     Assert = 1, ///< 记一条错误日志后断言失败 (进程中止; 测试可换回调)
 };
 
+/// 上报所属的受检模块: 按 what 的第一个词归类, 诊断包按模块分列计数
+/// - Tool 对应 what 以 `toolcall` 开头的上报 (工具调用模型 M2Tool)
+/// - 认不出第一个词的归到 Other
+enum class CheckModule : uint8_t {
+    Session = 0,
+    Tool,
+    Policy,
+    Task,
+    Event,
+    Extension,
+    Subscriber,
+    Other,
+    kCount,
+};
+
+/// 按 what 归类: 第一个词是受检模块名 (`session` / `toolcall` / `policy` / `task` /
+/// `event` / `extension` / `subscriber`) 归到对应模块, 其余归到 Other
+[[nodiscard]] CheckModule checkModuleOf(std::string_view what) noexcept;
+/// 模块名 (诊断包与日志用; Tool 返回 `toolcall`)
+[[nodiscard]] std::string_view checkModuleName(CheckModule module) noexcept;
+
 /// 运行时检查选项 (进程级; 只在编译开关打开时有意义)
 struct RuntimeOptions {
     CheckLevel  level  = CheckLevel::Medium;
@@ -61,31 +84,46 @@ void check(CheckLevel level, std::string_view what, std::string_view subject, Co
 /// 带格式化主题的上报: 主题只在确实要报告时才格式化 (如 `id={}`)
 template <typename... Args>
 void checkf(
-    CheckLevel                  level,
-    std::string_view            what,
-    Code                        code,
-    fmt::format_string<Args...> subjectFmt,
-    Args&&... args
+    [[maybe_unused]] CheckLevel                  level,
+    [[maybe_unused]] std::string_view            what,
+    [[maybe_unused]] Code                        code,
+    [[maybe_unused]] fmt::format_string<Args...> subjectFmt,
+    [[maybe_unused]] Args&&... args
 ) {
-    if constexpr (!kRuntimeChecks) {
-        return;
+    if constexpr (kRuntimeChecks) {
+        if (code == Code::Ok || !levelEnabled(level)) {
+            return;
+        }
+        check(level, what, ::fmt::format(subjectFmt, std::forward<Args>(args)...), code);
     }
-    if (code == Code::Ok || !levelEnabled(level)) {
-        return;
-    }
-    check(level, what, ::fmt::format(subjectFmt, std::forward<Args>(args)...), code);
 }
 
 /// 上报产品状态与模块记录的不一致 (核对结果); 等级与处理方式同上
 void reportMismatch(CheckLevel level, std::string_view what, std::string_view subject,
                     std::string_view detail);
 
+/// 一个模块的累计计数
+struct ModuleRuntimeStats {
+    uint64_t refused    = 0; ///< 判定码不是 Ok 的次数 (含断言)
+    uint64_t mismatches = 0; ///< 产品状态与模块记录不一致的次数
+};
+
 /// 运行时检查的累计计数 (进程内累加; 编译开关关闭时恒为 0)
 /// - 诊断包里输出, 用来判断“最近有没有被拒绝、有没有不一致”
 struct RuntimeStats {
     uint64_t refused    = 0; ///< 判定码不是 Ok 的次数 (含断言)
     uint64_t mismatches = 0; ///< 产品状态与模块记录不一致的次数
+    /// 按模块分列的计数 (下标是 CheckModule 的取值); 各模块合计等于 refused / mismatches
+    std::array<ModuleRuntimeStats, static_cast<size_t>(CheckModule::kCount)> byModule{};
 };
+
+/// 取某个模块的计数
+[[nodiscard]] inline ModuleRuntimeStats moduleRuntimeStats(
+    const RuntimeStats& stats,
+    CheckModule         module
+) noexcept {
+    return stats.byModule[static_cast<size_t>(module)];
+}
 
 /// 当前计数
 [[nodiscard]] RuntimeStats runtimeStats() noexcept;

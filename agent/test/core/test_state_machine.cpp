@@ -1288,19 +1288,64 @@ void testVerifyRuntime() {
     XX_TEST_EXPECT_EQ(std::string{checkLevelName(CheckLevel::High)}, std::string{"high"});
     XX_TEST_EXPECT_EQ(std::string{checkActionName(CheckAction::Warn)}, std::string{"warn"});
 
-    // 计数: 只有确实上报的判定码与不一致才累加
+    // 计数: 只有确实上报的判定码与不一致才累加，并按模块分列
     setRuntimeOptions(RuntimeOptions{CheckLevel::Medium, CheckAction::Warn});
     resetRuntimeStats();
-    check(CheckLevel::Low, "test", "subject", Code::WrongPhase);
-    check(CheckLevel::Low, "test", "subject", Code::Ok);
+    check(CheckLevel::Low, "session model test", "subject", Code::WrongPhase);
+    check(CheckLevel::Low, "task model test", "subject", Code::Ok);
+    check(CheckLevel::Low, "toolcall verify test", "subject", Code::WrongPhase);
+    reportMismatch(CheckLevel::Medium, "task model record", "subject", "detail");
     reportMismatch(CheckLevel::Medium, "test", "subject", "detail");
     if constexpr (kRuntimeChecks) {
-        XX_TEST_EXPECT_EQ(runtimeStats().refused, uint64_t{1});
-        XX_TEST_EXPECT_EQ(runtimeStats().mismatches, uint64_t{1});
+        const auto stats = runtimeStats();
+        XX_TEST_EXPECT_EQ(stats.refused, uint64_t{2});
+        XX_TEST_EXPECT_EQ(stats.mismatches, uint64_t{2});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Session).refused, uint64_t{1});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Session).mismatches, uint64_t{0});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Tool).refused, uint64_t{1});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Task).refused, uint64_t{0});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Task).mismatches, uint64_t{1});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Other).mismatches, uint64_t{1});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Policy).refused, uint64_t{0});
+        XX_TEST_EXPECT_EQ(moduleRuntimeStats(stats, CheckModule::Policy).mismatches, uint64_t{0});
+        // 各模块合计等于总数
+        uint64_t refusedSum    = 0;
+        uint64_t mismatchesSum = 0;
+        for (const auto& bucket : stats.byModule) {
+            refusedSum += bucket.refused;
+            mismatchesSum += bucket.mismatches;
+        }
+        XX_TEST_EXPECT_EQ(refusedSum, stats.refused);
+        XX_TEST_EXPECT_EQ(mismatchesSum, stats.mismatches);
         resetRuntimeStats();
-        XX_TEST_EXPECT_EQ(runtimeStats().refused, uint64_t{0});
-        XX_TEST_EXPECT_EQ(runtimeStats().mismatches, uint64_t{0});
+        const auto cleared = runtimeStats();
+        XX_TEST_EXPECT_EQ(cleared.refused, uint64_t{0});
+        XX_TEST_EXPECT_EQ(cleared.mismatches, uint64_t{0});
+        for (const auto& bucket : cleared.byModule) {
+            XX_TEST_EXPECT_EQ(bucket.refused, uint64_t{0});
+            XX_TEST_EXPECT_EQ(bucket.mismatches, uint64_t{0});
+        }
     }
+
+    // 归类: what 的第一个词决定所属模块，其余归到 Other
+    XX_TEST_EXPECT_TRUE(checkModuleOf("session model commit") == CheckModule::Session);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("toolcall verify declare") == CheckModule::Tool);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("policy model decide") == CheckModule::Policy);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("task model submit") == CheckModule::Task);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("event model define") == CheckModule::Event);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("extension model seal") == CheckModule::Extension);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("subscriber model ack") == CheckModule::Subscriber);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("session") == CheckModule::Session);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("plugin mount") == CheckModule::Other);
+    XX_TEST_EXPECT_TRUE(checkModuleOf("") == CheckModule::Other);
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Session)}, std::string{"session"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Tool)}, std::string{"toolcall"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Policy)}, std::string{"policy"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Task)}, std::string{"task"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Event)}, std::string{"event"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Extension)}, std::string{"extension"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Subscriber)}, std::string{"subscriber"});
+    XX_TEST_EXPECT_EQ(std::string{checkModuleName(CheckModule::Other)}, std::string{"other"});
 
     setRuntimeOptions(saved);
 }

@@ -334,6 +334,28 @@ void testDiagnosticsPackage() {
     XX_TEST_EXPECT_TRUE(text.find("action=") != std::string::npos);
     XX_TEST_EXPECT_TRUE(text.find("refused=") != std::string::npos);
 
+    // 分模块计数: 受检模块名下的一次上报让诊断包多出一行模块计数
+    if constexpr (agentxx::verify::kRuntimeChecks) {
+        const auto savedCheckOptions = agentxx::verify::runtimeOptions();
+        agentxx::verify::setRuntimeOptions(agentxx::verify::RuntimeOptions{
+            agentxx::verify::CheckLevel::Medium,
+            agentxx::verify::CheckAction::Warn,
+        });
+        agentxx::verify::resetRuntimeStats();
+        agentxx::verify::check(
+            agentxx::verify::CheckLevel::Low,
+            "session model test",
+            "subject",
+            agentxx::verify::Code::WrongPhase
+        );
+        const auto withCheck = agentxx::util::buildDiagnosticsText(*ctx, sessionId);
+        XX_TEST_EXPECT_TRUE(
+            withCheck.find("- module session: refused=1 mismatches=0") != std::string::npos
+        );
+        agentxx::verify::resetRuntimeStats();
+        agentxx::verify::setRuntimeOptions(savedCheckOptions);
+    }
+
     // 加载段 (与 --dump-config 同源): 含模型/工具/插件/持久化小节
     XX_TEST_EXPECT_TRUE(text.find("## assembly") != std::string::npos);
     XX_TEST_EXPECT_TRUE(

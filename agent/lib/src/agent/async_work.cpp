@@ -217,11 +217,10 @@ const char* taskRouteName(verify::TaskRoute route) {
 ///   2. 取消的任务被调用方接管时不调 `claim_result`（模型只允许对完成的任务登记取走），
 ///      模型里这条仍是未取走
 void verifyTaskRoute(
-    const verify::TaskModule& mod,
-    uint64_t                  taskId,
-    verify::TaskRoute         modelRoute,
-    size_t                    woken,
-    bool                      resultClaimed
+    uint64_t          taskId,
+    verify::TaskRoute modelRoute,
+    size_t            woken,
+    bool              resultClaimed
 ) {
     if constexpr (verify::kRuntimeChecks) {
         const auto productRoute = woken > 0            ? verify::TaskRoute::ToWaiter
@@ -1534,7 +1533,6 @@ void AsyncWorkManager::finishEntry(
             // 中等核对: 结果去向（交给等待方 / 写回会话 / 只发事件）与模型结论一致
             if constexpr (verify::kRuntimeChecks) {
                 verifyTaskRoute(
-                    taskModule_,
                     taskId,
                     taskModule_.deliver_route(taskId),
                     delivery.woken,

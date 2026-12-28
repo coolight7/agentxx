@@ -125,6 +125,7 @@
 #include "agentxx-test/test_toolcall_args.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/verify/runtime.h"
 #include "agentxx/plugin/client/client_ui_content.h"
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
@@ -167,6 +168,7 @@
 #include "agentxx-test/core/test_websocket.h"
 #include "agentxx-test/fixtures/coro_util.h"
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -380,6 +382,35 @@ int main(int argn, char** argv) {
         } else if (argv[i][0] != '-') {
             selectedModules.emplace_back(argv[i]);
         }
+    }
+
+    // 受检模块的运行时检查选项: 环境变量覆盖默认的 中/警告, 供回归时切到断言模式
+    // - AGENTXX_VERIFY_CHECK_LEVEL=low|medium|high
+    // - AGENTXX_VERIFY_ON_FAIL=warn|assert
+    // 断言模式下核对不一致会让进程中止, 用来确认整套用例没有漏报的不一致
+    {
+        auto options = agentxx::verify::runtimeOptions();
+        if (const char* levelText = std::getenv("AGENTXX_VERIFY_CHECK_LEVEL");
+            nullptr != levelText) {
+            const auto level = agentxx::verify::checkLevelFromText(levelText);
+            if (!level.has_value()) {
+                std::cerr << "[Error] AGENTXX_VERIFY_CHECK_LEVEL expects low|medium|high, got `"
+                          << levelText << "`" << std::endl;
+                return 2;
+            }
+            options.level = *level;
+        }
+        if (const char* actionText = std::getenv("AGENTXX_VERIFY_ON_FAIL");
+            nullptr != actionText) {
+            const auto action = agentxx::verify::checkActionFromText(actionText);
+            if (!action.has_value()) {
+                std::cerr << "[Error] AGENTXX_VERIFY_ON_FAIL expects warn|assert, got `"
+                          << actionText << "`" << std::endl;
+                return 2;
+            }
+            options.action = *action;
+        }
+        agentxx::verify::setRuntimeOptions(options);
     }
 
     bool runAll    = selectedModules.empty();

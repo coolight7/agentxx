@@ -354,6 +354,19 @@ std::string buildDiagnosticsText(
             agentxx::verify::checkActionName(checkOptions.action)
         ));
         lines.push_back(fmt::format("- refused={} mismatches={}", stats.refused, stats.mismatches));
+        // 按模块分列：只列有上报的模块，都没有时只有合计行
+        for (size_t i = 0; i < stats.byModule.size(); ++i) {
+            const auto& bucket = stats.byModule[i];
+            if (bucket.refused == 0 && bucket.mismatches == 0) {
+                continue;
+            }
+            lines.push_back(fmt::format(
+                "- module {}: refused={} mismatches={}",
+                agentxx::verify::checkModuleName(static_cast<agentxx::verify::CheckModule>(i)),
+                bucket.refused,
+                bucket.mismatches
+            ));
+        }
     }
 
     // ---- HTTP 连接池 (确认 LLM 的连接是否真的在复用; 空载时计数全 0) ----

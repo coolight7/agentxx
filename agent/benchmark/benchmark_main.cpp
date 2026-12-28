@@ -9,6 +9,7 @@
 #include "bench_router.h"
 #include "bench_string_util.h"
 #include "bench_util.h"
+#include "bench_verify_runtime.h"
 #include "utilxx_base/env.h"
 #include "utilxx_base/log.h"
 
@@ -96,6 +97,8 @@ int main(int argn, char** argv) {
         {"router", "Benchmark URL routing and dispatching", agentxx::bench::benchRouter},
         {"code_agent_init",
          "Benchmark CodeAgent cold initialization", agentxx::bench::benchCodeAgentInit},
+        {"verify_runtime",
+         "Benchmark verify module runtime checks (call-site gate, model transitions)", agentxx::bench::benchVerifyRuntime},
         {"resource",
          "Benchmark memory and CPU across all resource scenes (startup/100K/200K)", agentxx::bench::benchResourceAll},
     };
