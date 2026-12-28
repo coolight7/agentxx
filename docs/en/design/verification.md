@@ -333,34 +333,40 @@ Files under `agent/test/lean/AgentxxVerify/` besides the module models:
 | File | Contents |
 |---|---|
 | `Common.lean` | result code `Code` |
-| `Table.lean` | parameterised record table `Table R`: capacity, keys, records; `get` / `has` / `put` / `del` / `insert` / `keys` / `KeysUnique` / `RecordsInv` / `forgetIf` / `step`; proves that after a successful insert the record count stays within capacity, keys stay unique and every record satisfies its invariant, that removal only deletes the target record when the condition holds and leaves other keys alone, and that a table transition keeps these properties |
-| `TableOps.lean` | table-level operations and per-record invariants of M3 / M4 / M5 / M6 (`M3Table.submit` / `forget`, `M4Table.define` / `forget`, `M5Table.load` / `forget`, `M6Table.attach` / `forget`), and that every single-record operation keeps the per-record invariant (`*_recordOk`) |
-| `Spec.lean` | result code specifications: one `<op>_code` theorem per model operation, the right side copied from the model's condition branches (86 in total); value specs for `M3.deliverRoute`, `M6.replayRequest` and `M2Policy.checkPath`; `M1.cancel` and `M2.cancel` have no single result code |
-| `Reach.lean` | `Reachable` (states reachable from the initial state through model operations) and `Inv` per module, with `reachable_inv : Reachable s → Inv s`; monotonicity of M1 `writerEpoch`, M5 `gen` and M6 `publishedSeq` |
-| `Schema.lean` | exports result codes, enum constructors, struct field names and model operation names from the Lean environment; `gen_vectors` writes `agent/test/fixtures/state_machine/schema.txt` |
+| `Table.lean` | parameterised record table `Table R`: capacity, keys, records; `get` / `has` / `put` / `del` / `insert` / `keys` / `KeysUnique` / `RecordsInv` / `forgetIf` / `step`; proves that after a successful insert the record count stays within capacity, keys stay unique and every record satisfies its invariant, that removal only deletes the target record when the condition holds and leaves other keys alone, and that a table transition keeps these properties; also the helper lemmas that keep the three table invariants (`insert_keeps` / `put_keeps` / `step_keeps` / `forgetIf_keeps`) and `insert_not_ok_eq` (the table is unchanged when an insert is refused) |
+| `TableOps.lean` | table-level operations and per-record invariants of M3 / M4 / M5 / M6 (`M3Table.submit` / `forget`, `M4Table.define` / `forget`, `M5Table.load` / `forget`, `M6Table.attach` / `forget` / `setRetainedFrom`), the lemmas that every single-record operation keeps the per-record invariant (`*_recordOk`), and table-level reachability: `Reachable` (tables reachable from the empty table through registration, single-record transitions that keep the record invariant, and removal) with `reachable_inv` (a reachable table stays within capacity, keeps unique keys and every record satisfies the record invariant) |
+| `Spec.lean` | specification theorems: 84 result code theorems `<op>_code` (the right side copied from the model's condition branches) and 5 value specs `<op>_spec` (`M1.cancel`, `M2Policy.checkPath`, `M3.deliverRoute`, `M6.replayRequest`, `M6.setRetainedFrom`); the 8 M2 operations also have a full outcome spec `*_outcome` (result code, newly issued token, tag, missing list, cancel route); M2 `cancel` has no single result code and is specified by the group `cancel_state` / `cancel_outs` / `cancel_outs_ok` / `cancel_outs_route_ne_none` (each entry of the returned list matches a slot still in an active phase, with its token, tag and cancel route) |
+| `Reach.lean` | `Reachable` (states reachable from the initial state through model operations) and the invariants of each module, `reachable_inv : Reachable s → Inv s`; also a second group of invariants (M1 `Inv2`), monotonicity (M1 `writerEpoch`, M2 `epoch`, the M2Policy generations, M5 `gen`, M6 `publishedSeq` and `graceDone`), unreachable conclusions and counterexamples showing that some field relations are not invariants (see the table below) |
+| `Schema.lean` | exports result codes, enum constructors, struct fields and defaults, model operation names and specification theorem names from the Lean environment (`spec` lines: every operation has an `<op>_code` or `<op>_spec` theorem, operations without one are listed in `specExemptions` with a group of theorems; export fails when neither exists); `gen_vectors` writes `agent/test/fixtures/state_machine/schema.txt` |
 
 Invariants and monotonicity (`Reach.lean`):
 
 | Module | `Inv` | Notes |
 |---|---|---|
-| M1 | while `stepOpen` is true a turn is active; while `inboxClaimed > 0` a claim is open | also `openSession` never lowers `writerEpoch` when it succeeds and `cancel` does not lower `writerEpoch` |
-| M2 | reuses `Inv` from `M2Tool.lean` (slot turn never exceeds the current turn, used slots satisfy `SlotInv`) | `reachable_inv` applies `inv_*` per operation |
-| M2Policy | when `fullAuth = true`, `resolvedAsk` records some ask id | |
+| M1 | while `stepOpen` is true a turn is active; while `inboxClaimed > 0` a claim is open. Second group `Inv2`: `turnEpoch ≤ writerEpoch`; `pending = true` iff `0 < pendingCount`; `callsSettled ≤ callsDeclared`; while a claim is open the claim generation is greater than 0 | also `openSession` never lowers `writerEpoch` when it succeeds and `cancel` does not lower `writerEpoch`; unreachable conclusions `unreachable_step_open_without_turn`, `unreachable_claim_without_gen`, `unreachable_turnEpoch_gt`, `unreachable_pending_mismatch`; the counterexample `reachable_committed_gt_last_exists` shows that `committedSeq ≤ lastSeq` is not an invariant |
+| M2 | reuses `Inv` from `M2Tool.lean` (slot turn never exceeds the current turn, used slots satisfy `SlotInv`) | `reachable_inv` applies `inv_*` per operation; `epoch` starts at 1 and only grows: `cancel_epoch_advances`, `cancel_epoch_mono`, the other 8 operations keep it (`*_epoch`), `reachable_epoch_ge_one`, unreachable conclusion `unreachable_epoch_zero` |
+| M2Policy | when `fullAuth = true`, `resolvedAsk` records some ask id; `decisionGen ≤ policyGen` | generations only grow: `registerMode_gen_mono`, `unregisterMode_gen_mono`, `setMode_policyGen_mono`, `resolveAsk_policyGen`, `setFullAuth_policyGen_mono`, `disableFullAuth_policyGen_mono`, `rememberRule_policyGen_mono`, `decide_policyGen`; unreachable conclusion `unreachable_decisionGen_gt` |
 | M3 | a pruned task is in a final state (`M3Table.RecordOk`) | reuses `*_recordOk` from `TableOps.lean` |
-| M4 | an event with a wait record has been defined (`wait = .none ∨ defined = true`) | |
-| M5 | after the cleanup receipt the mount is released (`cleanupReceipt = true → mnt = .released`) | also `beginMount_gen_mono`: `gen` only grows |
-| M6 | `True` (the caller may set published sequence and buffer start freely; no field relation holds for every operation) | `publish_publishedSeq_mono` grows, the other operations keep `publishedSeq` unchanged (`*_publishedSeq`) |
+| M4 | `wait = .none` or `defined = true`; a record never defined stays at `ev = open`, `owner = 0`, `publishMask = 0` | unreachable conclusions `unreachable_wait_without_defined`, `unreachable_owner_of_undefined` |
+| M5 | after the cleanup receipt the mount is released (`cleanupReceipt = true → mnt = .released`); a mount that is not idle has a generation greater than 0; leases never exist on an idle mount | also `beginMount_gen_mono`: `gen` only grows; unreachable conclusions `unreachable_mount_without_gen`, `unreachable_leases_on_idle` |
+| M6 | `True` (the caller may set published sequence and buffer start freely; no field relation holds for every operation) | `publish_publishedSeq_mono` grows, the other operations (including `setRetainedFrom`) keep `publishedSeq` unchanged (`*_publishedSeq`); `graceDone` only grows (`*_graceDone`, `expireGrace_graceDone`), and once the grace was canceled a new grace round is not canceled again (`grace_once_after_restart`); two counterexamples show that `watermark ≤ publishedSeq` and `graceDone → ¬graceActive` are not invariants (`counterexample_watermark_gt_published`, `counterexample_grace_active_after_done`) |
 
 Model schema and call-site coverage tests (`agentxx_test state_machine`):
 
 - `testVerifySchema`: reads `schema.txt` and compares result codes, enum items, struct fields
   and operation names both ways against the C++ declaration tables (fields are checked at
-  compile time through `offsetof`, operations through member pointers);
+  compile time through `offsetof`, operations through member pointers); the field count and
+  order of a struct must match the model; the defaults exported by the model must equal the
+  values of a default-constructed C++ record (fields whose two sides use different
+  representations are listed in `kFieldDefaultSkips` with a reason; currently only
+  `M5.Plan.active`); every model operation needs at least one specification theorem: exactly
+  one for normal operations, a group for operations listed in the exemption list `kSpecExempt`
+  (which corresponds to `specExemptions` on the Lean side; currently only `Tool.cancel`);
 - `testVerifyCoverage`: scans `agent/lib/{src,include}` (skipping `verify/`) for a call site
   of every model operation; operations without one must be listed in the explicit `kNotWired`
-  list (8 items: `PolicyModule` `register_mode` / `unregister_mode` / `set_mode` /
-  `check_decision_gen` / `check_path`, `ToolModule::resolve_ask`, `TaskModule::deliver_route`,
-  `SubscriberModule::ack`), and the list must match the scan result exactly.
+  list, and the list must match the scan result exactly. All eight items are connected now, so
+  the list is empty (`std::array<NotWiredDecl, 0>`); a new model operation is connected first,
+  or registered here with a reason before it is connected.
 
 ## 3. Runtime checks
 
@@ -399,9 +405,27 @@ verify:
 - The keys only matter in a build with the compile switch on: with the switch off they do not
   change any behaviour.
 - The diagnostics pack (`buildDiagnosticsText`) has a `## verify checks` section:
-  `compiled_in=1/0`, the current level and action, and the two counters `refused` (a result
-  code other than `Ok`) and `mismatches` (reconciliation mismatches)
-  (`verify::runtimeStats()` / `resetRuntimeStats()`; both stay 0 with the compile switch off).
+  `compiled_in=yes/no`, the current level and action, and the two totals `refused` (a result
+  code other than `Ok`) and `mismatches` (reconciliation mismatches); after that one line per
+  module with a non-zero count, `- module <name>: refused=… mismatches=…` (module names
+  `session` / `toolcall` / `policy` / `task` / `event` / `extension` / `subscriber` / `other`,
+  chosen by the first word of `what`, with `toolcall` belonging to the tool call model). The
+  counters come from `verify::runtimeStats()` / `resetRuntimeStats()` (`RuntimeStats::byModule`
+  and `verify::moduleRuntimeStats()`); both stay 0 with the compile switch off.
+- The test entry point (`agent/test/test.cpp`) reads two environment variables that override
+  the runtime options: `AGENTXX_VERIFY_CHECK_LEVEL` (`low` / `medium` / `high`) and
+  `AGENTXX_VERIFY_ON_FAIL` (`warn` / `assert`); an invalid value exits with code 2. The assert
+  mode regression is a test run with these two variables: every level runs, and the first
+  refusal or mismatch fails an assertion.
+- The cost benchmark is `agentxx_benchmark verify_runtime`
+  (`agent/benchmark/bench_verify_runtime.h`): it measures the fixed cost of a call site (the
+  fast return of `check` for code `Ok`, a high-level check filtered out by the level) and the
+  cost of a few module transitions (a session streaming and an inbox cycle, the whole
+  lifecycle of one tool call, one policy decision). One sample on a Debug build (other
+  processes were using about a third of the CPU while it ran, so read it as an order of
+  magnitude): `Ok` fast return about 120 ns per call, level filtering about 128 ns, session
+  streaming cycle about 60 ns, inbox cycle about 40 ns, tool call lifecycle about 761 ns,
+  policy decision plus generation check about 50 ns.
 
 ### 3.3 Check levels
 
@@ -411,8 +435,8 @@ level is not above the configured one:
 | Level | What it checks | Cost |
 |---|---|---|
 | `low` | the result code of one transition (the module call itself) | one module call, no allocation, no scanning |
-| `medium` | one record right after a transition: the event state and wait in `EventHub`, the replay range and the publish/attach fields in the subscriber module, `st` / `delivery` / `claimed` / `pruned` of a task record, the mount state and registration count of an extension record, the streaming slot of a session | a few field comparisons |
-| `high` | all records: `sweepExpired` in `EventHub` checks the state and wait of every record, the timer sources against the timer flags in the module, and which records are missing from the module; the task table checks every task record and missing entries at finish time; when the grace timer expires all subscriber records are compared against the product focus set | grows with the number of records, run by a periodic task or at finish time |
+| `medium` | one record right after a transition: the event state, wait, `defined` / `owner` / `publishMask` and timer flag in `EventHub`; the replay range, publish/attach fields, buffer start and the matching product focus entry in the subscriber module; `st` / `delivery` / `claimed` / `pruned` / `hasWaiter` of a task record; the mount state, registration count, `inst` and cleanup receipt flag of an extension record; the phase of a tool call slot; the mode generation after a permission mode is registered or unregistered; the streaming slot, turn and step flags, compaction transaction, inbox claim, restore progress and the pending-append state after commit or release of a session | a few field comparisons |
+| `high` | all records: `sweepExpired` in `EventHub` checks the state and wait of every record, the timer sources against the timer flags in the module, and which records are missing from the module; the task table checks every task record and missing entries at finish time; when the grace timer expires all subscriber records are compared against the product focus set; after a step ends all tool call slots are back to free; the plugin mount table is compared against the module including missing entries | grows with the number of records, run by a periodic task or at finish time |
 
 `low` runs at every level, `medium` at medium and high, `high` only at high.
 
@@ -476,6 +500,10 @@ pwsh -NoProfile -File agent/script/lean_check.ps1
 pwsh -NoProfile -File agent/script/lean_check.ps1 -Check
 # Regenerate with other seeds and step counts (-Seed may be repeated)
 pwsh -NoProfile -File agent/script/lean_check.ps1 -Seed 7 -Seed 99 -Steps 400 -M2Steps 300
+# Multi-seed random scan: each seed yields one operation sequence, which the Lean model and the
+# C++ implementation both run and compare line by line
+pwsh -NoProfile -File agent/script/verify_scan.ps1
+pwsh -NoProfile -File agent/script/verify_scan.ps1 -Seed 1,2,3 -Steps 300 -M2Steps 200
 # ESBMC bounded check (exit code 2 when ESBMC is not installed)
 pwsh -NoProfile -File agent/script/esbmc_check.ps1
 # Run both; when ESBMC is missing it only reports a skip
@@ -485,6 +513,7 @@ pwsh -NoProfile -File agent/script/verify_check.ps1
 ```bash
 # Same script names on Linux / macOS (same arguments)
 agent/script/lean_check.sh [--check] [--seed N]... [--steps N] [--m2-steps N]
+agent/script/verify_scan.sh [--seed 1,2,3] [--steps N] [--m2-steps N] [--test-exe <path>] [--out <dir>]
 agent/script/esbmc_check.sh
 agent/script/verify_check.sh [--check]
 ```
@@ -493,6 +522,13 @@ Toolchain lookup order: environment variable `AGENTXX_LEAN_BIN` (the directory h
 -> known local toolchain directories -> `PATH`. The Lean version is pinned in
 `agent/test/lean/lean-toolchain` (`leanprover/lean4:v4.36.0`); the project only depends on the
 core library, without Mathlib and without network access.
+
+CI: the only workflow in the repository is `.github/workflows/release.yml`, which packages the
+release artefacts when a tag is pushed; it does not run the Lean proofs or the vector replay
+(the runner used for releases has no Lean toolchain and does not build the test program). All
+checks above are run locally by hand. To hook them into CI, a job would need the Lean 4.36.0
+toolchain (or a cache of `agent/test/lean/.lake`), build `agentxx_test`, then run
+`agentxx_test state_machine`, `lean_check --check`, and optionally `verify_scan`.
 
 ### 5.1 Test vectors
 
@@ -531,6 +567,13 @@ C++ modules over the same sequence and prints the actual results;
 `agent/script/verify_shrink.ps1` (and `.sh`) repeatedly drops operations and recomputes both
 sides, keeping a shorter sequence as long as a mismatch remains.
 
+`agent/script/verify_scan.ps1` (and `.sh`) chains the two into a multi-seed scan: for every
+seed it runs `gen_vectors` to produce the vector files, strips the expected result from every
+line to get an operation sequence, then runs the Lean model (`--expects`) and the C++
+implementation (`--verify-eval`) over it and compares the results line by line. A mismatching
+sequence is stored in the output directory and shortened with `verify_shrink`. By default it
+scans 5 seeds (1..5) with 600 steps (400 for M2).
+
 `agentxx_test state_machine` replays these vectors line by line (calling the matching C++ module
 in the same order) and compares the expected result on the right of `|`. Any line that differs
 means the C++ implementation has drifted from the Lean model.
@@ -565,13 +608,17 @@ the copy of the rules for a bounded number of steps and does not replace the Lea
 ## 6. Proof coverage and trusted base
 
 - **Proved**: the state machines and invariants in the Lean models (machine-checked by
-  `lake build`), including the record table semantics (`Table.lean` / `TableOps.lean`), the
-  result code specification of every operation (`Spec.lean`), and the reachable-state
-  invariant and monotonicity of every module (`Reach.lean`).
+  `lake build`), including the record table semantics and table-level reachable invariants
+  (`Table.lean` / `TableOps.lean`), the specification of every operation (`Spec.lean`: the
+  `<op>_code` / `<op>_spec` theorems, the full outcome specs of M2 and the cancel result list
+  spec), and the reachable-state invariant, second invariant group, monotonicity, unreachable
+  conclusions and counterexamples of every module (`Reach.lean`).
 - **Model versus C++**: the two-way check of `schema.txt` against the C++ declaration tables
-  (`testVerifySchema`), the call-site coverage check of model operations in C++
-  (`testVerifyCoverage`, operations without a call site go into the `kNotWired` list), plus the
-  vector replay of section 5.1.
+  (`testVerifySchema`: result codes, enum items, struct fields and their order, field
+  defaults, operation names, specification theorem coverage), the call-site coverage check of
+  model operations in C++ (`testVerifyCoverage`, operations without a call site go into the
+  `kNotWired` list, which is empty now), plus the vector replay of section 5.1 and the
+  multi-seed scan of section 5.1 (Lean model, C++ implementation and vectors agree).
 - **Not proved**: the C++ implementations themselves, the compiler and toolchain, the rest of
   libagentxx, plugins, the operating system, the models. The C++ implementation is consistent
   with the model through the correspondence in section 4, the vector replay tests in 5.1, the

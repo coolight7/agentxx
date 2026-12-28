@@ -134,3 +134,19 @@
 - Lean 元编程 API 摸索花时间（`getStructureInfo` / `inductors` 已探明可用）；
 - 覆盖检查会暴露未接入的操作（有的接上、有的进清单，需要判断）；
 - 运行时核对扩面会暴露产品与模型的偏差（照上一轮的办法按产品行为处理，记进文档）。
+
+## 5. 第二轮（落地情况）
+
+第一轮完成后追加的加强项，细节见 `work.md` D1～D6：
+
+1. 接入 `kNotWired` 剩余 8 项（权限模式、判定代次、路径结论、工具询问结果、任务投递去向、
+   订阅确认）；
+2. 记录级核对补到工具、权限、会话、任务、事件、扩展与订阅；分模块计数进诊断包；
+   测试可用 `AGENTXX_VERIFY_CHECK_LEVEL` / `AGENTXX_VERIFY_ON_FAIL` 做断言模式回归；
+3. `verify_runtime` 基准（`agent/benchmark/bench_verify_runtime.h`）；
+4. Lean 证明加强：M1 `Inv2`、M2 `epoch`、M2Policy 代次不变量与代次单调、M4 / M5 不变量补齐、
+   M6 `setRetainedFrom` / `graceDone` / 重放性质、M2 完整结果与 `cancel` 结果列表规范、
+   表级可达不变量、不可达结论与反例；
+5. 工具与流程：Schema 导出规范定理（`spec` 行）与字段默认值（`default` 行）、
+   `testVerifySchema` 对照字段顺序 / 默认值 / 规范覆盖、`verify_scan.ps1` / `.sh` 多种子扫描；
+   CI 现状写进 `verification.md` §5（仓库只有标签发布工作流，不跑这些检查）。

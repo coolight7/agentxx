@@ -202,16 +202,24 @@ ui / session / wire / self / timer / keybind）。增删接口表要同时改
 - 改受检模块的状态或转移时，同时改 Lean 模型与证明，跑 `agent/script/lean_check.ps1`
   重新生成测试向量（`agent/test/fixtures/state_machine/`），并让 `agentxx_test state_machine`
   （定向用例与向量回放）通过；
-- Lean 侧文件分工：`Table.lean` / `TableOps.lean` 是记录表与表级操作，`Spec.lean` 是每个
-  操作的判定码规范，`Reach.lean` 是可达状态不变量与单调性；新增或改名模型操作、判定码、
-  枚举、结构字段时同步改 `Schema.lean` 的导出清单，`gen_vectors` 会重写
+- Lean 侧文件分工：`Table.lean` / `TableOps.lean` 是记录表、表级操作与表级可达不变量，
+  `Spec.lean` 是每个操作的规范（判定码 `<操作>_code`、取值 `<操作>_spec`），`Reach.lean`
+  是可达状态不变量、单调性、不可达结论与反例；新增或改名模型操作、判定码、枚举、结构字段
+  时同步改 `Schema.lean` 的导出清单（含规范定理与字段默认值），`gen_vectors` 会重写
   `agent/test/fixtures/state_machine/schema.txt`，由 `agentxx_test state_machine` 的
-  `testVerifySchema` 与 C++ 声明表双向对照；模型操作在产品里找不到调用点时要列进
-  `test_state_machine.cpp` 的 `kNotWired`（`testVerifyCoverage` 检查）；
+  `testVerifySchema` 与 C++ 声明表双向对照：字段顺序要一致，字段默认值要等于 C++ 默认构造
+  的记录（两侧表示不同的字段登记 `kFieldDefaultSkips`），每个模型操作要有规范定理（一组定理给
+  规范的操作登记 `specExemptions` 与 `kSpecExempt`，目前只有 `Tool.cancel`）；
+  模型操作在产品里找不到调用点时要列进 `test_state_machine.cpp` 的 `kNotWired`
+  （`testVerifyCoverage` 检查，现在为空）；
 - 运行时核对：中等级在转移后核对涉及的那条记录，高等级遍历记录表（事件表、任务表、
-  宽限到点时的订阅表），累计计数在诊断包的 `## verify checks` 段（`verify::runtimeStats()`）；
-  向量以外，`gen_vectors --expects <文件>` 与 `agentxx_test --verify-eval <文件>` 按给定操作
-  序列分别跑模型与 C++，`verify_shrink.ps1` / `.sh` 把不一致缩到最短序列；
+  工具位置表、宽限到点的订阅表、插件挂载表），累计计数在诊断包的 `## verify checks` 段
+  （`verify::runtimeStats()`，含按模块分列）；测试可用环境变量
+  `AGENTXX_VERIFY_CHECK_LEVEL` / `AGENTXX_VERIFY_ON_FAIL` 覆盖等级与处理方式（断言模式
+  回归）；开销看 `agentxx_benchmark verify_runtime`；向量以外，`gen_vectors --expects <文件>`
+  与 `agentxx_test --verify-eval <文件>` 按给定操作序列分别跑模型与 C++，
+  `verify_shrink.ps1` / `.sh` 把不一致缩到最短序列，`verify_scan.ps1` / `.sh` 多种子扫描
+  比对两边结果并自动缩短失败的序列；
 - `verify` 是 lib 的叶子子模块，不引用其它子模块；其它子模块引用它要在 `boundaries` 规则 18
   的清单里登记；
 - 凭据只能由受检模块签发；测试回放用的凭据工厂 `agentxx::verify::TokenReplay` 不得进入

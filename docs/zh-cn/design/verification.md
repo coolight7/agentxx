@@ -276,33 +276,36 @@ M4 两处产品与模型的差别（接入点照下面的方式上报）：
 | 文件 | 内容 |
 |---|---|
 | `Common.lean` | 判定码 `Code` |
-| `Table.lean` | 参数化记录表 `Table R`：容量、键、记录；`get` / `has` / `put` / `del` / `insert` / `keys` / `KeysUnique` / `RecordsInv` / `forgetIf` / `step`；证明插入成功后记录数不超过容量、键不重复、每条记录满足记录级不变式，删除只在条件成立时删掉目标那一条且不影响别的键，表内转移保持这些性质 |
-| `TableOps.lean` | M3 / M4 / M5 / M6 的表级操作与记录级不变式（`M3Table.submit` / `forget`、`M4Table.define` / `forget`、`M5Table.load` / `forget`、`M6Table.attach` / `forget`），以及每个单记录操作保持记录级不变式的引理（`*_recordOk`） |
-| `Spec.lean` | 判定码规范：每个模型操作一条 `<操作>_code` 定理，右边照抄模型的条件分支（共 86 条）；`M3.deliverRoute`、`M6.replayRequest`、`M2Policy.checkPath` 的取值规范；`M1.cancel` 与 `M2.cancel` 没有单一判定码 |
-| `Reach.lean` | 每个模块的 `Reachable`（从初始状态经操作能到达的状态）与 `Inv`，证明 `reachable_inv : Reachable s → Inv s`；M1 `writerEpoch`、M5 `gen`、M6 `publishedSeq` 的单调性 |
-| `Schema.lean` | 从 Lean 环境导出判定码、枚举构造子、结构字段名与模型操作名，`gen_vectors` 写成 `agent/test/fixtures/state_machine/schema.txt` |
+| `Table.lean` | 参数化记录表 `Table R`：容量、键、记录；`get` / `has` / `put` / `del` / `insert` / `keys` / `KeysUnique` / `RecordsInv` / `forgetIf` / `step`；证明插入成功后记录数不超过容量、键不重复、每条记录满足记录级不变式，删除只在条件成立时删掉目标那一条且不影响别的键，表内转移保持这些性质；另有保持这三条表级不变式的辅助引理 `insert_keeps` / `put_keeps` / `step_keeps` / `forgetIf_keeps` 与 `insert_not_ok_eq`（登记失败时表不变） |
+| `TableOps.lean` | M3 / M4 / M5 / M6 的表级操作与记录级不变式（`M3Table.submit` / `forget`、`M4Table.define` / `forget`、`M5Table.load` / `forget`、`M6Table.attach` / `forget` / `setRetainedFrom`），每个单记录操作保持记录级不变式的引理（`*_recordOk`），以及表级可达：`Reachable`（从空表经登记、保持记录不变式的单记录转移、回收能到达的表）与 `reachable_inv`（可达的表不超容量、键不重复、每条记录满足记录级不变式） |
+| `Spec.lean` | 规范定理：判定码规范 84 条 `<操作>_code`（右边照抄模型的条件分支），取值规范 5 条 `<操作>_spec`（`M1.cancel`、`M2Policy.checkPath`、`M3.deliverRoute`、`M6.replayRequest`、`M6.setRetainedFrom`）；M2 的 8 个操作另有完整结果规范 `*_outcome`（判定码、新签发凭据、标记、缺失列表、取消路由）；M2 `cancel` 没有单一判定码，由 `cancel_state` / `cancel_outs` / `cancel_outs_ok` / `cancel_outs_route_ne_none` 一组定理给出规范（取消返回的结果列表逐条对应仍在进行中的阶段位置、凭据、标记与取消路由） |
+| `Reach.lean` | 每个模块的 `Reachable`（从初始状态经操作能到达的状态）与不变量，`reachable_inv : Reachable s → Inv s`；另有第二组不变量（M1 `Inv2`）、单调性（M1 `writerEpoch`、M2 `epoch`、M2Policy 的代次、M5 `gen`、M6 `publishedSeq` 与 `graceDone`）、不可达结论与说明某些字段关系不是不变量的反例（见下表） |
+| `Schema.lean` | 从 Lean 环境导出判定码、枚举构造子、结构字段与默认值、模型操作名与规范定理名（`spec` 行：每个操作要有 `<操作>_code` 或 `<操作>_spec` 定理，没有的登记在 `specExemptions` 里由一组定理给规范；两者都没有时导出失败），`gen_vectors` 写成 `agent/test/fixtures/state_machine/schema.txt` |
 
 不变量与单调性（`Reach.lean`）：
 
 | 模块 | `Inv` | 备注 |
 |---|---|---|
-| M1 | `stepOpen` 开着时轮次一定在进行；`inboxClaimed > 0` 时认领一定开着 | 另证 `openSession` 成功后 `writerEpoch` 不小于原来、`cancel` 使 `writerEpoch` 不减 |
-| M2 | 复用 `M2Tool.lean` 的 `Inv`（位置轮次不超过当前轮次、在用的位置满足 `SlotInv`） | `reachable_inv` 逐操作使用 `inv_*` |
-| M2Policy | `fullAuth = true` 时 `resolvedAsk` 一定记着某个询问编号 | |
+| M1 | `stepOpen` 开着时轮次一定在进行；`inboxClaimed > 0` 时认领一定开着。第二组 `Inv2`：`turnEpoch ≤ writerEpoch`；`pending = true` 与 `0 < pendingCount` 等价；`callsSettled ≤ callsDeclared`；认领开着时认领代次大于 0 | 另证 `openSession` 成功后 `writerEpoch` 不小于原来、`cancel` 使 `writerEpoch` 不减；不可达结论 `unreachable_step_open_without_turn`、`unreachable_claim_without_gen`、`unreachable_turnEpoch_gt`、`unreachable_pending_mismatch`；反例 `reachable_committed_gt_last_exists` 说明 `committedSeq ≤ lastSeq` 不是不变量 |
+| M2 | 复用 `M2Tool.lean` 的 `Inv`（位置轮次不超过当前轮次、在用的位置满足 `SlotInv`） | `reachable_inv` 逐操作使用 `inv_*`；`epoch` 初始为 1 且只增：`cancel_epoch_advances`、`cancel_epoch_mono`，其余 8 个操作 `*_epoch` 保持不变，`reachable_epoch_ge_one`，不可达结论 `unreachable_epoch_zero` |
+| M2Policy | `fullAuth = true` 时 `resolvedAsk` 一定记着某个询问编号；`decisionGen ≤ policyGen` | 代次只增：`registerMode_gen_mono`、`unregisterMode_gen_mono`、`setMode_policyGen_mono`、`resolveAsk_policyGen`、`setFullAuth_policyGen_mono`、`disableFullAuth_policyGen_mono`、`rememberRule_policyGen_mono`、`decide_policyGen`；不可达结论 `unreachable_decisionGen_gt` |
 | M3 | 已回收的任务一定在终态（`M3Table.RecordOk`） | 复用 `TableOps.lean` 的 `*_recordOk` |
-| M4 | 有等待记录的事件一定登记过（`wait = .none ∨ defined = true`） | |
-| M5 | 收到清理应答之后挂载一定处于已释放（`cleanupReceipt = true → mnt = .released`） | 另证 `beginMount_gen_mono`：`gen` 只增 |
-| M6 | `True`（关注序号与缓冲起点可由调用方任意设置，没有字段关系在所有操作下成立） | `publish_publishedSeq_mono` 只增，其余操作保持 `publishedSeq` 不变（`*_publishedSeq`） |
+| M4 | `wait = .none` 或 `defined = true`；没有登记过的记录一定处于 `ev = open`、`owner = 0`、`publishMask = 0` | 不可达结论 `unreachable_wait_without_defined`、`unreachable_owner_of_undefined` |
+| M5 | 收到清理应答之后挂载一定处于已释放（`cleanupReceipt = true → mnt = .released`）；挂载不是闲置时挂载代次大于 0；有租约时挂载不是闲置 | 另证 `beginMount_gen_mono`：`gen` 只增；不可达结论 `unreachable_mount_without_gen`、`unreachable_leases_on_idle` |
+| M6 | `True`（关注序号与缓冲起点可由调用方任意设置，没有字段关系在所有操作下成立） | `publish_publishedSeq_mono` 只增，其余操作（含 `setRetainedFrom`）保持 `publishedSeq` 不变（`*_publishedSeq`）；`graceDone` 只增不减（`*_graceDone`、`expireGrace_graceDone`），取消过一次之后重新开始宽限也不会再取消（`grace_once_after_restart`）；两个反例说明 `watermark ≤ publishedSeq` 与 `graceDone → ¬graceActive` 不是不变量（`counterexample_watermark_gt_published`、`counterexample_grace_active_after_done`） |
 
 模型清单与调用点覆盖的测试（`agentxx_test state_machine`）：
 
 - `testVerifySchema`：读 `schema.txt`，与 C++ 声明表双向对照判定码、枚举项、结构字段与
-  操作名（字段用 `offsetof` 编译期校验存在，操作用成员指针校验存在）；
+  操作名（字段用 `offsetof` 编译期校验存在，操作用成员指针校验存在）；结构字段数与顺序
+  要跟模型一致；模型导出的字段默认值要等于 C++ 默认构造出来的记录里的值（两侧表示不同的
+  字段登记在 `kFieldDefaultSkips` 里并写明原因，目前只有 `M5.Plan.active` 一项）；
+  每个模型操作至少一条规范定理，未登记豁免的操作正好一条，豁免操作是一组
+  （豁免清单 `kSpecExempt` 与 Lean 侧 `specExemptions` 对应，目前只有 `Tool.cancel`）；
 - `testVerifyCoverage`：扫描 `agent/lib/{src,include}`（跳过 `verify/`）找每个模型操作的
-  调用点；找不到的必须列在 `kNotWired` 显式清单里（8 项：`PolicyModule` 的
-  `register_mode` / `unregister_mode` / `set_mode` / `check_decision_gen` / `check_path`，
-  `ToolModule::resolve_ask`，`TaskModule::deliver_route`，`SubscriberModule::ack`），
-  清单与扫描结果必须一致。
+  调用点；找不到的必须列在 `kNotWired` 显式清单里，清单与扫描结果必须一致。
+  八项已全部接入，清单现在为空（`std::array<NotWiredDecl, 0>`）：新增模型操作先接入，
+  接入前登记在这里并写明原因。
 
 ## 3. 运行时检查
 
@@ -333,9 +336,23 @@ verify:
 - `agent/client/main.cpp` 的 `applyServerRuntimeConfig` 读到两个值后调
   `verify::setRuntimeOptions`，进程启动时生效一次；非法取值在解析层记警告并保留默认值。
 - 只在编译开关打开的构建里有效：关掉时这两个键不改变任何行为。
-- 诊断包（`buildDiagnosticsText`）加一段 `## verify checks`：`compiled_in=1/0`、当前等级
+- 诊断包（`buildDiagnosticsText`）加一段 `## verify checks`：`compiled_in=yes/no`、当前等级
   与处理方式，以及 `refused`（判定码不是 `Ok` 的次数）与 `mismatches`（核对不一致次数）
-  两个计数（`verify::runtimeStats()` / `resetRuntimeStats()`，编译开关关闭时恒为 0）。
+  两个合计计数；之后按模块分列 `- module <名字>: refused=… mismatches=…`（只列非零的
+  模块，模块名 `session` / `toolcall` / `policy` / `task` / `event` / `extension` /
+  `subscriber` / `other`，按上报的 `what` 第一个词归类，`toolcall` 归到工具调用模型）。
+  计数来自 `verify::runtimeStats()` / `resetRuntimeStats()`（`RuntimeStats::byModule` 与
+  `verify::moduleRuntimeStats()`），编译开关关闭时恒为 0。
+- 测试入口（`agent/test/test.cpp`）读两个环境变量覆盖运行时选项：
+  `AGENTXX_VERIFY_CHECK_LEVEL`（`low` / `medium` / `high`）与 `AGENTXX_VERIFY_ON_FAIL`
+  （`warn` / `assert`），非法值以退出码 2 结束。断言模式的回归就是带上这两个变量重跑测试：
+  全部等级都执行，出现一次拒绝或核对不一致就断言失败。
+- 开销基准在 `agentxx_benchmark verify_runtime`（`agent/benchmark/bench_verify_runtime.h`）：
+  测调用点的固定开销（`check` 判定码是 `Ok` 时的快速返回、被等级过滤掉的高等级检查）与
+  几个模块转移本身的开销（会话流式与收件箱周期、一次工具调用的完整生命周期、一次权限
+  判定）。Debug 构建上的一次参考值（跑的时候有其他进程占着约三分之一的 CPU，只作数量级
+  参考）：`Ok` 快速返回约 120 ns/次、等级过滤约 128 ns/次、会话流式周期约 60 ns、
+  收件箱周期约 40 ns、工具调用生命周期约 761 ns、权限判定加代次校验约 50 ns。
 
 ### 3.3 检查等级
 
@@ -344,8 +361,8 @@ verify:
 | 等级 | 查什么 | 开销 |
 |---|---|---|
 | `low` | 一次转移的判定码（模块调用本身） | 一次模块调用，不分配、不遍历 |
-| `medium` | 转移之后核对这一条记录：EventHub 的状态与等待、订阅模块的重放区间与发布/关注字段、任务记录的 `st` / `delivery` / `claimed` / `pruned`、扩展记录的挂载状态与登记数、会话的流式槽 | 几次字段比较 |
-| `high` | 遍历全部记录：EventHub 的 `sweepExpired` 核对每条记录的状态与等待、定时源与模块里的定时器标志、模块里缺了哪条记录；任务表在收尾处核对全部任务记录与模块里缺的记录；宽限到点时核对全部订阅者记录与产品的关注集合 | 随记录数增长，由周期任务或收尾路径执行 |
+| `medium` | 转移之后核对这一条记录：EventHub 的状态、等待、`defined` / `owner` / `publishMask`、定时器标志；订阅模块的重放区间、发布/关注字段、缓冲窗口起点与产品关注集合的对应项；任务记录的 `st` / `delivery` / `claimed` / `pruned` / `hasWaiter`；扩展记录的挂载状态、登记数、`inst` 与清理应答标记；工具调用位置的阶段；权限模式登记/注销后的模式代次；会话的流式槽、轮次与步骤标志、压缩事务、收件箱认领、恢复进度、提交与归还后的待提交状态 | 几次字段比较 |
+| `high` | 遍历全部记录：EventHub 的 `sweepExpired` 核对每条记录的状态与等待、定时源与模块里的定时器标志、模块里缺了哪条记录；任务表在收尾处核对全部任务记录与模块里缺的记录；宽限到点时核对全部订阅者记录与产品的关注集合；步结束后工具调用位置全部回到空闲；插件挂载表全部记录与模块里缺的记录 | 随记录数增长，由周期任务或收尾路径执行 |
 
 `low` 在所有等级下都执行，`medium` 在 medium 与 high 下执行，`high` 只在 high 下执行。
 
@@ -402,6 +419,9 @@ pwsh -NoProfile -File agent/script/lean_check.ps1
 pwsh -NoProfile -File agent/script/lean_check.ps1 -Check
 # 换种子与步数重新生成（-Seed 可重复）
 pwsh -NoProfile -File agent/script/lean_check.ps1 -Seed 7 -Seed 99 -Steps 400 -M2Steps 300
+# 多种子随机扫描：每个种子生成一套操作序列，Lean 模型与 C++ 实现各算一遍逐行比对
+pwsh -NoProfile -File agent/script/verify_scan.ps1
+pwsh -NoProfile -File agent/script/verify_scan.ps1 -Seed 1,2,3 -Steps 300 -M2Steps 200
 # ESBMC 有界检查（未安装时退出码 2）
 pwsh -NoProfile -File agent/script/esbmc_check.ps1
 # 以上两件一起跑；ESBMC 未安装时只报告跳过
@@ -411,6 +431,7 @@ pwsh -NoProfile -File agent/script/verify_check.ps1
 ```bash
 # Linux / macOS 上同名脚本（参数一致）
 agent/script/lean_check.sh [--check] [--seed N]... [--steps N] [--m2-steps N]
+agent/script/verify_scan.sh [--seed 1,2,3] [--steps N] [--m2-steps N] [--test-exe <路径>] [--out <目录>]
 agent/script/esbmc_check.sh
 agent/script/verify_check.sh [--check]
 ```
@@ -418,6 +439,12 @@ agent/script/verify_check.sh [--check]
 工具链查找顺序：环境变量 `AGENTXX_LEAN_BIN`（含 `lake` 的目录）→ 本机已知的工具链目录 →
 `PATH`。Lean 版本固定在 `agent/test/lean/lean-toolchain`（`leanprover/lean4:v4.36.0`），
 工程只依赖核心库，没有 Mathlib，也不需要联网。
+
+CI：仓库里只有 `.github/workflows/release.yml`，它在推送标签时打包发布产物，不跑 Lean
+证明与向量回放（发布用的 runner 上没有 Lean 工具链，也不构建测试程序）。上面这些检查目前
+都在本地手动跑；如果要接进 CI，任务需要装 Lean 4.36.0 工具链（或者缓存
+`agent/test/lean/.lake`）、构建 `agentxx_test`，然后依次跑 `agentxx_test state_machine`、
+`lean_check --check`，可选再加 `verify_scan`。
 
 ### 5.1 测试向量
 
@@ -452,6 +479,11 @@ C++ 侧据此重建模块。
 打印实际结果；`agent/script/verify_shrink.ps1`（与 `.sh`）反复删操作、两边重算，
 只要还出现不一致就保留更短的序列。用法见脚本头部。
 
+`agent/script/verify_scan.ps1`（与 `.sh`）把这两步串成多种子扫描：每个种子先用
+`gen_vectors` 生成各模块的向量文件，去掉每行的预期结果当作操作序列，再让 Lean 模型
+（`--expects`）与 C++ 实现（`--verify-eval`）各算一遍逐行比对；不一致的序列存到输出目录
+并调 `verify_shrink` 缩到最短。默认 5 个种子（1..5），600 步（M2 400 步）。
+
 `agentxx_test state_machine` 逐行回放这些向量（同一顺序调用 C++ 侧对应模块），比对每行
 「|」右边的预期结果。任何一行不一致都说明 C++ 实现与 Lean 模型出现了偏差。
 
@@ -479,12 +511,14 @@ C++ 侧据此重建模块。
 
 ## 6. 证明覆盖与可信基
 
-- **被证明的**：Lean 模型里的状态机与不变量（由 `lake build` 机检），包括记录表语义
-  （`Table.lean` / `TableOps.lean`）、每个操作的判定码规范（`Spec.lean`）、每个模块的
-  可达状态不变量与单调性（`Reach.lean`）。
-- **模型与 C++ 的对照**：`schema.txt` 与 C++ 声明表的双向检查（`testVerifySchema`）、
-  模型操作在 C++ 里的调用点覆盖检查（`testVerifyCoverage`，未接入项进 `kNotWired` 清单），
-  加上第 5.1 节的向量回放。
+- **被证明的**：Lean 模型里的状态机与不变量（由 `lake build` 机检），包括记录表语义与
+  表级可达不变式（`Table.lean` / `TableOps.lean`）、每个操作的规范（`Spec.lean`：
+  `<操作>_code` / `<操作>_spec` 定理、M2 的完整结果规范与 `cancel` 结果列表规范）、
+  每个模块的可达状态不变量、第二组不变量、单调性、不可达结论与反例（`Reach.lean`）。
+- **模型与 C++ 的对照**：`schema.txt` 与 C++ 声明表的双向检查（`testVerifySchema`：
+  判定码、枚举项、结构字段与顺序、字段默认值、操作名、规范定理覆盖）、模型操作在 C++
+  里的调用点覆盖检查（`testVerifyCoverage`，未接入项进 `kNotWired` 清单，现在为空）、
+  第 5.1 节的向量回放，以及第 5.1 节的多种子扫描（Lean 模型、C++ 实现与向量三方一致）。
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、模型。
   C++ 与模型的一致性靠第 4 节的对应约定、第 5.1 节的向量回放测试、第 3 节的运行时检查
   与代码评审保证，
