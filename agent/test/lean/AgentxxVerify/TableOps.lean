@@ -168,6 +168,36 @@ theorem prune_recordOk (s : M3.State) (h : RecordOk s) : RecordOk (M3.prune s).1
     rw [hres]
     exact h
 
+/-! ### 表级可达不变量 -/
+
+/-- 表级可达：从空表开始，经提交（登记）、单记录转移与回收到达的表。
+单记录转移写成任意保持记录不变式的函数（各个 `*_recordOk` 引理给出这一步）。 -/
+inductive Reachable : Table M3.State → Prop
+  | empty (cap : Nat) : Reachable (Table.empty cap)
+  | submit (t : Table M3.State) (id : Nat) : Reachable t → Reachable (submit t id).1
+  | step (t : Table M3.State) (id : Nat) (f : M3.State → M3.State × Code)
+      (hf : ∀ s, RecordOk s → RecordOk (f s).1) :
+      Reachable t → Reachable (Table.step t id f).1
+  | forget (t : Table M3.State) (id : Nat) : Reachable t → Reachable (forget t id).1
+
+/-- 可达的表不超容量、键不重复、每条记录满足记录不变式 -/
+theorem reachable_inv (t : Table M3.State) (h : Reachable t) :
+    t.size ≤ t.cap ∧ t.KeysUnique ∧ t.RecordsInv RecordOk := by
+  induction h with
+  | empty cap =>
+    refine ⟨?_, ?_, ?_⟩
+    · simp [Table.empty, Table.size]
+    · unfold Table.KeysUnique Table.keys Table.empty
+      simp
+    · intro p hp
+      simp [Table.empty] at hp
+  | submit t id _ ih =>
+    exact Table.insert_keeps t id M3.State.init RecordOk ih.1 ih.2.1 ih.2.2 recordOk_init
+  | step t id f hf _ ih =>
+    exact Table.step_keeps t id f RecordOk ih.1 ih.2.1 ih.2.2 hf
+  | forget t id _ ih =>
+    exact Table.forgetIf_keeps t id (fun s => s.pruned) RecordOk ih.1 ih.2.1 ih.2.2
+
 end AgentxxVerify.M3Table
 
 namespace AgentxxVerify.M4Table
@@ -289,6 +319,38 @@ theorem cancelTimer_recordOk (s : M4.State) (h : RecordOk s) :
     RecordOk (M4.cancelTimer s).1 := by
   unfold RecordOk at h ⊢
   exact h
+
+/-! ### 表级可达不变量 -/
+
+/-- 表级可达：从空表开始，经事件登记、单记录转移与回收到达的表。 -/
+inductive Reachable : Table M4.State → Prop
+  | empty (cap : Nat) : Reachable (Table.empty cap)
+  | define (t : Table M4.State) (key owner mask : Nat) :
+      Reachable t → Reachable (define t key owner mask).1
+  | step (t : Table M4.State) (key : Nat) (f : M4.State → M4.State × Code)
+      (hf : ∀ s, RecordOk s → RecordOk (f s).1) :
+      Reachable t → Reachable (Table.step t key f).1
+  | forget (t : Table M4.State) (key : Nat) : Reachable t → Reachable (forget t key).1
+
+/-- 可达的表不超容量、键不重复、每条记录满足记录不变式 -/
+theorem reachable_inv (t : Table M4.State) (h : Reachable t) :
+    t.size ≤ t.cap ∧ t.KeysUnique ∧ t.RecordsInv RecordOk := by
+  induction h with
+  | empty cap =>
+    refine ⟨?_, ?_, ?_⟩
+    · simp [Table.empty, Table.size]
+    · unfold Table.KeysUnique Table.keys Table.empty
+      simp
+    · intro p hp
+      simp [Table.empty] at hp
+  | define t key owner mask _ ih =>
+    exact Table.insert_keeps t key (M4.define M4.State.init owner mask).1 RecordOk
+      ih.1 ih.2.1 ih.2.2 (define_init_recordOk owner mask)
+  | step t key f hf _ ih =>
+    exact Table.step_keeps t key f RecordOk ih.1 ih.2.1 ih.2.2 hf
+  | forget t key _ ih =>
+    exact Table.forgetIf_keeps t key (fun s => s.ev == M4.EvState.removed) RecordOk
+      ih.1 ih.2.1 ih.2.2
 
 end AgentxxVerify.M4Table
 
@@ -542,6 +604,36 @@ theorem receiveReceipt_recordOk (s : M5.State) (h : RecordOk s) :
     rw [hres]
     exact h
 
+/-! ### 表级可达不变量 -/
+
+/-- 表级可达：从空表开始，经实例加载、单记录转移与回收到达的表。 -/
+inductive Reachable : Table M5.State → Prop
+  | empty (cap : Nat) : Reachable (Table.empty cap)
+  | load (t : Table M5.State) (id : Nat) : Reachable t → Reachable (load t id).1
+  | step (t : Table M5.State) (id : Nat) (f : M5.State → M5.State × Code)
+      (hf : ∀ s, RecordOk s → RecordOk (f s).1) :
+      Reachable t → Reachable (Table.step t id f).1
+  | forget (t : Table M5.State) (id : Nat) : Reachable t → Reachable (forget t id).1
+
+/-- 可达的表不超容量、键不重复、每条记录满足记录不变式 -/
+theorem reachable_inv (t : Table M5.State) (h : Reachable t) :
+    t.size ≤ t.cap ∧ t.KeysUnique ∧ t.RecordsInv RecordOk := by
+  induction h with
+  | empty cap =>
+    refine ⟨?_, ?_, ?_⟩
+    · simp [Table.empty, Table.size]
+    · unfold Table.KeysUnique Table.keys Table.empty
+      simp
+    · intro p hp
+      simp [Table.empty] at hp
+  | load t id _ ih =>
+    exact Table.insert_keeps t id _ RecordOk ih.1 ih.2.1 ih.2.2 load_init_recordOk
+  | step t id f hf _ ih =>
+    exact Table.step_keeps t id f RecordOk ih.1 ih.2.1 ih.2.2 hf
+  | forget t id _ ih =>
+    exact Table.forgetIf_keeps t id (fun s => s.inst == M5.InstState.destroyed) RecordOk
+      ih.1 ih.2.1 ih.2.2
+
 end AgentxxVerify.M5Table
 
 namespace AgentxxVerify.M6Table
@@ -634,6 +726,13 @@ theorem publish_recordOk (s : M6.State) (seq : Nat) (_h : RecordOk s) :
 theorem ack_recordOk (s : M6.State) (seq : Nat) (_h : RecordOk s) :
     RecordOk (M6.ack s seq).1 := True.intro
 
+/-- 告知缓冲窗口起点：记录在表里才更新（记录查找走 `Table.step`） -/
+def setRetainedFrom (t : Table M6.State) (id : Nat) (seq : Nat) : Table M6.State × Code :=
+  Table.step t id (fun s => M6.setRetainedFrom s seq)
+
+theorem setRetainedFrom_recordOk (s : M6.State) (seq : Nat) (_h : RecordOk s) :
+    RecordOk (M6.setRetainedFrom s seq).1 := True.intro
+
 theorem beginGrace_recordOk (s : M6.State) (_h : RecordOk s) :
     RecordOk (M6.beginGrace s).1 := True.intro
 
@@ -642,5 +741,48 @@ theorem expireGrace_recordOk (s : M6.State) (allDetached : Bool) (_h : RecordOk 
 
 theorem reconnected_recordOk (s : M6.State) (_h : RecordOk s) :
     RecordOk (M6.reconnected s).1 := True.intro
+
+/-! ### 表级可达不变量 -/
+
+/-- 表级可达：从空表开始，经关注、单记录转移与回收到达的表（记录不变式恒成立）。 -/
+inductive Reachable : Table M6.State → Prop
+  | empty (cap : Nat) : Reachable (Table.empty cap)
+  | attach (t : Table M6.State) (id : Nat) (seq : Nat) :
+      Reachable t → Reachable (attach t id seq).1
+  | step (t : Table M6.State) (id : Nat) (f : M6.State → M6.State × Code) :
+      Reachable t → Reachable (Table.step t id f).1
+  | forget (t : Table M6.State) (id : Nat) : Reachable t → Reachable (forget t id).1
+
+/-- 可达的表不超容量、键不重复、每条记录满足记录不变式 -/
+theorem reachable_inv (t : Table M6.State) (h : Reachable t) :
+    t.size ≤ t.cap ∧ t.KeysUnique ∧ t.RecordsInv RecordOk := by
+  induction h with
+  | empty cap =>
+    refine ⟨?_, ?_, ?_⟩
+    · simp [Table.empty, Table.size]
+    · unfold Table.KeysUnique Table.keys Table.empty
+      simp
+    · intro p hp
+      simp [Table.empty] at hp
+  | attach t id seq _ ih =>
+    obtain ⟨hcap, hu, hinv⟩ := ih
+    cases hg : t.get id with
+    | none =>
+      have hkeeps := Table.insert_keeps t id (M6.attach M6.State.init seq).1 RecordOk
+        hcap hu hinv True.intro
+      simpa [attach, hg] using hkeeps
+    | some s =>
+      have hh : t.has id = true := Table.has_of_lookup hg
+      have hkeeps := Table.put_keeps t id (M6.attach s seq).1 RecordOk hcap hu hinv True.intro hh
+      simpa [attach, hg] using hkeeps
+  | step t id f _ ih =>
+    exact Table.step_keeps t id f RecordOk ih.1 ih.2.1 ih.2.2 (fun _ _ => True.intro)
+  | forget t id _ ih =>
+    exact Table.forgetIf_keeps t id (fun s => !s.attached) RecordOk ih.1 ih.2.1 ih.2.2
+
+/-- 告知缓冲窗口起点是表内转移，可达状态转移后仍可达。 -/
+theorem setRetainedFrom_reachable (t : Table M6.State) (id seq : Nat) (h : Reachable t) :
+    Reachable (setRetainedFrom t id seq).1 :=
+  Reachable.step t id (fun s => M6.setRetainedFrom s seq) h
 
 end AgentxxVerify.M6Table

@@ -1858,6 +1858,8 @@ void testPolicyModule() {
 struct FieldDecl {
     const char* name;
     size_t      offset;
+    /// 默认构造出来的记录里该字段的值（与模型导出的默认值对照）
+    std::string defaultText;
 };
 struct StructDecl {
     const char*      leanType;
@@ -1901,7 +1903,80 @@ template <typename T, size_t N> constexpr size_t countOf(const T (&)[N]) {
     return N;
 }
 
-#define XX_FIELD(T, f) FieldDecl{#f, offsetof(T, f)}
+/// 默认值文本：布尔写 true / false，整数写十进制，枚举写模型里的构造子名
+std::string defaultTextOf(bool v) {
+    return v ? "true" : "false";
+}
+template <typename T>
+    requires std::is_integral_v<T>
+std::string defaultTextOf(T v) {
+    return std::to_string(v);
+}
+std::string defaultTextOf(const std::vector<uint32_t>& v) {
+    return v.empty() ? "[]" : "non-empty";
+}
+/// 模式来源在模型里是自然数（0 = 内置），按数值对照
+std::string defaultTextOf(ModeSource v) {
+    return std::to_string(static_cast<int>(v));
+}
+std::string defaultTextOf(TaskState v) {
+    switch (v) {
+    case TaskState::Submitted: return "submitted";
+    case TaskState::Queued: return "queued";
+    case TaskState::Running: return "running";
+    case TaskState::Finished: return "finished";
+    case TaskState::Canceled: return "canceled";
+    case TaskState::Failed: return "failed";
+    }
+    return "?";
+}
+std::string defaultTextOf(TaskDelivery v) {
+    switch (v) {
+    case TaskDelivery::None: return "none";
+    case TaskDelivery::Delivered: return "delivered";
+    }
+    return "?";
+}
+std::string defaultTextOf(EventState v) {
+    switch (v) {
+    case EventState::Open: return "open";
+    case EventState::Ended: return "ended";
+    case EventState::Removed: return "removed";
+    }
+    return "?";
+}
+std::string defaultTextOf(WaitState v) {
+    switch (v) {
+    case WaitState::None: return "none";
+    case WaitState::Pending: return "pending";
+    case WaitState::Fulfilled: return "fulfilled";
+    case WaitState::Expired: return "expired";
+    case WaitState::Canceled: return "canceled";
+    }
+    return "?";
+}
+std::string defaultTextOf(InstState v) {
+    switch (v) {
+    case InstState::Loading: return "loading";
+    case InstState::Running: return "running";
+    case InstState::Stopped: return "stopped";
+    case InstState::Destroyed: return "destroyed";
+    }
+    return "?";
+}
+std::string defaultTextOf(MountState v) {
+    switch (v) {
+    case MountState::Idle: return "idle";
+    case MountState::Mounting: return "mounting";
+    case MountState::Active: return "active";
+    case MountState::Unmounting: return "unmounting";
+    case MountState::Released: return "released";
+    case MountState::Quarantined: return "quarantined";
+    }
+    return "?";
+}
+
+#define XX_FIELD(T, f) FieldDecl{#f, offsetof(T, f), defaultTextOf(T{}.f)}
 #define XX_ENUM_ENTRY(E, lean, cpp) EnumEntryDecl{lean, static_cast<long long>(E::cpp), #cpp}
 #define XX_OP_MEMBER(moduleName, lean, cls, cpp, receivers) \
     OpDecl{moduleName, lean, #cpp, receivers, (sizeof(&cls::cpp) > 0)}
@@ -2111,6 +2186,27 @@ const LeanOnlyDecl kLeanOnlyEnumCtors[] = {
      "取消返回的条目只会是 keep / aborted / abortedBefore；none 是模型里表示「没被取消碰到」的值"},
 };
 
+/// 默认值不做对照的字段（两侧表示不同，原因写清楚）
+struct FieldDefaultSkipDecl {
+    const char* leanType;
+    const char* field;
+    const char* reason;
+};
+const FieldDefaultSkipDecl kFieldDefaultSkips[] = {
+    {"AgentxxVerify.M5.Plan", "active",
+     "C++ 用 hasActive + active 表示模型的 Option Nat，默认 none 对应 active = 0"},
+};
+
+/// 没有单独规范定理的操作（规范由一组定理给出，与 Lean 侧 Schema.lean 的 specExemptions 对应）
+struct SpecExemptDecl {
+    const char* module;
+    const char* leanOp;
+    const char* reason;
+};
+const SpecExemptDecl kSpecExempt[] = {
+    {"Tool", "cancel", "取消返回的结果列表由 M2Spec 的 cancel_state / cancel_outs 一组定理给出"},
+};
+
 /// 模型有、产品代码里还没有调用点的操作（原因写清楚；接上之后要从这里删掉）
 /// - 现在为空：所有模型操作都在产品代码里有调用点；新增模型操作先接入，
 ///   接入前必须登记在这里并写明原因（覆盖检查要求清单与扫描结果完全一致）
@@ -2229,6 +2325,8 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Subscriber", "ack", SubscriberModule, ack, kSubscriberReceivers),
     XX_OP_MEMBER(
         "Subscriber", "replayRequest", SubscriberModule, replay_request, kSubscriberReceivers),
+    XX_OP_MEMBER(
+        "Subscriber", "setRetainedFrom", SubscriberModule, set_retained_from, kSubscriberReceivers),
     XX_OP_MEMBER("Subscriber", "beginGrace", SubscriberModule, begin_grace, kSubscriberReceivers),
     XX_OP_MEMBER(
         "Subscriber", "expireGrace", SubscriberModule, expire_grace, kSubscriberReceivers),
@@ -2241,6 +2339,10 @@ struct VerifySchema {
     std::map<std::string, std::vector<std::string>>  enums;
     std::map<std::string, std::vector<std::string>>  structs;
     std::vector<std::pair<std::string, std::string>> ops; // (模块, 操作)
+    /// (类型, 字段) → 默认值文本
+    std::map<std::string, std::map<std::string, std::string>> defaults;
+    /// (模块, 操作) → 规范定理名（普通操作一条，豁免操作一组）
+    std::map<std::pair<std::string, std::string>, std::vector<std::string>> specs;
 };
 
 bool loadVerifySchema(VerifySchema* out) {
@@ -2273,6 +2375,10 @@ bool loadVerifySchema(VerifySchema* out) {
             }
         } else if (parts[0] == "op" && parts.size() == 3) {
             out->ops.emplace_back(std::string{parts[1]}, std::string{parts[2]});
+        } else if (parts[0] == "default" && parts.size() == 4) {
+            out->defaults[std::string{parts[1]}][std::string{parts[2]}] = std::string{parts[3]};
+        } else if (parts[0] == "spec" && parts.size() == 4) {
+            out->specs[{std::string{parts[1]}, std::string{parts[2]}}].emplace_back(parts[3]);
         }
     }
     return true;
@@ -2296,7 +2402,25 @@ bool isLeanOnlyCtor(std::string_view leanType, std::string_view ctor) {
     return false;
 }
 
-/// 模型清单与 C++ 声明逐项对照（判定码、枚举、结构字段、操作名）
+bool isDefaultSkip(std::string_view leanType, std::string_view field) {
+    for (const auto& d : kFieldDefaultSkips) {
+        if (leanType == d.leanType && field == d.field) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isSpecExempt(std::string_view module, std::string_view leanOp) {
+    for (const auto& d : kSpecExempt) {
+        if (module == d.module && leanOp == d.leanOp) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 模型清单与 C++ 声明逐项对照（判定码、枚举、结构字段与顺序、字段默认值、操作名、规范定理）
 void testVerifySchema() {
     VerifySchema schema;
     if (!loadVerifySchema(&schema)) {
@@ -2397,11 +2521,71 @@ void testVerifySchema() {
                           << " 在 C++ 记录里找不到" << std::endl;
             }
         }
+        // 字段顺序要跟模型一样：默认值按位置写在声明表里
+        if (fields.size() != decl->count) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "C++ 结构声明 " << decl->leanType << " 有 " << decl->count
+                      << " 个字段，模型里是 " << fields.size() << " 个" << std::endl;
+        } else {
+            for (size_t i = 0; i < fields.size(); ++i) {
+                if (fields[i] != decl->fields[i].name) {
+                    ++XX_TEST_FAILED;
+                    TEST_FAIL << "C++ 结构声明 " << decl->leanType << " 的第 " << (i + 1)
+                              << " 个字段是 " << decl->fields[i].name << "，模型里是 "
+                              << fields[i] << "（顺序要一致）" << std::endl;
+                }
+            }
+        }
     }
     for (const auto& decl : kStructs) {
         if (schema.structs.find(decl.leanType) == schema.structs.end()) {
             ++XX_TEST_FAILED;
             TEST_FAIL << "C++ 结构声明 " << decl.leanType << " 在模型里找不到" << std::endl;
+        }
+    }
+
+    // 字段默认值：模型导出的默认值要等于 C++ 默认构造出来的记录里的值
+    for (const auto& decl : kStructs) {
+        const auto typeIt = schema.defaults.find(decl.leanType);
+        for (size_t i = 0; i < decl.count; ++i) {
+            const auto& field = decl.fields[i];
+            if (typeIt == schema.defaults.end()
+                || typeIt->second.find(field.name) == typeIt->second.end()) {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << "模型没有导出 " << decl.leanType << " 的字段 " << field.name
+                          << " 的默认值（字段要有默认值，且写得成布尔、自然数、空列表、none 或枚举构造子）"
+                          << std::endl;
+                continue;
+            }
+            const auto& leanText = typeIt->second.at(field.name);
+            if (isDefaultSkip(decl.leanType, field.name)) {
+                ++XX_TEST_PASSED;
+            } else if (leanText == field.defaultText) {
+                ++XX_TEST_PASSED;
+            } else {
+                ++XX_TEST_FAILED;
+                TEST_FAIL << decl.leanType << " 的字段 " << field.name << " 默认值不一致: 模型 "
+                          << leanText << "，C++ " << field.defaultText << std::endl;
+            }
+        }
+    }
+    // 默认值豁免的每一条都要对得上声明表里的字段
+    for (const auto& d : kFieldDefaultSkips) {
+        bool found = false;
+        for (const auto& decl : kStructs) {
+            if (std::string_view{decl.leanType} != d.leanType) {
+                continue;
+            }
+            for (size_t i = 0; i < decl.count; ++i) {
+                if (std::string_view{decl.fields[i].name} == d.field) {
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "默认值豁免清单里的 " << d.leanType << "." << d.field
+                      << " 不是声明表里的字段" << std::endl;
         }
     }
 
@@ -2424,6 +2608,44 @@ void testVerifySchema() {
             ++XX_TEST_FAILED;
             TEST_FAIL << "C++ 操作声明 " << item.first << "." << item.second
                       << " 在模型里找不到" << std::endl;
+        }
+    }
+
+    // 规范定理：每个操作至少一条；普通操作正好一条，登记了豁免的操作是一组
+    for (const auto& item : schema.ops) {
+        const auto it     = schema.specs.find(item);
+        const bool exempt = isSpecExempt(item.first, item.second);
+        if (it == schema.specs.end() || it->second.empty()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "模型操作 " << item.first << "." << item.second
+                      << " 没有规范定理（也没登记豁免）" << std::endl;
+            continue;
+        }
+        if (exempt && it->second.size() < 2) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "豁免清单里的 " << item.first << "." << item.second
+                      << " 只有一条规范定理，把这一项豁免删掉" << std::endl;
+        } else if (!exempt && it->second.size() != 1) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "模型操作 " << item.first << "." << item.second << " 有 "
+                      << it->second.size() << " 条规范定理（一组定理给规范的操作要登记豁免清单）"
+                      << std::endl;
+        } else {
+            ++XX_TEST_PASSED;
+        }
+    }
+    for (const auto& [key, thms] : schema.specs) {
+        if (std::find(schema.ops.begin(), schema.ops.end(), key) == schema.ops.end()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "规范定理登记在未知操作 " << key.first << "." << key.second << std::endl;
+        }
+    }
+    for (const auto& d : kSpecExempt) {
+        const std::pair<std::string, std::string> key{d.module, d.leanOp};
+        if (std::find(schema.ops.begin(), schema.ops.end(), key) == schema.ops.end()) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "豁免清单里的 " << d.module << "." << d.leanOp
+                      << " 不是模型操作" << std::endl;
         }
     }
 }

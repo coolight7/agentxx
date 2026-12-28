@@ -73,6 +73,29 @@ theorem release_code (s : State) :
   unfold release
   simp [ite_snd]
 
+/-- 取消的完整状态变化：写入代次加一，轮次、步骤、工具调用计数、流式槽与中断位清掉，
+    其余字段保持原值（模型里逐字段写出，便于与 C++ 的 `SessionModule::cancel` 对照） -/
+theorem cancel_spec (s : State) :
+    cancel s =
+      { s with writerEpoch := s.writerEpoch + 1, turnActive := false, stepOpen := false,
+               callsDeclared := 0, callsSettled := 0, streamOpen := false,
+               interruptOpen := false } := rfl
+
+/-- 取消不改变日志进度与待提交的追加 -/
+theorem cancel_keeps_seq (s : State) :
+    (cancel s).lastSeq = s.lastSeq ∧ (cancel s).committedSeq = s.committedSeq ∧
+      (cancel s).pending = s.pending ∧ (cancel s).pendingCount = s.pendingCount := by
+  simp [cancel]
+
+/-- 取消不改变压缩事务、用量与收件箱认领 -/
+theorem cancel_keeps_rest (s : State) :
+    (cancel s).compacting = s.compacting ∧ (cancel s).compactCut = s.compactCut ∧
+      (cancel s).compactSpan = s.compactSpan ∧ (cancel s).usage = s.usage ∧
+      (cancel s).inboxQueued = s.inboxQueued ∧ (cancel s).inboxClaimed = s.inboxClaimed ∧
+      (cancel s).inboxPromoted = s.inboxPromoted ∧ (cancel s).claimOpen = s.claimOpen ∧
+      (cancel s).claimGen = s.claimGen := by
+  simp [cancel]
+
 theorem beginTurn_code (s : State) (epoch : Nat) :
     (beginTurn s epoch).2 =
       if epoch = s.writerEpoch then
@@ -236,7 +259,7 @@ theorem decide_code (s : State) (tok : Token) (d : Decision) (step : Nat) :
     · simp [h1]
     · by_cases h2 : (s.slots i).step ≠ step
       · simp [h1, h2]
-      · simp [h1, h2]
+      · cases d <;> simp [h1, h2]
 
 theorem resolveAsk_code (s : State) (tok : Token) (o : AskOutcome) :
     (resolveAsk s tok o).2.code =
@@ -308,6 +331,193 @@ theorem stepEnd_code (s : State) (step : Nat) :
   by_cases h : (stepPending s step).isEmpty = true
   · simp [h]
   · simp [h]
+
+/-! ### 完整结果规范：判定码之外的凭据、调用标记、缺失列表与取消去向 -/
+
+/-- `declare` 的完整结果：成功时给出新槽位（下标最小的空闲槽位，代次在旧代次上加一）
+    与调用标记，失败（满表）时只有判定码 -/
+theorem declare_outcome (s : State) (step tag : Nat) :
+    (declare s step tag).2 =
+      (match freeSlot s with
+       | none => ({ code := .full } : Outcome)
+       | some i =>
+         ({ code := .ok, token := some { idx := i.val, gen := (s.slots i).gen + 1 },
+            tag := tag } : Outcome)) := by
+  cases h : freeSlot s with
+  | none => simp [declare, h]
+  | some i => simp [declare, h]
+
+/-- `decide` 的完整结果：成功时 `ask` 把询问凭据（调用方的凭据原样）交回、其余判定不带
+    凭据，调用标记取自槽位；失败时只有判定码 -/
+theorem decide_outcome (s : State) (tok : Token) (d : Decision) (step : Nat) :
+    (AgentxxVerify.M2.decide s tok d step).2 =
+      (match tokenSlot s tok with
+       | none => ({ code := tokenCode s tok } : Outcome)
+       | some i =>
+         let sl := s.slots i
+         if sl.phase ≠ .declared then ({ code := .wrongPhase } : Outcome)
+         else if sl.step ≠ step then ({ code := .stepMismatch } : Outcome)
+         else
+           ({ code := .ok,
+              token := (match d with | .ask => some tok | _ => none),
+              tag := sl.tag } : Outcome)) := by
+  unfold AgentxxVerify.M2.decide
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h1 : (s.slots i).phase ≠ .declared
+    · simp [h1]
+    · by_cases h2 : (s.slots i).step ≠ step
+      · simp [h1, h2]
+      · cases d <;> simp [h1, h2]
+
+/-- `resolveAsk` 的完整结果：`allowedOnce` 签发该槽位的凭据，其余询问结果不带凭据；
+    调用标记取自槽位；失败时只有判定码 -/
+theorem resolveAsk_outcome (s : State) (tok : Token) (o : AskOutcome) :
+    (resolveAsk s tok o).2 =
+      (match tokenSlot s tok with
+       | none => ({ code := tokenCode s tok } : Outcome)
+       | some i =>
+         let sl := s.slots i
+         if sl.phase ≠ .askPending then ({ code := .wrongPhase } : Outcome)
+         else
+           match o with
+           | .allowedOnce =>
+             ({ code := .ok, token := some { idx := i.val, gen := sl.gen },
+                tag := sl.tag } : Outcome)
+           | _ => ({ code := .ok, tag := sl.tag } : Outcome)) := by
+  unfold resolveAsk
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .askPending
+    · simp [h]
+    · cases o <;> simp [h]
+
+/-- `grant` 的完整结果：成功时签发该槽位的凭据，调用标记取自槽位；失败时只有判定码 -/
+theorem grant_outcome (s : State) (tok : Token) :
+    (grant s tok).2 =
+      (match tokenSlot s tok with
+       | none => ({ code := tokenCode s tok } : Outcome)
+       | some i =>
+         let sl := s.slots i
+         if sl.phase ≠ .granted then ({ code := .wrongPhase } : Outcome)
+         else
+           ({ code := .ok, token := some { idx := i.val, gen := sl.gen },
+              tag := sl.tag } : Outcome)) := by
+  unfold grant
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .granted <;> simp [h]
+
+/-- `dispatch` 的完整结果：成功时签发该槽位的凭据，调用标记取自槽位；失败时只有判定码 -/
+theorem dispatch_outcome (s : State) (tok : Token) :
+    (dispatch s tok).2 =
+      (match tokenSlot s tok with
+       | none => ({ code := tokenCode s tok } : Outcome)
+       | some i =>
+         let sl := s.slots i
+         if sl.phase ≠ .grantIssued then ({ code := .wrongPhase } : Outcome)
+         else
+           ({ code := .ok, token := some { idx := i.val, gen := sl.gen },
+              tag := sl.tag } : Outcome)) := by
+  unfold dispatch
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .grantIssued <;> simp [h]
+
+/-- `settle` 的完整结果：成功时签发该槽位的凭据，调用标记取自槽位；失败时只有判定码 -/
+theorem settle_outcome (s : State) (tok : Token) :
+    (settle s tok).2 =
+      (match tokenSlot s tok with
+       | none => ({ code := tokenCode s tok } : Outcome)
+       | some i =>
+         let sl := s.slots i
+         if sl.phase ≠ .dispatched then ({ code := .wrongPhase } : Outcome)
+         else
+           ({ code := .ok, token := some { idx := i.val, gen := sl.gen },
+              tag := sl.tag } : Outcome)) := by
+  unfold settle
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .dispatched <;> simp [h]
+
+/-- `publish` 的完整结果：成功时不签发新凭据，调用标记取自槽位；失败时只有判定码 -/
+theorem publish_outcome (s : State) (tok : Token) :
+    (publish s tok).2 =
+      (match tokenSlot s tok with
+       | none => ({ code := tokenCode s tok } : Outcome)
+       | some i =>
+         let sl := s.slots i
+         if sl.phase ≠ .settled then ({ code := .wrongPhase } : Outcome)
+         else ({ code := .ok, tag := sl.tag } : Outcome)) := by
+  unfold publish
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .settled <;> simp [h]
+
+/-- `stepEnd` 的完整结果：通过时缺失列表为空；未通过时缺失列表就是该步未到终态的调用凭据 -/
+theorem stepEnd_outcome (s : State) (step : Nat) :
+    (stepEnd s step).2 =
+      (if (stepPending s step).isEmpty then ({ code := .ok } : Outcome)
+       else ({ code := .missingCalls, missing := stepPending s step } : Outcome)) := by
+  unfold stepEnd
+  by_cases h : (stepPending s step).isEmpty = true
+  · simp [h]
+  · simp [h]
+
+/-- 取消的状态变化：轮次代次加一，槽位按取消规则改写 -/
+theorem cancel_state (s : State) :
+    (cancel s).1 =
+      { s with epoch := s.epoch + 1, slots := fun i => cancelSlot s (s.slots i) } := rfl
+
+/-- 取消返回的结果列表：条目恰好来自未空闲且在取消路径上的槽位，带上该槽位的凭据、
+    调用标记与取消去向 -/
+theorem cancel_outs (s : State) (o : Outcome) :
+    o ∈ (cancel s).2 ↔
+      ∃ i : Fin Cap,
+        ((s.slots i).phase = .declared ∨ (s.slots i).phase = .askPending ∨
+          (s.slots i).phase = .granted ∨ (s.slots i).phase = .grantIssued ∨
+          (s.slots i).phase = .dispatched ∨ (s.slots i).phase = .settled) ∧
+        o = { code := .ok, token := some { idx := i.val, gen := (s.slots i).gen },
+              tag := (s.slots i).tag, route := cancelRoute (s.slots i).phase } := by
+  unfold cancel
+  constructor
+  · intro h
+    rw [List.mem_filterMap] at h
+    obtain ⟨i, _, hf⟩ := h
+    refine ⟨i, ?_, ?_⟩
+    · cases hp : (s.slots i).phase <;> simp_all [cancelOutcome]
+    · cases hp : (s.slots i).phase <;> simp_all [cancelOutcome]
+  · rintro ⟨i, hphase, rfl⟩
+    rw [List.mem_filterMap]
+    refine ⟨i, List.mem_finRange i, ?_⟩
+    unfold cancelOutcome
+    rcases hphase with h | h | h | h | h | h <;> simp [h]
+
+/-- 取消列表里的每条结果判定码都是 `ok`，并且带一个界内的槽位凭据 -/
+theorem cancel_outs_ok (s : State) (o : Outcome) (h : o ∈ (cancel s).2) :
+    o.code = .ok ∧ ∃ t, o.token = some t ∧ t.idx < Cap := by
+  rw [cancel_outs] at h
+  obtain ⟨i, _, rfl⟩ := h
+  exact ⟨rfl, _, rfl, i.isLt⟩
+
+/-- 取消列表里的每条结果都有取消去向（不会是 `none`） -/
+theorem cancel_outs_route_ne_none (s : State) (o : Outcome) (h : o ∈ (cancel s).2) :
+    o.route ≠ .none := by
+  rw [cancel_outs] at h
+  obtain ⟨i, hph, rfl⟩ := h
+  rcases hph with hp | hp | hp | hp | hp | hp <;> simp [cancelRoute, hp]
 
 end AgentxxVerify.M2Spec
 
@@ -684,6 +894,16 @@ theorem replayRequest_spec (s : State) (afterSeq : Nat) :
       else .range (afterSeq + 1) s.publishedSeq := by
   unfold replayRequest
   rfl
+
+/-- 告知缓冲窗口起点：只改 `retainedFrom`，其余字段不变，判定码总是 `ok` -/
+theorem setRetainedFrom_spec (s : State) (seq : Nat) :
+    (setRetainedFrom s seq).1 = { s with retainedFrom := seq } ∧
+      (setRetainedFrom s seq).2 = .ok := by
+  simp [setRetainedFrom]
+
+theorem setRetainedFrom_code (s : State) (seq : Nat) :
+    (setRetainedFrom s seq).2 = .ok := by
+  simp [setRetainedFrom]
 
 theorem beginGrace_code (s : State) : (beginGrace s).2 = .ok := by
   unfold beginGrace

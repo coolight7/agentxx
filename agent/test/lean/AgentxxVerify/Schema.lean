@@ -9,7 +9,8 @@ import AgentxxVerify.M5Extension
 import AgentxxVerify.M6Subscriber
 
 /-!
-模型清单导出：把受检模块的判定码、枚举构造子、结构字段名与模块操作名导成一份文本。
+模型清单导出：把受检模块的判定码、枚举构造子、结构字段与默认值、模块操作名与规范定理名
+导成一份文本。
 
 `gen_vectors` 在运行时用 `importModules` 读 `AgentxxVerify` 的 olean 环境，调这里的
 `buildSchema` 得到文本，写到 `schema.txt`（和其它向量文件一起入库）。
@@ -20,7 +21,10 @@ import AgentxxVerify.M6Subscriber
 - 判定码：`AgentxxVerify.Code` 的构造子（按定义顺序）；
 - 枚举 / 结构：`AgentxxVerify.M*` 各命名空间下直接定义的归纳类型；
   只有一个 `mk` 构造子的是结构（列出字段），其余是枚举（列出构造子）；
-- 操作：`opTable` 里的 Lean 函数名（导出时检查这些名字在环境里存在）。
+- 结构字段默认值：有默认值的字段导出一行（布尔、自然数、空列表、none 或枚举构造子名）；
+- 操作：`opTable` 里的 Lean 函数名（导出时检查这些名字在环境里存在）；
+- 规范：每个操作对应的规范定理（`<操作>_code` 或 `<操作>_spec`，都没有时用
+  `specExemptions` 里登记的定理）；找不到定理又没登记豁免的操作让导出失败。
 -/
 
 namespace AgentxxVerify.SchemaGen
@@ -73,7 +77,8 @@ def opTable : List (String × List Name) :=
        `AgentxxVerify.M5.leaveListener, `AgentxxVerify.M5.closePlan ]),
     ("Subscriber",
      [ `AgentxxVerify.M6.attach, `AgentxxVerify.M6.detach, `AgentxxVerify.M6.publish,
-       `AgentxxVerify.M6.ack, `AgentxxVerify.M6.replayRequest, `AgentxxVerify.M6.beginGrace,
+       `AgentxxVerify.M6.ack, `AgentxxVerify.M6.replayRequest,
+       `AgentxxVerify.M6.setRetainedFrom, `AgentxxVerify.M6.beginGrace,
        `AgentxxVerify.M6.expireGrace, `AgentxxVerify.M6.reconnected ]) ]
 
 /-- 受检模块模型所在的命名空间（导出这里的枚举与结构） -/
@@ -85,6 +90,63 @@ private def lastPart (n : Name) : String :=
   match n.toString.splitOn "." with
   | [] => n.toString
   | parts => parts.getLast!
+
+/-- 规范定理所在的命名空间（每个模块的规范定理都放在对应的 `*Spec` 下） -/
+def specNamespace : String → Name
+  | "Session" => `AgentxxVerify.M1Spec
+  | "Tool" => `AgentxxVerify.M2Spec
+  | "Policy" => `AgentxxVerify.M2PolicySpec
+  | "Task" => `AgentxxVerify.M3Spec
+  | "Event" => `AgentxxVerify.M4Spec
+  | "Extension" => `AgentxxVerify.M5Spec
+  | "DispatchPlan" => `AgentxxVerify.M5Spec
+  | "Subscriber" => `AgentxxVerify.M6Spec
+  | _ => `AgentxxVerify.Spec
+
+/-- 没有单独 `<操作>_code` / `<操作>_spec` 定理的操作：规范由列出的定理给出 -/
+def specExemptions : List (String × String × List Name) :=
+  [ ("Tool", "cancel",
+      [ `AgentxxVerify.M2Spec.cancel_state, `AgentxxVerify.M2Spec.cancel_outs,
+        `AgentxxVerify.M2Spec.cancel_outs_ok, `AgentxxVerify.M2Spec.cancel_outs_route_ne_none ]) ]
+
+private def isTheorem (env : Environment) (n : Name) : Bool :=
+  match env.find? n with
+  | some (.thmInfo _) => true
+  | _ => false
+
+/-- 去掉结构默认值外面的 `id` 包装 -/
+private partial def stripId : Expr → Expr
+  | .app (.app (.const `id _) _) v => stripId v
+  | e => e
+
+private partial def headConst? : Expr → Option Name
+  | .const n _ => some n
+  | .app f _ => headConst? f
+  | _ => none
+
+private partial def findNatLit? : Expr → Option Nat
+  | .lit (.natVal n) => some n
+  | .app f a =>
+    match findNatLit? f with
+    | some n => some n
+    | none => findNatLit? a
+  | _ => none
+
+/-- 把字段默认值写成文本：布尔、自然数、空列表、none，或者枚举构造子的名字 -/
+private def defaultText (env : Environment) (e : Expr) : Option String :=
+  let e := stripId e
+  match headConst? e with
+  | some n =>
+    if n == ``Bool.false then some "false"
+    else if n == ``Bool.true then some "true"
+    else if n == ``List.nil then some "[]"
+    else if n == ``Option.none then some "none"
+    else if n == ``OfNat.ofNat then (findNatLit? e).map toString
+    else
+      match env.find? n with
+      | some (.ctorInfo v) => if v.numFields == 0 then some (lastPart n) else none
+      | _ => none
+  | none => none
 
 /-- 归纳类型的类型是不是命题（`Prop`，如依赖路径 `M5.Path`）：这类不列进清单 -/
 private def isPropType (e : Expr) : Bool :=
@@ -117,8 +179,16 @@ def buildSchema (env : Environment) : String × List String := Id.run do
   let sorted := types.qsort fun a b => a.1.toString < b.1.toString
   for (n, ctors) in sorted do
     if ctors.size == 1 && ctors[0]! == "mk" then
-      let fields := (getStructureInfo env n).fieldNames.map lastPart
+      let info := getStructureInfo env n
+      let fields := info.fieldNames.map lastPart
       lines := lines.push s!"struct {n} {String.intercalate " " fields.toList}"
+      for f in info.fieldNames do
+        -- 没有默认值或默认值写不成文本的字段不导出；C++ 侧对自己声明的结构要求每个
+        -- 字段都有默认值行，缺行会报出来（例如 M2Policy.State 的数组字段不用导出）
+        if let some fn := getDefaultFnForField? env n f then
+          if let some (.defnInfo v) := env.find? fn then
+            if let some txt := defaultText env v.value then
+              lines := lines.push s!"default {n} {lastPart f} {txt}"
     else
       lines := lines.push s!"enum {n} {String.intercalate " " ctors.toList}"
   -- 操作：名字在环境里必须存在
@@ -128,9 +198,41 @@ def buildSchema (env : Environment) : String × List String := Id.run do
         lines := lines.push s!"op {mod} {lastPart op}"
       else
         errs := errs.push s!"找不到模型操作 {op}"
+  -- 操作规范：要么有 `<操作>_code` / `<操作>_spec` 定理，要么登记在豁免清单里
+  for (mod, ops) in opTable do
+    let ns := specNamespace mod
+    for op in ops do
+      let short := lastPart op
+      let codeName := ns ++ Name.mkSimple (short ++ "_code")
+      let specName := ns ++ Name.mkSimple (short ++ "_spec")
+      let found : Option Name :=
+        if isTheorem env codeName then some codeName
+        else if isTheorem env specName then some specName
+        else none
+      match found, specExemptions.find? (fun e => e.1 == mod && e.2.1 == short) with
+      | some thm, none => lines := lines.push s!"spec {mod} {short} {thm}"
+      | some _, some _ => errs := errs.push s!"豁免清单里的 {mod}.{short} 已经有规范定理，删掉这一项"
+      | none, some e =>
+        for thm in e.2.2 do
+          if isTheorem env thm then
+            lines := lines.push s!"spec {mod} {short} {thm}"
+          else
+            errs := errs.push s!"豁免 {mod}.{short} 里的定理 {thm} 不存在"
+      | none, none =>
+        errs := errs.push
+          s!"操作 {mod}.{short} 没有规范定理（{codeName} / {specName} 都不存在，也没有登记豁免）"
+  -- 豁免清单里的操作必须是模型操作
+  for (mod, short, _) in specExemptions do
+    let mut known := false
+    for (m, ops) in opTable do
+      if m == mod then
+        for op in ops do
+          if lastPart op == short then known := true
+    if !known then
+      errs := errs.push s!"豁免清单里的 {mod}.{short} 不是模型操作"
   let header : Array String := #[
     "# 受检模块模型清单（由 agent/test/lean/Schema.lean 从 Lean 环境导出，勿手改）",
-    "# 行格式: code <判定码> | enum <类型> <构造子>... | struct <类型> <字段>... | op <模块> <操作>"]
+    "# 行格式: code <判定码> | enum <类型> <构造子>... | struct <类型> <字段>... | op <模块> <操作> | spec <模块> <操作> <定理> | default <类型> <字段> <值>"]
   let text := String.intercalate "\n" ((header ++ lines).toList) ++ "\n"
   return (text, errs.toList)
 

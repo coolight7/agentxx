@@ -1,5 +1,5 @@
 # 受检模块模型清单（由 agent/test/lean/Schema.lean 从 Lean 环境导出，勿手改）
-# 行格式: code <判定码> | enum <类型> <构造子>... | struct <类型> <字段>... | op <模块> <操作>
+# 行格式: code <判定码> | enum <类型> <构造子>... | struct <类型> <字段>... | op <模块> <操作> | spec <模块> <操作> <定理> | default <类型> <字段> <值>
 code ok
 code full
 code staleToken
@@ -17,31 +17,105 @@ code cycle
 code notDrained
 code pairingBroken
 struct AgentxxVerify.M1.State lastSeq committedSeq pending pendingCount writerEpoch turnActive turnEpoch turnStep stepOpen callsDeclared callsSettled compacting compactCut compactSpan hasOpenPair openPairAt usage streamOpen streamChunks inboxQueued inboxClaimed inboxPromoted claimOpen claimGen interruptOpen interruptId interruptEpoch
+default AgentxxVerify.M1.State lastSeq 0
+default AgentxxVerify.M1.State committedSeq 0
+default AgentxxVerify.M1.State pending false
+default AgentxxVerify.M1.State pendingCount 0
+default AgentxxVerify.M1.State writerEpoch 0
+default AgentxxVerify.M1.State turnActive false
+default AgentxxVerify.M1.State turnEpoch 0
+default AgentxxVerify.M1.State turnStep 0
+default AgentxxVerify.M1.State stepOpen false
+default AgentxxVerify.M1.State callsDeclared 0
+default AgentxxVerify.M1.State callsSettled 0
+default AgentxxVerify.M1.State compacting false
+default AgentxxVerify.M1.State compactCut 0
+default AgentxxVerify.M1.State compactSpan 0
+default AgentxxVerify.M1.State hasOpenPair false
+default AgentxxVerify.M1.State openPairAt 0
+default AgentxxVerify.M1.State usage 0
+default AgentxxVerify.M1.State streamOpen false
+default AgentxxVerify.M1.State streamChunks 0
+default AgentxxVerify.M1.State inboxQueued 0
+default AgentxxVerify.M1.State inboxClaimed 0
+default AgentxxVerify.M1.State inboxPromoted 0
+default AgentxxVerify.M1.State claimOpen false
+default AgentxxVerify.M1.State claimGen 0
+default AgentxxVerify.M1.State interruptOpen false
+default AgentxxVerify.M1.State interruptId 0
+default AgentxxVerify.M1.State interruptEpoch 0
 enum AgentxxVerify.M2.AskOutcome allowedOnce rejected canceled unavailable
 enum AgentxxVerify.M2.CancelRoute none keep aborted abortedBeforeDispatch
 enum AgentxxVerify.M2.Decision allow deny ask
 struct AgentxxVerify.M2.Outcome code token tag route missing
+default AgentxxVerify.M2.Outcome code ok
+default AgentxxVerify.M2.Outcome token none
+default AgentxxVerify.M2.Outcome tag 0
+default AgentxxVerify.M2.Outcome route none
+default AgentxxVerify.M2.Outcome missing []
 enum AgentxxVerify.M2.Phase free declared denied askPending askRejected granted grantIssued dispatched settled published canceledBefore canceledAfter
 struct AgentxxVerify.M2.Slot gen epoch step tag phase
+default AgentxxVerify.M2.Slot gen 0
+default AgentxxVerify.M2.Slot epoch 0
+default AgentxxVerify.M2.Slot step 0
+default AgentxxVerify.M2.Slot tag 0
+default AgentxxVerify.M2.Slot phase free
 struct AgentxxVerify.M2.State epoch slots
 struct AgentxxVerify.M2.Token idx gen
 struct AgentxxVerify.M2Policy.ModeSlot used source requiresAsk
+default AgentxxVerify.M2Policy.ModeSlot used false
+default AgentxxVerify.M2Policy.ModeSlot source 0
+default AgentxxVerify.M2Policy.ModeSlot requiresAsk false
 enum AgentxxVerify.M2Policy.PathVerdict allow requiresApproval deny
 struct AgentxxVerify.M2Policy.State policyGen modeGen currentMode modes fullAuth resolvedAsk decisionGen hasDecision
+default AgentxxVerify.M2Policy.State policyGen 0
+default AgentxxVerify.M2Policy.State modeGen 0
+default AgentxxVerify.M2Policy.State currentMode 0
+default AgentxxVerify.M2Policy.State fullAuth false
+default AgentxxVerify.M2Policy.State resolvedAsk none
+default AgentxxVerify.M2Policy.State decisionGen 0
+default AgentxxVerify.M2Policy.State hasDecision false
 enum AgentxxVerify.M2Policy.Verdict allow deny ask
 enum AgentxxVerify.M3.Delivery none delivered
 enum AgentxxVerify.M3.Route toWaiter toSession eventOnly
 struct AgentxxVerify.M3.State st hasWaiter delivery claimed pruned
+default AgentxxVerify.M3.State st submitted
+default AgentxxVerify.M3.State hasWaiter false
+default AgentxxVerify.M3.State delivery none
+default AgentxxVerify.M3.State claimed false
+default AgentxxVerify.M3.State pruned false
 enum AgentxxVerify.M3.TaskState submitted queued running finished canceled failed
 enum AgentxxVerify.M4.EvState open ended removed
 struct AgentxxVerify.M4.State defined ev owner publishMask wait timerArmed
+default AgentxxVerify.M4.State defined false
+default AgentxxVerify.M4.State ev open
+default AgentxxVerify.M4.State owner 0
+default AgentxxVerify.M4.State publishMask 0
+default AgentxxVerify.M4.State wait none
+default AgentxxVerify.M4.State timerArmed false
 enum AgentxxVerify.M4.WaitState none pending fulfilled expired canceled
 enum AgentxxVerify.M5.InstState loading running stopped destroyed
 enum AgentxxVerify.M5.MountState idle mounting active unmounting released quarantined
 struct AgentxxVerify.M5.Plan opened listeners cursor active
+default AgentxxVerify.M5.Plan opened false
+default AgentxxVerify.M5.Plan listeners []
+default AgentxxVerify.M5.Plan cursor 0
+default AgentxxVerify.M5.Plan active none
 struct AgentxxVerify.M5.State inst mnt gen regs leases cleanupReceipt
+default AgentxxVerify.M5.State inst loading
+default AgentxxVerify.M5.State mnt idle
+default AgentxxVerify.M5.State gen 0
+default AgentxxVerify.M5.State regs 0
+default AgentxxVerify.M5.State leases 0
+default AgentxxVerify.M5.State cleanupReceipt false
 enum AgentxxVerify.M6.Replay range fullSync stale
 struct AgentxxVerify.M6.State attached watermark publishedSeq retainedFrom graceActive graceDone
+default AgentxxVerify.M6.State attached false
+default AgentxxVerify.M6.State watermark 0
+default AgentxxVerify.M6.State publishedSeq 0
+default AgentxxVerify.M6.State retainedFrom 0
+default AgentxxVerify.M6.State graceActive false
+default AgentxxVerify.M6.State graceDone false
 op Session openSession
 op Session prepare
 op Session commit
@@ -127,6 +201,99 @@ op Subscriber detach
 op Subscriber publish
 op Subscriber ack
 op Subscriber replayRequest
+op Subscriber setRetainedFrom
 op Subscriber beginGrace
 op Subscriber expireGrace
 op Subscriber reconnected
+spec Session openSession AgentxxVerify.M1Spec.openSession_code
+spec Session prepare AgentxxVerify.M1Spec.prepare_code
+spec Session commit AgentxxVerify.M1Spec.commit_code
+spec Session release AgentxxVerify.M1Spec.release_code
+spec Session cancel AgentxxVerify.M1Spec.cancel_spec
+spec Session beginTurn AgentxxVerify.M1Spec.beginTurn_code
+spec Session startStep AgentxxVerify.M1Spec.startStep_code
+spec Session endStep AgentxxVerify.M1Spec.endStep_code
+spec Session endTurn AgentxxVerify.M1Spec.endTurn_code
+spec Session declareTool AgentxxVerify.M1Spec.declareTool_code
+spec Session settleTool AgentxxVerify.M1Spec.settleTool_code
+spec Session compactionBegin AgentxxVerify.M1Spec.compactionBegin_code
+spec Session compactionCommit AgentxxVerify.M1Spec.compactionCommit_code
+spec Session compactionAbort AgentxxVerify.M1Spec.compactionAbort_code
+spec Session streamBegin AgentxxVerify.M1Spec.streamBegin_code
+spec Session streamChunk AgentxxVerify.M1Spec.streamChunk_code
+spec Session streamFinalize AgentxxVerify.M1Spec.streamFinalize_code
+spec Session streamAbort AgentxxVerify.M1Spec.streamAbort_code
+spec Session enqueueInput AgentxxVerify.M1Spec.enqueueInput_code
+spec Session claimInput AgentxxVerify.M1Spec.claimInput_code
+spec Session commitClaim AgentxxVerify.M1Spec.commitClaim_code
+spec Session dropClaim AgentxxVerify.M1Spec.dropClaim_code
+spec Session openInterrupt AgentxxVerify.M1Spec.openInterrupt_code
+spec Session resolveInterrupt AgentxxVerify.M1Spec.resolveInterrupt_code
+spec Tool declare AgentxxVerify.M2Spec.declare_code
+spec Tool decide AgentxxVerify.M2Spec.decide_code
+spec Tool resolveAsk AgentxxVerify.M2Spec.resolveAsk_code
+spec Tool grant AgentxxVerify.M2Spec.grant_code
+spec Tool dispatch AgentxxVerify.M2Spec.dispatch_code
+spec Tool settle AgentxxVerify.M2Spec.settle_code
+spec Tool publish AgentxxVerify.M2Spec.publish_code
+spec Tool cancel AgentxxVerify.M2Spec.cancel_state
+spec Tool cancel AgentxxVerify.M2Spec.cancel_outs
+spec Tool cancel AgentxxVerify.M2Spec.cancel_outs_ok
+spec Tool cancel AgentxxVerify.M2Spec.cancel_outs_route_ne_none
+spec Tool stepEnd AgentxxVerify.M2Spec.stepEnd_code
+spec Policy registerMode AgentxxVerify.M2PolicySpec.registerMode_code
+spec Policy unregisterMode AgentxxVerify.M2PolicySpec.unregisterMode_code
+spec Policy setMode AgentxxVerify.M2PolicySpec.setMode_code
+spec Policy resolveAsk AgentxxVerify.M2PolicySpec.resolveAsk_code
+spec Policy setFullAuth AgentxxVerify.M2PolicySpec.setFullAuth_code
+spec Policy disableFullAuth AgentxxVerify.M2PolicySpec.disableFullAuth_code
+spec Policy rememberRule AgentxxVerify.M2PolicySpec.rememberRule_code
+spec Policy decide AgentxxVerify.M2PolicySpec.decide_code
+spec Policy checkDecisionGen AgentxxVerify.M2PolicySpec.checkDecisionGen_code
+spec Policy checkPath AgentxxVerify.M2PolicySpec.checkPath_spec
+spec Task admit AgentxxVerify.M3Spec.admit_code
+spec Task start AgentxxVerify.M3Spec.start_code
+spec Task finish AgentxxVerify.M3Spec.finish_code
+spec Task cancel AgentxxVerify.M3Spec.cancel_code
+spec Task registerWaiter AgentxxVerify.M3Spec.registerWaiter_code
+spec Task deliverRoute AgentxxVerify.M3Spec.deliverRoute_spec
+spec Task deliver AgentxxVerify.M3Spec.deliver_code
+spec Task claimResult AgentxxVerify.M3Spec.claimResult_code
+spec Task prune AgentxxVerify.M3Spec.prune_code
+spec Event define AgentxxVerify.M4Spec.define_code
+spec Event publish AgentxxVerify.M4Spec.publish_code
+spec Event endEvent AgentxxVerify.M4Spec.endEvent_code
+spec Event remove AgentxxVerify.M4Spec.remove_code
+spec Event watch AgentxxVerify.M4Spec.watch_code
+spec Event fulfill AgentxxVerify.M4Spec.fulfill_code
+spec Event expire AgentxxVerify.M4Spec.expire_code
+spec Event cancelWait AgentxxVerify.M4Spec.cancelWait_code
+spec Event armTimer AgentxxVerify.M4Spec.armTimer_code
+spec Event fireTimer AgentxxVerify.M4Spec.fireTimer_code
+spec Event cancelTimer AgentxxVerify.M4Spec.cancelTimer_code
+spec Extension loadInstance AgentxxVerify.M5Spec.loadInstance_code
+spec Extension stopInstance AgentxxVerify.M5Spec.stopInstance_code
+spec Extension destroyInstance AgentxxVerify.M5Spec.destroyInstance_code
+spec Extension beginMount AgentxxVerify.M5Spec.beginMount_code
+spec Extension registerItem AgentxxVerify.M5Spec.registerItem_code
+spec Extension sealMount AgentxxVerify.M5Spec.sealMount_code
+spec Extension unmountBegin AgentxxVerify.M5Spec.unmountBegin_code
+spec Extension acquireLease AgentxxVerify.M5Spec.acquireLease_code
+spec Extension releaseLease AgentxxVerify.M5Spec.releaseLease_code
+spec Extension cleanupComplete AgentxxVerify.M5Spec.cleanupComplete_code
+spec Extension cleanupTimeout AgentxxVerify.M5Spec.cleanupTimeout_code
+spec Extension receiveReceipt AgentxxVerify.M5Spec.receiveReceipt_code
+spec Extension checkDependencies AgentxxVerify.M5Spec.checkDependencies_code
+spec DispatchPlan planDispatch AgentxxVerify.M5Spec.planDispatch_code
+spec DispatchPlan nextListener AgentxxVerify.M5Spec.nextListener_code
+spec DispatchPlan leaveListener AgentxxVerify.M5Spec.leaveListener_code
+spec DispatchPlan closePlan AgentxxVerify.M5Spec.closePlan_code
+spec Subscriber attach AgentxxVerify.M6Spec.attach_code
+spec Subscriber detach AgentxxVerify.M6Spec.detach_code
+spec Subscriber publish AgentxxVerify.M6Spec.publish_code
+spec Subscriber ack AgentxxVerify.M6Spec.ack_code
+spec Subscriber replayRequest AgentxxVerify.M6Spec.replayRequest_spec
+spec Subscriber setRetainedFrom AgentxxVerify.M6Spec.setRetainedFrom_code
+spec Subscriber beginGrace AgentxxVerify.M6Spec.beginGrace_code
+spec Subscriber expireGrace AgentxxVerify.M6Spec.expireGrace_code
+spec Subscriber reconnected AgentxxVerify.M6Spec.reconnected_code

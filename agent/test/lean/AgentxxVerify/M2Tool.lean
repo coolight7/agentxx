@@ -238,17 +238,19 @@ def cancelSlot (s : State) (sl : Slot) : Slot :=
   | .settled => { sl with epoch := s.epoch + 1 }
   | _ => sl
 
+/-- 取消时一个槽位对应的一条结果：未空闲且在取消路径上的调用返回一条，终态与空闲的不返回 -/
+def cancelOutcome (s : State) (i : Fin Cap) : Option Outcome :=
+  let sl := s.slots i
+  match sl.phase with
+  | .declared | .askPending | .granted | .grantIssued | .dispatched | .settled =>
+    some ({ code := .ok, token := some { idx := i.val, gen := sl.gen }, tag := sl.tag,
+            route := cancelRoute sl.phase } : Outcome)
+  | _ => none
+
 /-- 取消：轮次代次前进，在途调用转入终态；返回需要写占位结果的调用。 -/
 def cancel (s : State) : State × List Outcome :=
-  let outs : List Outcome :=
-    (List.finRange Cap).filterMap fun i =>
-      let sl := s.slots i
-      match sl.phase with
-      | .declared | .askPending | .granted | .grantIssued | .dispatched | .settled =>
-        some ({ code := .ok, token := some { idx := i.val, gen := sl.gen }, tag := sl.tag,
-                route := cancelRoute sl.phase } : Outcome)
-      | _ => none
-  ({ s with epoch := s.epoch + 1, slots := fun i => cancelSlot s (s.slots i) }, outs)
+  ({ s with epoch := s.epoch + 1, slots := fun i => cancelSlot s (s.slots i) },
+   (List.finRange Cap).filterMap (cancelOutcome s))
 
 /-- 步骤结束：还停留在该步且未到终态的调用（需要调用方补占位）。 -/
 def stepPending (s : State) (step : Nat) : List Token :=

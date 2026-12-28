@@ -314,6 +314,430 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   | openInterrupt s id epoch _ ih => exact openInterrupt_inv s id epoch ih
   | resolveInterrupt s id epoch _ ih => exact resolveInterrupt_inv s id epoch ih
 
+/-! ### 更强的不变量：字段之间的关系 -/
+
+/-- 第二个状态不变量：
+- 这一轮的代次不超过写入代次；
+- 有未提交的追加当且仅当待提交条数大于零；
+- 本步已结算的工具调用数不超过已声明数；
+- 有进行中的认领时，认领代次大于零
+-/
+def Inv2 (s : State) : Prop :=
+  s.turnEpoch ≤ s.writerEpoch ∧
+    (s.pending = true ↔ 0 < s.pendingCount) ∧
+    s.callsSettled ≤ s.callsDeclared ∧
+    (s.claimOpen = true → 0 < s.claimGen)
+
+theorem inv2_init : Inv2 State.init := by
+  simp [Inv2, State.init]
+
+theorem openSession_inv2 (s : State) (epoch last committed : Nat) (h : Inv2 s) :
+    Inv2 (openSession s epoch last committed).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : epoch < s.writerEpoch ∨ last < committed ∨ committed < s.committedSeq
+  · simpa [openSession, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · have hres : (openSession s epoch last committed).1
+        = { s with writerEpoch := epoch, lastSeq := last, committedSeq := committed } := by
+      simp [openSession, hc]
+    rw [hres]
+    refine ⟨?_, h2, h3, h4⟩
+    have he : ¬ epoch < s.writerEpoch := fun hh => hc (Or.inl hh)
+    have hle : s.writerEpoch ≤ epoch := Nat.le_of_not_lt he
+    exact Nat.le_trans h1 hle
+
+theorem prepare_inv2 (s : State) (count : Nat) (h : Inv2 s) :
+    Inv2 (prepare s count).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hp : s.pending = true
+  · simpa [prepare, hp] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · by_cases hc : count = 0
+    · simpa [prepare, hp, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · have hpos : 0 < count := Nat.pos_of_ne_zero hc
+      have hres : (prepare s count).1
+          = { s with pending := true, pendingCount := count,
+                     lastSeq := max s.lastSeq (s.committedSeq + count) } := by
+        simp [prepare, hp, hc]
+      rw [hres]
+      refine ⟨h1, ?_, h3, h4⟩
+      simp [hpos]
+
+theorem commit_inv2 (s : State) (count : Nat) (h : Inv2 s) : Inv2 (commit s count).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hp : s.pending = true
+  · by_cases hc : s.pendingCount = count
+    · by_cases hpos : 0 < count
+      · have hres : (commit s count).1
+            = { s with pending := false, pendingCount := 0,
+                       committedSeq := s.committedSeq + count } := by
+          simp [commit, hp, hc, hpos]
+        rw [hres]
+        refine ⟨h1, ?_, h3, h4⟩
+        simp
+      · simpa [commit, hp, hc, hpos] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · simpa [commit, hp, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [commit, hp] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem release_inv2 (s : State) (h : Inv2 s) : Inv2 (release s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hp : s.pending = true
+  · have hres : (release s).1 = { s with pending := false, pendingCount := 0 } := by
+      simp [release, hp]
+    rw [hres]
+    refine ⟨h1, ?_, h3, h4⟩
+    simp
+  · simpa [release, hp] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem cancel_inv2 (s : State) (h : Inv2 s) : Inv2 (cancel s) := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  unfold cancel
+  refine ⟨?_, h2, ?_, h4⟩
+  · dsimp only
+    omega
+  · dsimp only
+    omega
+
+theorem beginTurn_inv2 (s : State) (epoch : Nat) (h : Inv2 s) :
+    Inv2 (beginTurn s epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases he : epoch = s.writerEpoch
+  · by_cases ha : s.turnActive = false
+    · have hres : (beginTurn s epoch).1
+          = { s with turnActive := true, turnEpoch := epoch, turnStep := 0, stepOpen := false,
+                     callsDeclared := 0, callsSettled := 0, hasOpenPair := false } := by
+        simp [beginTurn, he, ha]
+      rw [hres]
+      refine ⟨?_, h2, ?_, h4⟩
+      · dsimp only
+        omega
+      · dsimp only
+        omega
+    · simpa [beginTurn, he, ha] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [beginTurn, he] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem startStep_inv2 (s : State) (epoch : Nat) (h : Inv2 s) :
+    Inv2 (startStep s epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases he : epoch = s.writerEpoch
+  · by_cases ha : s.turnActive = true ∧ s.stepOpen = false
+    · have hres : (startStep s epoch).1
+          = { s with turnStep := s.turnStep + 1, stepOpen := true,
+                     callsDeclared := 0, callsSettled := 0, hasOpenPair := false } := by
+        simp [startStep, he, ha]
+      rw [hres]
+      refine ⟨h1, h2, ?_, h4⟩
+      dsimp only
+      omega
+    · simpa [startStep, he, ha] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [startStep, he] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem endStep_inv2 (s : State) (epoch : Nat) (h : Inv2 s) :
+    Inv2 (endStep s epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases he : epoch = s.writerEpoch
+  · by_cases ha : s.turnActive = true ∧ s.stepOpen = true
+    · by_cases hp : s.callsDeclared = s.callsSettled
+      · have hres : (endStep s epoch).1 = { s with stepOpen := false, hasOpenPair := false } := by
+          simp [endStep, he, ha, hp]
+        rw [hres]
+        exact ⟨h1, h2, h3, h4⟩
+      · simpa [endStep, he, ha, hp] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · simpa [endStep, he, ha] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [endStep, he] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem endTurn_inv2 (s : State) (epoch : Nat) (h : Inv2 s) :
+    Inv2 (endTurn s epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases he : epoch = s.writerEpoch
+  · by_cases ha : s.turnActive = true ∧ s.stepOpen = false
+    · have hres : (endTurn s epoch).1 = { s with turnActive := false } := by
+        simp [endTurn, he, ha]
+      rw [hres]
+      exact ⟨h1, h2, h3, h4⟩
+    · simpa [endTurn, he, ha] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [endTurn, he] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem declareTool_inv2 (s : State) (epoch : Nat) (h : Inv2 s) :
+    Inv2 (declareTool s epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases he : epoch = s.writerEpoch
+  · by_cases ha : s.turnActive = true ∧ s.stepOpen = true
+    · have hres : (declareTool s epoch).1
+          = { s with callsDeclared := s.callsDeclared + 1,
+                     hasOpenPair := true, openPairAt := s.lastSeq } := by
+        simp [declareTool, he, ha]
+      rw [hres]
+      refine ⟨h1, h2, ?_, h4⟩
+      dsimp only
+      omega
+    · simpa [declareTool, he, ha] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [declareTool, he] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem settleTool_inv2 (s : State) (epoch : Nat) (h : Inv2 s) :
+    Inv2 (settleTool s epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases he : epoch = s.writerEpoch
+  · by_cases ha : s.turnActive = true ∧ s.stepOpen = true
+    · by_cases hp : s.callsSettled < s.callsDeclared
+      · have hres : (settleTool s epoch).1
+            = { s with callsSettled := s.callsSettled + 1,
+                       hasOpenPair := decide (s.callsSettled + 1 < s.callsDeclared) } := by
+          simp [settleTool, he, ha, hp]
+        rw [hres]
+        refine ⟨h1, h2, ?_, h4⟩
+        dsimp only
+        omega
+      · simpa [settleTool, he, ha, hp] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · simpa [settleTool, he, ha] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [settleTool, he] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem compactionBegin_inv2 (s : State) (cut spanEnd : Nat) (h : Inv2 s) :
+    Inv2 (compactionBegin s cut spanEnd).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.compacting = true
+  · simpa [compactionBegin, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · have hres : (compactionBegin s cut spanEnd).1
+        = { s with compacting := true, compactCut := cut, compactSpan := spanEnd } := by
+      simp [compactionBegin, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3, h4⟩
+
+theorem compactionCommit_inv2 (s : State) (cut spanEnd newUsage : Nat) (h : Inv2 s) :
+    Inv2 (compactionCommit s cut spanEnd newUsage).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hm : s.compacting = true ∧ s.compactCut = cut ∧ s.compactSpan = spanEnd
+  · by_cases hs : cutSafe s cut
+    · have hres : (compactionCommit s cut spanEnd newUsage).1
+          = { s with compacting := false, usage := newUsage } := by
+        simp [compactionCommit, hm, hs]
+      rw [hres]
+      exact ⟨h1, h2, h3, h4⟩
+    · simpa [compactionCommit, hm, hs] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [compactionCommit, hm] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem compactionAbort_inv2 (s : State) (h : Inv2 s) :
+    Inv2 (compactionAbort s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.compacting = true
+  · have hres : (compactionAbort s).1 = { s with compacting := false } := by
+      simp [compactionAbort, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3, h4⟩
+  · simpa [compactionAbort, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem streamBegin_inv2 (s : State) (h : Inv2 s) : Inv2 (streamBegin s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.streamOpen = true
+  · simpa [streamBegin, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · have hres : (streamBegin s).1 = { s with streamOpen := true, streamChunks := 0 } := by
+      simp [streamBegin, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3, h4⟩
+
+theorem streamChunk_inv2 (s : State) (h : Inv2 s) : Inv2 (streamChunk s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.streamOpen = true
+  · have hres : (streamChunk s).1 = { s with streamChunks := s.streamChunks + 1 } := by
+      simp [streamChunk, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3, h4⟩
+  · simpa [streamChunk, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem streamFinalize_inv2 (s : State) (h : Inv2 s) : Inv2 (streamFinalize s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases h1open : s.streamOpen = true
+  · by_cases h2pending : s.pending = true
+    · simpa [streamFinalize, h1open, h2pending] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · have hres : (streamFinalize s).1
+          = { s with streamOpen := false, pending := true, pendingCount := 1,
+                     lastSeq := max s.lastSeq (s.committedSeq + 1) } := by
+        simp [streamFinalize, h1open, h2pending]
+      rw [hres]
+      refine ⟨h1, ?_, h3, h4⟩
+      simp
+  · simpa [streamFinalize, h1open] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem streamAbort_inv2 (s : State) (h : Inv2 s) : Inv2 (streamAbort s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.streamOpen = true
+  · have hres : (streamAbort s).1 = { s with streamOpen := false } := by
+      simp [streamAbort, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3, h4⟩
+  · simpa [streamAbort, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem enqueueInput_inv2 (s : State) (count : Nat) (h : Inv2 s) :
+    Inv2 (enqueueInput s count).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : count = 0
+  · simpa [enqueueInput, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · have hres : (enqueueInput s count).1 = { s with inboxQueued := s.inboxQueued + count } := by
+      simp [enqueueInput, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3, h4⟩
+
+theorem claimInput_inv2 (s : State) (h : Inv2 s) : Inv2 (claimInput s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases h1open : s.claimOpen = true
+  · simpa [claimInput, h1open] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · by_cases hq : s.inboxQueued = 0
+    · simpa [claimInput, h1open, hq] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · have hres : (claimInput s).1
+          = { s with claimOpen := true, claimGen := s.claimGen + 1,
+                     inboxClaimed := s.inboxClaimed + s.inboxQueued, inboxQueued := 0 } := by
+        simp [claimInput, h1open, hq]
+      rw [hres]
+      refine ⟨h1, h2, h3, ?_⟩
+      intro _
+      simp
+
+theorem commitClaim_inv2 (s : State) (h : Inv2 s) : Inv2 (commitClaim s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.claimOpen = true
+  · have hres : (commitClaim s).1
+        = { s with claimOpen := false, inboxPromoted := s.inboxPromoted + s.inboxClaimed,
+                   inboxClaimed := 0 } := by
+      simp [commitClaim, hc]
+    rw [hres]
+    refine ⟨h1, h2, h3, ?_⟩
+    intro hcl
+    simp at hcl
+  · simpa [commitClaim, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem dropClaim_inv2 (s : State) (h : Inv2 s) : Inv2 (dropClaim s).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases hc : s.claimOpen = true
+  · have hres : (dropClaim s).1 = { s with claimOpen := false, inboxClaimed := 0 } := by
+      simp [dropClaim, hc]
+    rw [hres]
+    refine ⟨h1, h2, h3, ?_⟩
+    intro hcl
+    simp at hcl
+  · simpa [dropClaim, hc] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+theorem openInterrupt_inv2 (s : State) (id epoch : Nat) (h : Inv2 s) :
+    Inv2 (openInterrupt s id epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases h1ne : epoch ≠ s.writerEpoch
+  · simpa [openInterrupt, h1ne] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · by_cases h2open : s.interruptOpen = true
+    · simpa [openInterrupt, h1ne, h2open] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+    · have hres : (openInterrupt s id epoch).1
+          = { s with interruptOpen := true, interruptId := id, interruptEpoch := epoch } := by
+        simp [openInterrupt, h1ne, h2open]
+      rw [hres]
+      exact ⟨h1, h2, h3, h4⟩
+
+theorem resolveInterrupt_inv2 (s : State) (id epoch : Nat) (h : Inv2 s) :
+    Inv2 (resolveInterrupt s id epoch).1 := by
+  unfold Inv2 at h ⊢
+  rcases h with ⟨h1, h2, h3, h4⟩
+  by_cases h1open : s.interruptOpen = true
+  · by_cases h2ok : id = s.interruptId ∧ epoch = s.writerEpoch ∧ epoch = s.interruptEpoch
+    · have hwe : s.writerEpoch = s.interruptEpoch := by
+        rw [← h2ok.2.1, h2ok.2.2]
+      have hres : (resolveInterrupt s id epoch).1 = { s with interruptOpen := false } := by
+        simp [resolveInterrupt, h1open, h2ok, hwe]
+      rw [hres]
+      exact ⟨h1, h2, h3, h4⟩
+    · simpa [resolveInterrupt, h1open, h2ok] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+  · simpa [resolveInterrupt, h1open] using And.intro h1 (And.intro h2 (And.intro h3 h4))
+
+/-- 所有可达状态都满足第二个不变量 -/
+theorem reachable_inv2 (s : State) (h : Reachable s) : Inv2 s := by
+  induction h with
+  | init => exact inv2_init
+  | openSession s epoch last committed _ ih => exact openSession_inv2 s epoch last committed ih
+  | prepare s count _ ih => exact prepare_inv2 s count ih
+  | commit s count _ ih => exact commit_inv2 s count ih
+  | release s _ ih => exact release_inv2 s ih
+  | cancel s _ ih => exact cancel_inv2 s ih
+  | beginTurn s epoch _ ih => exact beginTurn_inv2 s epoch ih
+  | startStep s epoch _ ih => exact startStep_inv2 s epoch ih
+  | endStep s epoch _ ih => exact endStep_inv2 s epoch ih
+  | endTurn s epoch _ ih => exact endTurn_inv2 s epoch ih
+  | declareTool s epoch _ ih => exact declareTool_inv2 s epoch ih
+  | settleTool s epoch _ ih => exact settleTool_inv2 s epoch ih
+  | compactionBegin s cut spanEnd _ ih => exact compactionBegin_inv2 s cut spanEnd ih
+  | compactionCommit s cut spanEnd newUsage _ ih =>
+    exact compactionCommit_inv2 s cut spanEnd newUsage ih
+  | compactionAbort s _ ih => exact compactionAbort_inv2 s ih
+  | streamBegin s _ ih => exact streamBegin_inv2 s ih
+  | streamChunk s _ ih => exact streamChunk_inv2 s ih
+  | streamFinalize s _ ih => exact streamFinalize_inv2 s ih
+  | streamAbort s _ ih => exact streamAbort_inv2 s ih
+  | enqueueInput s count _ ih => exact enqueueInput_inv2 s count ih
+  | claimInput s _ ih => exact claimInput_inv2 s ih
+  | commitClaim s _ ih => exact commitClaim_inv2 s ih
+  | dropClaim s _ ih => exact dropClaim_inv2 s ih
+  | openInterrupt s id epoch _ ih => exact openInterrupt_inv2 s id epoch ih
+  | resolveInterrupt s id epoch _ ih => exact resolveInterrupt_inv2 s id epoch ih
+
+/-! ### 不可达的状态组合 -/
+
+/-- 步骤开着而轮次不在进行的状态不可达 -/
+theorem unreachable_step_open_without_turn (s : State) (h : Reachable s) :
+    ¬ (s.stepOpen = true ∧ s.turnActive = false) := by
+  have hi := (reachable_inv s h).1
+  intro hc
+  have ht : s.turnActive = true := hi hc.1
+  rw [hc.2] at ht
+  simp at ht
+
+/-- 有进行中的认领而认领代次为零的状态不可达 -/
+theorem unreachable_claim_without_gen (s : State) (h : Reachable s) :
+    ¬ (s.claimOpen = true ∧ s.claimGen = 0) := by
+  have hi := (reachable_inv2 s h).2.2.2
+  intro hc
+  have hpos := hi hc.1
+  omega
+
+/-- 轮次代次大于写入代次的状态不可达 -/
+theorem unreachable_turnEpoch_gt (s : State) (h : Reachable s) :
+    ¬ (s.writerEpoch < s.turnEpoch) := by
+  have hi := (reachable_inv2 s h).1
+  omega
+
+/-- 有未提交的追加而待提交条数为零的状态不可达 -/
+theorem unreachable_pending_mismatch (s : State) (h : Reachable s) :
+    ¬ (s.pending = true ∧ s.pendingCount = 0) := by
+  intro hc
+  have hi := (reachable_inv2 s h).2.1
+  have hpos : 0 < s.pendingCount := hi.mp hc.1
+  omega
+
+/-- 已提交序号超过最后序号的状态在模型里可以到达（`openSession` 可以在有待提交追加时
+    把 `lastSeq` 调低）：说明两条序号之间不设状态不变量，只能靠调用顺序保证
+    （产品在打开会话时还没有待提交的追加）。 -/
+theorem reachable_committed_gt_last_exists :
+    ∃ s, Reachable s ∧ s.lastSeq < s.committedSeq := by
+  refine ⟨(commit (openSession (prepare State.init 5).1 0 0 0).1 5).1, ?_, ?_⟩
+  · exact Reachable.commit _ 5
+      (Reachable.openSession _ 0 0 0 (Reachable.prepare _ 5 Reachable.init))
+  · decide
+
 /-! ### 单调性 -/
 
 /-- 打开会话（成功时）采用给定代次，代次不比原来小。 -/
@@ -365,6 +789,123 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   | cancel s _ ih => exact inv_cancel s ih
   | stepEnd s step _ ih => exact inv_stepEnd s step ih
 
+/-! ### 轮次代次只增 -/
+
+theorem declare_epoch (s : State) (step tag : Nat) :
+    (declare s step tag).1.epoch = s.epoch := by
+  cases h : freeSlot s <;> simp [declare, h]
+
+theorem decide_epoch (s : State) (tok : Token) (d : Decision) (step : Nat) :
+    (AgentxxVerify.M2.decide s tok d step).1.epoch = s.epoch := by
+  unfold AgentxxVerify.M2.decide
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h1 : (s.slots i).phase ≠ .declared
+    · simp [h1]
+    · by_cases h2 : (s.slots i).step ≠ step
+      · simp [h1, h2]
+      · simp [h1, h2, advance]
+
+theorem resolveAsk_epoch (s : State) (tok : Token) (o : AskOutcome) :
+    (resolveAsk s tok o).1.epoch = s.epoch := by
+  unfold resolveAsk
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .askPending
+    · simp [h]
+    · cases o <;> simp [h, advance]
+
+theorem grant_epoch (s : State) (tok : Token) :
+    (grant s tok).1.epoch = s.epoch := by
+  unfold grant
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .granted <;> simp [h, advance]
+
+theorem dispatch_epoch (s : State) (tok : Token) :
+    (dispatch s tok).1.epoch = s.epoch := by
+  unfold dispatch
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .grantIssued <;> simp [h, advance]
+
+theorem settle_epoch (s : State) (tok : Token) :
+    (settle s tok).1.epoch = s.epoch := by
+  unfold settle
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .dispatched <;> simp [h, advance]
+
+theorem publish_epoch (s : State) (tok : Token) :
+    (publish s tok).1.epoch = s.epoch := by
+  unfold publish
+  cases tokenSlot s tok with
+  | none => rfl
+  | some i =>
+    dsimp only
+    by_cases h : (s.slots i).phase ≠ .settled <;> simp [h, advance]
+
+theorem stepEnd_epoch (s : State) (step : Nat) :
+    (stepEnd s step).1.epoch = s.epoch := by
+  unfold stepEnd
+  by_cases h : (stepPending s step).isEmpty = true
+  · simp [stepFree, h]
+  · simp [h]
+
+theorem cancel_epoch_advances (s : State) : (cancel s).1.epoch = s.epoch + 1 := by
+  simp [cancel]
+
+theorem cancel_epoch_mono (s : State) : s.epoch ≤ (cancel s).1.epoch := by
+  rw [cancel_epoch_advances]
+  omega
+
+/-- 所有可达状态的轮次代次都不小于初始值 1 -/
+theorem reachable_epoch_ge_one (s : State) (h : Reachable s) : 1 ≤ s.epoch := by
+  induction h with
+  | init => simp [State.init]
+  | declare s step tag _ ih =>
+    rw [declare_epoch]
+    exact ih
+  | decide s tok d step _ ih =>
+    rw [decide_epoch]
+    exact ih
+  | resolveAsk s tok o _ ih =>
+    rw [resolveAsk_epoch]
+    exact ih
+  | grant s tok _ ih =>
+    rw [grant_epoch]
+    exact ih
+  | dispatch s tok _ ih =>
+    rw [dispatch_epoch]
+    exact ih
+  | settle s tok _ ih =>
+    rw [settle_epoch]
+    exact ih
+  | publish s tok _ ih =>
+    rw [publish_epoch]
+    exact ih
+  | cancel s _ ih =>
+    rw [cancel_epoch_advances]
+    omega
+  | stepEnd s step _ ih =>
+    rw [stepEnd_epoch]
+    exact ih
+
+/-- 轮次代次为零的状态不可达 -/
+theorem unreachable_epoch_zero (s : State) (h : Reachable s) : s.epoch ≠ 0 := by
+  have hge := reachable_epoch_ge_one s h
+  omega
+
 end AgentxxVerify.M2Reach
 
 namespace AgentxxVerify.M2PolicyReach
@@ -388,63 +929,134 @@ inductive Reachable : State → Prop
   | decide (s : State) (fact : Verdict) :
       Reachable s → Reachable (AgentxxVerify.M2Policy.decide s fact).1
 
-/-- 状态不变量：完全授权一定来自最近一次已处理的询问 -/
-def Inv (s : State) : Prop := s.fullAuth = true → ∃ id, s.resolvedAsk = some id
+/-- 状态不变量：完全授权一定来自最近一次已处理的询问；判定代次不超过策略代次 -/
+def Inv (s : State) : Prop :=
+  (s.fullAuth = true → ∃ id, s.resolvedAsk = some id) ∧ s.decisionGen ≤ s.policyGen
 
 theorem inv_init : Inv State.init := by
-  intro h
-  simp [State.init] at h
+  constructor
+  · intro h
+    simp [State.init] at h
+  · simp [State.init]
 
 theorem registerMode_inv (s : State) (id source : Nat) (requiresAsk : Bool) (h : Inv s) :
     Inv (registerMode s id source requiresAsk).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes id).used = true
-  · simpa [registerMode, hc] using h
-  · simpa [registerMode, hc] using h
+  · simpa [registerMode, hc] using And.intro hfull hgen
+  · have hres : (registerMode s id source requiresAsk).1
+        = { s with modes := upd s.modes id
+                           { used := true, source := source, requiresAsk := requiresAsk },
+                   modeGen := s.modeGen + 1, policyGen := s.policyGen + 1 } := by
+      simp [registerMode, hc]
+    rw [hres]
+    refine ⟨?_, ?_⟩
+    · intro hf
+      exact hfull hf
+    · simp
+      omega
 
 theorem unregisterMode_inv (s : State) (id : Nat) (h : Inv s) :
     Inv (unregisterMode s id).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes id).used = true
-  · simpa [unregisterMode, hc] using h
-  · simpa [unregisterMode, hc] using h
+  · have hres : (unregisterMode s id).1
+        = { s with modes := upd s.modes id { (s.modes id) with used := false },
+                   modeGen := s.modeGen + 1, policyGen := s.policyGen + 1 } := by
+      simp [unregisterMode, hc]
+    rw [hres]
+    refine ⟨?_, ?_⟩
+    · intro hf
+      exact hfull hf
+    · simp
+      omega
+  · simpa [unregisterMode, hc] using And.intro hfull hgen
 
 theorem setMode_inv (s : State) (id : Nat) (h : Inv s) : Inv (setMode s id).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes id).used = true
-  · simpa [setMode, hc] using h
-  · simpa [setMode, hc] using h
+  · have hres : (setMode s id).1
+        = { s with currentMode := id, policyGen := s.policyGen + 1 } := by
+      simp [setMode, hc]
+    rw [hres]
+    refine ⟨?_, ?_⟩
+    · intro hf
+      exact hfull hf
+    · simp
+      omega
+  · simpa [setMode, hc] using And.intro hfull hgen
 
-theorem resolveAsk_inv (s : State) (askId : Nat) (_h : Inv s) :
+theorem resolveAsk_inv (s : State) (askId : Nat) (h : Inv s) :
     Inv (resolveAsk s askId).1 := by
-  unfold Inv at _h ⊢
-  intro _
-  exact ⟨askId, by simp [resolveAsk]⟩
+  unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
+  have hres : (resolveAsk s askId).1 = { s with resolvedAsk := some askId } := by
+    simp [resolveAsk]
+  rw [hres]
+  refine ⟨?_, ?_⟩
+  · intro _
+    exact ⟨askId, rfl⟩
+  · simpa using hgen
 
 theorem setFullAuth_inv (s : State) (askId : Nat) (h : Inv s) :
     Inv (setFullAuth s askId).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
   by_cases hc : s.resolvedAsk = some askId
-  · intro _
-    exact ⟨askId, by simp [setFullAuth, hc]⟩
-  · simpa [setFullAuth, hc] using h
+  · have hres : (setFullAuth s askId).1
+        = { s with fullAuth := true, policyGen := s.policyGen + 1 } := by
+      simp [setFullAuth, hc]
+    rw [hres]
+    refine ⟨?_, ?_⟩
+    · intro _
+      exact ⟨askId, hc⟩
+    · simp
+      omega
+  · simpa [setFullAuth, hc] using And.intro hfull hgen
 
-theorem disableFullAuth_inv (s : State) (_h : Inv s) :
+theorem disableFullAuth_inv (s : State) (h : Inv s) :
     Inv (disableFullAuth s).1 := by
-  unfold Inv at _h ⊢
-  intro hf
-  simp [disableFullAuth] at hf
+  unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
+  have hres : (disableFullAuth s).1
+      = { s with fullAuth := false, policyGen := s.policyGen + 1 } := by
+    simp [disableFullAuth]
+  rw [hres]
+  refine ⟨?_, ?_⟩
+  · intro hf
+    simp at hf
+  · simp
+    omega
 
 theorem rememberRule_inv (s : State) (h : Inv s) : Inv (rememberRule s).1 := by
   unfold Inv at h ⊢
-  simpa [rememberRule] using h
+  rcases h with ⟨hfull, hgen⟩
+  have hres : (rememberRule s).1 = { s with policyGen := s.policyGen + 1 } := by
+    simp [rememberRule]
+  rw [hres]
+  refine ⟨?_, ?_⟩
+  · intro hf
+    exact hfull hf
+  · simp
+    omega
 
 theorem decide_inv (s : State) (fact : Verdict) (h : Inv s) :
     Inv (AgentxxVerify.M2Policy.decide s fact).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes s.currentMode).used = true
-  · simpa [AgentxxVerify.M2Policy.decide, hc] using h
-  · simpa [AgentxxVerify.M2Policy.decide, hc] using h
+  · have hres : (AgentxxVerify.M2Policy.decide s fact).1
+        = { s with hasDecision := true, decisionGen := s.policyGen } := by
+      simp [AgentxxVerify.M2Policy.decide, hc]
+    rw [hres]
+    refine ⟨?_, ?_⟩
+    · intro hf
+      exact hfull hf
+    · simp
+  · simpa [AgentxxVerify.M2Policy.decide, hc] using And.intro hfull hgen
 
 /-- 所有可达状态都满足不变量 -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
@@ -459,6 +1071,65 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   | disableFullAuth s _ ih => exact disableFullAuth_inv s ih
   | rememberRule s _ ih => exact rememberRule_inv s ih
   | decide s fact _ ih => exact decide_inv s fact ih
+
+/-! ### 两个代次只增 -/
+
+/-- 登记模式：策略代次与模式代次都不减（成功时都加一） -/
+theorem registerMode_gen_mono (s : State) (id source : Nat) (requiresAsk : Bool) :
+    s.policyGen ≤ (registerMode s id source requiresAsk).1.policyGen ∧
+      s.modeGen ≤ (registerMode s id source requiresAsk).1.modeGen := by
+  unfold registerMode
+  by_cases hc : (s.modes id).used = true <;> simp [hc]
+
+/-- 移除模式：策略代次与模式代次都不减（成功时都加一） -/
+theorem unregisterMode_gen_mono (s : State) (id : Nat) :
+    s.policyGen ≤ (unregisterMode s id).1.policyGen ∧
+      s.modeGen ≤ (unregisterMode s id).1.modeGen := by
+  unfold unregisterMode
+  by_cases hc : (s.modes id).used = true <;> simp [hc]
+
+/-- 切换模式：策略代次不减（成功时加一），模式代次不变 -/
+theorem setMode_policyGen_mono (s : State) (id : Nat) :
+    s.policyGen ≤ (setMode s id).1.policyGen ∧ (setMode s id).1.modeGen = s.modeGen := by
+  unfold setMode
+  by_cases hc : (s.modes id).used = true <;> simp [hc]
+
+/-- 登记一次询问：两个代次都不变 -/
+theorem resolveAsk_policyGen (s : State) (askId : Nat) :
+    (resolveAsk s askId).1.policyGen = s.policyGen ∧
+      (resolveAsk s askId).1.modeGen = s.modeGen := by
+  simp [resolveAsk]
+
+/-- 打开完全授权：策略代次不减（成功时加一），模式代次不变 -/
+theorem setFullAuth_policyGen_mono (s : State) (askId : Nat) :
+    s.policyGen ≤ (setFullAuth s askId).1.policyGen ∧
+      (setFullAuth s askId).1.modeGen = s.modeGen := by
+  unfold setFullAuth
+  by_cases hc : s.resolvedAsk = some askId <;> simp [hc]
+
+/-- 关闭完全授权：策略代次加一，模式代次不变 -/
+theorem disableFullAuth_policyGen_mono (s : State) :
+    s.policyGen ≤ (disableFullAuth s).1.policyGen ∧
+      (disableFullAuth s).1.modeGen = s.modeGen := by
+  simp [disableFullAuth]
+
+/-- 规则变更：策略代次加一，模式代次不变 -/
+theorem rememberRule_policyGen_mono (s : State) :
+    s.policyGen ≤ (rememberRule s).1.policyGen ∧ (rememberRule s).1.modeGen = s.modeGen := by
+  simp [rememberRule]
+
+/-- 判定：两个代次都不变 -/
+theorem decide_policyGen (s : State) (fact : Verdict) :
+    (AgentxxVerify.M2Policy.decide s fact).1.policyGen = s.policyGen ∧
+      (AgentxxVerify.M2Policy.decide s fact).1.modeGen = s.modeGen := by
+  unfold AgentxxVerify.M2Policy.decide
+  by_cases hc : (s.modes s.currentMode).used = true <;> simp [hc]
+
+/-- 判定代次超过策略代次的状态不可达 -/
+theorem unreachable_decisionGen_gt (s : State) (h : Reachable s) :
+    ¬ (s.policyGen < s.decisionGen) := by
+  have hi := (reachable_inv s h).2
+  omega
 
 end AgentxxVerify.M2PolicyReach
 
@@ -517,103 +1188,144 @@ inductive Reachable : State → Prop
   | fireTimer (s : State) : Reachable s → Reachable (fireTimer s).1
   | cancelTimer (s : State) : Reachable s → Reachable (cancelTimer s).1
 
-/-- 状态不变量：有等待记录的事件一定登记过 -/
-def Inv (s : State) : Prop := s.wait = .none ∨ s.defined = true
+/-- 状态不变量：
+- 有等待记录的事件一定登记过；
+- 没有登记过的事件字段都是初始值（事件开着、owner 与发布名单为零）
+-/
+def Inv (s : State) : Prop :=
+  (s.wait = .none ∨ s.defined = true) ∧
+    (s.defined = false → s.ev = .open ∧ s.owner = 0 ∧ s.publishMask = 0)
 
 theorem inv_init : Inv State.init := by
   simp [Inv, State.init]
 
-theorem define_inv (s : State) (owner mask : Nat) (_h : Inv s) :
+theorem define_inv (s : State) (owner mask : Nat) (h : Inv s) :
     Inv (define s owner mask).1 := by
-  unfold Inv at _h ⊢
+  unfold Inv at h ⊢
+  rcases h with ⟨hw, hd⟩
   by_cases hc : s.defined = true
   · simp [define, hc]
-  · simp [define, hc]
+  · have hres : (define s owner mask).1
+        = { s with defined := true, owner := owner, publishMask := mask, ev := .open } := by
+      simp [define, hc]
+    rw [hres]
+    exact ⟨Or.inr rfl, fun hf => by simp at hf⟩
 
 theorem publish_inv (s : State) (who : Nat) (h : Inv s) : Inv (publish s who).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hw, hd⟩
   by_cases h1 : s.defined = true
   · by_cases h2 : s.ev = .removed
     · simp [publish, h1, h2]
     · by_cases h3 : canPublish s who = true
+      · have hres : (publish s who).1 = { s with ev := .open } := by
+          simp [publish, h1, h2, h3]
+        rw [hres]
+        exact ⟨hw, fun hf => by rw [hf] at h1; simp at h1⟩
       · simp [publish, h1, h2, h3]
-      · simp [publish, h1, h2, h3]
-  · simpa [publish, h1] using h
+  · simpa [publish, h1] using And.intro hw hd
 
 theorem endEvent_inv (s : State) (who : Nat) (h : Inv s) : Inv (endEvent s who).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hw, hd⟩
   by_cases h1 : s.defined = true
   · by_cases h2 : who = s.owner
     · by_cases h3 : s.ev = .open
-      · simp [endEvent, h1, h2, h3]
+      · have hres : (endEvent s who).1 = { s with ev := .ended } := by
+          simp [endEvent, h1, h2, h3]
+        rw [hres]
+        exact ⟨hw, fun hf => by rw [hf] at h1; simp at h1⟩
       · simp [endEvent, h1, h2, h3]
     · simp [endEvent, h1, h2]
-  · simpa [endEvent, h1] using h
+  · simpa [endEvent, h1] using And.intro hw hd
 
 theorem remove_inv (s : State) (who : Nat) (h : Inv s) : Inv (remove s who).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hw, hd⟩
   by_cases h1 : s.defined = true
   · by_cases h2 : who = s.owner
     · by_cases h3 : s.ev = .removed
       · simp [remove, h1, h2, h3]
-      · simp [remove, h1, h2, h3]
+      · have hres : (remove s who).1 = { s with ev := .removed } := by
+          simp [remove, h1, h2, h3]
+        rw [hres]
+        exact ⟨hw, fun hf => by rw [hf] at h1; simp at h1⟩
     · simp [remove, h1, h2]
-  · simpa [remove, h1] using h
+  · simpa [remove, h1] using And.intro hw hd
 
 theorem watch_inv (s : State) (h : Inv s) : Inv (watch s).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hw, hd⟩
   by_cases h1 : s.defined = true
   · by_cases h2 : s.wait = .none
+    · have hres : (watch s).1 = { s with wait := .pending } := by
+        simp [watch, h1, h2]
+      rw [hres]
+      exact ⟨Or.inr h1, fun hf => by rw [hf] at h1; simp at h1⟩
     · simp [watch, h1, h2]
-    · simp [watch, h1, h2]
-  · simpa [watch, h1] using h
+  · simpa [watch, h1] using And.intro hw hd
 
 theorem fulfill_inv (s : State) (h : Inv s) : Inv (fulfill s).1 := by
   unfold Inv at h ⊢
-  by_cases hw : s.wait = .pending
+  rcases h with ⟨hw, hd⟩
+  by_cases hp : s.wait = .pending
   · have hdef : s.defined = true := by
-      rcases h with hnone | hdef
-      · rw [hw] at hnone
+      rcases hw with hnone | hdef
+      · rw [hp] at hnone
         simp at hnone
       · exact hdef
-    simp [fulfill, hw, hdef]
-  · simpa [fulfill, hw] using h
+    have hres : (fulfill s).1 = { s with wait := .fulfilled } := by
+      simp [fulfill, hp]
+    rw [hres]
+    exact ⟨Or.inr hdef, fun hf => by rw [hf] at hdef; simp at hdef⟩
+  · simpa [fulfill, hp] using And.intro hw hd
 
 theorem expire_inv (s : State) (h : Inv s) : Inv (expire s).1 := by
   unfold Inv at h ⊢
-  by_cases hw : s.wait = .pending
+  rcases h with ⟨hw, hd⟩
+  by_cases hp : s.wait = .pending
   · have hdef : s.defined = true := by
-      rcases h with hnone | hdef
-      · rw [hw] at hnone
+      rcases hw with hnone | hdef
+      · rw [hp] at hnone
         simp at hnone
       · exact hdef
-    simp [expire, hw, hdef]
-  · simpa [expire, hw] using h
+    have hres : (expire s).1 = { s with wait := .expired } := by
+      simp [expire, hp]
+    rw [hres]
+    exact ⟨Or.inr hdef, fun hf => by rw [hf] at hdef; simp at hdef⟩
+  · simpa [expire, hp] using And.intro hw hd
 
 theorem cancelWait_inv (s : State) (h : Inv s) : Inv (cancelWait s).1 := by
   unfold Inv at h ⊢
-  by_cases hw : s.wait = .pending
+  rcases h with ⟨hw, hd⟩
+  by_cases hp : s.wait = .pending
   · have hdef : s.defined = true := by
-      rcases h with hnone | hdef
-      · rw [hw] at hnone
+      rcases hw with hnone | hdef
+      · rw [hp] at hnone
         simp at hnone
       · exact hdef
-    simp [cancelWait, hw, hdef]
-  · simpa [cancelWait, hw] using h
+    have hres : (cancelWait s).1 = { s with wait := .canceled } := by
+      simp [cancelWait, hp]
+    rw [hres]
+    exact ⟨Or.inr hdef, fun hf => by rw [hf] at hdef; simp at hdef⟩
+  · simpa [cancelWait, hp] using And.intro hw hd
 
 theorem armTimer_inv (s : State) (h : Inv s) : Inv (armTimer s).1 := by
   unfold Inv at h ⊢
-  simpa [armTimer] using h
+  rcases h with ⟨hw, hd⟩
+  simpa [armTimer] using And.intro hw hd
 
 theorem fireTimer_inv (s : State) (h : Inv s) : Inv (fireTimer s).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨hw, hd⟩
   by_cases hc : s.timerArmed = true
-  · simpa [fireTimer, hc] using h
-  · simpa [fireTimer, hc] using h
+  · simpa [fireTimer, hc] using And.intro hw hd
+  · simpa [fireTimer, hc] using And.intro hw hd
 
 theorem cancelTimer_inv (s : State) (h : Inv s) : Inv (cancelTimer s).1 := by
   unfold Inv at h ⊢
-  simpa [cancelTimer] using h
+  rcases h with ⟨hw, hd⟩
+  simpa [cancelTimer] using And.intro hw hd
 
 /-- 所有可达状态都满足不变量 -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
@@ -630,6 +1342,24 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   | armTimer s _ ih => exact armTimer_inv s ih
   | fireTimer s _ ih => exact fireTimer_inv s ih
   | cancelTimer s _ ih => exact cancelTimer_inv s ih
+
+/-! ### 不可达的状态组合 -/
+
+/-- 没登记过的事件不会有等待记录 -/
+theorem unreachable_wait_without_defined (s : State) (h : Reachable s) :
+    ¬ (s.wait ≠ .none ∧ s.defined = false) := by
+  have hw := (reachable_inv s h).1
+  intro hc
+  rcases hw with hnone | hdef
+  · exact hc.1 hnone
+  · rw [hc.2] at hdef
+    simp at hdef
+
+/-- 没登记过的事件不会带 owner 或发布名单 -/
+theorem unreachable_owner_of_undefined (s : State) (h : Reachable s)
+    (hd : s.defined = false) : s.owner = 0 ∧ s.publishMask = 0 ∧ s.ev = .open := by
+  have hi := (reachable_inv s h).2 hd
+  exact ⟨hi.2.1, hi.2.2, hi.1⟩
 
 end AgentxxVerify.M4Reach
 
@@ -657,128 +1387,220 @@ inductive Reachable : State → Prop
   | cleanupTimeout (s : State) : Reachable s → Reachable (cleanupTimeout s).1
   | receiveReceipt (s : State) : Reachable s → Reachable (receiveReceipt s).1
 
-/-- 状态不变量：收到清理应答之后挂载一定处于已释放 -/
-def Inv (s : State) : Prop := s.cleanupReceipt = true → s.mnt = .released
+/-- 状态不变量：
+- 收到清理应答之后挂载处于已释放；
+- 离开闲置状态的挂载一定有代次（挂载代次从 0 开始，只有 `beginMount` 推进）；
+- 没有挂载（闲置）时不会有未归还的租约
+-/
+def Inv (s : State) : Prop :=
+  (s.cleanupReceipt = true → s.mnt = .released) ∧
+    (s.mnt ≠ .idle → 0 < s.gen) ∧
+    (0 < s.leases → s.mnt ≠ .idle)
 
 theorem inv_init : Inv ({} : State) := by
-  unfold Inv
-  intro h
-  simp at h
+  simp [Inv]
 
 theorem loadInstance_inv (s : State) (h : Inv s) : Inv (loadInstance s).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨h1, h2, h3⟩
   by_cases hc : s.inst = .loading
-  · simpa [loadInstance, hc] using h
-  · simpa [loadInstance, hc] using h
+  · have hres : (loadInstance s).1 = { s with inst := .running } := by
+      simp [loadInstance, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3⟩
+  · simpa [loadInstance, hc] using And.intro h1 (And.intro h2 h3)
 
 theorem stopInstance_inv (s : State) (h : Inv s) : Inv (stopInstance s).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : s.inst = .running
-  · by_cases h2 : s.mnt = .idle ∨ s.mnt = .released
-    · simpa [stopInstance, h1, h2] using h
-    · simpa [stopInstance, h1, h2] using h
-  · simpa [stopInstance, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hc : s.inst = .running
+  · by_cases hm : s.mnt = .idle ∨ s.mnt = .released
+    · have hres : (stopInstance s).1 = { s with inst := .stopped } := by
+        simp [stopInstance, hc, hm]
+      rw [hres]
+      exact ⟨h1, h2, h3⟩
+    · simpa [stopInstance, hc, hm] using And.intro h1 (And.intro h2 h3)
+  · simpa [stopInstance, hc] using And.intro h1 (And.intro h2 h3)
 
 theorem destroyInstance_inv (s : State) (h : Inv s) : Inv (destroyInstance s).1 := by
   unfold Inv at h ⊢
+  rcases h with ⟨h1, h2, h3⟩
   by_cases hc : s.inst = .stopped
-  · simpa [destroyInstance, hc] using h
-  · simpa [destroyInstance, hc] using h
+  · have hres : (destroyInstance s).1 = { s with inst := .destroyed } := by
+      simp [destroyInstance, hc]
+    rw [hres]
+    exact ⟨h1, h2, h3⟩
+  · simpa [destroyInstance, hc] using And.intro h1 (And.intro h2 h3)
 
 theorem beginMount_inv (s : State) (gen : Nat) (h : Inv s) :
     Inv (beginMount s gen).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : s.inst = .running
-  · by_cases h2 : s.gen < gen
-    · by_cases h3 : canBeginFrom s
-      · intro hc
-        simp [beginMount, h1, h2, h3] at hc
-      · simpa [beginMount, h1, h2, h3] using h
-    · simpa [beginMount, h1, h2] using h
-  · simpa [beginMount, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hc : s.inst = .running
+  · by_cases hgrow : s.gen < gen
+    · by_cases hcan : canBeginFrom s
+      · have hres : (beginMount s gen).1
+            = { s with mnt := .mounting, gen := gen, regs := 0, cleanupReceipt := false } := by
+          simp [beginMount, hc, hgrow, hcan]
+        rw [hres]
+        refine ⟨?_, ?_, ?_⟩
+        · intro hf
+          simp at hf
+        · intro _
+          dsimp only
+          omega
+        · intro _
+          simp
+      · simpa [beginMount, hc, hgrow, hcan] using And.intro h1 (And.intro h2 h3)
+    · simpa [beginMount, hc, hgrow] using And.intro h1 (And.intro h2 h3)
+  · simpa [beginMount, hc] using And.intro h1 (And.intro h2 h3)
 
 theorem registerItem_inv (s : State) (tokGen : Nat) (h : Inv s) :
     Inv (registerItem s tokGen).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : tokGen = s.gen
-  · by_cases h2 : s.mnt = .mounting
-    · simpa [registerItem, h1, h2] using h
-    · simpa [registerItem, h1, h2] using h
-  · simpa [registerItem, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hg : tokGen = s.gen
+  · by_cases hm : s.mnt = .mounting
+    · have hres : (registerItem s tokGen).1 = { s with regs := s.regs + 1 } := by
+        simp [registerItem, hg, hm]
+      rw [hres]
+      exact ⟨h1, h2, h3⟩
+    · simpa [registerItem, hg, hm] using And.intro h1 (And.intro h2 h3)
+  · simpa [registerItem, hg] using And.intro h1 (And.intro h2 h3)
 
 theorem sealMount_inv (s : State) (tokGen : Nat) (h : Inv s) :
     Inv (sealMount s tokGen).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : tokGen = s.gen
-  · by_cases h2 : s.mnt = .mounting
-    · intro hc
-      simp [sealMount, h1, h2] at hc ⊢
-      have hrel : s.mnt = .released := h hc
-      rw [h2] at hrel
-      exact absurd hrel (by decide)
-    · simpa [sealMount, h1, h2] using h
-  · simpa [sealMount, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hg : tokGen = s.gen
+  · by_cases hm : s.mnt = .mounting
+    · have hres : (sealMount s tokGen).1 = { s with mnt := .active } := by
+        simp [sealMount, hg, hm]
+      rw [hres]
+      have hg0 : 0 < s.gen := h2 (by rw [hm]; decide)
+      refine ⟨?_, ?_, ?_⟩
+      · intro hrc
+        have hrel := h1 hrc
+        rw [hm] at hrel
+        simp at hrel
+      · intro _
+        exact hg0
+      · intro _
+        simp
+    · simpa [sealMount, hg, hm] using And.intro h1 (And.intro h2 h3)
+  · simpa [sealMount, hg] using And.intro h1 (And.intro h2 h3)
 
 theorem unmountBegin_inv (s : State) (tokGen : Nat) (h : Inv s) :
     Inv (unmountBegin s tokGen).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : tokGen = s.gen
-  · by_cases h2 : s.mnt = .mounting ∨ s.mnt = .active
-    · intro hc
-      simp [unmountBegin, h1, h2] at hc ⊢
-      have hrel : s.mnt = .released := h hc
-      rcases h2 with hm | hm
-      · rw [hm] at hrel
-        exact absurd hrel (by decide)
-      · rw [hm] at hrel
-        exact absurd hrel (by decide)
-    · simpa [unmountBegin, h1, h2] using h
-  · simpa [unmountBegin, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hg : tokGen = s.gen
+  · by_cases hm : s.mnt = .mounting ∨ s.mnt = .active
+    · have hres : (unmountBegin s tokGen).1 = { s with mnt := .unmounting } := by
+        simp [unmountBegin, hg, hm]
+      rw [hres]
+      have hg0 : 0 < s.gen :=
+        h2 (by rcases hm with hh | hh <;> rw [hh] <;> decide)
+      refine ⟨?_, ?_, ?_⟩
+      · intro hrc
+        have hrel := h1 hrc
+        rcases hm with hh | hh <;> rw [hh] at hrel <;> simp at hrel
+      · intro _
+        exact hg0
+      · intro _
+        simp
+    · simpa [unmountBegin, hg, hm] using And.intro h1 (And.intro h2 h3)
+  · simpa [unmountBegin, hg] using And.intro h1 (And.intro h2 h3)
 
 theorem acquireLease_inv (s : State) (tokGen : Nat) (h : Inv s) :
     Inv (acquireLease s tokGen).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : tokGen = s.gen
-  · by_cases h2 : s.mnt = .active
-    · intro hc
-      simp [acquireLease, h1, h2] at hc ⊢
-      have hrel : s.mnt = .released := h hc
-      rw [h2] at hrel
-      exact absurd hrel (by decide)
-    · simpa [acquireLease, h1, h2] using h
-  · simpa [acquireLease, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hg : tokGen = s.gen
+  · by_cases hm : s.mnt = .active
+    · have hres : (acquireLease s tokGen).1 = { s with leases := s.leases + 1 } := by
+        simp [acquireLease, hg, hm]
+      rw [hres]
+      have hg0 : 0 < s.gen := h2 (by rw [hm]; decide)
+      refine ⟨?_, ?_, ?_⟩
+      · intro hrc
+        have hrel := h1 hrc
+        rw [hm] at hrel
+        simp at hrel
+      · intro _
+        exact hg0
+      · intro _
+        simp [hm]
+    · simpa [acquireLease, hg, hm] using And.intro h1 (And.intro h2 h3)
+  · simpa [acquireLease, hg] using And.intro h1 (And.intro h2 h3)
 
 theorem releaseLease_inv (s : State) (h : Inv s) : Inv (releaseLease s).1 := by
   unfold Inv at h ⊢
-  by_cases hc : s.leases = 0
-  · simpa [releaseLease, hc] using h
-  · simpa [releaseLease, hc] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hl : s.leases = 0
+  · simpa [releaseLease, hl] using And.intro h1 (And.intro h2 h3)
+  · have hres : (releaseLease s).1 = { s with leases := s.leases - 1 } := by
+      simp [releaseLease, hl]
+    rw [hres]
+    refine ⟨h1, h2, ?_⟩
+    intro hpos
+    exact h3 (by omega)
 
 theorem cleanupComplete_inv (s : State) (h : Inv s) : Inv (cleanupComplete s).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : s.mnt = .unmounting
-  · by_cases h2 : s.leases = 0
-    · intro _
-      simp [cleanupComplete, h1, h2]
-    · simpa [cleanupComplete, h1, h2] using h
-  · simpa [cleanupComplete, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hm : s.mnt = .unmounting
+  · by_cases hl : s.leases = 0
+    · have hres : (cleanupComplete s).1 = { s with mnt := .released } := by
+        simp [cleanupComplete, hm, hl]
+      rw [hres]
+      have hg0 : 0 < s.gen := h2 (by rw [hm]; decide)
+      refine ⟨?_, ?_, ?_⟩
+      · intro _
+        simp
+      · intro _
+        exact hg0
+      · intro _
+        simp
+    · simpa [cleanupComplete, hm, hl] using And.intro h1 (And.intro h2 h3)
+  · simpa [cleanupComplete, hm] using And.intro h1 (And.intro h2 h3)
 
 theorem cleanupTimeout_inv (s : State) (h : Inv s) : Inv (cleanupTimeout s).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : s.mnt = .unmounting
-  · intro hc
-    simp [cleanupTimeout, h1] at hc ⊢
-    have hrel : s.mnt = .released := h hc
-    rw [h1] at hrel
-    exact absurd hrel (by decide)
-  · simpa [cleanupTimeout, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hm : s.mnt = .unmounting
+  · have hres : (cleanupTimeout s).1 = { s with mnt := .quarantined } := by
+      simp [cleanupTimeout, hm]
+    rw [hres]
+    have hg0 : 0 < s.gen := h2 (by rw [hm]; decide)
+    refine ⟨?_, ?_, ?_⟩
+    · intro hrc
+      have hrel := h1 hrc
+      rw [hm] at hrel
+      simp at hrel
+    · intro _
+      exact hg0
+    · intro _
+      simp
+  · simpa [cleanupTimeout, hm] using And.intro h1 (And.intro h2 h3)
 
 theorem receiveReceipt_inv (s : State) (h : Inv s) : Inv (receiveReceipt s).1 := by
   unfold Inv at h ⊢
-  by_cases h1 : s.mnt = .quarantined
-  · intro _
-    simp [receiveReceipt, h1]
-  · simpa [receiveReceipt, h1] using h
+  rcases h with ⟨h1, h2, h3⟩
+  by_cases hm : s.mnt = .quarantined
+  · have hres : (receiveReceipt s).1
+        = { s with mnt := .released, cleanupReceipt := true } := by
+      simp [receiveReceipt, hm]
+    rw [hres]
+    have hg0 : 0 < s.gen := h2 (by rw [hm]; decide)
+    refine ⟨?_, ?_, ?_⟩
+    · intro _
+      simp
+    · intro _
+      exact hg0
+    · intro _
+      simp
+  · simpa [receiveReceipt, hm] using And.intro h1 (And.intro h2 h3)
 
 /-- 所有可达状态都满足不变量 -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
@@ -797,18 +1619,38 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   | cleanupTimeout s _ ih => exact cleanupTimeout_inv s ih
   | receiveReceipt s _ ih => exact receiveReceipt_inv s ih
 
-/-- 开始挂载之后代次不比之前小（成功时严格增大） -/
+/-! ### 单调性与不可达组合 -/
+
+/-- 打开新的一代挂载后挂载代次不回退。 -/
 theorem beginMount_gen_mono (s : State) (gen : Nat) :
     s.gen ≤ (beginMount s gen).1.gen := by
-  unfold beginMount
   by_cases h1 : s.inst = .running
   · by_cases h2 : s.gen < gen
     · by_cases h3 : canBeginFrom s
-      · simp [h1, h2, h3]
+      · have hres : (beginMount s gen).1
+            = { s with mnt := .mounting, gen := gen, regs := 0, cleanupReceipt := false } := by
+          simp [beginMount, h1, h2, h3]
+        rw [hres]
+        dsimp only
         omega
-      · simp [h1, h2, h3]
-    · simp [h1, h2]
-  · simp [h1]
+      · simp [beginMount, h1, h2, h3]
+    · simp [beginMount, h1, h2]
+  · simp [beginMount, h1]
+
+/-- 挂载不在闲置状态时挂载代次一定大于零。 -/
+theorem unreachable_mount_without_gen (s : State) (h : Reachable s) :
+    ¬ (s.mnt ≠ .idle ∧ s.gen = 0) := by
+  have hi := (reachable_inv s h).2.1
+  intro hc
+  have := hi hc.1
+  omega
+
+/-- 闲置状态下不会有未归还的租约。 -/
+theorem unreachable_leases_on_idle (s : State) (h : Reachable s) :
+    ¬ (0 < s.leases ∧ s.mnt = .idle) := by
+  have hi := (reachable_inv s h).2.2
+  intro hc
+  exact hi hc.1 hc.2
 
 end AgentxxVerify.M5Reach
 
@@ -828,6 +1670,8 @@ inductive Reachable : State → Prop
   | expireGrace (s : State) (allDetached : Bool) :
       Reachable s → Reachable (expireGrace s allDetached).1
   | reconnected (s : State) : Reachable s → Reachable (reconnected s).1
+  | setRetainedFrom (s : State) (seq : Nat) :
+      Reachable s → Reachable (setRetainedFrom s seq).1
 
 /-- 状态不变量：没有在所有操作下都成立的字段关系 -/
 def Inv (_s : State) : Prop := True
@@ -842,6 +1686,7 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
   | beginGrace _ _ => trivial
   | expireGrace _ _ _ => trivial
   | reconnected _ _ => trivial
+  | setRetainedFrom _ _ _ => trivial
 
 /-! ### 单调性：`publishedSeq` 只增 -/
 
@@ -893,5 +1738,86 @@ theorem expireGrace_publishedSeq (s : State) (allDetached : Bool) :
 theorem reconnected_publishedSeq (s : State) :
     (reconnected s).1.publishedSeq = s.publishedSeq := by
   by_cases h : s.graceActive = true <;> simp [reconnected, h]
+
+theorem setRetainedFrom_publishedSeq (s : State) (seq : Nat) :
+    (setRetainedFrom s seq).1.publishedSeq = s.publishedSeq := by
+  simp [setRetainedFrom]
+
+/-! ### 单调性：`graceDone` 只增不减 -/
+
+theorem attach_graceDone (s : State) (seq : Nat) :
+    (attach s seq).1.graceDone = s.graceDone := by
+  by_cases h : s.attached = true <;> simp [attach, h]
+
+theorem detach_graceDone (s : State) :
+    (detach s).1.graceDone = s.graceDone := by
+  by_cases h : s.attached = true <;> simp [detach, h]
+
+theorem publish_graceDone (s : State) (seq : Nat) :
+    (publish s seq).1.graceDone = s.graceDone := by
+  unfold publish
+  by_cases h1 : s.attached = true
+  · by_cases h2 : seq ≤ s.publishedSeq <;> simp [h1, h2]
+  · simp [h1]
+
+theorem ack_graceDone (s : State) (seq : Nat) :
+    (ack s seq).1.graceDone = s.graceDone := by
+  unfold ack
+  by_cases h1 : s.attached = true
+  · by_cases h2 : seq < s.watermark
+    · simp [h1, h2]
+    · by_cases h3 : seq > s.publishedSeq <;> simp [h1, h2, h3]
+  · simp [h1]
+
+theorem beginGrace_graceDone (s : State) :
+    (beginGrace s).1.graceDone = s.graceDone := by
+  simp [beginGrace]
+
+/-- 宽限已经取消过之后，任何一次到期操作都不会清掉完成标记。 -/
+theorem expireGrace_graceDone (s : State) (allDetached : Bool)
+    (h : s.graceDone = true) : (expireGrace s allDetached).1.graceDone = true := by
+  unfold expireGrace
+  by_cases h1 : s.graceActive = true
+  · simp [h1, h]
+  · simp [h1, h]
+
+theorem reconnected_graceDone (s : State) :
+    (reconnected s).1.graceDone = s.graceDone := by
+  by_cases h : s.graceActive = true <;> simp [reconnected, h]
+
+theorem setRetainedFrom_graceDone (s : State) (seq : Nat) :
+    (setRetainedFrom s seq).1.graceDone = s.graceDone := by
+  simp [setRetainedFrom]
+
+/-- 宽限只取消一次：取消过一次之后，重新开始宽限也不会再取消。 -/
+theorem grace_once_after_restart (s : State) (h : (expireGrace s true).2 = .ok) :
+    (expireGrace (beginGrace (expireGrace s true).1).1 true).2 ≠ .ok := by
+  have hf : (expireGrace s true).1
+      = { s with graceActive := false, graceDone := true } := by
+    by_cases h1 : s.graceActive = true
+    · by_cases h2 : s.graceDone = true
+      · simp [expireGrace, h1, h2] at h
+      · simp [expireGrace, h1, h2]
+    · simp [expireGrace, h1] at h
+  rw [hf]
+  simp [expireGrace, beginGrace]
+
+/-! ### 反例：这两个字段关系不是可达状态的不变量 -/
+
+/-- 关注时可以带着比已发布序号更大的水位线，`watermark ≤ publishedSeq` 不成立。 -/
+theorem counterexample_watermark_gt_published :
+    ∃ s : State, Reachable s ∧ s.publishedSeq < s.watermark := by
+  refine ⟨(attach {} 1).1, Reachable.attach {} 1 Reachable.init, ?_⟩
+  simp [attach]
+
+/-- 宽限取消过之后还能再开始一次，`graceDone → ¬graceActive` 不成立。 -/
+theorem counterexample_grace_active_after_done :
+    ∃ s : State, Reachable s ∧ s.graceDone = true ∧ s.graceActive = true := by
+  refine ⟨(beginGrace (expireGrace (beginGrace State.init).1 true).1).1,
+    Reachable.beginGrace _
+      (Reachable.expireGrace _ true (Reachable.beginGrace _ Reachable.init)),
+    ?_, ?_⟩
+  · simp [State.init, beginGrace, expireGrace]
+  · simp [State.init, beginGrace, expireGrace]
 
 end AgentxxVerify.M6Reach

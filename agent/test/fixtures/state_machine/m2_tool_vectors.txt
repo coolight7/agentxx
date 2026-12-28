@@ -11,7 +11,7 @@ dispatch 0:1 | wrongPhase
 settle 1:1 | wrongPhase
 grant 0:1 | wrongPhase
 cancel | ok 0:0:1:abortedBefore 1:1:1:abortedBefore
-cancel | ok 
+cancel | ok
 declare 2 2 | ok 2:1
 dispatch 1:1 | wrongEpoch
 decide 1:1 ask 1 | wrongEpoch
@@ -128,7 +128,7 @@ settle 1:2 | staleToken
 resolveAsk 0:2 rejected | wrongEpoch
 declare 0 42 | full
 decide 2:2 allow 2 | wrongEpoch
-cancel | ok 
+cancel | ok
 decide 1:3 ask 1 | wrongEpoch
 declare 1 43 | full
 resolveAsk 2:1 unavailable | staleToken
@@ -185,14 +185,14 @@ settle 2:2 | wrongEpoch
 decide 3:1 ask 0 | staleToken
 grant 0:2 | staleToken
 resolveAsk 1:3 allowedOnce | wrongEpoch
-cancel | ok 
+cancel | ok
 dispatch 3:1 | staleToken
 decide 1:2 deny 1 | staleToken
 dispatch 2:2 | wrongEpoch
 grant 0:3 | wrongEpoch
 resolveAsk 3:1 canceled | staleToken
 declare 1 58 | full
-cancel | ok 
+cancel | ok
 resolveAsk 0:3 rejected | wrongEpoch
 declare 2 59 | full
 publish 3:2 | wrongEpoch
@@ -212,7 +212,7 @@ dispatch 3:3 | wrongEpoch
 decide 3:3 ask 0 | wrongEpoch
 dispatch 2:2 | wrongEpoch
 grant 1:2 | staleToken
-cancel | ok 
+cancel | ok
 grant 3:1 | staleToken
 dispatch 2:2 | wrongEpoch
 dispatch 2:2 | wrongEpoch
@@ -232,7 +232,7 @@ dispatch 1:2 | staleToken
 stepEnd 1 | ok
 resolveAsk 3:3 canceled | staleToken
 grant 3:3 | staleToken
-cancel | ok 
+cancel | ok
 resolveAsk 1:3 rejected | wrongEpoch
 declare 1 67 | ok 3:4
 declare 2 68 | full
@@ -291,11 +291,11 @@ dispatch 3:4 | wrongEpoch
 grant 3:4 | wrongEpoch
 resolveAsk 3:4 rejected | wrongEpoch
 settle 1:4 | wrongEpoch
-cancel | ok 
+cancel | ok
 decide 1:3 allow 1 | staleToken
 stepEnd 0 | ok
 publish 1:3 | staleToken
-cancel | ok 
+cancel | ok
 resolveAsk 3:2 allowedOnce | staleToken
 declare 2 83 | ok 1:5
 declare 0 84 | full
@@ -387,7 +387,7 @@ declare 2 113 | full
 decide 1:5 ask 1 | staleToken
 declare 0 114 | full
 dispatch 0:4 | staleToken
-cancel | ok 
+cancel | ok
 declare 1 115 | full
 decide 2:3 ask 2 | wrongEpoch
 decide 1:4 deny 1 | staleToken
@@ -430,7 +430,7 @@ declare 2 11 | full
 stepEnd 0 | ok
 dispatch 2:1 | wrongEpoch
 resolveAsk 1:1 unavailable | wrongEpoch
-cancel | ok 
+cancel | ok
 stepEnd 1 | ok
 resolveAsk 2:1 canceled | wrongEpoch
 grant 1:1 | staleToken
@@ -466,7 +466,7 @@ dispatch 0:1 | staleToken
 grant 3:1 | staleToken
 declare 2 20 | full
 grant 0:2 | staleToken
-cancel | ok 
+cancel | ok
 decide 0:3 allow 0 | wrongEpoch
 publish 0:2 | staleToken
 grant 3:1 | staleToken
@@ -477,7 +477,7 @@ decide 1:2 deny 1 | wrongEpoch
 dispatch 1:2 | wrongEpoch
 decide 0:3 allow 0 | wrongEpoch
 settle 0:3 | wrongEpoch
-cancel | ok 
+cancel | ok
 grant 0:1 | staleToken
 settle 3:2 | wrongEpoch
 decide 2:1 ask 2 | wrongEpoch
@@ -518,7 +518,7 @@ settle 2:1 | wrongEpoch
 declare 1 28 | full
 declare 2 29 | full
 dispatch 3:2 | wrongEpoch
-cancel | ok 
+cancel | ok
 settle 1:3 | wrongEpoch
 declare 0 30 | full
 declare 1 31 | full
@@ -530,7 +530,7 @@ decide 1:1 allow 1 | staleToken
 stepEnd 1 | ok
 dispatch 3:1 | staleToken
 resolveAsk 1:2 unavailable | staleToken
-cancel | ok 
+cancel | ok
 declare 2 32 | ok 0:4
 declare 0 33 | ok 1:4
 decide 0:2 allow 0 | staleToken
@@ -557,16 +557,16 @@ publish 1:3 | staleToken
 publish 0:4 | staleToken
 declare 0 39 | full
 settle 0:4 | staleToken
-cancel | ok 
+cancel | ok
 declare 1 40 | full
 decide 0:4 ask 0 | staleToken
-cancel | ok 
+cancel | ok
 declare 2 41 | full
 decide 1:4 allow 1 | wrongEpoch
 declare 0 42 | full
 resolveAsk 0:5 canceled | wrongEpoch
 declare 1 43 | full
-cancel | ok 
+cancel | ok
 stepEnd 0 | ok
 decide 1:3 allow 1 | staleToken
 decide 2:2 allow 2 | wrongEpoch
@@ -582,7 +582,7 @@ resolveAsk 3:4 allowedOnce | wrongEpoch
 decide 3:4 ask 0 | wrongEpoch
 decide 1:5 deny 1 | wrongEpoch
 grant 0:6 | wrongEpoch
-cancel | ok 
+cancel | ok
 stepEnd 0 | ok
 declare 2 47 | ok 1:6
 publish 3:4 | wrongEpoch
@@ -622,7 +622,7 @@ publish 1:4 | staleToken
 resolveAsk 0:5 rejected | staleToken
 declare 2 56 | full
 decide 2:2 allow 2 | wrongEpoch
-cancel | ok 
+cancel | ok
 declare 0 57 | full
 declare 1 58 | full
 decide 1:5 deny 1 | staleToken
@@ -660,23 +660,23 @@ grant 0:5 | staleToken
 declare 0 72 | full
 dispatch 3:5 | wrongEpoch
 settle 1:5 | staleToken
-cancel | ok 
+cancel | ok
 declare 1 73 | full
 declare 2 74 | full
 dispatch 0:5 | staleToken
 dispatch 0:6 | wrongEpoch
 resolveAsk 3:3 unavailable | staleToken
-cancel | ok 
+cancel | ok
 resolveAsk 1:6 rejected | wrongEpoch
 declare 0 75 | full
 dispatch 2:3 | wrongEpoch
 decide 0:5 ask 0 | staleToken
 resolveAsk 0:6 rejected | wrongEpoch
-cancel | ok 
+cancel | ok
 declare 1 76 | full
 declare 2 77 | full
-cancel | ok 
-cancel | ok 
+cancel | ok
+cancel | ok
 stepEnd 0 | ok
 declare 0 78 | ok 3:6
 resolveAsk 3:4 rejected | staleToken
@@ -710,9 +710,9 @@ declare 1 88 | full
 declare 2 89 | full
 declare 0 90 | full
 declare 1 91 | full
-cancel | ok 
+cancel | ok
 grant 3:4 | staleToken
-cancel | ok 
+cancel | ok
 stepEnd 0 | ok
 decide 1:6 allow 1 | wrongEpoch
 decide 3:6 allow 0 | staleToken
@@ -763,7 +763,7 @@ settle 2:4 | wrongPhase
 resolveAsk 3:7 canceled | staleToken
 declare 2 110 | ok 3:8
 cancel | ok 107:0:7:abortedBefore 108:1:7:abortedBefore 109:2:4:abortedBefore 110:3:8:abortedBefore
-cancel | ok 
+cancel | ok
 declare 0 111 | full
 decide 3:5 allow 0 | staleToken
 decide 2:3 ask 2 | staleToken

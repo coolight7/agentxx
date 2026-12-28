@@ -78,6 +78,10 @@ def replayRequest (s : State) (afterSeq : Nat) : Replay :=
   else if afterSeq + 1 < s.retainedFrom then .fullSync
   else .range (afterSeq + 1) s.publishedSeq
 
+/-- 告知缓冲窗口里还留着的最早序号（调用方裁掉旧增量之后更新） -/
+def setRetainedFrom (s : State) (seq : Nat) : State × Code :=
+  ({ s with retainedFrom := seq }, .ok)
+
 /-- 开始断线宽限 -/
 def beginGrace (s : State) : State × Code :=
   ({ s with graceActive := true }, .ok)

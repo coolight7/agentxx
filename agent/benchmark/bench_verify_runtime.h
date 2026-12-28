@@ -18,7 +18,7 @@ namespace bench {
 /// - 模型转移的开销: 会话流式输出一轮、收件箱一轮、一次工具调用的完整生命周期、
 ///   一次权限判定 (这些是检查真正干活的部分)
 /// - 检查全部走 Ok 或被过滤的路径: 基准期间不产生日志, 只测正常路径的代价
-/// - 一次迭代里连续做 64 次再取时间, 免得 Windows 约 100 ns 的时钟粒度盖住单次开销
+/// - 一次迭代里连续做 64 次再取时间, 以免 Windows 约 100 ns 的时钟粒度盖住单次开销
 inline void benchVerifyRuntime(BenchReporter& reporter) {
     using namespace agentxx::verify;
 

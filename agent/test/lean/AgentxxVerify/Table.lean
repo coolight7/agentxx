@@ -545,6 +545,68 @@ theorem forgetIf_keeps_other (t : Table R) (k j : Nat) (cond : R → Bool) (h : 
       exact get_del_ne t h
     · simp [forgetIf, hg, hc]
 
+/-! ### 保持三条表级不变式的辅助引理 -/
+
+/-- 登记失败（重复键或满表）时表不变 -/
+theorem insert_not_ok_eq (t : Table R) (k : Nat) (r : R)
+    (h : (t.insert k r).2 ≠ .ok) : (t.insert k r).1 = t := by
+  by_cases hh : t.has k = true
+  · simp [insert, hh]
+  · by_cases hf : t.size ≥ t.cap
+    · simp [insert, hh, hf]
+    · simp [insert, hh, hf] at h
+
+/-- 登记一条满足记录不变式的记录保持三条表级不变式 -/
+theorem insert_keeps (t : Table R) (k : Nat) (r : R) (inv : R → Prop)
+    (hcap : t.size ≤ t.cap) (hu : t.KeysUnique) (hinv : t.RecordsInv inv) (hr : inv r) :
+    (t.insert k r).1.size ≤ (t.insert k r).1.cap ∧ (t.insert k r).1.KeysUnique ∧
+      (t.insert k r).1.RecordsInv inv := by
+  by_cases hok : (t.insert k r).2 = .ok
+  · exact ⟨size_le_cap_of_insert_ok t k r hcap hok,
+      keys_unique_of_insert_ok t k r hu hok,
+      records_inv_of_insert_ok t k r inv hinv hr hok⟩
+  · have heq : (t.insert k r).1 = t := insert_not_ok_eq t k r hok
+    rw [heq]
+    exact ⟨hcap, hu, hinv⟩
+
+/-- 键已经在表里时写记录保持三条表级不变式（不会多出一条记录） -/
+theorem put_keeps (t : Table R) (k : Nat) (r : R) (inv : R → Prop)
+    (hcap : t.size ≤ t.cap) (hu : t.KeysUnique) (hinv : t.RecordsInv inv)
+    (hr : inv r) (hh : t.has k = true) :
+    (t.put k r).size ≤ (t.put k r).cap ∧ (t.put k r).KeysUnique ∧
+      (t.put k r).RecordsInv inv := by
+  refine ⟨?_, ?_, records_inv_put t k r inv hinv hr⟩
+  · rw [size_put_of_has t k r hh, cap_put]
+    exact hcap
+  · unfold KeysUnique at hu ⊢
+    rw [keys_put_of_has t k r hh]
+    exact hu
+
+/-- 表内对一条记录做转移保持三条表级不变式（转移函数保持记录不变式时） -/
+theorem step_keeps (t : Table R) (k : Nat) (f : R → R × Code) (inv : R → Prop)
+    (hcap : t.size ≤ t.cap) (hu : t.KeysUnique) (hinv : t.RecordsInv inv)
+    (hf : ∀ s, inv s → inv (f s).1) :
+    (step t k f).1.size ≤ (step t k f).1.cap ∧ (step t k f).1.KeysUnique ∧
+      (step t k f).1.RecordsInv inv :=
+  ⟨step_size_le_cap t k f hcap, step_keys_unique t k f hu, step_records_inv t k f inv hinv hf⟩
+
+/-- 条件删除保持三条表级不变式 -/
+theorem forgetIf_keeps (t : Table R) (k : Nat) (cond : R → Bool) (inv : R → Prop)
+    (hcap : t.size ≤ t.cap) (hu : t.KeysUnique) (hinv : t.RecordsInv inv) :
+    (forgetIf t k cond).1.size ≤ (forgetIf t k cond).1.cap ∧
+      (forgetIf t k cond).1.KeysUnique ∧ (forgetIf t k cond).1.RecordsInv inv := by
+  by_cases hd : (forgetIf t k cond).2 = true
+  · obtain ⟨s, _, _, hdel⟩ := forgetIf_true t k cond hd
+    rw [hdel]
+    refine ⟨?_, keys_unique_del t k hu, records_inv_del t k inv hinv⟩
+    have h1 := size_del_le t k
+    have h2 := cap_del t k
+    omega
+  · have hfalse : (forgetIf t k cond).2 = false := Bool.eq_false_iff.mpr hd
+    have heq : (forgetIf t k cond).1 = t := forgetIf_false_keeps t k cond hfalse
+    rw [heq]
+    exact ⟨hcap, hu, hinv⟩
+
 end Table
 
 end AgentxxVerify

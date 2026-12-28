@@ -80,6 +80,19 @@ def outcomeText (o : Outcome) : String :=
 def report (op : String) (o : Outcome) : String :=
   s!"{op} | {outcomeText o}"
 
+/-- 取消返回的条目文本：`ok`，后面每条形如 `tag:token:route`（结果没有 token 时写 `-`）
+
+向量生成与 `--expects` 共用这一个写法，结果列表为空时不会多出行尾空格。 -/
+def cancelText (outs : List Outcome) : String :=
+  outs.foldl
+    (fun acc o =>
+      let tk :=
+        match o.token with
+        | some t => tokStr t
+        | none => "-"
+      acc ++ s!" {o.tag}:{tk}:{routeName o.route}")
+    "ok"
+
 /-- 生成器状态：模型状态、随机数、已知凭据池、下一个调用标记 -/
 structure GenState where
   st : State
@@ -146,13 +159,7 @@ def stepPublish (g : GenState) : GenState × String :=
 
 def stepCancel (g : GenState) : GenState × String :=
   let (s2, outs) := cancel g.st
-  let items := outs.map fun o =>
-    let tk :=
-      match o.token with
-      | some t => tokStr t
-      | none => "-"
-    s!"{o.tag}:{tk}:{routeName o.route}"
-  ({ g with st := s2 }, s!"cancel | ok {String.intercalate " " items}")
+  ({ g with st := s2 }, s!"cancel | {cancelText outs}")
 
 def stepEndStep (g : GenState) : GenState × String :=
   let step := g.rng % 3
@@ -645,13 +652,9 @@ def m6Run (g : M6Gen) (op : Nat) (id : Nat) : M6Gen × String :=
       let after := r % (s.publishedSeq + 2)
       (g, s!"replay {id} {after} | {m6ReplayText s after}")
   | 6 =>
-    -- 缓冲窗口起点：模型没有对应函数，直接改字段（C++ 侧也是直接写）
-    match g.tbl.get id with
-    | none => (g, s!"retain {id} 0 | unknown")
-    | some s =>
-      let seq := r % 3
-      ({ g with tbl := g.tbl.put id { s with retainedFrom := seq } },
-        s!"retain {id} {seq} | ok")
+    let seq := r % 3
+    let (tbl2, code) := M6Table.setRetainedFrom g.tbl id seq
+    ({ g with tbl := tbl2 }, s!"retain {id} {seq} | {codeName code}")
   | 7 => m6Out g id s!"beginGrace {id}" M6.beginGrace
   | 8 =>
     let all := r % 2 == 0
@@ -882,13 +885,7 @@ def m2Eval (st : State) (parts : List String) : Option (State × String) :=
     some (s2, outcomeText o)
   | ["cancel"] =>
     let (s2, outs) := cancel st
-    let items := outs.map fun o =>
-      let tk :=
-        match o.token with
-        | some t => tokStr t
-        | none => "-"
-      s!"{o.tag}:{tk}:{routeName o.route}"
-    some (s2, items.foldl (fun acc it => acc ++ " " ++ it) "ok")
+    some (s2, cancelText outs)
   | ["stepEnd", a] => do
     let step ← parseNat a
     let (s2, o) := stepEnd st step
@@ -1108,9 +1105,7 @@ def m6Eval (tbl : Table M6.State) (parts : List String) :
   | ["retain", a, b] => do
     let id ← parseNat a
     let seq ← parseNat b
-    match tbl.get id with
-    | none => some (tbl, "unknown")
-    | some s => some (tbl.put id { s with retainedFrom := seq }, "ok")
+    some (tableStep tbl id (fun s => M6.setRetainedFrom s seq))
   | ["beginGrace", a] => do
     let id ← parseNat a
     some (tableStep tbl id M6.beginGrace)
