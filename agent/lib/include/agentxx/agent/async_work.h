@@ -266,6 +266,8 @@ struct AsyncWorkInternal {
     bool sessionDeliverySuppressed = false;
     /// 受检任务模块 (`verify::TaskModule`) 里这条任务的记录编号 (与提交序号相同)
     uint64_t taskId = 0;
+    /// 结果已被调用方取走（受检模块里登记过 `claim_result`；核对用）
+    bool claimed = false;
 
     AsyncWorkSpec                                 spec;
     std::shared_ptr<neograph::graph::CancelToken> token;

@@ -902,6 +902,43 @@ asio::awaitable<void>
     co_return;
 }
 
+/// 受检会话模块与压缩事务核对（中等）
+/// - 开事务后 `compacting` 开着, cut / span 与本次记的一致；提交或归还后事务关上
+void verifySessionCompaction(
+    const verify::SessionModule& mod,
+    bool                         compacting,
+    uint64_t                     cut,
+    uint64_t                     spanEnd,
+    std::string_view             when
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto& rec = mod.record();
+        if (rec.compacting != compacting) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "session model record",
+                fmt::format("compaction at {}", when),
+                fmt::format("compacting model={} product={}", rec.compacting, compacting)
+            );
+            return;
+        }
+        if (compacting && (rec.compactCut != cut || rec.compactSpan != spanEnd)) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "session model record",
+                fmt::format("compaction at {}", when),
+                fmt::format(
+                    "model cut={} span={} product cut={} span={}",
+                    rec.compactCut,
+                    rec.compactSpan,
+                    cut,
+                    spanEnd
+                )
+            );
+        }
+    }
+}
+
 asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
     SummarizationMiddlewareHandle::runCompaction(
         std::string_view             sessionId,
@@ -972,13 +1009,23 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
     [[maybe_unused]] const auto compactCut   = static_cast<uint64_t>(session->messages().size());
     [[maybe_unused]] const auto compactSpan  = static_cast<uint64_t>(oldTokens);
     if constexpr (verify::kRuntimeChecks) {
+        const auto beginCode = sessionModel.compaction_begin(compactCut, compactSpan);
         verify::checkf(
             verify::CheckLevel::Low,
             "session model compaction_begin",
-            sessionModel.compaction_begin(compactCut, compactSpan),
+            beginCode,
             "cut={}",
             compactCut
         );
+        if (beginCode == verify::Code::Ok) {
+            verifySessionCompaction(
+                sessionModel,
+                true,
+                compactCut,
+                compactSpan,
+                "begin"
+            );
+        }
     }
     struct CompactionGuard {
         verify::SessionModule* model = nullptr;
@@ -987,6 +1034,7 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
             if constexpr (verify::kRuntimeChecks) {
                 if (model != nullptr && !done) {
                     (void)model->compaction_abort();
+                    verifySessionCompaction(*model, false, 0, 0, "abort");
                 }
             }
         }
@@ -1183,17 +1231,21 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
     );
     // 受检会话模块: 压缩事务提交 (改写用量), 之后不再归还位置
     if constexpr (verify::kRuntimeChecks) {
+        const auto commitCode = sessionModel.compaction_commit(
+            compactCut,
+            compactSpan,
+            static_cast<uint64_t>(newTokens)
+        );
         verify::checkf(
             verify::CheckLevel::Low,
             "session model compaction_commit",
-            sessionModel.compaction_commit(
-                compactCut,
-                compactSpan,
-                static_cast<uint64_t>(newTokens)
-            ),
+            commitCode,
             "cut={}",
             compactCut
         );
+        if (commitCode == verify::Code::Ok) {
+            verifySessionCompaction(sessionModel, false, 0, 0, "commit");
+        }
     }
     compactionGuard.done = true;
 

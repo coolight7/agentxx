@@ -723,40 +723,45 @@ void PluginManager::extensionBeginUnmount(uint64_t recordId, std::string_view pl
 
 void PluginManager::extensionCompleteUnmount(uint64_t recordId, std::string_view pluginName) {
     if constexpr (verify::kRuntimeChecks) {
-        std::lock_guard lock(extensionMutex_);
-        const auto*     rec = extensionModule_.find(recordId);
-        if (rec == nullptr || rec->mnt != verify::MountState::Unmounting) {
-            return;
-        }
-        const auto code = extensionModule_.cleanup_complete(recordId);
-        if (code == verify::Code::NotDrained) {
-            // 还有插件调用在跑（租约没归零）: 按清理超时处理, 这一代隔离到最后一个租约归还
+        const auto finish = [&]() {
+            std::lock_guard lock(extensionMutex_);
+            const auto*     rec = extensionModule_.find(recordId);
+            if (rec == nullptr || rec->mnt != verify::MountState::Unmounting) {
+                return;
+            }
+            const auto code = extensionModule_.cleanup_complete(recordId);
+            if (code == verify::Code::NotDrained) {
+                // 还有插件调用在跑（租约没归零）: 按清理超时处理, 这一代隔离到最后一个租约归还
+                reportExtensionModel(
+                    "extension model cleanup_timeout",
+                    pluginName,
+                    extensionModule_.cleanup_timeout(recordId)
+                );
+                return;
+            }
+            if (code != verify::Code::Ok) {
+                reportExtensionModel("extension model cleanup_complete", pluginName, code);
+                return;
+            }
+            // 清理完成（Released）: 停止、销毁并回收记录名额
             reportExtensionModel(
-                "extension model cleanup_timeout",
+                "extension model stop_instance",
                 pluginName,
-                extensionModule_.cleanup_timeout(recordId)
+                extensionModule_.stop_instance(recordId)
             );
-            return;
-        }
-        if (code != verify::Code::Ok) {
-            reportExtensionModel("extension model cleanup_complete", pluginName, code);
-            return;
-        }
-        // 清理完成（Released）: 停止、销毁并回收记录名额
-        reportExtensionModel(
-            "extension model stop_instance",
-            pluginName,
-            extensionModule_.stop_instance(recordId)
-        );
-        reportExtensionModel(
-            "extension model destroy_instance",
-            pluginName,
-            extensionModule_.destroy_instance(recordId)
-        );
-        const auto* after = extensionModule_.find(recordId);
-        if (after != nullptr && after->inst == verify::InstState::Destroyed) {
-            (void)extensionModule_.forget(recordId);
-        }
+            reportExtensionModel(
+                "extension model destroy_instance",
+                pluginName,
+                extensionModule_.destroy_instance(recordId)
+            );
+            const auto* after = extensionModule_.find(recordId);
+            if (after != nullptr && after->inst == verify::InstState::Destroyed) {
+                (void)extensionModule_.forget(recordId);
+            }
+        };
+        finish();
+        // 高等级核对: 卸载收尾之后把挂载表整表过一遍
+        verifyExtensionMountsAll();
     }
 }
 

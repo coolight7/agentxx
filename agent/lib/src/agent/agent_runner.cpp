@@ -40,6 +40,44 @@ AGENTXX_NOINLINE asio::awaitable<neograph::graph::RunResult> engineResumeAsync(
 
 } // namespace
 
+namespace {
+
+/// 受检会话模块与轮次/步骤核对（中等）
+/// - 开轮之后轮次在进行；开步之后步骤开着；收步之后步骤关了、轮次还在；收轮之后轮次结束
+/// - 写入代次也要与作用域记住的代次一致
+void verifySessionTurn(
+    const verify::SessionModule& mod,
+    uint64_t                     epoch,
+    bool                         turnActive,
+    bool                         stepOpen,
+    std::string_view             when,
+    std::string_view             sessionId
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto& rec = mod.record();
+        if (rec.turnActive == turnActive && rec.stepOpen == stepOpen
+            && rec.writerEpoch == epoch) {
+            return;
+        }
+        verify::reportMismatch(
+            verify::CheckLevel::Medium,
+            "session model record",
+            fmt::format("session=`{}` at {}", sessionId, when),
+            fmt::format(
+                "turnActive model={} product={} stepOpen model={} product={} writerEpoch model={} product={}",
+                rec.turnActive,
+                turnActive,
+                rec.stepOpen,
+                stepOpen,
+                rec.writerEpoch,
+                epoch
+            )
+        );
+    }
+}
+
+} // namespace
+
 SessionTurnScope::SessionTurnScope(
     Session&                      session,
     std::string_view              sessionId,
@@ -70,6 +108,7 @@ SessionTurnScope::SessionTurnScope(
             "session=`{}`",
             sessionId
         );
+        verifySessionTurn(model_, epoch_, true, true, "begin", sessionId);
     }
 }
 
@@ -83,6 +122,14 @@ SessionTurnScope::~SessionTurnScope() {
 void SessionTurnScope::cancelAndSync() {
     if constexpr (verify::kRuntimeChecks) {
         model_.cancel();
+        verifySessionTurn(
+            model_,
+            model_.record().writerEpoch,
+            false,
+            false,
+            "cancel",
+            sessionId_
+        );
     }
     if (session_ != nullptr) {
         syncSessionWriterEpoch(store_, sessionId_, *session_);
@@ -108,6 +155,7 @@ void SessionTurnScope::finish(std::string_view sessionId) {
             cancelAndSync();
             return;
         }
+        verifySessionTurn(model_, epoch_, true, false, "end_step", sessionId);
         if (const auto code = model_.end_turn(epoch_); code != verify::Code::Ok) {
             verify::checkf(
                 verify::CheckLevel::Low,
@@ -117,6 +165,8 @@ void SessionTurnScope::finish(std::string_view sessionId) {
                 sessionId
             );
             cancelAndSync();
+        } else {
+            verifySessionTurn(model_, epoch_, false, false, "end_turn", sessionId);
         }
     }
 }

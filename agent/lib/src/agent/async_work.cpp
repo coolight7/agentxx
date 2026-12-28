@@ -166,6 +166,18 @@ void verifyTaskRecord(const verify::TaskModule& mod, uint64_t taskId, const Asyn
                 fmt::format("delivered model={} product={}", modelDelivered, entry.delivered)
             );
         }
+        if (rec->claimed != entry.internal.claimed) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "task model record",
+                fmt::format("id={}", taskId),
+                fmt::format(
+                    "claimed model={} product={}",
+                    rec->claimed,
+                    entry.internal.claimed
+                )
+            );
+        }
     }
 }
 
@@ -1504,13 +1516,17 @@ void AsyncWorkManager::finishEntry(
             if (resultClaimed && it->second.state == AsyncWorkState::Finished) {
                 // 结果已被调用方取走 (主动取消接管): 只能取走一次
                 if constexpr (verify::kRuntimeChecks) {
+                    const auto claimCode = taskModule_.claim_result(taskId);
                     verify::checkf(
                         verify::CheckLevel::Low,
                         "task model claimResult",
-                        taskModule_.claim_result(taskId),
+                        claimCode,
                         "id={}",
                         taskId
                     );
+                    if (claimCode == verify::Code::Ok) {
+                        it->second.internal.claimed = true;
+                    }
                 }
             }
             // 中等核对: 这一条的状态与投递标记要和模型记录一致
@@ -1811,13 +1827,27 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminalImp
         it->second.internal.waiters.push_back(ticket);
         // 受检任务模块: 登记等待者 (结果只交给等待方)
         if constexpr (verify::kRuntimeChecks) {
+            const auto waiterCode
+                = manager->taskModule_.register_waiter(it->second.internal.taskId);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "task model registerWaiter",
-                manager->taskModule_.register_waiter(it->second.internal.taskId),
+                waiterCode,
                 "id={}",
                 it->second.internal.taskId
             );
+            if (waiterCode == verify::Code::Ok) {
+                // 中等核对: 登记之后模型记录里「有等待者」
+                const auto* rec = manager->taskModule_.find(it->second.internal.taskId);
+                if (rec == nullptr || !rec->hasWaiter) {
+                    verify::reportMismatch(
+                        verify::CheckLevel::Medium,
+                        "task model record",
+                        fmt::format("id={} at registerWaiter", it->second.internal.taskId),
+                        fmt::format("hasWaiter model={}", rec != nullptr && rec->hasWaiter)
+                    );
+                }
+            }
         }
     }
 

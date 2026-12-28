@@ -263,6 +263,30 @@ bool SessionRuntime::publish(WireMessage msg) {
 
 namespace {
 
+/// 受检会话模块与收件箱核对（中等）
+/// - 认领之后认领开着且有未提交的条目；提交或放弃之后认领关上、没有未提交的条目
+void verifySessionInbox(const verify::SessionModule& mod, bool claimOpen, std::string_view when) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto& rec = mod.record();
+        const bool  ok  = rec.claimOpen == claimOpen
+                         && (claimOpen ? rec.inboxClaimed > 0 : rec.inboxClaimed == 0);
+        if (ok) {
+            return;
+        }
+        verify::reportMismatch(
+            verify::CheckLevel::Medium,
+            "session model record",
+            fmt::format("inbox at {}", when),
+            fmt::format(
+                "claimOpen model={} product={} inboxClaimed={}",
+                rec.claimOpen,
+                claimOpen,
+                rec.inboxClaimed
+            )
+        );
+    }
+}
+
 /// 受检订阅模块与连接核对（中等）: 刚发布的序号要写进模型记录
 void verifySubscriberPublished(
     const verify::SubscriberModule& mod, uint64_t subId, uint64_t seq
@@ -369,13 +393,26 @@ void SessionRuntime::syncSubscriberRetainedFrom(uint64_t subId) {
             const auto* rec = subscriberModule_.find(subId);
             retained        = (rec != nullptr ? rec->publishedSeq : 0) + 1;
         }
+        const auto code = subscriberModule_.set_retained_from(subId, retained);
         verify::checkf(
             verify::CheckLevel::Low,
             "subscriber model retainedFrom",
-            subscriberModule_.set_retained_from(subId, retained),
+            code,
             "conn={}",
             subId
         );
+        if (code == verify::Code::Ok) {
+            // 中等核对: 缓冲窗口起点要写进模型记录
+            const auto* rec = subscriberModule_.find(subId);
+            if (rec == nullptr || rec->retainedFrom != retained) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "subscriber model record",
+                    fmt::format("conn={} retainedFrom", subId),
+                    fmt::format("model retainedFrom={}", rec != nullptr ? rec->retainedFrom : 0)
+                );
+            }
+        }
     }
 }
 
@@ -981,12 +1018,16 @@ void SessionRuntime::persistInputDropped(std::string_view id) {
                     "inbox",
                     model.claim_input()
                 );
+                const auto dropCode = model.drop_claim();
                 verify::check(
                     verify::CheckLevel::Low,
                     "session model drop_claim",
                     "inbox",
-                    model.drop_claim()
+                    dropCode
                 );
+                if (dropCode == verify::Code::Ok) {
+                    verifySessionInbox(model, false, "drop_claim");
+                }
             }
         }
     }
@@ -2300,6 +2341,7 @@ asio::awaitable<void> SessionRuntime::run() {
                     "inbox",
                     model.claim_input()
                 );
+                verifySessionInbox(model, true, "claim_input");
             }
         }
 
@@ -2317,12 +2359,17 @@ asio::awaitable<void> SessionRuntime::run() {
         // 受检会话模块: 认领的条目已投递并进入终态
         if constexpr (verify::kRuntimeChecks) {
             if (auto claimedSession = session(); claimedSession && !currentItem.id.empty()) {
+                auto&      model      = claimedSession->sessionModule();
+                const auto commitCode = model.commit_claim();
                 verify::check(
                     verify::CheckLevel::Low,
                     "session model commit_claim",
                     "inbox",
-                    claimedSession->sessionModule().commit_claim()
+                    commitCode
                 );
+                if (commitCode == verify::Code::Ok) {
+                    verifySessionInbox(model, false, "commit_claim");
+                }
             }
         }
 

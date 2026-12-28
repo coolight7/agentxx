@@ -44,6 +44,16 @@ const ExtensionRecord* ExtensionModule::find(uint64_t id) const noexcept {
     return nullptr;
 }
 
+uint32_t ExtensionModule::used_count() const noexcept {
+    uint32_t count = 0;
+    for (const auto& rec : records_) {
+        if (rec.used) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 ExtensionRecord* ExtensionModule::locate(uint64_t id) noexcept {
     for (auto& rec : records_) {
         if (rec.used && rec.id == id) {

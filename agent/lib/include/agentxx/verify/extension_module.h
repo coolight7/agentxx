@@ -92,6 +92,8 @@ public:
     [[nodiscard]] uint32_t capacity() const noexcept {
         return static_cast<uint32_t>(records_.size());
     }
+    /// 在用的记录条数（诊断与全表核对用）
+    [[nodiscard]] uint32_t used_count() const noexcept;
     /// 查询某条记录（不存在返回 nullptr；诊断与测试用）
     [[nodiscard]] const ExtensionRecord* find(uint64_t id) const noexcept;
 

@@ -12,6 +12,21 @@ namespace agent {
 
 namespace {
 
+/// 受检会话模块与一次日志写入核对（中等）: 写入结束后不能还留着没提交的准备
+void verifySessionJournalIdle(const verify::SessionModule& model, std::string_view when) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto& rec = model.record();
+        if (rec.pending || rec.pendingCount != 0) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "session model record",
+                fmt::format("journal at {}", when),
+                fmt::format("pending={} pendingCount={}", rec.pending, rec.pendingCount)
+            );
+        }
+    }
+}
+
 /// 持久化写入失败时提示一次
 ///
 /// - 仅在"同一失败原因尚未提示过"时向展示历史追加一条 `Role::Tip` 行并下发
@@ -87,9 +102,12 @@ bool writeSessionJournalEvent(
         if (ok) {
             if (const auto code = model.commit(1); code != verify::Code::Ok) {
                 verify::check(verify::CheckLevel::Low, "session model commit", "session", code);
+            } else {
+                verifySessionJournalIdle(model, "commit");
             }
         } else if (prepared) {
             (void)model.release();
+            verifySessionJournalIdle(model, "release");
         }
         return ok;
     }

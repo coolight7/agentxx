@@ -54,6 +54,28 @@ void verifySessionStream(
     }
 }
 
+/// 受检会话模块与流式定稿核对（中等）
+/// - 定稿结束流式输出, 并为这条消息占下一条日志序号（`pending` 且 `pendingCount = 1`）
+/// - 没提交就先把占下的位置还回去的场合（已刷出待写队列）不核对
+void verifySessionStreamFinalized(const verify::SessionModule& mod) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto& rec = mod.record();
+        if (rec.streamOpen || !rec.pending || rec.pendingCount != 1) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "session model record",
+                "session",
+                fmt::format(
+                    "stream finalize: streamOpen={} pending={} pendingCount={}",
+                    rec.streamOpen,
+                    rec.pending,
+                    rec.pendingCount
+                )
+            );
+        }
+    }
+}
+
 } // namespace
 
 AgentContext::AgentContext() = default;
@@ -208,12 +230,16 @@ std::string Session::finalizeStreamingView(ViewMessage finalMsg) {
             }
             // 定稿为整条消息占好一条日志序号 (pendingCount = 1), 这条消息写入日志时
             // 直接提交这一条
+            const auto finalizeCode = sessionModule_.stream_finalize();
             verify::check(
                 verify::CheckLevel::Low,
                 "session model stream_finalize",
                 "session",
-                sessionModule_.stream_finalize()
+                finalizeCode
             );
+            if (finalizeCode == verify::Code::Ok) {
+                verifySessionStreamFinalized(sessionModule_);
+            }
         }
     }
     const auto id = viewHistory_.finalizeStreaming(std::move(finalMsg));
@@ -348,18 +374,39 @@ void SessionsManager::restoreSessionFrom(
     // 受检会话模块: 按日志的已提交序号对齐进度 (已分配序号与已提交序号都从它起算);
     // 写入代次取会话库 meta 里的 writer_epoch (模块自己已经前进过时保留较大的值)
     if constexpr (verify::kRuntimeChecks) {
+        const auto openCode = session->sessionModule().open(
+            std::max(session->sessionModule().record().writerEpoch, writerEpoch),
+            journalSeq,
+            journalSeq
+        );
         verify::checkf(
             verify::CheckLevel::Low,
             "session model open",
-            session->sessionModule().open(
-                std::max(session->sessionModule().record().writerEpoch, writerEpoch),
-                journalSeq,
-                journalSeq
-            ),
+            openCode,
             "session=`{}` seq={}",
             sessionId,
             journalSeq
         );
+        if (openCode == verify::Code::Ok) {
+            // 中等核对: 打开之后三个进度字段对齐到库里读到的值
+            const auto& rec = session->sessionModule().record();
+            if (rec.lastSeq != journalSeq || rec.committedSeq != journalSeq
+                || rec.writerEpoch < writerEpoch) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "session model record",
+                    fmt::format("session=`{}` at open", sessionId),
+                    fmt::format(
+                        "lastSeq={} committedSeq={} writerEpoch={} (journal={} epoch={})",
+                        rec.lastSeq,
+                        rec.committedSeq,
+                        rec.writerEpoch,
+                        journalSeq,
+                        writerEpoch
+                    )
+                );
+            }
+        }
     }
     session->setStoreHooks(
         makeSessionStoreHooks(store, std::string{sessionId}, session, toolArgsNormalizer)

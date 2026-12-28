@@ -400,6 +400,9 @@ public:
     /// 归还一个扩展租约；隔离中的记录在租约归零后补记清理应答并收尾
     void extensionReleaseLease(uint64_t recordId, std::string_view pluginName);
 
+    /// 全表核对（高等级）：每个挂载的记录编号都要在模块里有记录，且状态与产品一致
+    void verifyExtensionMountsAll();
+
     /// 执行图定义的占用者 (多挂载时取第一个非空占用者)
     std::string graphDefinitionOwner() const;
 

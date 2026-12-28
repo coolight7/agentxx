@@ -1172,6 +1172,84 @@ asio::awaitable<agentxx::util::ToolResult> ToolcallWrapNode::execTool(
     co_return co_await finalizeToolCall(prepared, std::move(raw));
 }
 
+namespace {
+
+/// 受检工具模块（verify::ToolModule）里的阶段名（核对不一致时写进日志）
+const char* toolPhaseName(verify::CallPhase phase) {
+    switch (phase) {
+        case verify::CallPhase::Free:
+            return "free";
+        case verify::CallPhase::Declared:
+            return "declared";
+        case verify::CallPhase::Denied:
+            return "denied";
+        case verify::CallPhase::AskPending:
+            return "askPending";
+        case verify::CallPhase::AskRejected:
+            return "askRejected";
+        case verify::CallPhase::Granted:
+            return "granted";
+        case verify::CallPhase::GrantIssued:
+            return "grantIssued";
+        case verify::CallPhase::Dispatched:
+            return "dispatched";
+        case verify::CallPhase::Settled:
+            return "settled";
+        case verify::CallPhase::Published:
+            return "published";
+        case verify::CallPhase::CanceledBefore:
+            return "canceledBefore";
+        case verify::CallPhase::CanceledAfter:
+            return "canceledAfter";
+    }
+    return "?";
+}
+
+/// 受检工具模块与调用进度核对（中等）: 位置上的阶段要和产品进度一致
+void verifyToolCallPhase(
+    const verify::ToolModule& mod,
+    const verify::CallToken&  token,
+    verify::CallPhase         expected,
+    std::string_view          when,
+    size_t                    index
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        const auto phase = mod.phase_of(token.slot());
+        if (phase == expected) {
+            return;
+        }
+        verify::reportMismatch(
+            verify::CheckLevel::Medium,
+            "toolcall model record",
+            fmt::format("index={} at {}", index, when),
+            fmt::format("phase model={} product={}", toolPhaseName(phase), toolPhaseName(expected))
+        );
+    }
+}
+
+/// 高等级核对: 步骤结束后模块里的位置都应回收（阶段为空闲）
+void verifyToolSlotsFree(const verify::ToolModule& mod) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (!verify::levelEnabled(verify::CheckLevel::High)) {
+            return;
+        }
+        for (uint32_t slot = 0; slot < mod.capacity(); ++slot) {
+            const auto phase = mod.phase_of(slot);
+            if (phase == verify::CallPhase::Free) {
+                continue;
+            }
+            verify::reportMismatch(
+                verify::CheckLevel::High,
+                "toolcall model records",
+                fmt::format("slot={}", slot),
+                fmt::format("phase={} after step_end", toolPhaseName(phase))
+            );
+        }
+    }
+}
+
+} // namespace
+
 asio::awaitable<void> ToolcallWrapNode::baseRun(
     std::vector<std::shared_ptr<agentxx::middleware::BaseMiddlewareHandleInterface>>& handles,
     neograph::graph::NodeInput&                                                       in,
@@ -1262,13 +1340,24 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
     // 声明一次调用 (返回是否拿到凭据)
     auto declareCall = [&](size_t index) {
         if constexpr (verify::kRuntimeChecks) {
+            const auto code
+                = toolModule.declare(0, static_cast<uint32_t>(index), &callTokens[index]);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify declare",
-                toolModule.declare(0, static_cast<uint32_t>(index), &callTokens[index]),
+                code,
                 "index={}",
                 index
             );
+            if (code == verify::Code::Ok && callTokens[index]) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::Declared,
+                    "declare",
+                    index
+                );
+            }
             if (session) {
                 verify::checkf(
                     verify::CheckLevel::Low,
@@ -1286,13 +1375,24 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             if (!callTokens[index]) {
                 return;
             }
+            const auto denyCode
+                = toolModule.decide(*callTokens[index], verify::ToolDecision::Deny, 0);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify decide(deny)",
-                toolModule.decide(*callTokens[index], verify::ToolDecision::Deny, 0),
+                denyCode,
                 "index={}",
                 index
             );
+            if (denyCode == verify::Code::Ok) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::Denied,
+                    "decide(deny)",
+                    index
+                );
+            }
         }
     };
     // 要执行的调用: 允许并签发一次性授权
@@ -1301,10 +1401,12 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             if (!callTokens[index]) {
                 return;
             }
+            const auto decideCode
+                = toolModule.decide(*callTokens[index], verify::ToolDecision::Allow, 0);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify decide(allow)",
-                toolModule.decide(*callTokens[index], verify::ToolDecision::Allow, 0),
+                decideCode,
                 "index={}",
                 index
             );
@@ -1315,6 +1417,15 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 "index={}",
                 index
             );
+            if (decideCode == verify::Code::Ok && callGrants[index]) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::GrantIssued,
+                    "grant",
+                    index
+                );
+            }
         }
     };
     // 询问后允许: 判定为「询问」并记下询问凭据, 再喂入「允许一次」的结果 (签发一次性授权)
@@ -1324,27 +1435,39 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 return;
             }
             std::optional<verify::AskToken> askToken;
+            const auto                      askDecide
+                = toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify decide(ask)",
-                toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken),
+                askDecide,
                 "index={}",
                 index
             );
-            if (!askToken) {
+            if (askDecide != verify::Code::Ok || !askToken) {
                 return;
             }
+            const auto resolved = toolModule.resolve_ask(
+                *askToken,
+                verify::AskOutcome::AllowedOnce,
+                &callGrants[index]
+            );
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify resolve_ask",
-                toolModule.resolve_ask(
-                    *askToken,
-                    verify::AskOutcome::AllowedOnce,
-                    &callGrants[index]
-                ),
+                resolved,
                 "index={}",
                 index
             );
+            if (resolved == verify::Code::Ok && callGrants[index]) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::GrantIssued,
+                    "resolve_ask(allowed)",
+                    index
+                );
+            }
         }
     };
     // 询问后被拒 / 问不到人: 判定为「询问」, 再喂入询问结果 (终态: 询问被拒)
@@ -1354,23 +1477,35 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 return;
             }
             std::optional<verify::AskToken> askToken;
+            const auto                      askDecide
+                = toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify decide(ask)",
-                toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken),
+                askDecide,
                 "index={}",
                 index
             );
-            if (!askToken) {
+            if (askDecide != verify::Code::Ok || !askToken) {
                 return;
             }
+            const auto resolved = toolModule.resolve_ask(*askToken, outcome, nullptr);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify resolve_ask",
-                toolModule.resolve_ask(*askToken, outcome, nullptr),
+                resolved,
                 "index={}",
                 index
             );
+            if (resolved == verify::Code::Ok) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::AskRejected,
+                    "resolve_ask(rejected)",
+                    index
+                );
+            }
         }
     };
     // 执行前派发: 授权只能派发一次
@@ -1379,13 +1514,24 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             if (!callGrants[index]) {
                 return;
             }
+            const auto dispatchCode
+                = toolModule.dispatch(*callGrants[index], &callDispatches[index]);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify dispatch",
-                toolModule.dispatch(*callGrants[index], &callDispatches[index]),
+                dispatchCode,
                 "index={}",
                 index
             );
+            if (dispatchCode == verify::Code::Ok && callTokens[index]) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::Dispatched,
+                    "dispatch",
+                    index
+                );
+            }
         }
     };
     // 结果发布: 结算一次, 发布一次
@@ -1405,21 +1551,42 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 return;
             }
             std::optional<verify::SettleToken> settleToken;
+            const auto                         settleCode
+                = toolModule.settle(*callDispatches[index], &settleToken);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "toolcall verify settle",
-                toolModule.settle(*callDispatches[index], &settleToken),
+                settleCode,
                 "index={}",
                 index
             );
+            if (settleCode == verify::Code::Ok && callTokens[index]) {
+                verifyToolCallPhase(
+                    toolModule,
+                    *callTokens[index],
+                    verify::CallPhase::Settled,
+                    "settle",
+                    index
+                );
+            }
             if (settleToken) {
+                const auto publishCode = toolModule.publish(*settleToken);
                 verify::checkf(
                     verify::CheckLevel::Low,
                     "toolcall verify publish",
-                    toolModule.publish(*settleToken),
+                    publishCode,
                     "index={}",
                     index
                 );
+                if (publishCode == verify::Code::Ok && callTokens[index]) {
+                    verifyToolCallPhase(
+                        toolModule,
+                        *callTokens[index],
+                        verify::CallPhase::Published,
+                        "publish",
+                        index
+                    );
+                }
             }
         }
     };
@@ -1802,6 +1969,9 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 "unsettled={}",
                 missingCount
             );
+        } else {
+            // 高等级核对: 步骤结束后位置都已回收
+            verifyToolSlotsFree(toolModule);
         }
     }
 

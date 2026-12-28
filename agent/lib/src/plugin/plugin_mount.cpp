@@ -242,6 +242,34 @@ void verifyExtensionMountState(
         const bool productActive   = entry.mount.pluginMounted && entry.mount.resourcesFrozen;
         const bool modelMounting   = rec->mnt == verify::MountState::Mounting;
         const bool modelActive     = rec->mnt == verify::MountState::Active;
+        if (rec->inst != verify::InstState::Running) {
+            // 记录还在的挂载: 实例应当是运行中的（停掉/销毁后清理完成就回收记录）
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "extension model record",
+                fmt::format(
+                    "plugin=`{}` id={} at {}",
+                    entry.inst->name,
+                    entry.mount.extensionRecordId,
+                    when
+                ),
+                fmt::format("inst model={}", static_cast<int>(rec->inst))
+            );
+        }
+        if (rec->cleanupReceipt && rec->mnt != verify::MountState::Released) {
+            // 收到清理应答之后挂载一定处于已释放（可达状态不变量）
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "extension model record",
+                fmt::format(
+                    "plugin=`{}` id={} at {}",
+                    entry.inst->name,
+                    entry.mount.extensionRecordId,
+                    when
+                ),
+                fmt::format("cleanupReceipt=true mnt={}", mountStateName(rec->mnt))
+            );
+        }
         if (modelMounting == productMounting && modelActive == productActive) {
             return;
         }
@@ -265,6 +293,45 @@ void verifyExtensionMountState(
 }
 
 } // namespace
+
+void PluginManager::verifyExtensionMountsAll() {
+    if constexpr (verify::kRuntimeChecks) {
+        if (!verify::levelEnabled(verify::CheckLevel::High)) {
+            return;
+        }
+        std::lock_guard lock(extensionMutex_);
+        size_t          tracked = 0;
+        for (const auto& mount : mounts_) {
+            if (!mount) {
+                continue;
+            }
+            for (const auto& entry : mount->entries_) {
+                if (entry.mount.extensionRecordId == 0 || !entry.inst) {
+                    continue;
+                }
+                ++tracked;
+                const auto* rec = extensionModule_.find(entry.mount.extensionRecordId);
+                if (rec == nullptr) {
+                    verify::reportMismatch(
+                        verify::CheckLevel::High,
+                        "extension model records",
+                        fmt::format(
+                            "plugin=`{}` id={}",
+                            entry.inst->name,
+                            entry.mount.extensionRecordId
+                        ),
+                        "missing in model"
+                    );
+                    continue;
+                }
+                verifyExtensionMountState(*this, entry, "all");
+            }
+        }
+        // 模块里比挂载表里的条目多出来的记录不算不一致: 隔离中的记录在卸载完成
+        // 之后还会留到收到清理应答
+        (void)tracked;
+    }
+}
 
 void PluginMount::extensionBeginMount(PluginInstance& inst) {
     auto host = host_.lock();

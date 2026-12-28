@@ -253,16 +253,31 @@ void PermissionMiddlewareHandle::selectPolicyMode(uint32_t modeId, bool requires
     if constexpr (verify::kRuntimeChecks) {
         if (registeredModeId_ != 0 && registeredModeId_ != modeId) {
             // 换用另一个模式：先撤销上一个登记的模式（登记与撤销成对）
+            const auto before = policy_.mode_generation();
+            const auto code   = policy_.unregister_mode(registeredModeId_);
             verify::checkf(
                 verify::CheckLevel::Low,
                 "policy model unregister_mode",
-                policy_.unregister_mode(registeredModeId_),
+                code,
                 "mode={}",
                 registeredModeId_
             );
+            if (code == verify::Code::Ok && policy_.mode_generation() <= before) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "policy model record",
+                    fmt::format("mode={} at unregister_mode", registeredModeId_),
+                    fmt::format(
+                        "modeGen did not advance: {} -> {}",
+                        before,
+                        policy_.mode_generation()
+                    )
+                );
+            }
             registeredModeId_ = 0;
         }
         if (registeredModeId_ == 0 && policy_.find_mode(modeId) == nullptr) {
+            const auto before = policy_.mode_generation();
             const auto code
                 = policy_.register_mode(modeId, verify::ModeSource::Builtin, requiresAsk);
             verify::checkf(
@@ -274,6 +289,18 @@ void PermissionMiddlewareHandle::selectPolicyMode(uint32_t modeId, bool requires
             );
             if (code == verify::Code::Ok) {
                 registeredModeId_ = modeId;
+                if (policy_.mode_generation() <= before) {
+                    verify::reportMismatch(
+                        verify::CheckLevel::Medium,
+                        "policy model record",
+                        fmt::format("mode={} at register_mode", modeId),
+                        fmt::format(
+                            "modeGen did not advance: {} -> {}",
+                            before,
+                            policy_.mode_generation()
+                        )
+                    );
+                }
             }
         }
         verify::checkf(
@@ -324,7 +351,28 @@ void PermissionMiddlewareHandle::setFilesystemPermission(
     if (!norm.empty()) {
         ruleHistory_.push_back(RuleRecord{.path = norm, .op = op, .index = index});
         // 规则变更推进策略代次（旧代次上的判定按过期处理）
-        (void)policy_.remember_rule();
+        if constexpr (verify::kRuntimeChecks) {
+            const auto genBefore = policy_.policy_generation();
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "policy model remember_rule",
+                policy_.remember_rule(),
+                "scope={}",
+                index
+            );
+            if (policy_.policy_generation() <= genBefore) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "policy model record",
+                    fmt::format("scope={} at remember_rule", index),
+                    fmt::format(
+                        "policyGen did not advance: {} -> {}",
+                        genBefore,
+                        policy_.policy_generation()
+                    )
+                );
+            }
+        }
     }
 }
 

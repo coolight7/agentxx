@@ -557,6 +557,24 @@ void EventHub::verifyReconcileRecord(const RecordEntry& entry, std::string_view 
         if (nullptr == mod) {
             return; // 模块里没有这条记录 (登记时表满被拒, 见 verifyDefineRecord)
         }
+        // 登记信息: 已登记、归属与发布名单与产品一致
+        if (!mod->defined || mod->owner != entry.verifyOwner
+            || mod->publishMask != entry.verifyMask) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "event model record",
+                entry.rec.name,
+                fmt::format(
+                    "{}: defined={} owner={} mask={:#x} (product owner={} mask={:#x})",
+                    what,
+                    mod->defined,
+                    mod->owner,
+                    mod->publishMask,
+                    entry.verifyOwner,
+                    entry.verifyMask
+                )
+            );
+        }
         // 事件状态: 产品 Open ↔ 模块 Open; 产品 Ended / Expired ↔ 模块 Ended
         const bool productOpen  = entry.rec.state == EventState::Open;
         const bool modelOpen    = mod->ev == verify::EventState::Open;
