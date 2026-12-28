@@ -2,6 +2,7 @@
 
 #include "agentxx/base/subagent_task.h"
 #include "agentxx/util/tool_result.h"
+#include "agentxx/verify/tool_module.h"
 #include "neograph/graph/cancel.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
@@ -382,6 +383,10 @@ struct ReqToolPermissionCheck {
 struct RespToolPermissionCheck {
     bool        allow = true;
     std::string reason;
+    /// 判定过程是否向用户发过询问（需要询问时才会问）
+    bool        asked = false;
+    /// 询问的结果（`asked` 为真时有效；受检工具模块的询问结果就用它）
+    verify::AskOutcome askOutcome = verify::AskOutcome::Unavailable;
 };
 
 /// 会话文件系统隔离设置 (service.permission.set_isolation)

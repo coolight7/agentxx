@@ -458,6 +458,7 @@ namespace {
 /// prepare 阶段的执行体无关部分: 参数类型修正 + 权限检查 + 连续重复调用确认
 /// - 全程串行执行 (权限询问与 HIL 询问按模型声明顺序发生), 不写会话、不执行工具
 /// - `return` 无需执行执行体时的结果 (权限拒绝 / 重复调用被用户拒绝), 状态为 `Failed`
+/// - [out] 非空时写入这次权限判定有没有询问、结果如何 (受检工具模块的 resolve_ask 用)
 /// - 取消 (CanceledException) 与中断 (NodeInterrupt) 照常抛出, 由调用方按控制流处理
 asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentCtxPtr,
@@ -465,7 +466,8 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
     utilxx_base::Json&                                   args,
     const std::shared_ptr<neograph::graph::CancelToken>& cancelToken,
     bool                                                 repeatCallTriggered,
-    std::string_view                                     repeatCallKey
+    std::string_view                                     repeatCallKey,
+    ToolcallWrapNode::PreparedToolCall*                  out = nullptr
 ) {
     (void)cancelToken;
     {
@@ -496,14 +498,20 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
                           },
                           std::chrono::milliseconds{0}
                       );
-            if (resp.has_value() && !resp->allow) {
-                // 拒绝原因只写内容, 不自带方括号标记: 执行层统一套 `[Error: ...]`
-                if (resp->reason.empty()) {
-                    co_return agentxx::util::ToolResult::fail("permission denied");
+            if (resp.has_value()) {
+                if (out != nullptr) {
+                    out->permissionAsked = resp->asked;
+                    out->askOutcome      = resp->askOutcome;
                 }
-                co_return agentxx::util::ToolResult::fail(
-                    fmt::format("permission denied: {}", resp->reason)
-                );
+                if (!resp->allow) {
+                    // 拒绝原因只写内容, 不自带方括号标记: 执行层统一套 `[Error: ...]`
+                    if (resp->reason.empty()) {
+                        co_return agentxx::util::ToolResult::fail("permission denied");
+                    }
+                    co_return agentxx::util::ToolResult::fail(
+                        fmt::format("permission denied: {}", resp->reason)
+                    );
+                }
             }
         }
     }
@@ -682,7 +690,8 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
         out.args,
         cancelToken,
         out.repeatHit,
-        out.repeatKey
+        out.repeatKey,
+        &out
     );
     if (shortCircuit.has_value()) {
         out.shortCircuit = formattedShortCircuit(std::move(*shortCircuit));
@@ -1146,11 +1155,12 @@ asio::awaitable<agentxx::util::ToolResult> ToolcallWrapNode::execTool(
 
     auto shortCircuit = co_await prepareToolInvocation(
         agentCtxPtr,
-        tool,
+        prepared.tool,
         prepared.args,
-        cancelToken,
-        repeatCallTriggered,
-        repeatCallKey
+        prepared.cancelToken,
+        prepared.repeatHit,
+        prepared.repeatKey,
+        &prepared
     );
     if (shortCircuit.has_value()) {
         // 参数被修正过也要写回 (调用方可能继续使用 args)
@@ -1302,6 +1312,62 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 verify::CheckLevel::Low,
                 "toolcall verify grant",
                 toolModule.grant(*callTokens[index], &callGrants[index]),
+                "index={}",
+                index
+            );
+        }
+    };
+    // 询问后允许: 判定为「询问」并记下询问凭据, 再喂入「允许一次」的结果 (签发一次性授权)
+    auto askAllowedCall = [&](size_t index) {
+        if constexpr (verify::kRuntimeChecks) {
+            if (!callTokens[index]) {
+                return;
+            }
+            std::optional<verify::AskToken> askToken;
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify decide(ask)",
+                toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken),
+                "index={}",
+                index
+            );
+            if (!askToken) {
+                return;
+            }
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify resolve_ask",
+                toolModule.resolve_ask(
+                    *askToken,
+                    verify::AskOutcome::AllowedOnce,
+                    &callGrants[index]
+                ),
+                "index={}",
+                index
+            );
+        }
+    };
+    // 询问后被拒 / 问不到人: 判定为「询问」, 再喂入询问结果 (终态: 询问被拒)
+    auto askRejectedCall = [&](size_t index, verify::AskOutcome outcome) {
+        if constexpr (verify::kRuntimeChecks) {
+            if (!callTokens[index]) {
+                return;
+            }
+            std::optional<verify::AskToken> askToken;
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify decide(ask)",
+                toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken),
+                "index={}",
+                index
+            );
+            if (!askToken) {
+                return;
+            }
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "toolcall verify resolve_ask",
+                toolModule.resolve_ask(*askToken, outcome, nullptr),
                 "index={}",
                 index
             );
@@ -1488,12 +1554,23 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             isInterrupt           = true;
         }
         // 受检模块: 有短路结果的调用不再执行, 直接判定为拒绝; 其余签发一次性授权
+        // - 权限判定经过询问的: 记成「询问」再喂询问结果 (允许一次 → 授权; 否则终态)
+        // - 询问已允许但之后被别的阶段短路 (重复调用确认 / 中断): 这一条不执行, 记为拒绝
         // prepareToolCall 入口会重置 out，调用下标在这里写回
         prepared.declaredIndex = declaredIndex;
         if (prepared.shortCircuit.has_value()) {
-            denyCall(declaredIndex);
+            if (prepared.permissionAsked
+                && prepared.askOutcome != verify::AskOutcome::AllowedOnce) {
+                askRejectedCall(declaredIndex, prepared.askOutcome);
+            } else {
+                denyCall(declaredIndex);
+            }
         } else {
-            grantCall(declaredIndex);
+            if (prepared.permissionAsked) {
+                askAllowedCall(declaredIndex);
+            } else {
+                grantCall(declaredIndex);
+            }
             // 批准后的参数修改入口: 授权之后、派发之前, 按中间件链顺序调用
             // - 修改不重新判定、不作废授权 (授权只认"这次调用被批准过")
             // - 每个中间件改了参数都记一条审计日志: 中间件名 + 改前改后的参数摘要

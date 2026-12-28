@@ -2,6 +2,7 @@
 
 #include "agentxx/verify/code.h"
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace agentxx::verify {
@@ -84,6 +85,18 @@ public:
     }
     [[nodiscard]] bool full_auth() const noexcept {
         return fullAuth_;
+    }
+    /// 最近一次已处理的询问编号（没处理过返回 nullopt）
+    [[nodiscard]] std::optional<uint64_t> resolved_ask() const noexcept {
+        return hasResolved_ ? std::optional<uint64_t>{resolvedAsk_} : std::nullopt;
+    }
+    /// 最近一次判定绑定的策略代次（没判定过是 0）
+    [[nodiscard]] uint64_t decision_generation() const noexcept {
+        return decisionGen_;
+    }
+    /// 是否做过判定
+    [[nodiscard]] bool has_decision() const noexcept {
+        return hasDecision_;
     }
     /// 查询模式（未登记返回 nullptr）
     [[nodiscard]] const ModeSlot* find_mode(uint32_t id) const noexcept;

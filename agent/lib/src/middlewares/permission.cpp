@@ -14,6 +14,56 @@
 namespace agentxx {
 namespace middleware {
 
+namespace {
+
+/// 受检策略模块与完全授权状态核对（中等）
+/// - 完全授权开着时，模块里要记着来源询问编号（`set_full_auth_needs_source`）
+void verifyPolicyFullAuth(const verify::PolicyModule& mod, bool productFullAuth, std::string_view when) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (mod.full_auth() != productFullAuth) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model record",
+                std::string{when},
+                fmt::format("fullAuth model={} product={}", mod.full_auth(), productFullAuth)
+            );
+        }
+        if (productFullAuth && !mod.resolved_ask().has_value()) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model record",
+                std::string{when},
+                "fullAuth without resolvedAsk in model"
+            );
+        }
+    }
+}
+
+/// 受检策略模块与一次判定核对（中等）
+/// - 判定成立时绑定当前策略代次（`decide_binds_generation`）
+void verifyPolicyDecision(const verify::PolicyModule& mod, verify::Code code, std::string_view when) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (code != verify::Code::Ok) {
+            return;
+        }
+        if (!mod.has_decision() || mod.decision_generation() != mod.policy_generation()) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model record",
+                std::string{when},
+                fmt::format(
+                    "decide: hasDecision={} decisionGen={} policyGen={}",
+                    mod.has_decision(),
+                    mod.decision_generation(),
+                    mod.policy_generation()
+                )
+            );
+        }
+    }
+}
+
+} // namespace
+
 void PermissionMiddlewareHandle::setFullAuthorized(bool authorized) noexcept {
     if (isFullAuthorized() == authorized) {
         return;
@@ -27,6 +77,7 @@ void PermissionMiddlewareHandle::setFullAuthorized(bool authorized) noexcept {
         // 随时可以关
         (void)policy_.disable_full_auth();
     }
+    verifyPolicyFullAuth(policy_, authorized, authorized ? "set_full_auth" : "disable_full_auth");
     // 状态变更广播: 会话运行时 (SessionRuntime) 订阅本事件后向所有
     // 已连接客户端广播 WirePermissionState, 使多端界面的授权按钮保持一致
     // - 来源两条: 权限询问卡片勾选"完全授权所有权限", 客户端 (TUI) 切换请求
@@ -160,6 +211,102 @@ PermissionMiddlewareHandle::PermissionMiddlewareHandle(
     BaseMiddlewareHandle<PermissionMiddlewareState>("PermissionMiddlewareHandle", in_agentContext) {
 }
 
+void PermissionMiddlewareHandle::verifyPolicyMode(
+    uint32_t modeId, bool requiresAsk, std::string_view when
+) const {
+    if constexpr (verify::kRuntimeChecks) {
+        if (policy_.current_mode() != modeId) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model record",
+                fmt::format("mode={} at {}", modeId, when),
+                fmt::format("currentMode model={} product={}", policy_.current_mode(), modeId)
+            );
+        }
+        const auto* slot = policy_.find_mode(modeId);
+        if (slot == nullptr) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model record",
+                fmt::format("mode={} at {}", modeId, when),
+                "missing mode in model"
+            );
+            return;
+        }
+        if (slot->requiresAsk != requiresAsk || slot->source != verify::ModeSource::Builtin) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model record",
+                fmt::format("mode={} at {}", modeId, when),
+                fmt::format(
+                    "requiresAsk model={} product={} source={}",
+                    slot->requiresAsk,
+                    requiresAsk,
+                    slot->source == verify::ModeSource::Builtin ? "builtin" : "plugin"
+                )
+            );
+        }
+    }
+}
+
+void PermissionMiddlewareHandle::selectPolicyMode(uint32_t modeId, bool requiresAsk) {
+    if constexpr (verify::kRuntimeChecks) {
+        if (registeredModeId_ != 0 && registeredModeId_ != modeId) {
+            // 换用另一个模式：先撤销上一个登记的模式（登记与撤销成对）
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "policy model unregister_mode",
+                policy_.unregister_mode(registeredModeId_),
+                "mode={}",
+                registeredModeId_
+            );
+            registeredModeId_ = 0;
+        }
+        if (registeredModeId_ == 0 && policy_.find_mode(modeId) == nullptr) {
+            const auto code
+                = policy_.register_mode(modeId, verify::ModeSource::Builtin, requiresAsk);
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "policy model register_mode",
+                code,
+                "mode={}",
+                modeId
+            );
+            if (code == verify::Code::Ok) {
+                registeredModeId_ = modeId;
+            }
+        }
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "policy model set_mode",
+            policy_.set_mode(modeId),
+            "mode={}",
+            modeId
+        );
+        verifyPolicyMode(modeId, requiresAsk, "select");
+    }
+}
+
+void PermissionMiddlewareHandle::applyPermissionMode(agentxx::agent::PermissionMode mode) {
+    const uint32_t modeId = policyModeId(mode);
+    const bool     requiresAsk
+        = (mode == agentxx::agent::PermissionMode::Ask || mode == agentxx::agent::PermissionMode::AllAsk);
+    selectPolicyMode(modeId, requiresAsk);
+    switch (mode) {
+        case agentxx::agent::PermissionMode::Pass:
+            noRuleOperator = PermissionOperator::ALLOW;
+            break;
+        case agentxx::agent::PermissionMode::Deny:
+            noRuleOperator = PermissionOperator::DENY;
+            break;
+        case agentxx::agent::PermissionMode::AllAsk:
+        case agentxx::agent::PermissionMode::Ask:
+        default:
+            noRuleOperator = PermissionOperator::INTERRUPT;
+            break;
+    }
+}
+
 void PermissionMiddlewareHandle::setFilesystemPermission(
     std::string_view   path,
     PermissionOperator op,
@@ -225,6 +372,15 @@ void PermissionMiddlewareHandle::inheritRuntimeStateFrom(
     }
     // 未命中规则时的默认动作: 与父代理保持一致
     noRuleOperator = parent.noRuleOperator;
+    // 权限模式: 父代理当前用的那个模式也在自己的策略模块里登记并切过去
+    // (内置模式 0 是模块的初始状态，不需要登记)
+    {
+        const uint32_t parentMode = parent.policy_.current_mode();
+        const auto*    parentSlot = parent.policy_.find_mode(parentMode);
+        if (parentSlot != nullptr && parentMode != verify::PolicyModule::kBuiltinRulesMode) {
+            selectPolicyMode(parentMode, parentSlot->requiresAsk);
+        }
+    }
     // 规则表已重放：推进策略代次
     (void)policy_.remember_rule();
     // 完全授权状态: 父代理打开时用自己的询问来源重新置位（不走 setFullAuthorized，
@@ -325,7 +481,8 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
 asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
     std::string_view   toolName,
     utilxx_base::Json& args,
-    std::string*       reasonOut
+    std::string*       reasonOut,
+    PermissionAskInfo* askOut
 ) {
     // 未声明权限的工具不参与权限判定 (直接放行): 权限限制随工具来源 (插件) 走,
     // 未加载/未声明的工具与无权限需求一致
@@ -336,7 +493,7 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
         }
         co_return true;
     }
-    co_return co_await checkToolPermission(toolName, args, *spec, reasonOut);
+    co_return co_await checkToolPermission(toolName, args, *spec, reasonOut, askOut);
 }
 
 std::vector<std::string> PermissionMiddlewareHandle::resolveDeclaredTargets(
@@ -384,19 +541,45 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
     std::string_view          toolName,
     utilxx_base::Json&        args,
     const ToolPermissionSpec& spec,
-    std::string*              reasonOut
+    std::string*              reasonOut,
+    PermissionAskInfo*        askOut
 ) {
     // 无目标声明的工具: 工具级判定 (目标为空, 命中不到规则表, 由 noRuleOperator 决定)
     if (spec.targetKind == ToolPermissionTargetKind::None || spec.targetArgs.empty()) {
-        const bool allow
-            = co_await checkTargetPermission(toolName, args, spec.scope, {}, spec.category);
+        PermissionAskInfo localAsk;
+        const bool        allow = co_await checkTargetPermission(
+            toolName,
+            args,
+            spec.scope,
+            {},
+            spec.category,
+            &localAsk
+        );
+        if (askOut) {
+            *askOut = localAsk;
+        }
         if (reasonOut) {
             *reasonOut = allow ? std::string{"allow"} : std::string{"denied"};
         }
         if (allow) {
             // 判定结论记入策略模块（绑定当前策略代次）
             if constexpr (verify::kRuntimeChecks) {
-                (void)policy_.decide(verify::PolicyVerdict::Allow);
+                const auto decision = policy_.decide(verify::PolicyVerdict::Allow);
+                verify::checkf(
+                    verify::CheckLevel::Low,
+                    "policy model decide",
+                    decision.code,
+                    "tool={}",
+                    toolName
+                );
+                verifyPolicyDecision(policy_, decision.code, toolName);
+                if (decision.code == verify::Code::Ok) {
+                    // 记下这次判定绑定的代次（授权派发前核对用）
+                    decisionGenBySession_.insert_or_assign(
+                        args.value("sessionId", std::string{}),
+                        policy_.decision_generation()
+                    );
+                }
             }
         }
         co_return allow;
@@ -421,15 +604,41 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
             *reasonOut = decision.describe();
         }
         // 依次判定: 任一目标被拒绝即拒绝整个调用 (询问逐个进行)
-        if (!co_await checkTargetPermission(toolName, args, spec.scope, target, spec.category)) {
+        PermissionAskInfo localAsk;
+        if (!co_await checkTargetPermission(
+                toolName,
+                args,
+                spec.scope,
+                target,
+                spec.category,
+                &localAsk
+            )) {
+            if (askOut) {
+                *askOut = localAsk;
+            }
             co_return false;
+        }
+        if (askOut && localAsk.asked) {
+            *askOut = localAsk;
         }
     }
 
     // 判定通过: 结论记入策略模块 (绑定当前策略代次; 授权本身由一次性 grant 表示,
     // 不在这里保存已批准目标，判定之后改参数是预期行为)
     if constexpr (verify::kRuntimeChecks) {
-        (void)policy_.decide(verify::PolicyVerdict::Allow);
+        const auto decision = policy_.decide(verify::PolicyVerdict::Allow);
+        verify::checkf(
+            verify::CheckLevel::Low,
+            "policy model decide",
+            decision.code,
+            "tool={}",
+            toolName
+        );
+        verifyPolicyDecision(policy_, decision.code, toolName);
+        if (decision.code == verify::Code::Ok) {
+            // 记下这次判定绑定的代次（授权派发前核对用）
+            decisionGenBySession_.insert_or_assign(sessionId, policy_.decision_generation());
+        }
     }
     co_return true;
 }
@@ -439,7 +648,8 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkTargetPermission(
     utilxx_base::Json& args,
     size_t             index,
     std::string_view   target,
-    std::string_view   category
+    std::string_view   category,
+    PermissionAskInfo* askOut
 ) {
     const auto sessionId = args.value("sessionId", std::string{});
     if (target.empty()) {
@@ -455,7 +665,8 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkTargetPermission(
                     args,
                     index,
                     std::string{},
-                    category
+                    category,
+                    askOut
                 );
         }
         co_return true;
@@ -473,7 +684,8 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkTargetPermission(
                 args,
                 index,
                 std::string{target},
-                category
+                category,
+                askOut
             );
     }
     co_return true;
@@ -487,7 +699,7 @@ PathDecision PermissionMiddlewareHandle::decideTarget(
     return explainTarget(path, index, sessionId).decision;
 }
 
-PermissionDecision PermissionMiddlewareHandle::explainTarget(
+PermissionDecision PermissionMiddlewareHandle::explainTargetRaw(
     std::string_view path,
     size_t           index,
     std::string_view sessionId
@@ -585,6 +797,68 @@ PermissionDecision PermissionMiddlewareHandle::explainTarget(
     return out;
 }
 
+PermissionDecision PermissionMiddlewareHandle::explainTarget(
+    std::string_view path,
+    size_t           index,
+    std::string_view sessionId
+) const {
+    auto decision = explainTargetRaw(path, index, sessionId);
+    verifyPathVerdict(decision, path, sessionId);
+    return decision;
+}
+
+void PermissionMiddlewareHandle::verifyPathVerdict(
+    const PermissionDecision& decision,
+    std::string_view          path,
+    std::string_view          sessionId
+) const {
+    if constexpr (verify::kRuntimeChecks) {
+        if (path.empty() || !verify::levelEnabled(verify::CheckLevel::Medium)) {
+            return;
+        }
+        // 模块的路径判定顺序: 被拒目录 → 根外拒绝 → 解析结果不一致要求批准 → 放行
+        // - 被拒目录: 配置显式拒绝的路径，或工作区隔离下对主检出的写操作（产品一定判拒绝）
+        // - 根: 会话生效工作目录；产品只按词法规范化路径判定、不解析符号链接，
+        //   所以「解析结果一致」恒为真
+        // - 产品的规则表与模式允许放行工作目录之外的路径，模块的「根外」在这些规则之前
+        //   生效，所以只核对两种能对上的情形：被拒目录必须拒绝；根内且没被拒的路径放行
+        const bool blocked = decision.decision == PathDecision::Deny
+                             && (decision.reason == PermissionReason::ConfigDeny
+                                 || decision.reason == PermissionReason::WorktreeIsolation);
+        bool inRoot = false;
+        if (auto ctx = agentContext.lock()) {
+            const auto workDir = ctx->getSessionWorkDir(sessionId);
+            if (!workDir.empty()) {
+                const auto normRoot = normalizePermissionPath(workDir, sessionId);
+                inRoot              = isUnderDir(normRoot, path);
+            }
+        }
+        const auto verdict = policy_.check_path(blocked, inRoot, true);
+        if (blocked) {
+            if (verdict != verify::PathVerdict::Deny) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "policy model path",
+                    fmt::format("session={}", sessionId),
+                    fmt::format("blocked: model={}", static_cast<int>(verdict))
+                );
+            }
+            return;
+        }
+        if (!inRoot) {
+            return; // 根外: 产品的规则与模式可以放行，模块的结论不适用
+        }
+        if (verdict != verify::PathVerdict::Allow) {
+            verify::reportMismatch(
+                verify::CheckLevel::Medium,
+                "policy model path",
+                fmt::format("session={}", sessionId),
+                fmt::format("inRoot: model={}", static_cast<int>(verdict))
+            );
+        }
+    }
+}
+
 std::string_view permissionReasonText(PermissionReason reason) noexcept {
     switch (reason) {
         case PermissionReason::Unresolved:
@@ -637,10 +911,19 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     utilxx_base::Json& args,
     size_t             index,
     std::string        target,
-    std::string_view   category
+    std::string_view   category,
+    PermissionAskInfo* askOut
 ) {
+    // 询问结果写给受检工具模块的 resolve_ask（问不到人的场合记为不可用）
+    auto noteAsk = [&](verify::AskOutcome outcome) {
+        if (askOut != nullptr) {
+            askOut->asked   = true;
+            askOut->outcome = outcome;
+        }
+    };
     auto ctxPtr = agentContext.lock();
     if (!ctxPtr) {
+        noteAsk(verify::AskOutcome::Unavailable);
         co_return false;
     }
     auto sessionId = args.value("sessionId", std::string{});
@@ -648,6 +931,7 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     auto bus       = session ? session->bus : nullptr;
     if (!bus) {
         // 无会话总线, 默认拒绝以保安全
+        noteAsk(verify::AskOutcome::Unavailable);
         co_return false;
     }
     // 不限制等待时间: 用户可能长时间未响应权限询问,
@@ -666,9 +950,11 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
         std::chrono::milliseconds{0} // 0 = 不限制
     );
     if (!resp.has_value()) {
+        noteAsk(verify::AskOutcome::Unavailable);
         co_return false; // 无 prompter, 拒绝
     }
     const bool allow = resp->decision == events::RespPermission::Decision::Allow;
+    noteAsk(allow ? verify::AskOutcome::AllowedOnce : verify::AskOutcome::Rejected);
     // 记住本次选择: 应答者只回传用户意图 (RespPermission.remember), 规则表归本
     // 中间件所有, 因此在此注册 —— 目录规则按最长前缀匹配自动覆盖其全部子目录与
     // 文件 (如 /data/proj 的规则对 /data/proj/src/main.cpp 生效)
@@ -697,7 +983,45 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     co_return allow;
 }
 
+asio::awaitable<void> PermissionMiddlewareHandle::onToolcallArgsAfterApprovalFunc(
+    const neograph::graph::NodeInput& /*in*/,
+    std::string_view toolName,
+    utilxx_base::Json& args
+) {
+    if constexpr (verify::kRuntimeChecks) {
+        // 授权派发前核对判定代次: 判定之后策略（规则、模式、完全授权）不能变过
+        // - 代次在判定时记下（见 checkToolPermission），之后任何变化都让它过期
+        // - 没经过权限判定的工具（没声明权限）不核对
+        const auto sessionId = args.value("sessionId", std::string{});
+        const auto it        = decisionGenBySession_.find(sessionId);
+        if (it != decisionGenBySession_.end()) {
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "policy model check_decision",
+                policy_.check_decision(it->second),
+                "tool={} session={}",
+                toolName,
+                sessionId
+            );
+        }
+    }
+    co_return;
+}
+
 PermissionMiddlewareHandle::~PermissionMiddlewareHandle() {
+    if constexpr (verify::kRuntimeChecks) {
+        if (registeredModeId_ != 0) {
+            // 中间件销毁时撤销自己登记的模式（登记与撤销成对）
+            verify::checkf(
+                verify::CheckLevel::Low,
+                "policy model unregister_mode",
+                policy_.unregister_mode(registeredModeId_),
+                "mode={}",
+                registeredModeId_
+            );
+            registeredModeId_ = 0;
+        }
+    }
     unregisterFromBus();
 }
 
@@ -724,10 +1048,14 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
                       -> asio::awaitable<events::RespToolPermissionCheck> {
                       utilxx_base::Json argsCopy = req.arguments;
                       std::string       reason;
-                      auto allow = co_await checkToolPermission(req.toolName, argsCopy, &reason);
+                      PermissionAskInfo ask;
+                      auto allow
+                          = co_await checkToolPermission(req.toolName, argsCopy, &reason, &ask);
                       co_return events::RespToolPermissionCheck{
-                          .allow  = allow,
-                          .reason = std::move(reason),
+                          .allow      = allow,
+                          .reason     = std::move(reason),
+                          .asked      = ask.asked,
+                          .askOutcome = ask.outcome,
                       };
                   }
               );

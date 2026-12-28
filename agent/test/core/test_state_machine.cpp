@@ -10,6 +10,7 @@
 #include "agentxx/verify/task_module.h"
 #include "agentxx/verify/tool_module.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstddef>
@@ -2066,14 +2067,9 @@ const LeanOnlyDecl kLeanOnlyEnumCtors[] = {
 };
 
 /// 模型有、产品代码里还没有调用点的操作（原因写清楚；接上之后要从这里删掉）
-const NotWiredDecl kNotWired[] = {
-    {"Policy", "registerMode", "权限中间件还没有「模式」这一层"},
-    {"Policy", "unregisterMode", "权限中间件还没有「模式」这一层"},
-    {"Policy", "setMode", "权限中间件还没有「模式」这一层"},
-    {"Policy", "checkDecisionGen", "产品不保存判定代次（decide 只取结论）"},
-    {"Policy", "checkPath", "路径判定在产品里有自己的实现，还没接模块结论"},
-    {"Tool", "resolveAsk", "询问结果由权限中间件处理，还没有单独喂给模块"},
-};
+/// - 现在为空：所有模型操作都在产品代码里有调用点；新增模型操作先接入，
+///   接入前必须登记在这里并写明原因（覆盖检查要求清单与扫描结果完全一致）
+const std::array<NotWiredDecl, 0> kNotWired{};
 
 constexpr const char* kSessionReceivers
     = "sessionModule_.,model_.,sessionModel.,model.,sessionModule().";

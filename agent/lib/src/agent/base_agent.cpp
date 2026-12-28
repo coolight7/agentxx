@@ -1436,52 +1436,35 @@ asio::awaitable<void> BaseAgent::initMiddleware() {
         for (const auto& p : config->permissionDenyPaths) {
             permission->addConfigDenyPath(p);
         }
-        switch (config->permissionMode) {
-            case agentxx::agent::PermissionMode::Pass:
-                // 全部放行: 无规则即放行
-                permission->noRuleOperator = agentxx::middleware::PermissionOperator::ALLOW;
-                break;
-            case agentxx::agent::PermissionMode::Deny:
-                // 全部拒绝: 无规则即拒绝
-                permission->noRuleOperator = agentxx::middleware::PermissionOperator::DENY;
-                break;
-            case agentxx::agent::PermissionMode::AllAsk:
-                // 所有路径均询问: 无规则即询问
-                permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
-                break;
-            case agentxx::agent::PermissionMode::Ask:
-            default:
-                // 会话工作目录内允许, 其他路径询问
-                // - 工作目录取 AgentConfig::workDir (yaml work_dir; 未配置回退进程
-                //   cwd), 使嵌入多实例/远程 server 场景下权限边界跟随会话配置而非
-                //   进程启动目录
-                // - 工作目录获取失败 (返回空串) 时不注册默认放行规则, 所有路径
-                //   均询问 (出于安全考量: 注册根目录 "/" 会退化为放行所有路径)
-                {
-                    const auto workPath = config->resolvedWorkDir();
-                    if (workPath.empty()) {
-                        XX_LOGW("PermissionMode::Ask: getCurrentWorkPath failed, "
-                                "no default allow rule registered, all paths will be asked");
-                    } else {
-                        // 注册工作目录本身: 权限路由最长前缀回退 (prefix_fallback)
-                        // 使其下任意子路径均命中此规则 (与 "{workPath}/*" 等价且
-                        // 额外覆盖对工作目录自身的访问, 如列出工作目录)
-                        permission->setFilesystemPermission(
-                            workPath,
-                            agentxx::middleware::PermissionOperator::ALLOW,
-                            agentxx::middleware::PermissionMiddlewareHandle::
-                                FilesystemPermissionWRITE
-                        );
-                        permission->setFilesystemPermission(
-                            workPath,
-                            agentxx::middleware::PermissionOperator::ALLOW,
-                            agentxx::middleware::PermissionMiddlewareHandle::
-                                FilesystemPermissionREAD
-                        );
-                    }
-                }
-                permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
-                break;
+        // 权限模式: 未命中规则时的默认动作与策略模块里的当前模式由中间件按模式设置
+        // (ask / all_ask 询问, pass 放行, deny 拒绝)
+        permission->applyPermissionMode(config->permissionMode);
+        if (config->permissionMode == agentxx::agent::PermissionMode::Ask) {
+            // 会话工作目录内允许, 其他路径询问
+            // - 工作目录取 AgentConfig::workDir (yaml work_dir; 未配置回退进程
+            //   cwd), 使嵌入多实例/远程 server 场景下权限边界跟随会话配置而非
+            //   进程启动目录
+            // - 工作目录获取失败 (返回空串) 时不注册默认放行规则, 所有路径
+            //   均询问 (出于安全考量: 注册根目录 "/" 会退化为放行所有路径)
+            const auto workPath = config->resolvedWorkDir();
+            if (workPath.empty()) {
+                XX_LOGW("PermissionMode::Ask: getCurrentWorkPath failed, "
+                        "no default allow rule registered, all paths will be asked");
+            } else {
+                // 注册工作目录本身: 权限路由最长前缀回退 (prefix_fallback)
+                // 使其下任意子路径均命中此规则 (与 "{workPath}/*" 等价且
+                // 额外覆盖对工作目录自身的访问, 如列出工作目录)
+                permission->setFilesystemPermission(
+                    workPath,
+                    agentxx::middleware::PermissionOperator::ALLOW,
+                    agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE
+                );
+                permission->setFilesystemPermission(
+                    workPath,
+                    agentxx::middleware::PermissionOperator::ALLOW,
+                    agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionREAD
+                );
+            }
         }
         // 工具权限限制由工具来源方声明: 插件在注册工具后经
         // agentxx.agent.permission 接口表声明 (见 PluginManager::registerToolPermission),

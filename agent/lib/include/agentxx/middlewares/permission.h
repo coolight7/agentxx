@@ -1,7 +1,9 @@
 #pragma once
 
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/agent/config.h"
 #include "agentxx/verify/policy_module.h"
+#include "agentxx/verify/tool_module.h"
 #include "asio/io_context.hpp"
 #include "utilxx/router.h"
 #include <functional>
@@ -129,6 +131,14 @@ struct SessionFsIsolation {
     std::string denyWritePath;
 };
 
+/// 一次权限判定的询问情况（需要询问时记下结果，喂给受检工具模块的 `resolve_ask`）
+struct PermissionAskInfo {
+    /// 这一次判定是否走了询问（包括没有 prompter 而不能问的场合）
+    bool               asked   = false;
+    /// 询问的结果
+    verify::AskOutcome outcome = verify::AskOutcome::Unavailable;
+};
+
 class PermissionMiddlewareHandle : public BaseMiddlewareHandle<PermissionMiddlewareState> {
 protected:
 public:
@@ -166,22 +176,26 @@ public:
     ///   直接判定的调用方都走这里
     asio::awaitable<bool> checkToolPermission(std::string_view toolName, utilxx_base::Json& args);
 
-    /// 同上; [reasonOut] 非空时写入判定理由 (拒绝理由或放行说明)
+    /// 同上; [reasonOut] 非空时写入判定理由 (拒绝理由或放行说明);
+    /// [askOut] 非空时写入这次判定有没有询问、结果如何
     asio::awaitable<bool> checkToolPermission(
         std::string_view   toolName,
         utilxx_base::Json& args,
-        std::string*       reasonOut
+        std::string*       reasonOut,
+        PermissionAskInfo* askOut = nullptr
     );
 
     /// 按声明判定工具调用是否允许 (目标按声明从 args 解析, 依次判定全部目标)
     /// - 声明无目标或目标参数缺省/为空: 退化为工具级判定 (见 [checkTargetPermission])
     /// - [reasonOut] 非空时写入拒绝/放行理由 (来自最后参与判定的目标)
+    /// - [askOut] 非空时写入这次判定有没有询问、结果如何
     /// - 判定通过时把结论记入 PolicyModule（绑定当前策略代次）
     asio::awaitable<bool> checkToolPermission(
         std::string_view          toolName,
         utilxx_base::Json&        args,
         const ToolPermissionSpec& spec,
-        std::string*              reasonOut = nullptr
+        std::string*              reasonOut = nullptr,
+        PermissionAskInfo*        askOut    = nullptr
     );
 
     /// 判定单个目标是否允许 (权限规则统一入口)
@@ -195,12 +209,14 @@ public:
     ///     - [scope]    规则作用域: [FilesystemPermissionREAD] / [FilesystemPermissionWRITE]
     ///     - [target]   受约束目标 (已规范化的绝对路径或文本, 与规则匹配时一致)
     ///     - [category] 权限分类文本 (询问卡片显示; 空 = 按作用域生成)
+    ///     - [askOut]   非空时写入这一次有没有询问、结果如何
     asio::awaitable<bool> checkTargetPermission(
         std::string_view   toolName,
         utilxx_base::Json& args,
         size_t             scope,
         std::string_view   target,
-        std::string_view   category = {}
+        std::string_view   category = {},
+        PermissionAskInfo* askOut   = nullptr
     );
 
     /// 权限分类文本: 声明未指定 category 时按作用域生成
@@ -267,6 +283,25 @@ public:
     /// 由会话服务端点广播给所有客户端, 使多端界面保持一致)
     void setFullAuthorized(bool authorized = true) noexcept;
 
+    /// 配置的权限模式在策略模块里的模式编号 (内置模式 0 留给模块的初始状态)
+    static constexpr uint32_t policyModeId(agentxx::agent::PermissionMode mode) noexcept {
+        return 1 + static_cast<uint32_t>(mode);
+    }
+
+    /// 按配置的权限模式设置「未命中规则时的默认动作」，并把模式记进策略模块
+    /// - 模式第一次用到时登记（内置来源；ask / all_ask 的 requiresAsk 为真），再切为当前模式
+    /// - ask / all_ask 未命中规则时询问，pass 放行，deny 拒绝
+    void applyPermissionMode(agentxx::agent::PermissionMode mode);
+
+    /// 批准之后、派发之前核对判定代次 (判定之后策略没有变过)
+    /// - 判定绑定的代次记在策略模块里（见 decide），规则/模式/完全授权任一变化都会推进代次；
+    ///   代次变了旧判定按过期处理，这里只上报，不改产品行为
+    asio::awaitable<void> onToolcallArgsAfterApprovalFunc(
+        const neograph::graph::NodeInput& in,
+        std::string_view                  toolName,
+        utilxx_base::Json&                args
+    ) override;
+
     // ---------------- worktree 会话隔离边界 (仅 io 线程调用) ----------------
 
     /// 设置/更新指定会话的隔离边界 (worktree 绑定时由 agentxx_git_worktree 调用)
@@ -308,12 +343,14 @@ public:
     ///     - [scope] 规则作用域: [FilesystemPermissionREAD] / [FilesystemPermissionWRITE]
     ///     - [target] 受约束目标 (已规范化的绝对路径, 与规则匹配时一致)
     ///     - [category] 权限分类文本 (询问卡片显示; 空 = 按作用域生成)
+    ///     - [askOut]  非空时写入这次询问的结果
     asio::awaitable<bool> requestPermission(
         std::string_view   toolName,
         utilxx_base::Json& args,
         size_t             scope,
         std::string        target,
-        std::string_view   category = {}
+        std::string_view   category = {},
+        PermissionAskInfo* askOut   = nullptr
     );
 
     ~PermissionMiddlewareHandle() override;
@@ -330,6 +367,23 @@ public:
     void unregisterFromBus();
 
 private:
+    /// 选用策略模块里的某个模式: 没登记就登记 (内置来源), 再切成当前模式
+    /// - 本中间件只登记自己用到的那个模式; 换用别的模式时先撤销上一个 (登记与撤销成对)
+    void selectPolicyMode(uint32_t modeId, bool requiresAsk);
+
+    /// 受检策略模块与权限模式核对 (中等): 当前模式与模式槽的字段要跟产品一致
+    void verifyPolicyMode(uint32_t modeId, bool requiresAsk, std::string_view when) const;
+
+    /// 受检策略模块的路径判定 (PolicyModule::check_path) 与产品路径判定核对 (中等)
+    void verifyPathVerdict(
+        const PermissionDecision& decision,
+        std::string_view          path,
+        std::string_view          sessionId
+    ) const;
+
+    /// explainTarget 的本体（判定本身；受检模块的路径结论核对在 explainTarget 里做）
+    PermissionDecision
+        explainTargetRaw(std::string_view path, size_t scope, std::string_view sessionId) const;
 
     /// 注册过的文件系统规则 (按注册顺序保留; 派生权限相同的子代理时重放)
     struct RuleRecord {
@@ -362,6 +416,12 @@ private:
 
     /// 权限策略模块：模式表、判定代次与完全授权（仅 io 线程访问）
     verify::PolicyModule policy_{};
+
+    /// 本中间件在策略模块里登记的模式编号（0 = 还没登记过）
+    uint32_t registeredModeId_ = 0;
+
+    /// <会话, 最近一次判定绑定的策略代次>（授权派发前核对用; 仅 io 线程访问）
+    std::map<std::string, uint64_t, std::less<>> decisionGenBySession_;
 
     /// 完全授权的询问来源编号（每次置位时生成一个新编号）
     uint64_t nextAskSource_ = 0;
