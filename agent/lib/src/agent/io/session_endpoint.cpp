@@ -491,10 +491,33 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
     return publish(std::move(msg));
 }
 
+void SessionRuntime::setTurnActiveForTest(bool v) noexcept {
+    turnActive_.store(v, std::memory_order_release);
+    if (auto sess = session()) {
+        sess->setTurnActive(v);
+    }
+}
+
 void SessionRuntime::wakeDriver() {
     if (wakeChannel_) {
         wakeChannel_->try_send(ErrorCode{}, 1);
     }
+}
+
+SessionQueue& SessionRuntime::inboxQueue() {
+    // 队列本体在会话上下文里: 会话加载好后直接用它的; 还没加载好时先收在运行时
+    // 自己的队列里, 加载完成后并进会话
+    if (auto sess = session(); sess != nullptr) {
+        if (pendingQueue_) {
+            sess->adoptQueue(pendingQueue_);
+            pendingQueue_.reset();
+        }
+        return *sess->queuePtr();
+    }
+    if (!pendingQueue_) {
+        pendingQueue_ = std::make_shared<SessionQueue>();
+    }
+    return *pendingQueue_;
 }
 
 void SessionRuntime::notifyQueueChanged() {
@@ -516,11 +539,11 @@ std::optional<WireContextStats> SessionRuntime::contextStatsSnapshot() {
         return std::nullopt;
     }
     // 会话标题缓存尚未取得时向会话库要一次 (自动标题是会话写盘时写的)
-    if (sess->contextStats->title.empty()) {
+    if (sess->title().empty()) {
         auto agent = this->agent();
         if (agent && agent->agentContext && agent->agentContext->sessions) {
             if (auto store = agent->agentContext->sessions->sessionStore) {
-                sess->contextStats->title = store->sessionTitle(sessionId_);
+                sess->setTitle(store->sessionTitle(sessionId_));
             }
         }
     }
@@ -887,8 +910,8 @@ void SessionRuntime::sendFocusState(
 }
 
 std::string SessionRuntime::currentTitle() {
-    if (auto sess = session(); sess && sess->contextStats && !sess->contextStats->title.empty()) {
-        return sess->contextStats->title;
+    if (auto sess = session(); sess && !sess->title().empty()) {
+        return sess->title();
     }
     auto agent = this->agent();
     if (agent && agent->agentContext && agent->agentContext->sessions) {
@@ -901,19 +924,19 @@ std::string SessionRuntime::currentTitle() {
 
 void SessionRuntime::publishTitleIfChanged() {
     auto sess = session();
-    if (!sess || !sess->contextStats) {
+    if (!sess) {
         return;
     }
-    // 先复制一份: publishTitle 会把标题写回 contextStats->title
-    const std::string title = sess->contextStats->title;
+    // 先复制一份: publishTitle 会把标题写回会话
+    const std::string title = sess->title();
     if (!title.empty() && title != lastPublishedTitle_) {
         publishTitle(title);
     }
 }
 
 void SessionRuntime::publishTitle(const std::string& title) {
-    if (auto sess = session(); sess && sess->contextStats) {
-        sess->contextStats->title = title;
+    if (auto sess = session(); sess) {
+        sess->setTitle(title);
     }
     lastPublishedTitle_ = title;
     publish(WireSessionTitle{
@@ -2309,6 +2332,9 @@ asio::awaitable<void> SessionRuntime::run() {
 
         if (inbox_.isHalted() || inbox_.empty()) {
             turnActive_.store(false, std::memory_order_release);
+            if (auto sess = session()) {
+                sess->setTurnActive(false);
+            }
             // 端点已释放: 不会再有人关注本会话, 退出驱动循环
             if (!agentEndpoint_.lock()) {
                 break;
@@ -2346,6 +2372,9 @@ asio::awaitable<void> SessionRuntime::run() {
         }
 
         turnActive_.store(true, std::memory_order_release);
+        if (auto sess = session()) {
+            sess->setTurnActive(true);
+        }
         inbox_.setState(
             inbox_.state() == SessionQueueState::Draining ? SessionQueueState::Draining
                                                           : SessionQueueState::Running,
@@ -2376,6 +2405,9 @@ asio::awaitable<void> SessionRuntime::run() {
         auto agent = this->agent();
         if (!agent) {
             turnActive_.store(false, std::memory_order_release);
+            if (auto sess = session()) {
+                sess->setTurnActive(false);
+            }
             break;
         }
 
@@ -2465,6 +2497,14 @@ asio::awaitable<void> SessionRuntime::run() {
         );
 
         // 仅当正常执行成功一轮后, 才继续自动发送消息队列中的消息
+        if (auto sess = session()) {
+            sess->noteTurnOutcome(
+                turnResult.hasError,
+                turnResult.canceled,
+                turnResult.errorMessage
+            );
+            sess->setTurnActive(false);
+        }
         if (!turnResult.hasError && !turnResult.interrupted) {
             inbox_.setState(
                 inbox_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,

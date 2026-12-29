@@ -52,51 +52,6 @@ struct InputRejectReason {
     inline static constexpr std::string_view TooManyAttachments = "too_many_attachments";
 };
 
-/// 服务端消息队列状态 (取代"两个 bool"的隐式状态)
-///
-/// 状态含义与转移:
-/// - `Idle`:     无进行中轮次; 队列为空时等待用户输入, 非空时即将开始执行
-/// - `Running`:  有进行中轮次, 队列中消息将在本轮正常结束后按序继续
-/// - `Paused`:   上一轮以取消/异常/中断结束, 队列暂停不自动继续;
-///               只有新的用户输入或"打断并运行下一条"能解除
-/// - `Draining`: 暂停解除后正在按序消化积压队列 (诊断/界面区分用, 与 Running
-///               同义但表示"队列非空且刚开始消化")
-enum class SessionQueueState : uint8_t {
-    Idle = 0,
-    Running,
-    Paused,
-    Draining,
-};
-
-/// 队列状态文本 (Wire 传输与日志用; 客户端按字符串识别, 未知值按 Idle 处理)
-inline std::string_view sessionQueueStateText(SessionQueueState state) noexcept {
-    switch (state) {
-        case SessionQueueState::Running:
-            return "running";
-        case SessionQueueState::Paused:
-            return "paused";
-        case SessionQueueState::Draining:
-            return "draining";
-        case SessionQueueState::Idle:
-        default:
-            return "idle";
-    }
-}
-
-/// 解析队列状态文本 (未知/空 → Idle)
-inline SessionQueueState sessionQueueStateFromText(std::string_view text) noexcept {
-    if (text == "running") {
-        return SessionQueueState::Running;
-    }
-    if (text == "paused") {
-        return SessionQueueState::Paused;
-    }
-    if (text == "draining") {
-        return SessionQueueState::Draining;
-    }
-    return SessionQueueState::Idle;
-}
-
 /// 协议版本与能力协商
 ///
 /// - 版本号只在**破坏性变更**时递增: 对端版本不在可接受范围时明确拒绝 (回

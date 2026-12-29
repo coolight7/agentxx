@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/io/wire_messages.h"
+#include "agentxx/agent/session_queue.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -46,16 +47,18 @@ public:
         std::string                                  detail,
         std::string_view                             itemId
     ) = 0;
+
+    /// 会话的消息队列 (队列与队列状态存在会话上下文里; 收件箱只借用)
+    virtual SessionQueue& inboxQueue() = 0;
 };
 
 /// 会话运行时的输入收件箱 (仅 io 线程)
 ///
 /// 管着进入"下一轮"的排队与合并:
-/// - 消息队列 (next-turn): 条目 id (`q-N`)、队列状态、中断后"先跑队列再跑新输入"
-///   的待处理标记
+/// - 消息队列本体、队列状态与编号在 [SessionQueue] (会话上下文) 里, 这里只做
+///   受理流程: 判定是否唤醒驱动、解除暂停、推送队列快照
 /// - collect 静默合并窗口: 窗口内的连续输入合并成一条 next-turn (窗口定时器由
 ///   运行时持有并触发 [flushCollectWindow])
-/// - 待注入输入的 id 分配 (`i-N`)
 ///
 /// 收件箱本身不碰连接与会话库: 唤醒、推送队列快照、写输入记录与回应答都转给
 /// [SessionInboxHost]。
@@ -111,17 +114,11 @@ public:
     /// 清空队列与待合并的 collect 输入 (后者逐条回拒绝应答) 并推送队列快照
     void clearAll();
 
-    bool empty() const noexcept {
-        return items_.empty();
-    }
+    bool empty() const noexcept;
 
-    size_t size() const noexcept {
-        return items_.size();
-    }
+    size_t size() const noexcept;
 
-    const std::deque<MessageQueueItem>& items() const noexcept {
-        return items_;
-    }
+    const std::deque<MessageQueueItem>& items() const noexcept;
 
     /// 队列快照副本 (推 wire 队列消息 / 填同步载荷用)
     std::vector<MessageQueueItem> itemsSnapshot() const;
@@ -136,23 +133,17 @@ public:
     // 队列状态
     // -------------------------------------------------------------------
 
-    SessionQueueState state() const noexcept {
-        return state_;
-    }
+    SessionQueueState state() const noexcept;
 
     /// 状态迁移 (相同状态忽略); 返回是否真的变化
     bool setState(SessionQueueState state, std::string_view reason);
 
-    bool isHalted() const noexcept {
-        return state_ == SessionQueueState::Paused;
-    }
+    bool isHalted() const noexcept;
 
     /// 运行循环: 轮次被中断后"先跑队列再跑新输入"的待处理标记 (读取并清掉)
     bool takePendingInsert() noexcept;
 
-    void requestPendingInsert() noexcept {
-        pendingInsert_ = true;
-    }
+    void requestPendingInsert() noexcept;
 
     /// 给待注入输入分配一个 id (`i-N`)
     std::string allocatePendingInputId();
@@ -185,16 +176,15 @@ public:
     }
 
 private:
+    /// 会话的消息队列 (队列本体在会话上下文里)
+    SessionQueue& queue() noexcept {
+        return host_.inboxQueue();
+    }
+
     std::string               sessionId_;
     std::chrono::milliseconds collectWindow_;
     SessionInboxHost&         host_;
-
-    std::deque<MessageQueueItem> items_;
-    uint64_t                     nextQueueItemId_ = 1;
-    SessionQueueState            state_            = SessionQueueState::Idle;
-    bool                         pendingInsert_    = false;
-    uint64_t                     nextInboxId_      = 1;
-    std::vector<CollectEntry>    collectPending_;
+    std::vector<CollectEntry> collectPending_;
 };
 
 /// 会话的待注入输入 (next-step / inject) 现与消息队列共用 [MessageQueueItem];

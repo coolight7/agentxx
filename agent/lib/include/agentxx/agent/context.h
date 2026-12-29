@@ -6,6 +6,7 @@
 #include "agentxx/agent/llm_context.h"
 #include "agentxx/agent/prompt_sources.h"
 #include "agentxx/agent/session_meta.h"
+#include "agentxx/agent/session_queue.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/agent/view_history.h"
 #include "agentxx/verify/session_module.h"
@@ -144,6 +145,18 @@ struct ContextStats {
     std::string title;
 };
 
+/// 会话上一轮的结果
+/// - `Completed`: 正常跑完一轮
+/// - `Canceled`: 本轮被取消
+/// - `Failed`: 本轮出错结束 (模型错误 / 异常 / 中断未解决)
+/// - `None`: 还没跑过轮次
+enum class SessionTurnOutcome : uint8_t {
+    None = 0,
+    Completed,
+    Canceled,
+    Failed,
+};
+
 /// 会话当前活动状态
 enum class SessionActivity : uint8_t {
     Idle,
@@ -220,6 +233,64 @@ public:
     const verify::SessionModule& sessionModule() const noexcept {
         return sessionModule_;
     }
+
+    // -------------------------------------------------------------------
+    // 标题 (与 ContextStats::title 是同一份值)
+    // -------------------------------------------------------------------
+
+    /// 会话标题 (空 = 未命名)
+    /// - 自动标题 (首条 user 消息预览) 与用户改名都写到这里
+    /// - 与 [ContextStats::title] 共用同一份存储
+    const std::string& title() const noexcept;
+
+    void setTitle(std::string title);
+
+    // -------------------------------------------------------------------
+    // 消息队列 (排队等下一轮的消息与队列状态; 仅 io 线程)
+    // -------------------------------------------------------------------
+
+    SessionQueue& queue() noexcept {
+        return *queue_;
+    }
+    const SessionQueue& queue() const noexcept {
+        return *queue_;
+    }
+    std::shared_ptr<SessionQueue> queuePtr() const noexcept {
+        return queue_;
+    }
+
+    /// 把另一份队列的内容并进本会话的队列 (会话加载前先收下的队列条目)
+    void adoptQueue(std::shared_ptr<SessionQueue> other);
+
+    size_t queueSize() const noexcept {
+        return queue_ ? queue_->size() : 0;
+    }
+
+    // -------------------------------------------------------------------
+    // 轮次状态与上一轮结果 (仅 io 线程)
+    // -------------------------------------------------------------------
+
+    /// 是否有一轮正在跑 (或驱动循环正在处理队列)
+    bool turnActive() const noexcept {
+        return turnActive_;
+    }
+
+    void setTurnActive(bool active) noexcept {
+        turnActive_ = active;
+    }
+
+    /// 上一轮的结果 (没有跑过轮次时为 `None`)
+    SessionTurnOutcome lastOutcome() const noexcept {
+        return lastOutcome_;
+    }
+
+    /// 上一轮的错误说明 (成功时为上次失败留下的值; `Failed` 时必非空)
+    const std::string& lastError() const noexcept {
+        return lastError_;
+    }
+
+    /// 记下一轮的结果: 成功记 Completed; 出错按是否被取消记 Canceled / Failed
+    void noteTurnOutcome(bool hasError, bool canceled, std::string error);
 
     /// 申请一个中断询问的请求编号 (每次询问取一个新的)
     uint64_t nextInterruptRequestId() noexcept {
@@ -564,6 +635,18 @@ private:
 
     /// 最近一次已提示的持久化失败原因 (去重)
     std::string lastPersistWarning_;
+
+    /// 会话消息队列 (排队等下一轮的消息与队列状态)
+    std::shared_ptr<SessionQueue> queue_ = std::make_shared<SessionQueue>();
+
+    /// 上一轮的错误说明
+    std::string lastError_;
+
+    /// 是否有一轮正在跑
+    bool turnActive_ = false;
+
+    /// 上一轮的结果
+    SessionTurnOutcome lastOutcome_ = SessionTurnOutcome::None;
 
     /// 展示历史 (尾部窗口 + 持久化队列 + 直播槽)
     ViewHistory viewHistory_;

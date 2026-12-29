@@ -763,10 +763,14 @@ asio::awaitable<void> test_collect_persist_full_fields() {
         bool turnActive = false;
         int  queueNotified = 0;
         int  replies       = 0;
+        agentxx::agent::SessionQueue queue;
         std::optional<agentxx::agent::MessageQueueItem> persisted;
 
         bool isTurnActive() const override {
             return turnActive;
+        }
+        agentxx::agent::SessionQueue& inboxQueue() override {
+            return queue;
         }
         void wakeDriver() override {}
         void notifyQueueChanged() override {

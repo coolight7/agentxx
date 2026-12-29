@@ -134,6 +134,36 @@ Session::Session() {
 
 Session::~Session() = default;
 
+const std::string& Session::title() const noexcept {
+    static const std::string kEmpty;
+    return contextStats ? contextStats->title : kEmpty;
+}
+
+void Session::setTitle(std::string title) {
+    if (contextStats) {
+        contextStats->title = std::move(title);
+    }
+}
+
+void Session::adoptQueue(std::shared_ptr<SessionQueue> other) {
+    assertIoThread();
+    if (!other || other == queue_) {
+        return;
+    }
+    queue_->mergeFrom(*other);
+}
+
+void Session::noteTurnOutcome(bool hasError, bool canceled, std::string error) {
+    assertIoThread();
+    if (!hasError) {
+        lastOutcome_ = SessionTurnOutcome::Completed;
+        lastError_.clear();
+        return;
+    }
+    lastOutcome_ = canceled ? SessionTurnOutcome::Canceled : SessionTurnOutcome::Failed;
+    lastError_   = std::move(error);
+}
+
 void Session::emitViewDelta(const ViewMessage& msg, bool isAppend) {
     if (!io) {
         return;

@@ -356,9 +356,8 @@ public:
 
     // ----- 测试辅助 -----
 
-    void setTurnActiveForTest(bool v) noexcept {
-        turnActive_.store(v, std::memory_order_release);
-    }
+    /// 测试辅助: 强制设置"轮次进行中"标记 (同时写会话状态)
+    void setTurnActiveForTest(bool v) noexcept;
     bool isQueuePausedForTest() const noexcept {
         return inbox_.isHalted();
     }
@@ -368,7 +367,6 @@ public:
     size_t queueSizeForTest() const noexcept {
         return inbox_.size();
     }
-
 private:
 
     // ----- SessionInboxHost (收件箱回调) -----
@@ -389,6 +387,7 @@ private:
         std::string                                  detail        = {},
         std::string_view                             itemId        = {}
     ) override;
+    SessionQueue& inboxQueue() override;
 
     using ErrorCode = utilxx_base::AsioErrorCode;
     using WakeChannel = asio::experimental::concurrent_channel<void(ErrorCode, int)>;
@@ -523,8 +522,11 @@ private:
 
     /// delta 重放缓冲 (按 seq 单调追加)
     DeltaReplayBuffer deltaBuffer_;
-    /// 消息队列 + 队列状态 + collect 静默合并窗口 + 待注入输入 id
+    /// 消息队列 + 队列状态 + collect 静默合并窗口
+    /// - 队列本体存在会话上下文 (Session::queue) 里, 这里只走受理流程
     SessionInbox inbox_;
+    /// 会话还没加载好时先收下的队列 (预热完成后并入会话的队列)
+    std::shared_ptr<SessionQueue> pendingQueue_;
     /// 中断询问与压缩应答
     InterruptBroker interruptBroker_;
     /// 进行中的中断询问 → 展示历史里的行 (结算后移除)

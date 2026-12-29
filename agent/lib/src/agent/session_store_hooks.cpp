@@ -169,11 +169,10 @@ SessionStoreHooks makeSessionStoreHooks(
                 if ((msg.role == ViewMessage::Role::User
                      || msg.role == ViewMessage::Role::Event)
                     && !msg.text.empty()) {
-                    if (sessionPtr && sessionPtr->contextStats
-                        && sessionPtr->contextStats->title.empty()) {
+                    if (sessionPtr && sessionPtr->title().empty()) {
                         auto title = sessionTitlePreview(msg.text);
                         if (!title.empty()) {
-                            sessionPtr->contextStats->title = std::move(title);
+                            sessionPtr->setTitle(std::move(title));
                         }
                     }
                 }

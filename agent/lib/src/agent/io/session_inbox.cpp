@@ -21,51 +21,63 @@ SessionInbox::SessionInbox(
 SessionInbox::~SessionInbox() = default;
 
 std::vector<MessageQueueItem> SessionInbox::itemsSnapshot() const {
-    return std::vector<MessageQueueItem>(items_.begin(), items_.end());
+    return host_.inboxQueue().snapshot();
 }
 
 std::vector<std::string> SessionInbox::itemIds() const {
-    std::vector<std::string> ids;
-    ids.reserve(items_.size());
-    for (const auto& item : items_) {
-        ids.push_back(item.id);
-    }
-    return ids;
+    return host_.inboxQueue().itemIds();
+}
+
+bool SessionInbox::empty() const noexcept {
+    return host_.inboxQueue().empty();
+}
+
+size_t SessionInbox::size() const noexcept {
+    return host_.inboxQueue().size();
+}
+
+const std::deque<MessageQueueItem>& SessionInbox::items() const noexcept {
+    return host_.inboxQueue().items();
 }
 
 bool SessionInbox::hasResumeRequested() const noexcept {
-    return std::any_of(
-        items_.begin(),
-        items_.end(),
-        [](const MessageQueueItem& item) {
-            return item.resumeRequested;
-        }
-    );
+    return host_.inboxQueue().hasResumeRequested();
+}
+
+SessionQueueState SessionInbox::state() const noexcept {
+    return host_.inboxQueue().state();
+}
+
+bool SessionInbox::isHalted() const noexcept {
+    return host_.inboxQueue().isHalted();
 }
 
 bool SessionInbox::setState(SessionQueueState state, std::string_view reason) {
-    if (state_ == state) {
+    auto& q      = host_.inboxQueue();
+    const auto prev = q.state();
+    if (!q.setState(state)) {
         return false;
     }
     XX_LOGD(
         "[session] queue state {} -> {} ({}; session={})",
-        sessionQueueStateText(state_),
+        sessionQueueStateText(prev),
         sessionQueueStateText(state),
         reason,
         sessionId_
     );
-    state_ = state;
     return true;
 }
 
 bool SessionInbox::takePendingInsert() noexcept {
-    const bool pending = pendingInsert_;
-    pendingInsert_     = false;
-    return pending;
+    return host_.inboxQueue().takePendingInsert();
+}
+
+void SessionInbox::requestPendingInsert() noexcept {
+    host_.inboxQueue().requestPendingInsert();
 }
 
 std::string SessionInbox::allocatePendingInputId() {
-    return fmt::format("i-{}", nextInboxId_++);
+    return host_.inboxQueue().allocatePendingInputId();
 }
 
 std::string SessionInbox::pushMessageQueueItem(
@@ -81,12 +93,13 @@ std::string SessionInbox::pushMessageQueueItem(
     if (text.empty() && attachments.empty()) {
         return {};
     }
+    auto& queue = host_.inboxQueue();
     const auto nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                 std::chrono::system_clock::now().time_since_epoch()
     )
                                                 .count());
     MessageQueueItem item;
-    item.id              = fmt::format("q-{}", nextQueueItemId_++);
+    item.id              = queue.allocateItemId();
     item.text            = std::move(text);
     item.model           = std::move(model);
     item.attachments     = std::move(attachments);
@@ -97,11 +110,11 @@ std::string SessionInbox::pushMessageQueueItem(
     item.resumeRequested = resumeIfPaused;
 
     const bool isIdle    = !host_.isTurnActive();
-    const bool wasEmpty  = items_.empty();
-    const bool wasHalted = isHalted();
+    const bool wasEmpty  = queue.empty();
+    const bool wasHalted = queue.isHalted();
 
     const std::string itemId = item.id;
-    items_.push_back(std::move(item));
+    queue.push(std::move(item));
 
     if (isIdle) {
         if (wasHalted && unpauseHalted) {
@@ -121,34 +134,26 @@ std::string SessionInbox::pushMessageQueueItem(
 }
 
 void SessionInbox::appendRecovered(MessageQueueItem item) {
-    items_.push_back(std::move(item));
+    host_.inboxQueue().push(std::move(item));
 }
 
 MessageQueueItem SessionInbox::popFront() {
-    MessageQueueItem item = std::move(items_.front());
-    items_.pop_front();
-    return item;
+    return host_.inboxQueue().popFront();
 }
 
 bool SessionInbox::removeItem(std::string_view itemId) {
-    auto it = std::find_if(
-        items_.begin(),
-        items_.end(),
-        [&](const MessageQueueItem& item) {
-            return item.id == itemId;
-        }
-    );
-    if (it == items_.end()) {
+    auto& queue = host_.inboxQueue();
+    if (!queue.remove(itemId)) {
         return false;
     }
-    host_.persistInputDropped(it->id);
-    items_.erase(it);
+    host_.persistInputDropped(itemId);
     host_.notifyQueueChanged();
     return true;
 }
 
 void SessionInbox::clearAll() {
-    for (const auto& item : items_) {
+    auto& queue = host_.inboxQueue();
+    for (const auto& item : queue.items()) {
         host_.persistInputDropped(item.id);
     }
     // 待合并的 collect 输入一并丢弃: 必须应答, 否则对应客户端会一直等受理结果
@@ -165,7 +170,7 @@ void SessionInbox::clearAll() {
             {}
         );
     }
-    items_.clear();
+    queue.clear();
     host_.notifyQueueChanged();
 }
 
@@ -195,8 +200,8 @@ void SessionInbox::flushCollectWindow() {
             mergedAttachments.push_back(std::move(att));
         }
     }
-    const bool        turnActive     = host_.isTurnActive();
-    const bool        startsNow      = !turnActive && items_.empty();
+    const bool turnActive = host_.isTurnActive();
+    const bool startsNow  = !turnActive && host_.inboxQueue().empty();
 
     const auto itemId = pushMessageQueueItem(
         std::move(mergedText),
@@ -204,11 +209,12 @@ void SessionInbox::flushCollectWindow() {
         std::move(mergedAttachments),
         std::string{InputDelivery::NextTurn}
     );
-    if (!itemId.empty() && !items_.empty() && items_.back().id == itemId) {
+    auto& queue = host_.inboxQueue();
+    if (!itemId.empty() && !queue.empty() && queue.back().id == itemId) {
         // 写数据库用刚入队的完整条目: 合并时选定的模型与附件要跟队列项一致,
         // 否则重启恢复后的待确认输入会丢模型选择与附件
         host_.persistInputAdmitted(
-            items_.back(),
+            queue.back(),
             pending.empty() ? 0 : pending.front().reqId
         );
     }
