@@ -21,8 +21,12 @@
 #include "neograph/graph/types.h"
 #include "utilxx_base/log.h"
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 
 namespace agentxx {
 namespace agent {
@@ -66,6 +70,63 @@ public:
         /// 本轮因取消而结束 (errorMessage 只是给界面看的文案, 判定不看它)
         bool        canceled    = false;
     };
+
+    /// 统一轮次核心的请求
+    /// - 主轮次、内部路径与子代理都经它描述一轮输入与运行选项
+    struct TurnRequest {
+        /// 输入方式: 用户输入文本 (主轮次) 或现成消息列表 (内部路径与子代理)
+        enum class InputMode : uint8_t {
+            UserText,
+            Messages,
+        };
+
+        std::string sessionId;
+        InputMode   inputMode = InputMode::UserText;
+
+        // ---- UserText 模式 ----
+        std::string                  userInput;
+        std::vector<MediaAttachment> attachments;
+        std::string                  inputSource;
+
+        // ---- Messages 模式 ----
+        std::vector<neograph::ChatMessage> messages;
+        /// 是否把 user 消息追加为展示历史行 (system / assistant / tool 不追加)
+        bool appendUserViewMessages = false;
+
+        // ---- 共用 ----
+        std::string                                   modelName;
+        std::shared_ptr<AgentIOBase>                  io;
+        std::shared_ptr<neograph::graph::CancelToken> cancelToken;
+        /// 额外的图事件回调 (EventBridge 处理后转发; 内部路径收集正文, 子代理发进度)
+        neograph::graph::GraphStreamCallback callback;
+        /// HIL 等待超时; 空时取会话 IO 端点配置, <= 0 不限制
+        std::optional<std::chrono::milliseconds> hilTimeout;
+        /// 是否把最终运行结果拷进 TurnOutcome::fullResult
+        bool captureFullResult = false;
+        /// 是否把提示行 (错误 / 取消 / 中断 / 轮次统计) 写入展示历史
+        bool writeDisplayTips = true;
+        /// 是否发布轮次起止事件 (事件中心与类型化总线)
+        bool publishTurnEvents = true;
+    };
+
+    /// 统一轮次核心的执行结果
+    struct TurnOutcome {
+        TurnResult result;
+        /// 循环退出时中断仍未完成 (无处理者 / 未响应 / 无结果可注入)
+        bool        unresolvedInterrupt = false;
+        std::string interruptNode;
+        /// 请求 captureFullResult 时的最终运行结果
+        std::optional<neograph::graph::RunResult> fullResult;
+        /// 本轮实际使用的取消令牌 (请求未给时由核心新建)
+        std::shared_ptr<neograph::graph::CancelToken> cancelToken;
+    };
+
+    /// 统一轮次核心: 所有驱动一轮会话执行的入口都走这里
+    /// - 负责会话获取与线程绑定、插件轮次边界、会话总线与取消令牌登记、指标与轮次事件、
+    ///   EventBridge (展示历史 / tps / 总线发布)、AgentRunner (运行 + 中断处理 + 恢复)
+    ///   以及轮末收尾 (统计提示 / turn.end / 持久化 / 指标)
+    /// - 出错与取消写进 TurnResult; 未处理的中断写进 unresolvedInterrupt
+    asio::awaitable<TurnOutcome> runSessionTurnAsync(TurnRequest request);
 
     /// 选择指定会话 modelcall 使用的模型 (运行时切换, 按 sessionId 隔离)
     /// - modelName 为空或不存在时不改变该会话的选择

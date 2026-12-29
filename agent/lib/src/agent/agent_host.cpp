@@ -1,7 +1,6 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/io/host_endpoint.h"
 
-#include "agentxx/agent/agent_runner.h"
 #include "agentxx/agent/async_work_service.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config_fragments.h"
@@ -585,7 +584,7 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
 std::shared_ptr<BaseAgent> AgentHost::createAgent(std::shared_ptr<AgentConfig> config) {
     // 根与容器共用同一条 IO 线程: ioCtx 与建在它上面的事件总线在构造时就交给 BaseAgent,
     // 不事后替换 (替换总线会把构造期已经挂上的订阅丢掉)。
-    // - 子代理不需要这样: 它的引擎在调用方 executor 上直跑, 自建 io_context 即可
+    // 子代理也走同一条构造路径 (见 spawnOneTask), 区别只在引擎的运行方式。
     auto agent = createAgentInstance(
         std::move(config),
         ioCtx_,
@@ -1086,7 +1085,13 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         subCfg->overrides.toolExecutionDisabled = true;
     }
 
-    auto subagent = createAgentInstance(std::move(subCfg));
+    // 与根 agent 同一条构造路径: 共用容器的 io_context, 事件总线也建在它上面
+    // (自建的 io_context 从不 run, 投到总线 executor 上的任务永远不会执行)
+    auto subagent = createAgentInstance(
+        std::move(subCfg),
+        ioCtx_,
+        std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor())
+    );
     if (!subagent) {
         co_return events::RespSubagentBatchItem{
             .resultId     = task.resultId,
@@ -1106,10 +1111,14 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     injectShared(subCtx);
 
     // 事件中心: 子代理与父代理看同一张事件表 (主↔子协作靠事件名约定)
-    // - 只在父上下文有事件中心且子代理还没有时注入: 嵌套委派沿用最外层那一份
-    //   (逐层覆盖会把内层子代理的 emit 关在外层看不到的地方)
-    if (parentAgentCtx && parentAgentCtx->eventHub && !subCtx->eventHub) {
-        subCtx->eventHub = parentAgentCtx->eventHub;
+    // - 嵌套委派沿用最外层那一份 (逐层覆盖会把内层子代理的 emit 关在外层看不到的地方)
+    // - 创建者已销毁的异步任务没有父上下文, 回退到发起方所在根的事件中心
+    if (!subCtx->eventHub) {
+        if (parentAgentCtx && parentAgentCtx->eventHub) {
+            subCtx->eventHub = parentAgentCtx->eventHub;
+        } else if (requestCtx && requestCtx->eventHub) {
+            subCtx->eventHub = requestCtx->eventHub;
+        }
     }
 
     // 用量记账目标: 子代理的模型调用计入父会话 (用户看的会话与用量记录都是父会话)
@@ -1243,6 +1252,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             //   嵌套委派时父上下文是上一级子代理 (而非根), 保证任意深度
             //   的 HIL 都能找到正确的父会话链
             auto subSession = subCtx->getSession(subagentSessionId);
+            subSession->bindIoThread();
+            // 取消令牌登记由统一轮次核心完成 (与主轮次同一处)
             // 模型在创建时固定: 不交给 llm 节点按"会话没选模型 → 共享表默认值"解析
             // - 同上下文模式例外, 下面按父会话模型覆盖 (前缀缓存要求)
             if (!sameContext) {
@@ -1366,14 +1377,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     neograph::ChatMessage{.role = "user", .content = std::string{task.message}}
                 );
             }
-            subSession->replaceMessages(std::move(inputMessages), false);
-
-            neograph::graph::RunConfig cfg{
-                .thread_id        = subagentSessionId,
-                .cancel_token     = cancelToken,
-                .resume_if_exists = false,
-            };
-
             std::ostringstream oss;
             // 事件回调: token 收集 (content) + hostBus 进度发布
             // (run/resume 共用; 如果 resume 不传 callback, 中断恢复后的
@@ -1414,30 +1417,28 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 }
             };
 
-            // 统一的 "运行 + 中断处理 + 恢复" 循环 (与根 agent 共用 AgentRunner):
-            // - 语义与旧内联循环完全一致 (无 checkpoint 持久化 / 无 MessageTip /
-            //   HIL 超时取父会话 IO 端点配置 (冒泡时已取成 hilTimeout), 与根同策略)
-            // - 嵌套委派: 经本子代理总线 (service.subagent 由 agent 节点容器 registerServer) 请求,
-            //   与根委派完全同路径 (扁平化: 无 agent 节点容器函数直调)
-            // - HIL (权限询问等): 子代理会话共享父会话总线, 请求冒泡到父 IO
-            //   (弹窗/确认), 结果注入后 resume
-            auto runnerOutcome = co_await AgentRunner{}.run(
-                subCtx,
-                subagent->getEngine(),
-                subagentSessionId,
-                std::move(cfg),
-                cancelToken,
-                AgentRunner::Hooks{
-                    .eventCallback  = progressCb,
-                    .onInterruptTip = nullptr,
-                    .onBeforeResume = nullptr,
-                    .onRunResult    = nullptr,
-                    .hilTimeout     = hilTimeout,
-                }
-            );
+            // 子代理同样走统一轮次核心 (与会话主轮次同一条流程):
+            // - 取消令牌登记、会话总线复用 (HIL 冒泡或固定应答)、AgentRunner 中断与恢复、
+            //   指标、轮次事件、EventBridge 展示历史都由核心处理
+            // - 子代理没有 IO 端点: 展示历史只写入子代理会话, 不向父会话推实时增量
+            BaseAgent::TurnRequest turnRequest;
+            turnRequest.sessionId = subagentSessionId;
+            turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::Messages;
+            turnRequest.messages  = std::move(inputMessages);
+            // 同上下文模式与父会话共用 sessionId 与整段前缀: 不重复追加父会话的用户消息,
+            // 也不在共享事件中心重复发布同一会话的轮次事件
+            turnRequest.appendUserViewMessages = !sameContext;
+            turnRequest.publishTurnEvents      = !sameContext;
+            // 模型已在上面固定 (非同一上下文 pinSubagentModelName; 同一上下文取父会话模型)
+            turnRequest.modelName   = "";
+            turnRequest.io          = nullptr;
+            turnRequest.cancelToken = cancelToken;
+            turnRequest.callback    = progressCb;
+            turnRequest.hilTimeout  = hilTimeout;
+            auto turnOutcome        = co_await subagent->runSessionTurnAsync(std::move(turnRequest));
 
             events::RespSubagentBatchItem respItem;
-            if (cancelToken && cancelToken->is_cancelled()) {
+            if ((cancelToken && cancelToken->is_cancelled()) || turnOutcome.result.canceled) {
                 respItem = events::RespSubagentBatchItem{
                     .resultId     = task.resultId,
                     .hasError     = true,
@@ -1445,7 +1446,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .errorMessage = "Sub-agent Canceled",
                     .agentId      = agentId,
                 };
-            } else if (runnerOutcome.unresolvedInterrupt) {
+            } else if (turnOutcome.unresolvedInterrupt) {
                 // 中断仍未完成 (无处理者/未响应): 显式报错
                 respItem = events::RespSubagentBatchItem{
                     .resultId     = task.resultId,
@@ -1453,7 +1454,18 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .Canceled    = false,
                     .errorMessage = fmt::format(
                         "Sub-agent interrupted at node `{}` (interrupt not handled in subagent scope)",
-                        runnerOutcome.interruptNode
+                        turnOutcome.interruptNode
+                    ),
+                    .agentId = agentId,
+                };
+            } else if (turnOutcome.result.hasError) {
+                respItem = events::RespSubagentBatchItem{
+                    .resultId     = task.resultId,
+                    .hasError     = true,
+                    .Canceled    = false,
+                    .errorMessage = fmt::format(
+                        "Sub-agent failed: {}",
+                        turnOutcome.result.errorMessage
                     ),
                     .agentId = agentId,
                 };
@@ -1462,7 +1474,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .resultId  = task.resultId,
                     .content   = oss.str(),
                     .hasError  = false,
-                    .Canceled = false,
+                    .Canceled  = false,
                     .agentId   = agentId,
                 };
             }

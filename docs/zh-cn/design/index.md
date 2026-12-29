@@ -345,8 +345,9 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     (UI 增量) 并请求一次节流写入磁盘 (`Session::requestSaveLlmMessages`)。事件本身
     不再携带"追加"语义 (消息已由写入方写进会话), 因此不会重复追加;
     system 注入 / 压缩回写等不产生该事件
-  - `BaseAgent::runTurnAsync`: 轮末调用 `Session::saveLlmMessages` (整表替换,
-    权威终态) + flushViewMessages (补存节流窗口内未写入磁盘的 view 操作)
+  - `BaseAgent::runSessionTurnAsync`: 轮末调用 `Session::persistNow("turn-end")` (整表替换，
+    权威终态) + flushViewMessages (补存节流窗口内未写入磁盘的 view 操作)，主轮次、内部路径与
+    子代理走同一处
   - `AgentContext::store` (`ValueStore`): 共享存储的唯一读写入口, 见下方“共享存储与句柄”
 - 容错: 所有写入数据库失败仅记录错误日志, 不影响内存状态与对话主流程 (尽力而为持久化);
   读取路径在目录不存在时直接返回空, 不创建目录/空文件 (避免 subagent 等
@@ -425,6 +426,39 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   由 `model_info` 推送: 客户端据此判断输入框右侧 [ @︎ ] 按钮是否展示; 客户端侧模型能力表
   与会话无关 (来自 agent 配置), 跨 Sync 保留不清空
 
+#### 统一轮次流程 (主轮次 / 内部路径 / 子代理)
+
+所有驱动一轮会话执行的入口都调用 `BaseAgent::runSessionTurnAsync(TurnRequest)`：
+主轮次 `runTurnAsync`、内部消息轮次 `runInternalAsync` (A2A、ACP、训练、一次性输入)、
+子代理 `AgentHost::spawnOneTask`。核心按同一顺序完成：
+
+- 会话获取与 io 线程绑定；插件轮次边界 (`flushPendingCleanup` / `onTurnBegin` / `onTurnEnd`)
+- 会话总线：已有就复用 (子代理可能已按 HIL 策略设好父会话总线或自己的固定应答器)，
+  没有就新建；请求带 `io` 时把端点注册到总线；`session->io` 为空表示 headless
+- 指标 `noteTurnStart`、轮次开始时间、`agentxx.agent.event.turn.start` (事件中心与
+  `EventAgentTurnStart`)
+- `EventBridge`：图事件转成展示历史写入、tps 统计与总线事件；请求的额外回调作为
+  `origCb` 先转发 (内部路径收集正文，子代理发布进度)
+- `selectModel`、检查残留的 `savedGraphData` 重建恢复结果
+- 输入：`UserText` 模式做正文 UTF-8 转换、超长写入 share store、附件能力检查与准备、
+  写用户展示行与会话上下文并 `persistNow("user-input")`；`Messages` 模式按需把 user
+  消息写进展示历史，再 `replaceMessages` 作为本轮上下文
+- `EventBridge::handleTurnStart`、`emitDelta(TurnStart)`、取消令牌登记 (调用方给了就复用，
+  否则本轮新建，并绑定会话与跨线程快照)
+- `AgentRunner::run` 统一处理运行、中断处理与恢复；`max_steps` 写 1<<30，
+  `stream_mode` 取 EVENTS/TOKENS/UPDATES
+- 出错与取消写进 `TurnResult` 与提示行；轮末清 `savedGraphData`、计算 tps 与时长、
+  写轮次统计提示、`turn.end`、轮末补入下一轮、`persistNow("turn-end")`、
+  `emitDelta(TurnEnd)`、指标与受检会话模块的写入代次作废
+
+没有 IO 端点 (`io == nullptr`) 的路径仍写入展示历史、持久化与轮次事件：
+`EventBridge` 不建直播流式段、不推实时增量和 tps 统计，`Session::emitViewDelta` 直接返回。
+内部路径与子代理的提示行 (错误、取消、中断、轮次统计) 与 `message_tip` 通道同样写入展示历史；
+主轮次 `runTurnAsync(io=nullptr)` 的 headless 调用保持原行为，不写提示行 (用户行、助手行、
+工具行照常写入)。子代理的展示历史留在自己的会话里，后续要做查看可直接读会话展示历史，不需要另外维护一份记录。
+`runInternalAsync` 在核心返回后按原语义抛出取消或错误；`AgentHost::spawnOneTask` 用同一核心
+运行子代理，取消或未处理的中断按响应字段返回。
+
 #### Subagent 执行流程 (NodeInterrupt → 总线派发 → 主程序派生独立 agent)
 
 ```
@@ -474,8 +508,14 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         中断询问经总线直达父会话 IO 端点, HIL 超时用父 IO 端点的配置;
         父会话从父 agent (parentAgentCtx) 的 SessionStore 查找, 嵌套时
         是上一级子代理而非根
-      → 子代理由同一 AgentRunner 驱动中断循环 (无 checkpoint 持久化 /
-        不插入中断头提示行; 中断未完成时才报错)
+      → 构造与运行配置与主 agent 对齐: 子代理经同一条 createAgentInstance
+        路径拿到容器的 io_context 与建在它上面的全局事件总线 (总线 executor
+        要有人 run); 子代理整轮经统一轮次核心 `BaseAgent::runSessionTurnAsync`
+        运行: AgentRunner 中断循环 (中断未完成时才报错)、EventBridge 展示历史、
+        取消令牌与快照登记、指标与轮次事件、轮末持久化都由核心处理; 子代理没有
+        IO 端点, 展示历史只写入自己的会话, 不向父会话推实时增量; 同上下文模式
+        与父会话共用 sessionId 与整段前缀, 不重复追加用户消息展示行, 也不发布
+        轮次事件
       → 取消令牌传递: 父取消级联中止子代理 (engine run 取消)
       → 进度经 hostBus agent.progress 发布, 结束经 agent.done 通知
       → 运行结束 (成功/错误/取消) 主程序立即回收 AgentNode: 会话与中间件状态
@@ -1642,7 +1682,7 @@ User Input → TUIClientAgentIO/StdIOClientAgentIO
 > 两种模式的结构完全一致 (client 端点 + `HostEndpoint`/`AgentEndpoint`/`SessionRuntime` +
 > transport), 仅 transport 实现不同。**强制 transport**: 两端点之间通信必须经 transport,
 > 不存在无 transport 的直连模式; `runTurnAsync(io=nullptr)` 的 headless 场景除外 (无 io 即无
-> 事件输出)。`HostEndpoint` 可以一条客户端连接都没有 (本地运行壳不建客户端端点时经
+> 实时增量输出, 展示历史照常写入会话)。`HostEndpoint` 可以一条客户端连接都没有 (本地运行壳不建客户端端点时经
 > `submitLocalMessage` 本地投递): 此时没有事件输出, 输入经会话运行时的 `submitTurnInput` /
 > 本地投递送入, 客户端断开默认不停止会话 (可选开关见
 > `EndpointConfig::stopWhenAllClientsDisconnected`)。
@@ -1832,7 +1872,9 @@ AgentIOTransportBase (传输层抽象)
 事件产出路径: `BaseAgent` 进程内直调其轮次输出口 (`SessionIOAdapter`) ——
 增量事件经 `io->sendToPeer(delta)` 推送 (会话运行时缓冲后经 host 端点转发
 关注该会话的 client), 上下文统计经 `io->sendToPeer(context_stats)`; BaseAgent 不关心
-transport 细节。`runTurnAsync(io=nullptr)` 为 headless 模式, 不产出事件。
+transport 细节。`runTurnAsync(io=nullptr)` 为 headless 模式, 不产出实时增量事件,
+展示历史与轮次统计仍写入会话; 内部路径 (`runInternalAsync`) 与子代理同样没有 IO 端点,
+经统一轮次核心走同一条流程。
 
 ##### EventBridge: GraphEvent → 会话增量 Delta + EventBus 适配层
 
@@ -1857,7 +1899,8 @@ neograph GraphEngine (run_stream_async)
                 │     ├── CHANNEL_WRITE → handleChannelWrite:
                 │     │                   - 开头先把未定稿的流式段写成行
                 │     │                   - "message_tip" 通道 → 服务端写一条 Role::Tip
-                │     │                       展示行 + insert_message (headless 跳过)
+                │     │                       展示行 + insert_message (headless 不发增量,
+                │     │                       仍写展示历史)
                 │     │                   - "messages" 通道:
                 │     │                     assistant → reconcileSegment: 本步骤
                 │     │                       没有段就新建行; 单段就对齐定稿
@@ -1875,7 +1918,7 @@ neograph GraphEngine (run_stream_async)
                 └── emitDelta: 分配会话级单调递增 seq (统一经
                        Session::nextDeltaSeq, EventBridge 与 SessionRuntime
                        的新产出 Delta 共用入口)
-                               后经 io->sendToPeer 发送; io 为空 (headless) 时丢弃
+                               后经 io->sendToPeer 发送; io 为空 (headless) 时不发实时增量
 ```
 
 - 有状态: 维护最近 chunk 类型 (content/thinking 切换计时)、节点开始时间

@@ -431,8 +431,8 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
     // 通用提示消息: 由服务端写入一条 Role::Tip 展示行, 再按 id 下发
     // (客户端不再自己造提示行, 展示历史与重连恢复保持一致)
     if (chan == "message_tip" && value.is_object()) {
-        // headless (无对端) 不落行: 提示只用于展示, 没有接收方
-        if (!session_ || !io_) {
+        // 无会话不落行; headless (无 io) 仍写入展示历史, 实时增量由 Session 按 io 忽略
+        if (!session_) {
             return;
         }
         const auto text = value.value("text", std::string{});

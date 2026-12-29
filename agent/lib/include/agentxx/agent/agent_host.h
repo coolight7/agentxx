@@ -137,8 +137,8 @@ public:
         /// 进程内根数上限 (含内置根; 超出时 [mountRoot] 返回空)
         size_t maxRoots = 8;
         /// agent 构造工厂 (默认 CodeAgent; 可注入自定义 BaseAgent 子类)
-        /// - 参数: 配置 / 容器 io_context / 建在它上面的事件总线 (根在构造时就带上,
-        ///   不事后替换)
+        /// - 参数: 配置 / 容器 io_context / 建在它上面的事件总线 (根与子代理都在
+        ///   构造时就带上, 不事后替换)
         std::function<std::shared_ptr<BaseAgent>(
             std::shared_ptr<AgentConfig>,
             std::shared_ptr<asio::io_context>,

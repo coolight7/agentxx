@@ -183,7 +183,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
   - `Session::appendViewMessage` / `updateViewMessage`: Appends and write-backs are persisted via a throttler (messages + counter committed transactionally; updates modify matching rows by `msg.id`, such as `toolFinished`/`toolResult`/`collapsed`, keeping on-disk history aligned with memory).
   - **Persistence Throttling** (`kPersistThrottleMs` = 3s, see `agent/persist_throttle.h`): First trigger flushes immediately; subsequent triggers within the window are coalesced (view operations are queued in order, while LLM context updates memory only), converging on the next trigger or turn end. If a process is terminated mid-turn (e.g. killed via taskkill), at most one throttling window (<3s) of settled messages is lost, avoiding empty LLM context anomalies.
   - `EventBridge::handleChannelWrite`: Channel writes signify settled LLM context batches (completed assistant turns / tool outputs, rather than streaming tokens), appended via `Session::appendSettledLlmMessages` and triggering throttled persistence.
-  - `BaseAgent::runTurnAsync`: Persists authoritative final `llmMessages` at turn end and flushes unwritten `viewMessages`.
+  - `BaseAgent::runSessionTurnAsync`: writes the authoritative final `llmMessages` at turn end (`Session::persistNow("turn-end")`) and flushes unwritten `viewMessages`; the main turn, internal paths and subagents share this step.
   - `AgentContext::store` (`ValueStore`): the single read/write entry for the shared store, see "Shared Store and Handles" below.
 - Fault Tolerance: Database write failures log errors without interrupting conversational flow (best-effort persistence). Reads against non-existent directories return empty results without creating empty directories or files.
 - Composition: `SessionStore` is the public entry; it is built from `SessionDb` (`session_db.h/.cpp`: connection cache, write lease, schema version check and recovery entry, transactions and the shared read/write flow), the session log and projection (`session_journal.h/.cpp`: log frames and CRC32; `session_journal_db.h/.cpp`: validation, replay, recovery, projection application, event payloads), table read/projection objects (`session_tables.h/.cpp`: `ViewMessageTable` / `LlmContextTable` / `SessionInputTable` / `UsageTable` / `ShareStoreTable`) and session catalogue queries (`session_catalog.h/.cpp`: `SessionCatalog` for listing / search / title).
@@ -255,6 +255,33 @@ TUI [F3] opens the session selector modal → list_sessions request (blocking I/
   whether to show the attach button. The client's model capability table is per agent configuration
   and survives syncs.
 
+#### Unified Turn Flow (Main Turn / Internal Paths / Subagents)
+
+Every entry point that drives one session turn calls `BaseAgent::runSessionTurnAsync(TurnRequest)`:
+the main turn `runTurnAsync`, the internal message turn `runInternalAsync` (A2A, ACP, training,
+one-shot input) and the subagent `AgentHost::spawnOneTask`. The core runs the same steps in order:
+
+- get the session and bind the io thread; plugin turn boundary (`flushPendingCleanup` / `onTurnBegin` / `onTurnEnd`)
+- session bus: reuse it when it already exists (a subagent may have set the parent session bus or its own fixed responders for the HIL policy), otherwise create one; when the request carries an `io`, register the endpoint on the bus; an empty `session->io` means headless
+- metrics `noteTurnStart`, turn start time, `agentxx.agent.event.turn.start` (event hub and `EventAgentTurnStart`)
+- `EventBridge`: translates graph events into view history rows, tps statistics and bus events; the extra callback in the request is forwarded first as `origCb` (internal paths collect the reply text, subagents publish progress)
+- `selectModel`; check leftover `savedGraphData` and rebuild the recovered interrupt result
+- input: `UserText` converts the text to UTF-8, moves oversized text to the share store, checks and prepares attachments, writes the user view row and the session context, then `persistNow("user-input")`; `Messages` optionally writes user messages as view rows and then replaces the session context with `replaceMessages`
+- `EventBridge::handleTurnStart`, `emitDelta(TurnStart)`, cancel token registration (reuse the caller's token if given, otherwise create one for the turn, then bind the session and the cross-thread snapshot)
+- `AgentRunner::run` drives the run, interrupt handling and resume; `max_steps` is 1<<30 and `stream_mode` is EVENTS/TOKENS/UPDATES
+- errors and cancellation go into `TurnResult` and a tip row; at turn end clear `savedGraphData`, compute tps and duration, write the turn statistics tip, `turn.end`, roll leftover next-step inputs, `persistNow("turn-end")`, `emitDelta(TurnEnd)`, metrics and the writer epoch cancel of the verified session module
+
+Paths without an IO endpoint (`io == nullptr`) still write view history, persistence and turn
+events. `EventBridge` does not open a live stream segment and pushes neither live deltas nor tps
+statistics (`Session::emitViewDelta` returns directly). Internal paths and subagents write tip rows
+(error, cancel, interrupt, turn statistics) and the `message_tip` channel into view history as well;
+the headless main call `runTurnAsync(io=nullptr)` keeps its old behavior and writes no tip rows
+(user, assistant and tool rows are still written). A subagent's view history stays in its own
+session. Reading it later for a viewer can therefore use the session view history
+directly without a second record. After the core returns, `runInternalAsync` still throws
+cancellation or errors as before; `AgentHost::spawnOneTask` runs subagents through the same core and
+maps cancellation or an unresolved interrupt into the response fields.
+
 #### Subagent Execution Pipeline (NodeInterrupt → Bus Dispatch → Host Spawns Independent Agent)
 
 ```
@@ -281,9 +308,20 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
       → After subagent construction, host serves service.subagent on its global bus:
         subagent-scoped "subagent" interrupts (nested delegations) route via this bus,
         sharing identical paths with root delegations (flat delegation, no nested direct host calls)
-      → HITL bubbling: subagent sessions inherit parent session IO and bus (permission/prompts reach user);
-        parent session looked up from parent agent (parentAgentCtx) SessionStore (resolves to immediate parent)
-      → Driven by same AgentRunner interrupt loop (no checkpoint persistence / no MessageTip)
+      → HITL bubbling: subagent sessions share the parent session bus (not the parent IO endpoint:
+        view deltas carry no session id, sharing IO would send subagent display rows to the parent
+        session's client); permission/interrupt requests reach the parent session IO endpoint
+        through the bus and the HIL timeout follows the parent IO endpoint; the parent session is
+        looked up from parentAgentCtx's SessionStore (the immediate parent when nested)
+      → Construction and run configuration match the root agent: the subagent gets the container's
+        io_context and a global event bus built on it through the same createAgentInstance call
+        (the bus executor must be running). The whole subagent turn runs through the unified turn
+        core `BaseAgent::runSessionTurnAsync`: AgentRunner's interrupt loop (only an unresolved
+        interrupt is an error), EventBridge view history, cancel token and snapshot registration,
+        metrics, turn events and turn-end persistence all belong to the core. A subagent has no IO
+        endpoint, so view history goes to its own session only and no live deltas go to the parent
+        session. Same-context mode shares the parent sessionId and full prompt prefix, so it does
+        not append duplicate user view rows and does not publish turn events.
       → Cancellation propagation: parent cancellation cascades to subagent (engine run cancelled)
       → Progress reported via hostBus agent.progress; completion notified via agent.done
       → On completion (success/error/cancel), host immediately reclaims AgentNode: session and middleware
@@ -1055,7 +1093,7 @@ User Input → TUIClientAgentIO / StdIOClientAgentIO
     → UI Rendering
 ```
 
-> The topology in both modes is identical (client endpoint + `HostEndpoint`/`AgentEndpoint`/`SessionRuntime` + transport), differing only in transport implementation. **Mandatory Transport Policy**: All communication between endpoints must pass through a transport; direct connection without transport does not exist, except in headless `runTurnAsync(io=nullptr)` execution (where no IO implies no event output). `HostEndpoint` can also run with no client connection at all (when the local runtime has no client endpoint it delivers through `submitLocalMessage`): there is no event output, input enters through the session runtime's `submitTurnInput` / local delivery, and a client disconnect does not stop the session by default (opt-in switch: `EndpointConfig::stopWhenAllClientsDisconnected`).
+> The topology in both modes is identical (client endpoint + `HostEndpoint`/`AgentEndpoint`/`SessionRuntime` + transport), differing only in transport implementation. **Mandatory Transport Policy**: All communication between endpoints must pass through a transport; direct connection without transport does not exist, except in headless `runTurnAsync(io=nullptr)` execution (where no IO means no live delta output; view history is still written to the session). `HostEndpoint` can also run with no client connection at all (when the local runtime has no client endpoint it delivers through `submitLocalMessage`): there is no event output, input enters through the session runtime's `submitTurnInput` / local delivery, and a client disconnect does not stop the session by default (opt-in switch: `EndpointConfig::stopWhenAllClientsDisconnected`).
 
 ### Core Design Patterns
 
@@ -1203,7 +1241,7 @@ AgentIOTransportBase (Transport Layer Abstraction)
                                            refocus after a reconnect (session_focus.lastSeq / afterViewSeq)
 ```
 
-Event Emission Flow: `BaseAgent` invokes its turn output port (`SessionIOAdapter`) in-process — incremental events push via `io->sendToPeer(delta)` (the session runtime buffers them and the host endpoint forwards them to the connections focusing the session), context stats push via `io->sendToPeer(context_stats)`; `BaseAgent` remains agnostic of transport specifics. Headless `runTurnAsync(io=nullptr)` produces zero events.
+Event Emission Flow: `BaseAgent` invokes its turn output port (`SessionIOAdapter`) in-process — incremental events push via `io->sendToPeer(delta)` (the session runtime buffers them and the host endpoint forwards them to the connections focusing the session), context stats push via `io->sendToPeer(context_stats)`; `BaseAgent` remains agnostic of transport specifics. Headless `runTurnAsync(io=nullptr)` produces no live deltas; view history and turn statistics are still written to the session. Internal paths (`runInternalAsync`) and subagents also have no IO endpoint and go through the same unified turn core.
 
 ##### EventBridge: GraphEvent → Incremental Delta + EventBus Adapter
 
@@ -1219,7 +1257,8 @@ NeoGraph GraphEngine (run_stream_async)
                 │     │                   + emitDelta(TextToken/ThinkToken, with intra-node timing)
                 │     ├── CHANNEL_WRITE → handleChannelWrite:
                 │     │                   - "message_tip" channel → the server writes a Role::Tip
-                │     │                       row + insert_message (skipped when headless)
+                │     │                       row + insert_message (headless skips the delta
+                │     │                       but still writes the view row)
                 │     │                   - "messages" channel:
                 │     │                     assistant → reconcileSegment: create a row
                 │     │                       when the step has no segment yet, replace

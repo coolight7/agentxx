@@ -27,9 +27,9 @@
 namespace agentxx {
 namespace agent {
 
-/// 统一的 "引擎运行 + 中断处理 + 恢复" 循环 (主 agent 与子代理共用)
-/// - 语义与旧 BaseAgent::runTurnAsync / AgentHost::spawnOneTask
-///   内联的中断循环完全一致, 消除两份复制与行为差异
+/// 统一的 "引擎运行 + 中断处理 + 恢复" 循环
+/// - 由 BaseAgent::runSessionTurnAsync 调用 (主轮次、内部路径与子代理共用),
+///   调用方差异全部经 Hooks 传入; 这里只负责运行、中断处理与恢复
 /// - 中断分派 (按 interrupt handle name):
 ///   - "subagent": 经 ctx->bus 请求 service.subagent (主程序在根与子代理总线上
 ///     统一 registerServer; 嵌套委派与根委派完全同路径, 不需要主程序函数直调)
@@ -47,21 +47,18 @@ public:
 
     /// 调用方差异 (主 agent 与子代理的行为差异点, 全部统一为 hook)
     struct Hooks {
-        /// 引擎事件回调 (run/resume 共用; 根: EventBridge,
-        /// 子代理: token 收集 + hostBus 进度发布)
+        /// 引擎事件回调 (run/resume 共用; 由调用方的 EventBridge 提供,
+        /// 子代理的进度回调由 EventBridge 的 origCb 转发)
         neograph::graph::GraphStreamCallback eventCallback;
 
-        /// 中断头消息回调 (根: 插入会话历史 + MessageTip WireDelta;
-        /// 子代理无 WireDelta 输出通道: 为空)
+        /// 中断头消息回调 (核心用它写展示历史的提示行)
         std::function<void(std::string_view node, std::string_view value, std::string_view handle)>
             onInterruptTip;
 
-        /// 中断处理完成、resume 前的回调 (根: 请求一次上下文节流写入磁盘;
-        /// 子代理: 空)
+        /// 中断处理完成、resume 前的回调 (核心默认为空)
         std::function<asio::awaitable<void>(std::string_view sessionId)> onBeforeResume;
 
-        /// 每次 run/resume 返回后的回调 (根: 转发运行结果供调用方观察;
-        /// 上下文由会话自行维护, 无需回写; 子代理: 空)
+        /// 每次 run/resume 返回后的回调 (核心用它拷贝最终结果或观察运行结果)
         std::function<void(neograph::graph::RunResult& result, std::string_view sessionId)>
             onRunResult;
 
@@ -74,12 +71,12 @@ public:
 
     struct Outcome {
         /// 本轮是否发生过中断 (循环至少执行一次)
-        /// - 根 agent (runTurnAsync) 使用: 中断被处理并 resume
-        ///   完成后仍为 true, 表示"本轮有中断交互" (旧语义, 测试依赖)
+        /// - 主轮次与内部路径使用: 中断被处理并 resume 完成后仍为 true,
+        ///   表示"本轮有中断交互" (旧语义, 测试依赖)
         bool interrupted = false;
 
         /// 循环退出时中断仍未完成 (无处理者/未响应/无结果可注入)
-        /// - 子代理 (spawnOneTask) 使用: 仅此情况报错 "interrupt not handled",
+        /// - 子代理与内部路径使用: 仅此情况报错 "interrupt not handled",
         ///   中断成功处理并 resume 正常完成后为 false
         bool unresolvedInterrupt = false;
 

@@ -27,6 +27,7 @@
 #include "agentxx/tools/async_emit.h"
 #include "agentxx/tools/async_tools.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/util/invisible_text.h"
 #include "agentxx/util/observability.h"
 #include "agentxx/agent/share_store_offload.h"
 #include "agentxx/util/task_scope.h"
@@ -1628,8 +1629,31 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     std::vector<MediaAttachment> attachments,
     std::string_view             inputSource
 ) {
-    TurnResult turnResult;
-    auto       session = co_await agentContext->getSessionAsync(sessionId);
+    TurnRequest request;
+    request.sessionId   = std::string{sessionId};
+    request.inputMode   = TurnRequest::InputMode::UserText;
+    request.userInput   = std::string{userInput};
+    request.attachments = std::move(attachments);
+    request.inputSource = std::string{inputSource};
+    request.modelName   = std::string{modelName};
+    // 主轮次无 IO 端点的 headless 调用保持原行为: 不写提示行
+    // (展示历史的用户行、助手行、工具行照常写入)
+    request.writeDisplayTips = io != nullptr;
+    request.io               = std::move(io);
+    auto outcome             = co_await runSessionTurnAsync(std::move(request));
+    co_return outcome.result;
+}
+
+asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnRequest request) {
+    TurnOutcome outcome;
+    const auto& sessionId = request.sessionId;
+
+    auto session = co_await agentContext->getSessionAsync(sessionId);
+    if (!session) {
+        outcome.result.hasError     = true;
+        outcome.result.errorMessage = "session is unavailable";
+        co_return outcome;
+    }
     session->bindIoThread();
     session->assertIoThread();
 
@@ -1643,14 +1667,16 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         agentContext->pluginMount->onTurnBegin();
     }
 
+    // 会话总线: 子代理可能已按 HIL 策略在外部设好, 已有就复用
     if (!session->bus) {
         session->bus
             = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     }
-    if (io) {
-        io->registerOnBus(session->bus);
+    if (request.io) {
+        request.io->registerOnBus(session->bus);
     }
-    session->io = std::move(io);
+    // io 为空 = headless (内部路径与子代理): 不推实时增量, 展示历史仍写入会话
+    session->io = std::move(request.io);
 
     auto ioPtr = session->io;
 
@@ -1666,14 +1692,16 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         std::chrono::duration_cast<std::chrono::milliseconds>(startTime.time_since_epoch()).count()
     );
 
+    const std::string agentName = agentContext->agentConfig
+                                      ? agentContext->agentConfig->agentName
+                                      : std::string{"Agentxx"};
+
     // 内建事件源: turn.start (给"等某一轮开始"的场景; 没人等就不建记录)
-    {
+    if (request.publishTurnEvents) {
         auto turnStartValue = utilxx_base::Json{
-            {"sessionId",   std::string{sessionId}             },
-            {"agentName",
-             agentContext->agentConfig ? agentContext->agentConfig->agentName
-                                       : std::string{"Agentxx"}},
-            {"startedAtMs", startTimeMs                        },
+            {"sessionId",   sessionId  },
+            {"agentName",   agentName  },
+            {"startedAtMs", startTimeMs},
         };
         publishHubValueIfWanted(
             agentContext,
@@ -1685,35 +1713,38 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
             && agentContext->bus->hasListeners<events::EventAgentTurnStart>(
                 events::Topic::AgentTurnStart
             )) {
+            const std::string turnInput
+                = request.inputMode == TurnRequest::InputMode::UserText ? request.userInput
+                                                                        : std::string{};
             co_await agentContext->bus->publish(
                 events::Topic::AgentTurnStart,
                 events::EventAgentTurnStart{
-                    .agentName = agentContext->agentConfig ? agentContext->agentConfig->agentName
-                                                           : std::string{"Agentxx"},
-                    .sessionId = std::string{sessionId},
-                    .userInput = std::string{userInput},
+                    .agentName = agentName,
+                    .sessionId = sessionId,
+                    .userInput = turnInput,
                 }
             );
         }
     }
     // 产出增量事件的唯一出口: 经 EventBridge 分配会话级递增 seq 后 ioPtr->sendToPeer
     // 发往对端 (server 端点会缓冲并经 transport 转发 client; io 为 nullptr 的
-    // headless 场景则丢弃)
+    // headless 场景只写展示历史, 不发实时增量)
     auto eventBridge = std::make_shared<agentxx::events::EventBridge>(
-        agentContext->agentConfig->agentName,
-        std::string{sessionId},
+        agentName,
+        sessionId,
         agentContext,
         session,
-        ioPtr
+        ioPtr,
+        std::move(request.callback)
     );
 
     // 插入提示消息: 由 agent 线程追加到会话历史 (viewMessages) 并发送
     // InsertMessage WireDelta 通知 UI 追加对应消息。UI 端直接处理完整 ViewMessage,
     // 保证 viewMessages / Sync 恢复 / 持久化与展示内容一致。
-    // - 无对端 (headless) 时不插入 (提示为展示用途, headless 无处理者)
+    // - 内部路径与子代理 (无 IO 端点) 同样写入展示历史, 供后续查看会话内容
     auto insertMessageTip =
         [&](std::string text, ViewMessage::TipLevel level, int64_t startMs = 0, int64_t durMs = 0) {
-            if (!session->io) {
+            if (!request.writeDisplayTips) {
                 return;
             }
             auto vm
@@ -1725,7 +1756,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
             session->flushViewMessages();
         };
 
-    selectModel(sessionId, modelName);
+    selectModel(sessionId, request.modelName);
 
     bool resumeInterrupt = false;
     if (false == agentContext->middlewareHandleContext->hasSessionGraphData(sessionId)) {
@@ -1743,194 +1774,217 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         }
     }
 
-    auto processedInput = std::string{userInput};
-    utilxx_base::autoConvertToUtf8(processedInput);
+    if (request.inputMode == TurnRequest::InputMode::UserText) {
+        auto processedInput = std::string{request.userInput};
+        utilxx_base::autoConvertToUtf8(processedInput);
 
-    // 队列输入单条过长时的压缩 (判定与提示格式与 toolcall 输出压缩共用, 见
-    // offloadShareStoreIfOversized): 原文存入会话 share store, LLM 上下文里只保留
-    // 开头片段与取回提示 —— 一次粘贴超长内容 (日志/大文件) 不再直接把上下文占满,
-    // 模型可用 `agentxx_share_store` 按行取回剩余内容
-    // - 只改进入上下文的这份文本: 展示历史与 TurnStart 回显仍是完整原文
-    //   (用户看到的是自己发的内容, 不该被悄悄改写)
-    // - 阈值 <= 0 表示不压缩
-    auto llmInput = processedInput;
-    if (agentContext->agentConfig && agentContext->agentConfig->userInputSummaryLimitLength > 0) {
-        auto offload = agentxx::util::offloadShareStoreIfOversized(
-            agentContext,
-            sessionId,
-            agentxx::store::StoreNamespace::Input,
-            processedInput,
-            agentContext->agentConfig->userInputSummaryLimitLength
-        );
-        if (offload.offloaded) {
-            XX_LOGI(
-                "User input offloaded to share store: session={} bytes={} storeRef={}",
+        // 队列输入单条过长时的压缩 (判定与提示格式与 toolcall 输出压缩共用, 见
+        // offloadShareStoreIfOversized): 原文存入会话 share store, LLM 上下文里只保留
+        // 开头片段与取回提示 —— 一次粘贴超长内容 (日志/大文件) 不再直接把上下文占满,
+        // 模型可用 `agentxx_share_store` 按行取回剩余内容
+        // - 只改进入上下文的这份文本: 展示历史与 TurnStart 回显仍是完整原文
+        //   (用户看到的是自己发的内容, 不该被悄悄改写)
+        // - 阈值 <= 0 表示不压缩
+        auto llmInput = processedInput;
+        if (agentContext->agentConfig && agentContext->agentConfig->userInputSummaryLimitLength > 0) {
+            auto offload = agentxx::util::offloadShareStoreIfOversized(
+                agentContext,
                 sessionId,
-                processedInput.size(),
-                offload.ref.text()
+                agentxx::store::StoreNamespace::Input,
+                processedInput,
+                agentContext->agentConfig->userInputSummaryLimitLength
             );
-            llmInput = std::move(offload.text);
+            if (offload.offloaded) {
+                XX_LOGI(
+                    "User input offloaded to share store: session={} bytes={} storeRef={}",
+                    sessionId,
+                    processedInput.size(),
+                    offload.ref.text()
+                );
+                llmInput = std::move(offload.text);
+            }
         }
-    }
 
-    // 附件按当前模型声明的输入能力投递 (`image_input` / `audio_input` / `video_input`):
-    // - 没声明的类型上游通常整轮拒绝 (HTTP 400 "unknown content part" 一类),
-    //   用户看到的是“发了附件之后机器人再没回过话”;
-    // - 附件会被转成 base64 写进会话上下文, 之后每一轮请求都重发这一大段
-    //   (单个视频可达数十 MB), 该会话从此不可用。
-    // 因此不投, 只把“收到了什么、为什么没投、去改哪个配置”写进模型看到的那份正文 ——
-    // 展示用的 `attachments` 保持完整, 客户端照旧显示附件卡片。
-    // 三个开关立即取成值: 后面要跨 co_await 用, 不能留着指向模型注册表的引用
-    bool takesImage = false;
-    bool takesAudio = false;
-    bool takesVideo = false;
-    {
-        const auto& currentModelCfg = agentContext->getSessionCurrentModelConfig(sessionId);
-        takesImage                  = currentModelCfg.imageInput;
-        takesAudio                  = currentModelCfg.audioInput;
-        takesVideo                  = currentModelCfg.videoInput;
-    }
-    auto takesMedia = [takesImage, takesAudio, takesVideo](MediaType type) {
-        return mediaInputEnabled(type, takesImage, takesAudio, takesVideo);
-    };
-
-    // 附件逐项准备后分流: 能直接给上游的进 image/audio/video_urls, 其余的按下表计数
-    // - 准备 = 本体读本地文件转 Base64 (免除客户端二次下载上传中转) + 问一次
-    //   `agentxx.agent.media.prepare`: 插件要转格式就换掉路径, 没插件就按扩展名原样发
-    // - 只接受能直接给上游的形式: Base64 Data URL 或 http(s) 地址。本地路径原样
-    //   放进 image_urls 会被上游直接拒 (HTTP 400 "media[0].url must use the http or
-    //   https scheme"), 整轮失败
-    utilxx_base::Json imgUrls   = utilxx_base::Json::array();
-    utilxx_base::Json audioUrls = utilxx_base::Json::array();
-    utilxx_base::Json videoUrls = utilxx_base::Json::array();
-    if (!attachments.empty()) {
-        MediaSkipCounts skipped;
-        auto*           pool = agentContext->threadPool.get();
-        // 跨 co_await 用: 当场取成值, 不留指向模型注册表的引用
-        std::string providerKind;
+        // 附件按当前模型声明的输入能力投递 (`image_input` / `audio_input` / `video_input`):
+        // - 没声明的类型上游通常整轮拒绝 (HTTP 400 "unknown content part" 一类),
+        //   用户看到的是“发了附件之后机器人再没回过话”;
+        // - 附件会被转成 base64 写进会话上下文, 之后每一轮请求都重发这一大段
+        //   (单个视频可达数十 MB), 该会话从此不可用。
+        // 因此不投, 只把“收到了什么、为什么没投、去改哪个配置”写进模型看到的那份正文 ——
+        // 展示用的 `attachments` 保持完整, 客户端照旧显示附件卡片。
+        // 三个开关立即取成值: 后面要跨 co_await 用, 不能留着指向模型注册表的引用
+        bool takesImage = false;
+        bool takesAudio = false;
+        bool takesVideo = false;
         {
-            const auto& modelCfg = agentContext->getSessionCurrentModelConfig(sessionId);
-            providerKind         = modelCfg.type;
+            const auto& currentModelCfg = agentContext->getSessionCurrentModelConfig(sessionId);
+            takesImage                  = currentModelCfg.imageInput;
+            takesAudio                  = currentModelCfg.audioInput;
+            takesVideo                  = currentModelCfg.videoInput;
         }
-        MediaPrepareParams params{
-            .agentId      = agentContext->agentId,
-            .sessionId    = std::string{sessionId},
-            .model        = agentContext->getSessionCurrentModelName(sessionId),
-            .providerKind = std::move(providerKind),
-            .purpose      = "user-input",
+        auto takesMedia = [takesImage, takesAudio, takesVideo](MediaType type) {
+            return mediaInputEnabled(type, takesImage, takesAudio, takesVideo);
         };
-        for (auto& att : attachments) {
-            // 模型未声明该类型: 连文件都不读 (base64 白读一遍也投不上去)
-            if (!takesMedia(att.type)) {
+
+        // 附件逐项准备后分流: 能直接给上游的进 image/audio/video_urls, 其余的按下表计数
+        // - 准备 = 本体读本地文件转 Base64 (免除客户端二次下载上传中转) + 问一次
+        //   `agentxx.agent.media.prepare`: 插件要转格式就换掉路径, 没插件就按扩展名原样发
+        // - 只接受能直接给上游的形式: Base64 Data URL 或 http(s) 地址。本地路径原样
+        //   放进 image_urls 会被上游直接拒 (HTTP 400 "media[0].url must use the http or
+        //   https scheme"), 整轮失败
+        utilxx_base::Json imgUrls   = utilxx_base::Json::array();
+        utilxx_base::Json audioUrls = utilxx_base::Json::array();
+        utilxx_base::Json videoUrls = utilxx_base::Json::array();
+        if (!request.attachments.empty()) {
+            MediaSkipCounts skipped;
+            auto*           pool = agentContext->threadPool.get();
+            // 跨 co_await 用: 当场取成值, 不留指向模型注册表的引用
+            std::string providerKind;
+            {
+                const auto& modelCfg = agentContext->getSessionCurrentModelConfig(sessionId);
+                providerKind         = modelCfg.type;
+            }
+            MediaPrepareParams params{
+                .agentId      = agentContext->agentId,
+                .sessionId    = std::string{sessionId},
+                .model        = agentContext->getSessionCurrentModelName(sessionId),
+                .providerKind = std::move(providerKind),
+                .purpose      = "user-input",
+            };
+            for (auto& att : request.attachments) {
+                // 模型未声明该类型: 连文件都不读 (base64 白读一遍也投不上去)
+                if (!takesMedia(att.type)) {
+                    switch (att.type) {
+                        case MediaType::Image:
+                            ++skipped.image;
+                            break;
+                        case MediaType::Audio:
+                            ++skipped.audio;
+                            break;
+                        case MediaType::Video:
+                            ++skipped.video;
+                            break;
+                    }
+                    continue;
+                }
+                auto prepared = co_await prepareMediaAttachment(
+                    &agentContext->mediaPoints,
+                    params,
+                    std::move(att),
+                    pool
+                );
+                att = std::move(prepared.attachment);
+
+                const bool hasDataUrl = !att.dataUrl.empty();
+                const bool isRemote
+                    = att.pathOrUrl.starts_with("http://") || att.pathOrUrl.starts_with("https://");
+                if (!prepared.usable || (!hasDataUrl && !isRemote)) {
+                    const std::string name
+                        = !att.displayName.empty() ? att.displayName : att.pathOrUrl;
+                    const std::string reason = prepared.dropReason.empty()
+                                                      ? std::string{"读取失败"}
+                                                      : prepared.dropReason;
+                    XX_LOGW(
+                        "[base_agent] attachment '{}' cannot be sent upstream: {} ({} bytes)",
+                        name,
+                        reason,
+                        att.sizeBytes
+                    );
+                    ++skipped.dropped;
+                    if (skipped.dropReasons.size() < 3) {
+                        skipped.dropReasons.push_back(fmt::format("{}: {}", name, reason));
+                    }
+                    continue;
+                }
+                const auto& url = hasDataUrl ? att.dataUrl : att.pathOrUrl;
                 switch (att.type) {
                     case MediaType::Image:
-                        ++skipped.image;
+                        imgUrls.push_back(url);
                         break;
                     case MediaType::Audio:
-                        ++skipped.audio;
+                        audioUrls.push_back(url);
                         break;
                     case MediaType::Video:
-                        ++skipped.video;
+                        videoUrls.push_back(url);
                         break;
                 }
-                continue;
             }
-            auto prepared = co_await prepareMediaAttachment(
-                &agentContext->mediaPoints,
-                params,
-                std::move(att),
-                pool
-            );
-            att = std::move(prepared.attachment);
-
-            const bool hasDataUrl = !att.dataUrl.empty();
-            const bool isRemote
-                = att.pathOrUrl.starts_with("http://") || att.pathOrUrl.starts_with("https://");
-            if (!prepared.usable || (!hasDataUrl && !isRemote)) {
-                const std::string name
-                    = !att.displayName.empty() ? att.displayName : att.pathOrUrl;
-                const std::string reason = prepared.dropReason.empty()
-                                                  ? std::string{"读取失败"}
-                                                  : prepared.dropReason;
+            // 跳过原因写进模型看到的那份正文: 它由此知道附件没送到, 不会当成看过了
+            if (skipped.total() > 0) {
+                const std::string what = describeSkippedMedia(skipped);
+                llmInput              += fmt::format("\n[Unsupport media] {}", what);
                 XX_LOGW(
-                    "[base_agent] attachment '{}' cannot be sent upstream: {} ({} bytes)",
-                    name,
-                    reason,
-                    att.sizeBytes
+                    "[base_agent] session {} has {} media attachment(s) not delivered: {}",
+                    sessionId,
+                    skipped.total(),
+                    what
                 );
-                ++skipped.dropped;
-                if (skipped.dropReasons.size() < 3) {
-                    skipped.dropReasons.push_back(fmt::format("{}: {}", name, reason));
+            }
+        }
+
+        auto userMsgJson = utilxx_base::Json{
+            {"role",    "user"  },
+            {"content", llmInput},
+        };
+        if (!imgUrls.empty()) {
+            userMsgJson["image_urls"] = std::move(imgUrls);
+        }
+        if (!audioUrls.empty()) {
+            userMsgJson["audio_urls"] = std::move(audioUrls);
+        }
+        if (!videoUrls.empty()) {
+            userMsgJson["video_urls"] = std::move(videoUrls);
+        }
+
+        // 展示历史 (ViewMessage) 与 LLM 上下文 (原始 json) 分集维护:
+        // 历史用于 client 同步/展示, 上下文仅用于调用 LLM API
+        // - 附带开始时间戳: 会话列表的 lastActiveMs 依赖此值 (持久化 meta),
+        //   无时间戳时列表无法显示活动时间
+        auto userViewMsg = ViewMessage::makeText(
+            ViewMessage::roleOfInputSource(request.inputSource),
+            processedInput,
+            startTimeMs
+        );
+        userViewMsg.attachments = request.attachments;
+        // 来源标记 (事件中心投递的事件输入): 角色随之变成 Role::Event (折叠展示),
+        // 在 LLM 上下文里它仍是 user 消息 (下方 appendMessages 不变)
+        userViewMsg.source   = std::string{request.inputSource};
+        const auto userMsgId = session->appendViewMessage(userViewMsg);
+        userViewMsg.id       = userMsgId;
+        {
+            // 用户消息写入会话上下文 (唯一权威): 图状态不再持有 messages 通道,
+            // 引擎运行期间节点直接从会话读取上下文
+            neograph::ChatMessage userMsg;
+            auto                  neoJson = agentxx::util::toNeographJson(userMsgJson);
+            neograph::from_json(neoJson, userMsg);
+            session->appendMessages({std::move(userMsg)}, false);
+        }
+
+        // 用户输入已进入上下文: 立即写入磁盘 (用户输入属"事实", 不能让
+        // "用户已看到自己的消息、磁盘上却没有" 的窗口存在)
+        session->persistNow("user-input");
+    } else {
+        // 消息列表模式 (内部路径与子代理): 展示历史按需追加 user 行, 再替换 LLM 上下文
+        // - 同上下文子代理共享父会话 id 且转发整段前缀, 不重复追加父会话的消息
+        if (request.appendUserViewMessages) {
+            bool appended = false;
+            for (const auto& msg : request.messages) {
+                if (msg.role != "user" || msg.content.empty()
+                    || agentxx::util::isVisuallyBlank(msg.content)) {
+                    continue;
                 }
-                continue;
+                auto vm
+                    = ViewMessage::makeText(ViewMessage::Role::User, msg.content, startTimeMs);
+                session->appendViewMessage(std::move(vm));
+                appended = true;
             }
-            const auto& url = hasDataUrl ? att.dataUrl : att.pathOrUrl;
-            switch (att.type) {
-                case MediaType::Image:
-                    imgUrls.push_back(url);
-                    break;
-                case MediaType::Audio:
-                    audioUrls.push_back(url);
-                    break;
-                case MediaType::Video:
-                    videoUrls.push_back(url);
-                    break;
+            if (appended) {
+                session->flushViewMessages();
             }
         }
-        // 跳过原因写进模型看到的那份正文: 它由此知道附件没送到, 不会当成看过了
-        if (skipped.total() > 0) {
-            const std::string what = describeSkippedMedia(skipped);
-            llmInput              += fmt::format("\n[Unsupport media] {}", what);
-            XX_LOGW(
-                "[base_agent] session {} has {} media attachment(s) not delivered: {}",
-                sessionId,
-                skipped.total(),
-                what
-            );
-        }
+        // 上下文播种: 直接写入会话 (唯一权威), 图状态不再保存 messages 通道
+        session->replaceMessages(std::move(request.messages), false);
     }
-
-    auto userMsgJson = utilxx_base::Json{
-        {"role",    "user"  },
-        {"content", llmInput},
-    };
-    if (!imgUrls.empty()) {
-        userMsgJson["image_urls"] = std::move(imgUrls);
-    }
-    if (!audioUrls.empty()) {
-        userMsgJson["audio_urls"] = std::move(audioUrls);
-    }
-    if (!videoUrls.empty()) {
-        userMsgJson["video_urls"] = std::move(videoUrls);
-    }
-
-    // 展示历史 (ViewMessage) 与 LLM 上下文 (原始 json) 分集维护:
-    // 历史用于 client 同步/展示, 上下文仅用于调用 LLM API
-    // - 附带开始时间戳: 会话列表的 lastActiveMs 依赖此值 (持久化 meta),
-    //   无时间戳时列表无法显示活动时间
-    auto userViewMsg = ViewMessage::makeText(
-        ViewMessage::roleOfInputSource(inputSource),
-        processedInput,
-        startTimeMs
-    );
-    userViewMsg.attachments = attachments;
-    // 来源标记 (事件中心投递的事件输入): 角色随之变成 Role::Event (折叠展示),
-    // 在 LLM 上下文里它仍是 user 消息 (下方 appendMessages 不变)
-    userViewMsg.source   = std::string{inputSource};
-    const auto userMsgId = session->appendViewMessage(userViewMsg);
-    userViewMsg.id       = userMsgId;
-    {
-        // 用户消息写入会话上下文 (唯一权威): 图状态不再持有 messages 通道,
-        // 引擎运行期间节点直接从会话读取上下文
-        neograph::ChatMessage userMsg;
-        auto                  neoJson = agentxx::util::toNeographJson(userMsgJson);
-        neograph::from_json(neoJson, userMsg);
-        session->appendMessages({std::move(userMsg)}, false);
-    }
-
-    // 用户输入已进入上下文: 立即写入磁盘 (用户输入属"事实", 不能让
-    // "用户已看到自己的消息、磁盘上却没有" 的窗口存在)
-    session->persistNow("user-input");
 
     // 记录轮次开始: 重置轮级 LLM API 平均生成速度 (token/s) 统计
     eventBridge->handleTurnStart();
@@ -1944,15 +1998,19 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         .type        = WireDelta::Type::TurnStart,
     });
 
-    auto cancelToken = std::make_shared<neograph::graph::CancelToken>();
+    // 取消令牌: 调用方给了就复用 (内部路径与子代理按各自来源传入), 否则本轮新建
+    auto cancelToken = request.cancelToken
+                           ? request.cancelToken
+                           : std::make_shared<neograph::graph::CancelToken>();
+    outcome.cancelToken = cancelToken;
     session->setCancelToken(cancelToken);
     // 插件在自己线程上查 `is_canceled` 时读这份快照 (不能同步等 IO)
     if (agentContext && agentContext->sessionCancelSnapshot) {
         agentContext->sessionCancelSnapshot->bind(sessionId, cancelToken);
     }
 
-    // 中断等待超时: 由 AgentRunner 内部统一解析 (取 IO 端点
-    // SessionRuntime::interruptTimeout 配置, <=0 不限制)
+    // 中断等待超时: 调用方可指定 (子代理沿用父会话 IO 配置), 否则由 AgentRunner
+    // 读取会话 IO 端点配置, <=0 不限制
 
     // llm callback: 由 EventBridge 统一处理 GraphEvent -> 会话增量 WireDelta/历史/总线发布
     auto eventCallback = eventBridge->makeCallback();
@@ -2026,37 +2084,45 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
                             insertMessageTip(std::move(msg), ViewMessage::TipLevel::Info);
                         },
                     .onBeforeResume = nullptr,
-                    .onRunResult    = nullptr,
+                    .onRunResult =
+                        [&](neograph::graph::RunResult& result, std::string_view) {
+                            if (request.captureFullResult) {
+                                outcome.fullResult = result;
+                            }
+                        },
+                    .hilTimeout = request.hilTimeout,
                 },
                 recovered
             );
-            turnResult.interrupted = runnerOutcome.interrupted;
+            outcome.result.interrupted = runnerOutcome.interrupted;
+            outcome.unresolvedInterrupt = runnerOutcome.unresolvedInterrupt;
+            outcome.interruptNode       = runnerOutcome.interruptNode;
 
             co_return true;
         },
         [&](std::string errmsg) -> asio::awaitable<bool> {
             XX_LOGE("Agent Session Response failed: {}", errmsg);
-            turnResult.hasError     = true;
-            turnResult.errorMessage = std::move(errmsg);
+            outcome.result.hasError     = true;
+            outcome.result.errorMessage = std::move(errmsg);
             // 错误提示: agent 线程插入会话历史并通知 UI
-            insertMessageTip(turnResult.errorMessage, ViewMessage::TipLevel::Error);
+            insertMessageTip(outcome.result.errorMessage, ViewMessage::TipLevel::Error);
             co_return true;
         },
         [&](std::string& errmsg) -> std::optional<bool> {
             XX_LOGI("Agent Session Canceled: {}", errmsg);
-            turnResult.hasError     = true;
-            turnResult.canceled     = true;
-            turnResult.errorMessage = "Canceled by user";
+            outcome.result.hasError     = true;
+            outcome.result.canceled     = true;
+            outcome.result.errorMessage = "Canceled by user";
             // 取消提示: agent 线程插入会话历史并通知 UI
             insertMessageTip("[Cancel Request]", ViewMessage::TipLevel::Info);
             return true;
         },
         // 传入取消令牌: engine 内未被转换的 operation_aborted (asio 取消信号)
-        // 按取消语义处理, 确保 turnResult 报告 "Canceled by user" 而非普通错误
+        // 按取消语义处理, 确保 TurnResult 报告 "Canceled by user" 而非普通错误
         cancelToken
     );
 
-    if (turnResult.hasError) {
+    if (outcome.result.hasError) {
         // 出现异常/取消时: 上下文以会话为唯一权威, 不随图状态回滚 —— 节点在抛出前
         // 已写入会话的消息 (部分完成的 tool 结果 / 回退提示) 依然保留, 这里只需
         // 把当前上下文写入磁盘 (轮末权威保存), 不再需要从快照写回的恢复逻辑
@@ -2116,17 +2182,17 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     // - turn.end: 等"某一轮结束"的场景 (串起多轮 / 主↔子协作)
     // - 轮末补入下一轮: 落在最后一次 modelcall 之后的 next-step 输入提升为下一轮输入,
     //   否则它会一直躺在待注入队列里等人开轮 (见 rolloverLeftoverNextStepInputs)
-    {
+    if (request.publishTurnEvents) {
         std::string closeReason
-            = turnResult.hasError
-                  ? (turnResult.canceled ? "Canceled" : "failed")
-                  : (turnResult.interrupted ? "interrupted" : "completed");
+            = outcome.result.hasError
+                  ? (outcome.result.canceled ? "Canceled" : "failed")
+                  : (outcome.result.interrupted ? "interrupted" : "completed");
         auto turnEndValue = utilxx_base::Json{
-            {"sessionId",   std::string{sessionId}},
-            {"hasError",    turnResult.hasError   },
-            {"interrupted", turnResult.interrupted},
-            {"durationMs",  durationMs            },
-            {"reason",      std::move(closeReason)},
+            {"sessionId",   sessionId                },
+            {"hasError",    outcome.result.hasError   },
+            {"interrupted", outcome.result.interrupted},
+            {"durationMs",  durationMs               },
+            {"reason",      std::move(closeReason)   },
         };
         publishHubValueIfWanted(
             agentContext,
@@ -2141,16 +2207,15 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
             co_await agentContext->bus->publish(
                 events::Topic::AgentTurnEnd,
                 events::EventAgentTurnEnd{
-                    .agentName    = agentContext->agentConfig ? agentContext->agentConfig->agentName
-                                                              : std::string{"Agentxx"},
-                    .sessionId    = std::string{sessionId},
-                    .hasError     = turnResult.hasError,
-                    .errorMessage = turnResult.errorMessage,
+                    .agentName    = agentName,
+                    .sessionId    = sessionId,
+                    .hasError     = outcome.result.hasError,
+                    .errorMessage = outcome.result.errorMessage,
                 }
             );
         }
-        rolloverLeftoverNextStepInputs(session, sessionId);
     }
+    rolloverLeftoverNextStepInputs(session, sessionId);
 
     // 持久化 LLM 上下文消息 (每轮结束时整表替换, 供重启恢复会话)
     // - 持久化回调内部捕获异常, 失败仅记日志, 不影响本轮结果
@@ -2177,19 +2242,19 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     // 关键指标: 轮次终态 (正常/出错/取消/中断) 与总耗时
     if (agentContext->metrics) {
         using agentxx::util::KeyMetrics;
-        KeyMetrics::TurnOutcome outcome = KeyMetrics::TurnOutcome::Completed;
-        if (turnResult.hasError) {
-            outcome = turnResult.canceled ? KeyMetrics::TurnOutcome::Canceled
-                                          : KeyMetrics::TurnOutcome::Failed;
-        } else if (turnResult.interrupted) {
-            outcome = KeyMetrics::TurnOutcome::Interrupted;
+        KeyMetrics::TurnOutcome turnOutcome = KeyMetrics::TurnOutcome::Completed;
+        if (outcome.result.hasError) {
+            turnOutcome = outcome.result.canceled ? KeyMetrics::TurnOutcome::Canceled
+                                                  : KeyMetrics::TurnOutcome::Failed;
+        } else if (outcome.result.interrupted) {
+            turnOutcome = KeyMetrics::TurnOutcome::Interrupted;
         }
-        agentContext->metrics->noteTurnEnd(outcome, durationMs);
+        agentContext->metrics->noteTurnEnd(turnOutcome, durationMs);
     }
 
     // 受检会话模块: 出错/取消的轮次作废当前写入代次
     // (正常收尾的结束步骤与结束轮次在 AgentRunner::run 里)
-    if (turnResult.hasError) {
+    if (outcome.result.hasError) {
         session->sessionModule().cancel();
         syncSessionWriterEpoch(
             (agentContext && agentContext->sessions) ? agentContext->sessions->sessionStore
@@ -2199,7 +2264,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         );
     }
 
-    co_return turnResult;
+    co_return outcome;
 }
 
 BaseAgent::~BaseAgent() {
@@ -2280,8 +2345,8 @@ asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout
     bool pluginsClosed = true;
     if (agentContext->pluginManager) {
         // stop 事务必须跑在插件管理器注册的 IO executor 上 (init 时绑定), 不能想当然
-        // 用 ioCtx: 主程序 spawn 的子代理在调用方 executor 上直跑 (engine 直跑),
-        // 其自身 ioCtx 从未 run(); 投递到那里会让 shutdownAsync 永久挂起。
+        // 用 ioCtx: 引擎在调用方 executor 上直跑, 独立自建的 ioCtx 可能从未 run();
+        // 投递到那里会让 shutdownAsync 永久挂起。
         // 调用方可能来自任意 executor, 因此这里只借用管理器的 executor 执行事务。
         if (const auto& pluginEx = agentContext->pluginManager->ioExecutor()) {
             pluginsClosed = co_await asio::co_spawn(
@@ -2364,30 +2429,6 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
     bool                                          cleanupAfter,
     std::shared_ptr<neograph::graph::CancelToken> cancelToken
 ) {
-    selectModel(sessionId, modelName);
-    auto session = agentContext->getSession(sessionId);
-    // 受检会话模块：这条路径也跑一整轮（A2A / ACP / 训练 / 一次性输入），
-    // 同样记一轮一步；异常退出时析构里作废写入代次
-    SessionTurnScope turnScope(
-        *session,
-        sessionId,
-        (agentContext && agentContext->sessions) ? agentContext->sessions->sessionStore : nullptr
-    );
-    // 上下文播种: 直接写入会话 (唯一权威), 图状态不再保存 messages 通道
-    session->replaceMessages(std::move(messages), false);
-    neograph::graph::RunConfig cfg{
-        .thread_id        = std::string{sessionId},
-        .resume_if_exists = false,
-    };
-    if (cancelToken) {
-        // 外部可触发取消 (A2A / ACP 等服务端): 会话记录当前轮次的令牌, 供按会话查询取消
-        // 状态的入口 (如插件快照) 读取; 同时交给图引擎, 取消时中断进行中的模型请求与工具
-        session->setCancelToken(cancelToken);
-        if (agentContext->sessionCancelSnapshot) {
-            agentContext->sessionCancelSnapshot->bind(sessionId, cancelToken);
-        }
-        cfg.cancel_token = std::move(cancelToken);
-    }
     std::string oss;
     // 统一的 LLM_TOKEN 收集 + 原样转发 callback
     auto wrappedCb = [callback, &oss](const neograph::graph::GraphEvent& ev) {
@@ -2413,12 +2454,22 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
             callback(ev);
         }
     };
-    auto result
-        = co_await engine->run_stream_async(cfg, neograph::graph::GraphStreamCallback{[&](auto& e) {
-                                                wrappedCb(e);
-                                            }});
-    turnScope.finish(sessionId);
+
+    // 走统一轮次核心: 与会话主轮次、子代理共用 AgentRunner / EventBridge / 会话总线 /
+    // 取消登记 / 轮次事件 / 指标; 这里只保留正文收集与清理语义
+    TurnRequest request;
+    request.sessionId              = std::string{sessionId};
+    request.inputMode              = TurnRequest::InputMode::Messages;
+    request.messages               = std::move(messages);
+    request.appendUserViewMessages = true;
+    request.modelName              = std::string{modelName};
+    request.callback               = wrappedCb;
+    request.cancelToken            = std::move(cancelToken);
+    request.captureFullResult      = true;
+    auto outcome                   = co_await runSessionTurnAsync(std::move(request));
+
     if (cleanupAfter) {
+        // 单次会话 (训练评估等): 会话与中间件 / 提示词持有的会话数据一并释放
         if (agentContext->middlewareHandleContext) {
             agentContext->middlewareHandleContext->cleanupSession(std::string{sessionId});
         }
@@ -2426,9 +2477,30 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
         if (agentContext->promptSources) {
             agentContext->promptSources->dropSession(sessionId);
         }
-        agentContext->sessions->remove(sessionId);
+        if (agentContext->sessions) {
+            agentContext->sessions->remove(sessionId);
+        }
     }
-    co_return SimpleRunResult{.content = std::move(oss), .fullResult = std::move(result)};
+
+    if (outcome.result.hasError) {
+        // 保持原语义: 取消与普通错误都向外抛, 由 A2A / ACP / 训练外层统一处理
+        if (outcome.result.canceled) {
+            throw neograph::graph::CancelledException(outcome.result.errorMessage);
+        }
+        throw std::runtime_error{outcome.result.errorMessage};
+    }
+    if (outcome.unresolvedInterrupt) {
+        throw std::runtime_error{fmt::format(
+            "run interrupted at node `{}` (interrupt not handled)",
+            outcome.interruptNode
+        )};
+    }
+    SimpleRunResult runResult;
+    runResult.content = std::move(oss);
+    if (outcome.fullResult.has_value()) {
+        runResult.fullResult = std::move(*outcome.fullResult);
+    }
+    co_return runResult;
 }
 
 asio::awaitable<std::string> BaseAgent::runOverMsgsTurnAsync(

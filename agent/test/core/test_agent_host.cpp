@@ -17,6 +17,7 @@
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/a2a_server.h"
+#include "neograph/graph/cancel.h"
 #include "asio/co_spawn.hpp"
 #include "asio/executor_work_guard.hpp"
 #include "asio/detached.hpp"
@@ -205,6 +206,142 @@ asio::awaitable<void> test_host_spawn_e2e() {
     XX_TEST_EXPECT_TRUE(progressCount.load() > 0);
     XX_TEST_EXPECT_EQ(doneCount.load(), 1);
 
+    co_return;
+}
+
+/// 验证: 子代理的构造与运行时接线跟主 agent 一致
+/// - 子代理共用容器的 io_context, 事件总线也建在它上面
+///   (自建的 io_context 从不 run, 投到总线 executor 上的任务不会执行)
+/// - 子代理会话登记取消令牌与跨线程取消快照, 工具与插件能查到当前会话的取消状态
+asio::awaitable<void> test_host_subagent_runtime_wiring() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    auto cfg     = makeSimConfig(baseUrl);
+
+    g_da_sim_response_content = "wiring ok";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_delay_ms         = 0;
+
+    auto io = std::make_shared<asio::io_context>();
+
+    struct CapturedWiring {
+        std::shared_ptr<asio::io_context>             ioCtx;
+        std::shared_ptr<agentxx::events::EventBus>    bus;
+        std::shared_ptr<agentxx::agent::AgentContext> ctx;
+    } captured;
+
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx        = io;
+    hostCfg.agentFactory = [&captured](
+                               std::shared_ptr<agentxx::agent::AgentConfig> inCfg,
+                               std::shared_ptr<asio::io_context>            inIoCtx,
+                               std::shared_ptr<agentxx::events::EventBus>   inBus
+                           ) -> std::shared_ptr<agentxx::agent::BaseAgent> {
+        captured.ioCtx = inIoCtx;
+        captured.bus   = inBus;
+        auto subagent  = std::make_shared<agentxx::agent::CodeAgent>(
+            std::move(inCfg),
+            std::move(inIoCtx),
+            std::move(inBus)
+        );
+        captured.ctx = subagent->getContext();
+        return subagent;
+    };
+    auto host = agentxx::agent::AgentHost::create(hostCfg);
+
+    auto token = std::make_shared<neograph::graph::CancelToken>();
+    std::expected<agentxx::events::RespSubagentBatch, std::string> resp;
+    std::atomic<bool>                                              finished{false};
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto rootAgent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+            co_await rootAgent->init();
+            host->attachRoot(rootAgent);
+            auto parentSession = rootAgent->getContext()->getSession("parent-session");
+            parentSession->bus
+                = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
+
+            agentxx::events::ReqSubagentBatch req{
+                .parentAgentName = "root",
+                .parentSessionId = "parent-session",
+                .cancelToken     = token,
+                .tasks           = {
+                    agentxx::events::SubagentBatchItem{
+                        .name         = "subagent_task",
+                        .systemPrompt = "You are a worker.",
+                        .message      = "say ok",
+                        .resultId     = "call_wiring",
+                    },
+                },
+            };
+            resp = co_await rootAgent->getContext()
+                       ->bus->request<
+                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RespSubagentBatch>(
+                           agentxx::events::Topic::Subagent,
+                           req,
+                           std::chrono::seconds(30)
+                       );
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(resp.has_value());
+    if (resp.has_value()) {
+        XX_TEST_EXPECT_EQ(resp->results.size(), size_t{1});
+        XX_TEST_EXPECT_FALSE(resp->results[0].hasError);
+        XX_TEST_EXPECT_EQ(resp->results[0].content, std::string{"wiring ok"});
+    }
+    XX_TEST_EXPECT_TRUE(captured.ioCtx == io);
+    XX_TEST_EXPECT_TRUE(captured.bus != nullptr);
+    if (captured.bus) {
+        XX_TEST_EXPECT_TRUE(captured.bus->executor() == io->get_executor());
+    }
+    XX_TEST_EXPECT_TRUE(captured.ctx != nullptr);
+    if (captured.ctx) {
+        const auto& sessions = captured.ctx->sessions->all();
+        XX_TEST_EXPECT_EQ(sessions.size(), size_t{1});
+        if (!sessions.empty()) {
+            const auto& sessionId  = sessions.begin()->first;
+            auto        subSession = sessions.begin()->second;
+            XX_TEST_EXPECT_TRUE(subSession->getCancelToken() == token);
+            auto snapshot = captured.ctx->sessionCancelSnapshot;
+            XX_TEST_EXPECT_TRUE(snapshot != nullptr);
+            if (snapshot) {
+                XX_TEST_EXPECT_FALSE(snapshot->canceled(sessionId));
+                token->cancel();
+                XX_TEST_EXPECT_TRUE(snapshot->canceled(sessionId));
+            }
+            // 统一轮次核心: 子代理展示历史含用户输入、助手回答与轮次统计提示
+            // (无 IO 端点时只写入自己的会话, 不向父会话推实时增量)
+            XX_TEST_EXPECT_TRUE(subSession->io == nullptr);
+            bool hasUser      = false;
+            bool hasAssistant = false;
+            bool hasTip       = false;
+            for (const auto& vm : subSession->viewWindow()) {
+                if (vm.role == agentxx::agent::ViewMessage::Role::User
+                    && vm.text == "say ok") {
+                    hasUser = true;
+                }
+                if (vm.role == agentxx::agent::ViewMessage::Role::Assistant
+                    && vm.text.find("wiring ok") != std::string::npos) {
+                    hasAssistant = true;
+                }
+                if (vm.role == agentxx::agent::ViewMessage::Role::Tip) {
+                    hasTip = true;
+                }
+            }
+            XX_TEST_EXPECT_TRUE(hasUser);
+            XX_TEST_EXPECT_TRUE(hasAssistant);
+            XX_TEST_EXPECT_TRUE(hasTip);
+        }
+    }
+
+    g_da_sim_response_content = "";
     co_return;
 }
 
@@ -2649,6 +2786,107 @@ asio::awaitable<void> test_host_endpoint_ownership() {
     co_return;
 }
 
+/// 验证: 子代理的多轮工具调用不被图引擎默认超步上限截断
+/// - 每轮工具调用占两个超步（llm + tools），轮数超过引擎默认的 50 超步
+/// - 子代理的 RunConfig 必须覆盖 max_steps，否则二十几轮后引擎静默停止，
+///   返回的只是中途收集的叙述文本，没有最终回答
+asio::awaitable<void> test_host_subagent_long_tool_loop() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    auto cfg     = makeSimConfig(baseUrl);
+    cfg->toolcallRepeatCheckThreshold = 0;
+
+    constexpr int kRounds = 30;
+
+    // 脚本: 前 kRounds 次请求各返回一次未知工具调用，最后一次返回最终回答
+    std::vector<utilxx_base::Json> script;
+    script.reserve(kRounds + 1);
+    for (int i = 1; i <= kRounds; ++i) {
+        script.push_back(utilxx_base::Json{
+            {"content", "round " + std::to_string(i) + " "},
+            {"tool_calls",
+             utilxx_base::Json::array({
+                 utilxx_base::Json{
+                     {"index", 0},
+                     {"id", "call_long_" + std::to_string(i)},
+                     {"type", "function"},
+                     {"function",
+                      utilxx_base::Json{
+                          {"name", "no_such_tool"},
+                          {"arguments", "{}"},
+                      }},
+                 },
+             })},
+        });
+    }
+    script.push_back(utilxx_base::Json{{"content", "long loop final answer"}});
+    g_da_sim_response_script  = std::move(script);
+    g_da_sim_response_content = "";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    auto host     = agentxx::agent::AgentHost::create(hostCfg);
+    std::expected<agentxx::events::RespSubagentBatch, std::string> resp;
+    std::atomic<bool>                                              finished{false};
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto agent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto parentSession = agent->getContext()->getSession("parent-session");
+            parentSession->bus
+                = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
+
+            agentxx::events::ReqSubagentBatch req{
+                .parentAgentName = "root",
+                .parentSessionId = "parent-session",
+                .cancelToken     = nullptr,
+                .tasks           = {
+                    agentxx::events::SubagentBatchItem{
+                        .name         = "subagent_task",
+                        .systemPrompt = "You are a worker.",
+                        .message      = "run many tool rounds",
+                        .resultId     = "call_long_loop",
+                    },
+                },
+            };
+            resp = co_await agent->getContext()
+                       ->bus->request<
+                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RespSubagentBatch>(
+                           agentxx::events::Topic::Subagent,
+                           req,
+                           std::chrono::seconds(60)
+                       );
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(resp.has_value());
+    if (resp.has_value()) {
+        XX_TEST_EXPECT_EQ(resp->results.size(), size_t{1});
+        XX_TEST_EXPECT_FALSE(resp->results[0].hasError);
+        XX_TEST_EXPECT_TRUE(
+            resp->results[0].content.find("long loop final answer") != std::string::npos
+        );
+    }
+    // 每轮一次工具调用，最后再来一次纯文本回复
+    XX_TEST_EXPECT_TRUE(g_da_sim_requests.size() >= static_cast<size_t>(kRounds + 1));
+    XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
+
+    g_da_sim_response_script  = std::vector<utilxx_base::Json>{};
+    g_da_sim_response_content = "";
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_host_tests() {
     g_host_passed = 0;
     g_host_failed = 0;
@@ -2657,6 +2895,7 @@ asio::awaitable<TestResult> run_agent_host_tests() {
         co_await test_host_endpoint_ownership();
         co_await test_host_store_root_conflict();
         co_await test_host_spawn_e2e();
+        co_await test_host_subagent_runtime_wiring();
         co_await test_host_spawn_same_context();
         co_await test_host_spawn_keep_provided_system();
         co_await test_host_spawn_tool_policy();
@@ -2669,6 +2908,7 @@ asio::awaitable<TestResult> run_agent_host_tests() {
         co_await test_subagent_summarization_switch();
         co_await test_host_spawn_nested_delegation();
         co_await test_host_spawn_batch();
+        co_await test_host_subagent_long_tool_loop();
         co_await test_host_mailbox_message();
         co_await test_host_remote_a2a();
         co_await test_host_multi_root();

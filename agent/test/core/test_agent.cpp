@@ -1045,6 +1045,147 @@ asio::awaitable<void> test_agent_nonstream() {
     co_return;
 }
 
+/// 验证: runOverMsgsTurnAsync (A2A / ACP 等一次性运行路径) 的长轮次不被超步上限截断
+/// - 每轮工具调用占两个超步（llm + tools），轮数超过引擎默认的 50 超步
+/// - runInternalAsync 的 RunConfig 必须覆盖 max_steps，否则长轮次在中途静默结束
+asio::awaitable<void> test_agent_run_over_msgs_long_tool_loop() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+
+    auto cfg                          = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl                = baseUrl;
+    cfg->model.apiKey                 = "EMPTY";
+    cfg->model.modelName              = "test-sim";
+    cfg->permissionMode               = agentxx::agent::PermissionMode::Pass;
+    cfg->toolcallRepeatCheckThreshold = 0;
+
+    constexpr int kRounds = 30;
+
+    // 脚本: 前 kRounds 次请求各返回一次未知工具调用，最后一次返回最终回答
+    std::vector<utilxx_base::Json> script;
+    script.reserve(kRounds + 1);
+    for (int i = 1; i <= kRounds; ++i) {
+        script.push_back(utilxx_base::Json{
+            {"content", "round " + std::to_string(i) + " "},
+            {"tool_calls",
+             utilxx_base::Json::array({
+                 utilxx_base::Json{
+                     {"index", 0},
+                     {"id", "call_long_" + std::to_string(i)},
+                     {"type", "function"},
+                     {"function",
+                      utilxx_base::Json{
+                          {"name", "no_such_tool"},
+                          {"arguments", "{}"},
+                      }},
+                 },
+             })},
+        });
+    }
+    script.push_back(utilxx_base::Json{{"content", "long loop final answer"}});
+    g_da_sim_response_script  = std::move(script);
+    g_da_sim_response_content = "";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_request_count    = 0;
+
+    agentxx::agent::CodeAgent agent(cfg);
+    co_await agent.init();
+
+    std::vector<neograph::ChatMessage> msgs;
+    msgs.push_back(neograph::ChatMessage{
+        .role    = "system",
+        .content = "You are helpful.",
+    });
+    msgs.push_back(neograph::ChatMessage{
+        .role    = "user",
+        .content = "Run many tool rounds",
+    });
+
+    auto result = co_await agent.runOverMsgsTurnAsync("long_tool_loop", msgs);
+
+    XX_TEST_EXPECT_TRUE(result.find("long loop final answer") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(g_da_sim_request_count.load() >= kRounds + 1);
+
+    g_da_sim_response_script  = std::vector<utilxx_base::Json>{};
+    g_da_sim_response_content = "";
+    co_return;
+}
+
+/// 内部路径 (runOverMsgsTurnAsync / runInternalAsync) 也走统一轮次核心
+/// - 会话总线、取消令牌与跨线程快照登记与主轮次一致
+/// - 无 IO 端点时展示历史仍写入: 用户行、助手回答行、轮次统计提示
+asio::awaitable<void> test_agent_internal_turn_unified_components() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+
+    auto cfg                  = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl        = baseUrl;
+    cfg->model.apiKey         = "EMPTY";
+    cfg->model.modelName      = "test-sim";
+    cfg->prompt.systemPrompt  = "You are helpful.";
+    g_da_sim_response_content = "Unified internal answer.";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+
+    agentxx::agent::CodeAgent agent(cfg);
+    co_await agent.init();
+
+    auto token = std::make_shared<neograph::graph::CancelToken>();
+    std::vector<neograph::ChatMessage> msgs{
+        neograph::ChatMessage{.role = "system", .content = "You are helpful."},
+        neograph::ChatMessage{.role = "user", .content = "internal unified input"},
+    };
+    auto content = co_await agent.runOverMsgsTurnAsync(
+        "internal_unified_test",
+        msgs,
+        nullptr,
+        "",
+        token
+    );
+
+    XX_TEST_EXPECT_TRUE(content.find("Unified internal answer.") != std::string::npos);
+
+    auto session = agent.agentContext->sessions->get("internal_unified_test");
+    XX_TEST_EXPECT_TRUE(session != nullptr);
+    if (!session) {
+        co_return;
+    }
+    // 基础组件: 会话总线存在、无 IO 端点、取消令牌登记到会话与快照
+    XX_TEST_EXPECT_TRUE(session->bus != nullptr);
+    XX_TEST_EXPECT_TRUE(session->io == nullptr);
+    XX_TEST_EXPECT_TRUE(session->getCancelToken() == token);
+    auto snapshot = agent.agentContext->sessionCancelSnapshot;
+    XX_TEST_EXPECT_TRUE(snapshot != nullptr);
+    if (snapshot) {
+        XX_TEST_EXPECT_FALSE(snapshot->canceled("internal_unified_test"));
+        token->cancel();
+        XX_TEST_EXPECT_TRUE(snapshot->canceled("internal_unified_test"));
+    }
+
+    // 展示历史: user 行 + assistant 行 + 轮次统计提示行
+    bool hasUser      = false;
+    bool hasAssistant = false;
+    bool hasTip       = false;
+    for (const auto& vm : session->viewWindow()) {
+        if (vm.role == agentxx::agent::ViewMessage::Role::User
+            && vm.text == "internal unified input") {
+            hasUser = true;
+        }
+        if (vm.role == agentxx::agent::ViewMessage::Role::Assistant
+            && vm.text.find("Unified internal answer.") != std::string::npos) {
+            hasAssistant = true;
+        }
+        if (vm.role == agentxx::agent::ViewMessage::Role::Tip) {
+            hasTip = true;
+        }
+    }
+    XX_TEST_EXPECT_TRUE(hasUser);
+    XX_TEST_EXPECT_TRUE(hasAssistant);
+    XX_TEST_EXPECT_TRUE(hasTip);
+
+    g_da_sim_response_content = "";
+    co_return;
+}
+
 /// dataDir 未配置时: 会话持久化自动禁用 (仅存内存), 不写入磁盘;
 /// - dataDir 为空 + root 为空 → 不创建 SessionStore
 /// - dataDir 非空 → 创建到 {dataDir}/sqlite/sessions/
@@ -2027,6 +2168,8 @@ asio::awaitable<TestResult> run_agent_tests() {
         co_await test_agent_system_prompt_builtin_sections();
         co_await test_agent_permission_state_wire();
         co_await test_agent_graph_build_fallback();
+        co_await test_agent_run_over_msgs_long_tool_loop();
+        co_await test_agent_internal_turn_unified_components();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent suite exception: " << e.what() << std::endl;
         g_da_failed++;
