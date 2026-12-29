@@ -340,11 +340,8 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     );
                 }
             } else {
-                // HIL: 中断头消息 (根插入会话历史 + MessageTip WireDelta;
-                // 子代理无 WireDelta 输出通道, hook 为空)
-                if (hooks.onInterruptTip) {
-                    hooks.onInterruptTip(interruptNode, interruptValue, interruptArg.name);
-                }
+                // HIL: 等待用户应答 (由会话总线上的中断应答者处理, 待处理中断表负责
+                // 展示提示与列表推送)
                 if (session && session->bus) {
                     // 受检会话模块 (verify::SessionModule, 对应 Lean 模型 M1Session):
                     // 一个中断询问占当前代次的一个位置。应答要带请求编号与代次;

@@ -4,6 +4,7 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/host_messaging.h"
+#include "agentxx/agent/pending_interrupt.h"
 #include "agentxx/agent/session_claims.h"
 #include "agentxx/event/event_host.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -180,6 +181,13 @@ public:
     /// 跨 agent 消息路由 (本地 mailbox / 远程 A2A 桥接; 进程一份)
     HostMessaging&       messaging();
     const HostMessaging& messaging() const;
+
+    /// 待处理中断表 (进程一份: 所有会话的中断询问都登记在这里)
+    PendingInterruptCenter&       interrupts();
+    const PendingInterruptCenter& interrupts() const;
+
+    /// 把一条推送消息发给所有已连接客户端 (没有端点时忽略)
+    void broadcastToClients(WireMessage msg);
 
     /// 加载插件加载表 (拓扑排序 + 依赖 + 内置/外置 + create + start)
     /// - 必须在 agent `init` 之前完成: 插件只加载一次, 各 agent 只挂载
@@ -424,6 +432,8 @@ private:
     uint64_t rootSeq_ = 0;
     /// 后台任务服务 (进程一份: 持有 AsyncWorkManager 的队列/额度/任务表)
     std::unique_ptr<AsyncWorkService> asyncWork_;
+    /// 待处理中断表 (进程一份)
+    std::unique_ptr<PendingInterruptCenter> interrupts_;
     /// 会话存储占用登记 (存储根独占与会话独占; 跨插件实例, 会话表需锁)
     SessionClaims sessionClaims_;
     /// 连接端点 (按需创建: 只有对外服务的进程才建)

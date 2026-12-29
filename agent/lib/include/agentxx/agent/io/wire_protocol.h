@@ -73,8 +73,7 @@ struct MsgType {
     inline static constexpr std::string_view ContextStats         = "context_stats";
     inline static constexpr std::string_view ModelInfo            = "model_info";
     inline static constexpr std::string_view MessageQueueUpdate   = "queue_update";
-    inline static constexpr std::string_view InterruptRequest     = "interrupt_request";
-    inline static constexpr std::string_view InterruptExpired     = "interrupt_expired";
+    inline static constexpr std::string_view PendingInterrupts    = "pending_interrupts";
     inline static constexpr std::string_view SessionTitle         = "session_title";
     inline static constexpr std::string_view AsyncWorks           = "async_works";
 
@@ -1003,14 +1002,11 @@ WireCancel        cancelFromJson(const utilxx_base::Json& j);
 utilxx_base::Json toJson(const WireSelectModel& msg);
 WireSelectModel   selectModelFromJson(const utilxx_base::Json& j);
 
-utilxx_base::Json toJson(const WireInterruptRequest& msg);
-WireInterruptRequest interruptRequestFromJson(const utilxx_base::Json& j);
+utilxx_base::Json toJson(const WirePendingInterrupts& msg);
+WirePendingInterrupts pendingInterruptsFromJson(const utilxx_base::Json& j);
 
 utilxx_base::Json toJson(const WireInterruptResponse& msg);
 WireInterruptResponse interruptResponseFromJson(const utilxx_base::Json& j);
-
-utilxx_base::Json toJson(const WireInterruptExpired& msg);
-WireInterruptExpired interruptExpiredFromJson(const utilxx_base::Json& j);
 
 utilxx_base::Json toJson(const WireDelta& msg);
 std::optional<WireDelta> deltaMsgFromJson(const utilxx_base::Json& j);

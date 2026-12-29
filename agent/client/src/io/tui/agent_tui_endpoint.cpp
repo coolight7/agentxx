@@ -262,44 +262,14 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                     return;
                 }
                 onSessionTitle(m);
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireInterruptRequest>) {
-                if (!isCurrentSessionPush(m.sessionId)) {
-                    return;
-                }
-                auto self = shared_from_this();
-                asio::co_spawn(
-                    ex_,
-                    [self, req = std::move(m)]() mutable -> asio::awaitable<void> {
-                        // 记录 wire id (基类的 handleInterrupt 实现也用它); 过期
-                        // 通知 (WireInterruptExpired) 按该 id 匹配并终止等待
-                        self->interruptWireId_ = req.id;
-                        const std::string agentId = self->agentId();
-                        auto outcome               = co_await self->awaitInterruptForm(req.id);
-                        if (!outcome.answered) {
-                            // 表单等待被终止 (过期/取消/退出): 不回应用答
-                            co_return;
-                        }
-                        self->sendToPeer(agentxx::agent::WireInterruptResponse{
-                            .agentId   = agentId,
-                            .sessionId = req.sessionId,
-                            .id        = req.id,
-                            .result = agentxx::middleware::makeInterruptResult(outcome.values),
-                            .reqId    = self->nextReqId(),
-                            .canceled = outcome.canceled,
-                        });
-                    },
-                    asio::detached
-                );
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireInterruptExpired>) {
-                if (!isCurrentSessionPush(m.sessionId)) {
-                    return;
-                }
-                // server 通知中断已过期 (超时/会话取消/被其它端处理): 关闭结果
-                // 回传通道终止表单等待; 展示行的状态由服务端的 update_message 下发
-                auto it = activeInterrupts_.find(m.id);
-                if (it != activeInterrupts_.end()) {
-                    it->second->close();
-                }
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WirePendingInterrupts>) {
+                // 服务端全部会话的待处理中断全量列表: 整份替换后重绘 (输入框上方的
+                // 计数行与中断列表弹窗都读这一份)
+                sharedState_.mutate([&](TUIRenderState& st) {
+                    st.pendingInterrupts        = m.items;
+                    st.pendingInterruptsRevision = m.revision;
+                });
+                postRedraw();
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireLog>) {
                 utilxx_base::LogDispatcher::instance().dispatch(
                     static_cast<utilxx_base::LogLevel>(m.level),
@@ -1040,7 +1010,7 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
                 st->pendingInputs.push_back(std::move(pi));
             }
 
-            // 展示历史: 整体替换为服务端快照 (提示行与中断表单行也在快照里),
+            // 展示历史: 整体替换为服务端快照 (提示行与中断提示行也在快照里),
             // 中途接入时 payload.streaming 写入尾部流式项
             st->replica.reset(payload);
             // 用户消息按正文长短定初始折叠状态 (同步重建的行视为新创建)
@@ -1078,12 +1048,11 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
             cur = std::move(*st);
         });
     }
-    // 消息列表吸附到底部 + 清理中断 UI 状态 + 重置历史分页锚定 (消息整体
+    // 消息列表吸附到底部 + 重置历史分页锚定 (消息整体
     // 替换, 旧状态随之失效): 组件由 UI 线程独占, 经动作队列投递
     enqueueUiAction([this]() {
         if (messageList_) {
             messageList_->setStickToBottom(true);
-            messageList_->clearInterruptUiState();
             messageList_->resetHistoryPagination();
             // 整体替换: 未返回的分页请求已作废 (history 已 resetForSession),
             // 滚动屏蔽随之解除
@@ -1625,58 +1594,33 @@ void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
 }
 
 // ---------------------------------------------------------------------------
-// 中断表单等待 (client 线程, co_spawn)
+// 中断应答 (提交给服务端)
 //
-// 中断表单直接渲染在消息列表中 (Role::Interrupt 消息内嵌交互控件), 不弹窗:
-// - 展示行由服务端写入并下发 (InsertMessage): 一条询问 = 一条消息 = 一份表单
-//   (描述 ui 内可含多个输入控件), 客户端不构造或改写这行
-// - 本端只把结果通道挂到 UI 线程的表单上 (MessageListComponent
-//   attachInterruptChannel), 等 UI 线程提交/取消后经通道回传
-//   InterruptFormSubmit {Canceled, values, options}
-// - 收到提交/取消后由 onPeerMessage 的协程回 WireInterruptResponse (带
-//   canceled 标志); 行状态与结果文案由服务端更新后以 update_message 下发
-// - 通道关闭 (服务端过期通知 / TUI 退出) 时结束, 不回应用答
+// 中断现在由服务端汇总成待处理列表下发 (WirePendingInterrupts), 界面在中断列表
+// 弹窗里填写提交; 本函数只负责把一份结果发回服务端 (按 agentId + sessionId +
+// interruptId 定位), 不等回答: 成功与否由服务端重推的全量列表体现
 // ---------------------------------------------------------------------------
 
-asio::awaitable<TUIClientAgentIO::InterruptFormOutcome>
-    TUIClientAgentIO::awaitInterruptForm(int64_t wireId) {
-    awaitingInterruptInput_.store(true, std::memory_order_release);
-    auto ch                   = std::make_shared<InterruptResultChannel>(ex_, 64);
-    activeInterrupts_[wireId] = ch;
-    // 结果回传通道注入 UI 线程 (MessageListComponent 中断视图):
-    // 通道由 client 线程创建, UI 线程交互 (提交/取消) 需经其发送结果
-    enqueueUiAction([this, wireId, ch]() {
-        if (messageList_) {
-            messageList_->attachInterruptChannel(wireId, ch);
-        }
-    });
-
-    // 等待一次提交或取消 (通道关闭 = server 过期通知 / TUI 退出 → 按未应答返回)
-    // - 结果逐项取值而不是结构化绑定: GCC 在 -O3 下会把协程帧里的结构化绑定
-    //   (`auto [a, b] = co_await ...`) 误报为 -Wmaybe-uninitialized
-    auto received  = co_await ch->async_receive(asio::as_tuple(asio::use_awaitable));
-    auto ec        = std::get<0>(received);
-    auto gotSubmit = std::move(std::get<1>(received));
-    InterruptFormOutcome outcome;
-    if (!ec) {
-        outcome.answered = true;
-        outcome.canceled = gotSubmit.Canceled;
-        // 一次提交: values 为控件 id → 值 的对象 (控件形态决定值类型);
-        // 语义由 agent 侧处理 (客户端只回传表单值, 不解释业务含义)
-        if (!gotSubmit.Canceled && gotSubmit.values.is_object()) {
-            outcome.values = std::move(gotSubmit.values);
-        }
+void TUIClientAgentIO::submitInterruptResponse(
+    const agentxx::agent::WirePendingInterrupt& item,
+    utilxx_base::Json                          result,
+    bool                                        canceled
+) {
+    if (!transport_) {
+        return;
     }
-
-    activeInterrupts_.erase(wireId);
-    awaitingInterruptInput_.store(false, std::memory_order_release);
-    // 中断流程结束 (提交/取消/过期): 清理 UI 线程的 channel 映射
-    enqueueUiAction([this, wireId]() {
-        if (messageList_) {
-            messageList_->releaseInterruptChannel(wireId);
-        }
-    });
-    co_return outcome;
+    agentxx::agent::WireInterruptResponse msg;
+    msg.agentId     = item.agentId;
+    msg.sessionId   = item.sessionId;
+    msg.interruptId = item.interruptId;
+    // 提交时才带结果对象; 取消时不带任何值
+    if (!canceled) {
+        msg.result = std::move(result);
+    }
+    msg.reqId    = nextReqId();
+    msg.canceled = canceled;
+    sendToPeer(std::move(msg));
+    postRedraw();
 }
 
 asio::awaitable<utilxx_base::Json> TUIClientAgentIO::handleInterrupt(
@@ -1685,17 +1629,9 @@ asio::awaitable<utilxx_base::Json> TUIClientAgentIO::handleInterrupt(
     std::string_view /*interruptValue*/,
     std::string_view /*interruptArgJson*/
 ) {
-    // 本端点经 onPeerMessage 直接驱动表单 (见 awaitInterruptForm); 这里保留
-    // 基类接口实现: 按当前询问 id 等一次提交/取消
-    auto outcome = co_await awaitInterruptForm(interruptWireId_);
-    if (!outcome.answered) {
-        co_return utilxx_base::Json::object();
-    }
-    // 取消回空对象 (处理方按未应答处理), 提交回 {"values": {...}}
-    if (outcome.canceled) {
-        co_return utilxx_base::Json::object();
-    }
-    co_return agentxx::middleware::makeInterruptResult(outcome.values);
+    // 本端点不注册会话总线: HIL 应答走服务端的待处理中断列表, 界面提交时直接
+    // 发 WireInterruptResponse (见 submitInterruptResponse); 这里只满足基类约定
+    co_return utilxx_base::Json::object();
 }
 
 asio::awaitable<std::optional<std::string>> TUIClientAgentIO::getInput() {

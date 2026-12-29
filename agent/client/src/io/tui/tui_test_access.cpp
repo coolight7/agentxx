@@ -5,7 +5,6 @@
 /// 符号, 链接静态库时也不会把对应的目标文件带进来; 测试程序定义同名宏后链接同一份
 /// 静态库即可使用。
 #include "agentxx-client/io/tui/components/input_bar.h"
-#include "agentxx-client/io/tui/components/interrupt_view.h"
 #include "agentxx-client/io/tui/components/message_list.h"
 #include "agentxx-client/io/tui/components/overlays/context_overlay.h"
 #include "agentxx-client/io/tui/components/overlays/file_picker_overlay.h"
@@ -50,20 +49,6 @@ ftxui::Box InputComponent::hitBox(std::string_view id) const {
     return agentxx::client::kNoBox;
 }
 
-InterruptView::FormState InterruptView::formState(size_t msgIndex) {
-    auto st = ctx_.state ? ctx_.state->readSnapshot() : ctx_.frameState;
-    if (!st || msgIndex >= st->messages().size()) {
-        return {};
-    }
-    const auto& msg    = *st->messages()[msgIndex];
-    int64_t     wireId = 0;
-    if (!requestIdOf(msg, wireId)) {
-        return {};
-    }
-    auto* state = uiStateFor(msg); // 必要时按描述初始化
-    return state != nullptr ? *state : FormState{};
-}
-
 ftxui::Box MessageListComponent::navButtonBox(NavButton button) const {
     const size_t index = static_cast<size_t>(button);
     return index < kNavButtonCount ? navStrip_->boxes[index] : kNoBox;
@@ -76,17 +61,6 @@ ftxui::Box MessageListComponent::retryButtonBox() const {
         return agentxx::client::kNoBox;
     }
     return *entries.front().box;
-}
-
-size_t MessageListComponent::interruptEstimate(size_t msgIndex, int width) const {
-    // 直接读当前快照, 不依赖上一帧 frameState 的刷新时机
-    auto st = ctx_.state ? ctx_.state->readSnapshot() : ctx_.frameState;
-    if (!st || msgIndex >= st->messages().size()) {
-        return 1;
-    }
-    const auto& msg = *st->messages()[msgIndex];
-    // 中断块本身 + 末尾的附件列表 (中断消息不可折叠, 带附件时总是列表)
-    return interruptView_.estimate(msg, width) + attachmentListLinesOf(msg);
 }
 
 size_t KeybindListOverlay::keybindCount() const {

@@ -257,34 +257,50 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                     data = m.data;
                 }
                 dispatchReply(m.reqId, std::move(data), m.ok, m.reason, m.error);
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
-                int64_t id = m.id;
-                auto    ch = beginInterrupt(m.agentId, m.sessionId, id);
+            } else if constexpr (std::is_same_v<T, agent::WirePendingInterrupts>) {
+                // 待处理中断全量列表: 新出现的发询问事件, 从列表里消失的已见条目发过期事件
+                std::set<int64_t> nowPending;
+                for (const auto& item : m.items) {
+                    nowPending.insert(item.interruptId);
+                    if (seenPendingInterrupts_.contains(item.interruptId)) {
+                        continue;
+                    }
+                    const int64_t id = item.interruptId;
+                    auto          ch = beginInterrupt(item.agentId, item.sessionId, id);
 
-                // 事件: 完整中断信息
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["interruptId"]    = id;
-                j["agentId"]        = m.agentId;
-                j["sessionId"]      = m.sessionId;
-                j["node"]           = m.node;
-                j["value"]          = m.value;
-                j["argJson"]        = m.argJson;
-                emitEvent(AGENTXX_FFI_EVT_INTERRUPT_REQ, dump(j));
+                    utilxx_base::Json j = utilxx_base::Json::object();
+                    j["interruptId"]    = id;
+                    j["agentId"]        = item.agentId;
+                    j["sessionId"]      = item.sessionId;
+                    j["agentType"]      = item.agentType;
+                    j["sessionTitle"]   = item.sessionTitle;
+                    j["node"]           = item.node;
+                    j["handle"]         = item.handle;
+                    j["argJson"]        = item.argJson;
+                    j["createdAtMs"]    = item.createdAtMs;
+                    j["deadlineMs"]     = item.deadlineMs;
+                    emitEvent(AGENTXX_FFI_EVT_INTERRUPT_REQ, dump(j));
 
-                // 挂起等待嵌入方程序 `interrupt.respond`
-                auto self = shared_from_this();
-                asio::co_spawn(
-                    ex_,
-                    [self, id, ch]() -> asio::awaitable<void> {
-                        co_await self->awaitInterruptResponse(id, ch);
-                    },
-                    asio::detached
-                );
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptExpired>) {
-                expireInterrupt(m.id);
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["interruptId"]    = m.id;
-                emitEvent(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED, dump(j));
+                    // 挂起等待嵌入方程序 `interrupt.respond`
+                    auto self = shared_from_this();
+                    asio::co_spawn(
+                        ex_,
+                        [self, id, ch]() -> asio::awaitable<void> {
+                            co_await self->awaitInterruptResponse(id, ch);
+                        },
+                        asio::detached
+                    );
+                }
+                for (const auto id : seenPendingInterrupts_) {
+                    if (nowPending.contains(id)) {
+                        continue;
+                    }
+                    expireInterrupt(id);
+                    utilxx_base::Json j = utilxx_base::Json::object();
+                    j["interruptId"]    = id;
+                    emitEvent(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED, dump(j));
+                }
+                seenPendingInterrupts_ = std::move(nowPending);
             } else if constexpr (std::is_same_v<T, agent::WireModelList>) {
                 models_            = m.models;
                 capabilities_      = m.capabilities;

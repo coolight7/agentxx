@@ -80,25 +80,6 @@ void ControlHttp::publishSessionEvent(const agent::WireMessage& msg) {
                 j["durationMs"]     = m.durationMs;
                 j["errorMessage"]   = m.errorMessage;
                 data                = j.dump();
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
-                event               = "interrupt";
-                session             = m.sessionId;
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["agentId"]        = m.agentId;
-                j["session"]        = m.sessionId;
-                j["id"]             = m.id;
-                j["node"]           = m.node;
-                j["value"]          = m.value;
-                j["argJson"]        = m.argJson;
-                data                = j.dump();
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptExpired>) {
-                event               = "interrupt_expired";
-                session             = m.sessionId;
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["agentId"]        = m.agentId;
-                j["session"]        = m.sessionId;
-                j["id"]             = m.id;
-                data                = j.dump();
             } else if constexpr (std::is_same_v<T, agent::WireContextStats>) {
                 event                 = "context_stats";
                 session               = m.sessionId;

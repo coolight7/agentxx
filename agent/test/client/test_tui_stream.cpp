@@ -1144,7 +1144,8 @@ void testTuiStreamScenario18(asio::io_context& ioCtx) {
     XX_TEST_EXPECT_EQ(snap->messages()[2]->text, std::string{"半截内容继续"});
 }
 
-// 场景 19: 提示与中断表单行由服务端 insert_message / update_message 下发;
+// 场景 19: 提示行由服务端 insert_message / update_message 下发;
+// 带中断信息的提示 (Tip + TipInterrupt) 按状态改写;
 // 整份同步整体重建副本, 快照里没有的行 (例如旧的提示行) 随之丢弃
 void testTuiStreamScenario19(asio::io_context& ioCtx) {
     TestTUIClientIO client(ioCtx);
@@ -1156,39 +1157,46 @@ void testTuiStreamScenario19(asio::io_context& ioCtx) {
     tip.tip  = ViewMessage::TipData{.tipLevel = ViewMessage::TipLevel::Warning};
     client.testOnDelta(insertRow(std::move(tip)));
 
-    ViewMessage form;
-    form.id                     = "msg_8";
-    form.role                   = ViewMessage::Role::Interrupt;
-    form.text                   = "Allow write?";
-    form.interrupt              = ViewMessage::InterruptData{};
-    form.interrupt->interruptId = 7;
-    client.testOnDelta(insertRow(form));
+    ViewMessage waitTip;
+    waitTip.id                          = "msg_8";
+    waitTip.role                        = ViewMessage::Role::Tip;
+    waitTip.text                        = "Waiting for interrupt handling (node: write)";
+    waitTip.collapsed                   = true;
+    waitTip.tip                         = ViewMessage::TipData{};
+    waitTip.tip->interrupt              = ViewMessage::TipInterrupt{};
+    waitTip.tip->interrupt->interruptId = 7;
+    waitTip.tip->interrupt->node        = "write";
+    waitTip.tip->interrupt->status      = ViewMessage::TipInterruptStatus::Pending;
+    client.testOnDelta(insertRow(waitTip));
 
     {
         auto snap = client.sharedState().snapshot();
         XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{2});
         XX_TEST_EXPECT_EQ(snap->messages()[0]->id, std::string{"msg_7"});
         XX_TEST_EXPECT_EQ(snap->messages()[1]->id, std::string{"msg_8"});
-        XX_TEST_EXPECT_TRUE(snap->messages()[1]->interrupt.has_value());
+        XX_TEST_EXPECT_TRUE(snap->messages()[1]->tip.has_value());
+        XX_TEST_EXPECT_TRUE(snap->messages()[1]->tip->interrupt.has_value());
     }
 
-    // 服务端处理完: update_message 改写同一条中断行 (状态/结果/折叠)
-    form.interrupt->interruptStatus = ViewMessage::InterruptStatus::Confirmed;
-    form.interrupt->interruptResult = "decision: true";
-    form.collapsed                  = true;
-    client.testOnDelta(updateRow(form));
+    // 服务端处理完: update_message 改写同一行的状态与结果文本
+    waitTip.tip->interrupt->status     = ViewMessage::TipInterruptStatus::Handled;
+    waitTip.tip->interrupt->resultText = "decision: true";
+    client.testOnDelta(updateRow(waitTip));
     {
         auto snap = client.sharedState().snapshot();
         XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{2});
         XX_TEST_EXPECT_TRUE(snap->messages()[1]->collapsed);
-        XX_TEST_EXPECT_EQ(
-            static_cast<int>(snap->messages()[1]->interrupt->interruptStatus),
-            static_cast<int>(ViewMessage::InterruptStatus::Confirmed)
-        );
-        XX_TEST_EXPECT_EQ(
-            snap->messages()[1]->interrupt->interruptResult,
-            std::string{"decision: true"}
-        );
+        XX_TEST_EXPECT_TRUE(snap->messages()[1]->tip.has_value());
+        if (snap->messages()[1]->tip && snap->messages()[1]->tip->interrupt) {
+            XX_TEST_EXPECT_EQ(
+                static_cast<int>(snap->messages()[1]->tip->interrupt->status),
+                static_cast<int>(ViewMessage::TipInterruptStatus::Handled)
+            );
+            XX_TEST_EXPECT_EQ(
+                snap->messages()[1]->tip->interrupt->resultText,
+                std::string{"decision: true"}
+            );
+        }
     }
 
     // 整份同步: 副本整体重建, 快照里没有的行 (旧的提示行) 丢弃

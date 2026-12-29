@@ -67,6 +67,7 @@ AGENTXX_WIRE_ROUTE(WireReply, Host);
 AGENTXX_WIRE_ROUTE(WireBroadcastWatch, Host);
 AGENTXX_WIRE_ROUTE(WireSessionFocus, Host);
 AGENTXX_WIRE_ROUTE(WireSessionUnfocus, Host);
+AGENTXX_WIRE_ROUTE(WireInterruptResponse, Host);
 
 AGENTXX_WIRE_ROUTE(WireListSessions, Agent);
 AGENTXX_WIRE_ROUTE(WireRenameSession, Agent);
@@ -81,7 +82,6 @@ AGENTXX_WIRE_ROUTE(WireGetAppendComponentInfo, Agent);
 AGENTXX_WIRE_ROUTE(WireUserInput, Session);
 AGENTXX_WIRE_ROUTE(WireCancel, Session);
 AGENTXX_WIRE_ROUTE(WireSelectModel, Session);
-AGENTXX_WIRE_ROUTE(WireInterruptResponse, Session);
 AGENTXX_WIRE_ROUTE(WireInterruptAndRunNext, Session);
 AGENTXX_WIRE_ROUTE(WireClearMessageQueue, Session);
 AGENTXX_WIRE_ROUTE(WireRemoveQueueItem, Session);
@@ -99,8 +99,7 @@ AGENTXX_WIRE_ROUTE(WireHostToolCall, Ignore);
 AGENTXX_WIRE_ROUTE(WireModelList, Ignore);
 AGENTXX_WIRE_ROUTE(WirePermissionState, Ignore);
 AGENTXX_WIRE_ROUTE(WirePluginData, Ignore);
-AGENTXX_WIRE_ROUTE(WireInterruptRequest, Ignore);
-AGENTXX_WIRE_ROUTE(WireInterruptExpired, Ignore);
+AGENTXX_WIRE_ROUTE(WirePendingInterrupts, Ignore);
 AGENTXX_WIRE_ROUTE(WireDelta, Ignore);
 AGENTXX_WIRE_ROUTE(WireSyncPayload, Ignore);
 AGENTXX_WIRE_ROUTE(WireTurnResult, Ignore);
@@ -117,7 +116,7 @@ template<typename T>
 constexpr bool isHostWireHandler() {
     return std::is_same_v<T, WireHello> || std::is_same_v<T, WireReply>
            || std::is_same_v<T, WireBroadcastWatch> || std::is_same_v<T, WireSessionFocus>
-           || std::is_same_v<T, WireSessionUnfocus>;
+           || std::is_same_v<T, WireSessionUnfocus> || std::is_same_v<T, WireInterruptResponse>;
 }
 
 template<typename T>
@@ -133,7 +132,7 @@ constexpr bool isAgentWireHandler() {
 template<typename T>
 constexpr bool isSessionWireHandler() {
     return std::is_same_v<T, WireUserInput> || std::is_same_v<T, WireCancel>
-           || std::is_same_v<T, WireSelectModel> || std::is_same_v<T, WireInterruptResponse>
+           || std::is_same_v<T, WireSelectModel>
            || std::is_same_v<T, WireInterruptAndRunNext>
            || std::is_same_v<T, WireClearMessageQueue>
            || std::is_same_v<T, WireRemoveQueueItem> || std::is_same_v<T, WireGetContext>
@@ -856,8 +855,6 @@ void AgentEndpoint::routeSessionMessage(
                     runtime->handleCancel(sender, reqId);
                 } else if constexpr (std::is_same_v<T, WireSelectModel>) {
                     runtime->handleSelectModel(sender, m, reqId);
-                } else if constexpr (std::is_same_v<T, WireInterruptResponse>) {
-                    runtime->handleInterruptResponse(sender, m, reqId);
                 } else if constexpr (std::is_same_v<T, WireInterruptAndRunNext>) {
                     runtime->handleInterruptAndRunNext(sender, reqId);
                 } else if constexpr (std::is_same_v<T, WireClearMessageQueue>) {
@@ -1311,6 +1308,8 @@ void HostEndpoint::dispatchMessage(
                     handleSessionFocus(transport, m);
                 } else if constexpr (std::is_same_v<T, WireSessionUnfocus>) {
                     handleSessionUnfocus(transport, m);
+                } else if constexpr (std::is_same_v<T, WireInterruptResponse>) {
+                    handleInterruptResponse(transport, m);
                 }
             } else if constexpr (
                 WireRouteOf<T>::value == WireRoute::Agent
@@ -1409,6 +1408,11 @@ void HostEndpoint::handleHello(
         ack.capabilities.push_back(std::string{WireProtocol::kCapHostTools});
     }
     sendToConnection(transport, WireMessage{std::move(ack)});
+
+    // 待处理中断全量列表: 新接入的连接拿到当前列表 (计数与列表弹窗据此显示)
+    if (auto host = host_.lock()) {
+        sendToConnection(transport, WireMessage{host->interrupts().listMessage()});
+    }
 
     // 主程序约定事件: server_plugins 与 client_attached
     if (auto host = host_.lock()) {
@@ -1516,8 +1520,7 @@ void HostEndpoint::handleSessionUnfocus(
 void HostEndpoint::handleHostToolReply(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const WireReply&                             reply
-) {
-    auto it = pendingHostToolAgent_.find(static_cast<int64_t>(reply.reqId));
+) {    auto it = pendingHostToolAgent_.find(static_cast<int64_t>(reply.reqId));
     if (it == pendingHostToolAgent_.end()) {
         return;
     }
@@ -1527,11 +1530,74 @@ void HostEndpoint::handleHostToolReply(
 }
 
 // ---------------------------------------------------------------------------
+// 待处理中断应答 (Host 级: 容器待处理中断表定位)
+// ---------------------------------------------------------------------------
+
+void HostEndpoint::handleInterruptResponse(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const WireInterruptResponse&                 req
+) {
+    auto host = host_.lock();
+    if (!host) {
+        replyFail(transport, req.reqId, WireReplyReason::Internal, "agent host is gone");
+        return;
+    }
+    // 客户端发值对象 (控件 id → 值); 旧形态 {"values": {...}} 也展开成值对象
+    utilxx_base::Json values = utilxx_base::Json::object();
+    if (req.result.is_object()) {
+        if (req.result.contains("values") && req.result["values"].is_object()) {
+            values = req.result["values"];
+        } else {
+            values = req.result;
+        }
+    }
+    PendingInterruptStatus status = PendingInterruptStatus::Pending;
+    if (host->interrupts().resolve(
+            req.agentId,
+            req.sessionId,
+            req.interruptId,
+            std::move(values),
+            req.canceled,
+            &status
+        )) {
+        replyOk(transport, req.reqId);
+        return;
+    }
+    // 已处理 / 已失效 / 不存在: 失败应答带上当前状态与最新全量列表
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["status"]         = std::string{pendingInterruptStatusText(status)};
+    data["pending"]        = io::toJson(host->interrupts().listMessage());
+    replyFail(
+        transport,
+        req.reqId,
+        WireReplyReason::InterruptNotFound,
+        fmt::format(
+            "interrupt #{} is {} (already handled or no longer pending)",
+            req.interruptId,
+            pendingInterruptStatusText(status)
+        ),
+        std::move(data)
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 进程级广播订阅
 // ---------------------------------------------------------------------------
 
 
 void HostEndpoint::submitLocalMessage(WireMessage msg, uint64_t reqId) {
+    // 会话运行时只在容器 io 线程上访问: 调用方在其它线程时先投递过去，
+    // 已在 io 线程上时当场执行
+    if (ioCtx_ && !ioCtx_->get_executor().running_in_this_thread()) {
+        auto self = shared_from_this();
+        asio::post(
+            ioCtx_->get_executor(),
+            [self, msg = std::move(msg), reqId]() mutable {
+                self->submitLocalMessage(std::move(msg), reqId);
+            }
+        );
+        return;
+    }
     std::string agentId = "root";
     std::string sessionId;
     std::visit(

@@ -81,13 +81,22 @@ void EmbeddedClientAgentIO::onRuntimeStopping() {
 // 中断应答
 // ---------------------------------------------------------------------------
 
-void EmbeddedClientAgentIO::setCurrentPendingInterrupt(int64_t id) {
-    currentPendingInterruptId_.store(id, std::memory_order_release);
+void EmbeddedClientAgentIO::addPendingInterruptId(int64_t id) {
+    std::lock_guard<std::mutex> lock(pendingIdsMutex_);
+    pendingIds_.insert(id);
+}
+
+void EmbeddedClientAgentIO::removePendingInterruptId(int64_t id) {
+    std::lock_guard<std::mutex> lock(pendingIdsMutex_);
+    pendingIds_.erase(id);
 }
 
 bool EmbeddedClientAgentIO::hasPendingInterrupt(int64_t interruptId) const {
-    return interruptId > 0
-           && currentPendingInterruptId_.load(std::memory_order_acquire) == interruptId;
+    if (interruptId <= 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(pendingIdsMutex_);
+    return pendingIds_.contains(interruptId);
 }
 
 std::shared_ptr<EmbeddedClientAgentIO::RespChannel>
@@ -99,7 +108,7 @@ std::shared_ptr<EmbeddedClientAgentIO::RespChannel>
         std::move(sessionId),
         ch
     };
-    setCurrentPendingInterrupt(id);
+    addPendingInterruptId(id);
     return ch;
 }
 
@@ -107,13 +116,12 @@ bool EmbeddedClientAgentIO::submitInterruptResponse(
     int64_t            interruptId,
     utilxx_base::Json  values
 ) {
-    int64_t expected = interruptId;
-    if (!currentPendingInterruptId_.compare_exchange_strong(
-            expected,
-            0,
-            std::memory_order_acq_rel
-        )) {
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(pendingIdsMutex_);
+        if (pendingIds_.erase(interruptId) == 0) {
+            // 不存在、已应答或已过期: 以首次应答为准
+            return false;
+        }
     }
     auto it = pending_.find(interruptId);
     if (it == pending_.end()) {
@@ -124,8 +132,7 @@ bool EmbeddedClientAgentIO::submitInterruptResponse(
 }
 
 void EmbeddedClientAgentIO::expireInterrupt(int64_t id) {
-    int64_t expected = id;
-    currentPendingInterruptId_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+    removePendingInterruptId(id);
     auto it = pending_.find(id);
     if (it != pending_.end()) {
         it->second.ch->close();
@@ -134,7 +141,10 @@ void EmbeddedClientAgentIO::expireInterrupt(int64_t id) {
 }
 
 void EmbeddedClientAgentIO::failAllPendingInterrupts() {
-    currentPendingInterruptId_.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(pendingIdsMutex_);
+        pendingIds_.clear();
+    }
     for (auto& [id, entry] : pending_) {
         (void)id;
         if (entry.ch) {
@@ -162,8 +172,7 @@ asio::awaitable<void> EmbeddedClientAgentIO::awaitInterruptResponse(
             co_return false;
         }
     );
-    int64_t expected = id;
-    currentPendingInterruptId_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+    removePendingInterruptId(id);
     // 应答要带地址 (中断属于哪个会话): 先取出来再移除登记
     std::string agentId;
     std::string sessionId;
@@ -174,11 +183,11 @@ asio::awaitable<void> EmbeddedClientAgentIO::awaitInterruptResponse(
     }
     if (gotResp) {
         agent::WireInterruptResponse resp;
-        resp.agentId   = std::move(agentId);
-        resp.sessionId = std::move(sessionId);
-        resp.id        = id;
-        resp.result    = std::move(result);
-        resp.reqId     = nextReqId();
+        resp.agentId      = std::move(agentId);
+        resp.sessionId    = std::move(sessionId);
+        resp.interruptId  = id;
+        resp.result       = std::move(result);
+        resp.reqId        = nextReqId();
         sendToPeer(agent::WireMessage{std::move(resp)});
     }
     co_return;

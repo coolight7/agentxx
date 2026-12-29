@@ -63,6 +63,24 @@ constexpr TuiI18nEntry kTable[] = {
     {"toast.requestTimeout",            "request timed out",                                                         "请求超时"                                                                                            },
     {"toast.connectionClosed",          "connection closed",                                                         "连接已断开"                                                                                          },
 
+ // ---- 待处理中断 (输入框上方一行 + 弹窗) ----
+    {"interrupts.barTitle",            "  · Pending Interrupts ({})",                                                    "  · 待处理中断 ({}个)"                                                                              },
+    {"interrupts.handle",              "[ Handle ]",                                                                   "[ 处理 ]"                                                                                                 },
+    {"interrupts.title",               "Pending Interrupts ({})",                                                       "待处理中断 ({})"                                                                                         },
+    {"interrupts.empty",               "( no pending interrupts )",                                                   "( 没有待处理中断 )"                                                                                  },
+    {"interrupts.hint",
+     " [Up/Down] Move [Enter] Handle [Esc] Close ",                                                                   " [方向键] 移动 [Enter] 处理 [Esc] 关闭 "                                                          },
+    {"interrupts.formTitle",           "Handle Interrupt",                                                             "处理中断"                                                                                                 },
+    {"interrupts.formHint",
+     " [Tab] Next field [Enter] Submit [Esc] Back ",                                                                   " [Tab] 切换字段 [Enter] 提交 [Esc] 返回 "                                                     },
+    {"interrupt.tipPending",            "Waiting: node {} / {}",                                                         "等待处理: 节点 {} / {}"                                                                                 },
+    {"interrupt.tipPendingNode",        "Waiting: node {}",                                                              "等待处理: 节点 {}"                                                                                       },
+    {"interrupt.tipHandled",            "Handled: {}",                                                                   "已处理: {}"                                                                                                 },
+    {"interrupt.tipHandledEmpty",       "Handled",                                                                       "已处理"                                                                                                    },
+    {"interrupt.tipCanceled",           "Canceled",                                                                      "已取消"                                                                                                    },
+    {"interrupt.tipTimeout",            "Timed out",                                                                     "已超时"                                                                                                    },
+    {"interrupt.tipInvalid",            "No longer valid",                                                               "已失效"                                                                                                    },
+
  // ---- 待发送消息队列 (顶栏 + 弹窗) ----
     {"queue.barTitle",                  "  • Message Queue: {}",                                                       "  • 待发送消息队列: {}"                                                                          },
     {"queue.insert",                    "[ Insert ]",                                                                    "[ 立即发送 ]"                                                                                         },

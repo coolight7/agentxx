@@ -73,9 +73,9 @@ using agentxx::agent::WireHostToolInfo;
 using agentxx::agent::WireHostToolRegister;
 using agentxx::agent::WireHostToolUnregister;
 using agentxx::agent::WireInterruptAndRunNext;
-using agentxx::agent::WireInterruptExpired;
-using agentxx::agent::WireInterruptRequest;
 using agentxx::agent::WireInterruptResponse;
+using agentxx::agent::WirePendingInterrupt;
+using agentxx::agent::WirePendingInterrupts;
 using agentxx::agent::WireListDir;
 using agentxx::agent::WireListSessions;
 using agentxx::agent::WireLog;
@@ -414,34 +414,37 @@ std::vector<WireSample> wireSamples() {
             .reqId     = 7,
         }}
     });
-    // 27) 中断请求 (推送)
+    // 27) 待处理中断全量列表 (推送; 源会话的中断都在这一份里)
     {
-        WireInterruptRequest m;
-        m.agentId   = "root";
-        m.sessionId = "s1";
-        m.id        = 42;
-        m.node      = "xx_Toolcall";
-        m.value     = "repeat_toolcall";
-        m.argJson   = R"({"tool_name":"x"})";
-        out.push_back({"interrupt_request", WireMessage{std::move(m)}});
+        WirePendingInterrupt m;
+        m.agentId      = "root";
+        m.sessionId    = "s1";
+        m.interruptId  = 42;
+        m.agentType    = "agent_task";
+        m.sessionTitle = "fix build";
+        m.node         = "xx_Toolcall";
+        m.handle       = "permission";
+        m.argJson      = R"({"tool_name":"x"})";
+        m.createdAtMs  = 1700000000000LL;
+        m.deadlineMs   = 1700000060000LL;
+        WirePendingInterrupts list;
+        list.revision = 3;
+        list.items.push_back(m);
+        out.push_back({"pending_interrupts", WireMessage{std::move(list)}});
     }
-    // 28) 中断应答 (请求; canceled=true 表示用户取消整份表单)
+    // 28) 中断应答 (请求; 按 agentId + sessionId + interruptId 定位)
     {
         WireInterruptResponse m;
-        m.agentId   = "root";
-        m.sessionId = "s1";
-        m.id        = 42;
-        m.result    = utilxx_base::Json{
+        m.agentId     = "root";
+        m.sessionId   = "s1";
+        m.interruptId = 42;
+        m.result      = utilxx_base::Json{
             {"allow", "true"}
         };
         m.reqId    = 16;
         m.canceled = true;
         out.push_back({"interrupt_response", WireMessage{std::move(m)}});
     }
-    // 29) 中断过期 (推送)
-    out.push_back(
-        {"interrupt_expired", WireMessage{WireInterruptExpired{.agentId = "root", .sessionId = "s1", .id = 42}}}
-    );
     // 30) 会话增量: 整条消息更新 (工具行; 流式段/提示/占位提示的专用字段见文末说明)
     {
         auto tool             = ViewMessage::makeText(ViewMessage::Role::Tool, R"({"path":"a.txt"})");

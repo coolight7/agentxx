@@ -314,8 +314,7 @@ void TUIClientAgentIO::openLogsMenu() {
             postRedraw();
             return;
         }
-        const bool busy = (ctx_.frameState && ctx_.frameState->isStreaming)
-                          || awaitingInterruptInput_.load(std::memory_order_acquire);
+        const bool busy = (ctx_.frameState && ctx_.frameState->isStreaming);
         if (busy) {
             showToast(std::string(tr("toast.stopCurrent")));
             postRedraw();
@@ -622,8 +621,7 @@ void TUIClientAgentIO::openSessionSelector() {
     // 仅当前会话非运行状态时可切换: 轮次进行中切换会话会使 WireDelta/输入错投,
     // 请先停止当前会话 (Esc 或点击停止)
     // 提示以屏幕上方 toast 展示 (3 秒自动消失), 不插入消息列表
-    const bool busy = (ctx_.frameState && ctx_.frameState->isStreaming)
-                      || awaitingInterruptInput_.load(std::memory_order_acquire);
+    const bool busy = (ctx_.frameState && ctx_.frameState->isStreaming);
     if (busy) {
         showToast(std::string(tr("toast.stopToSwitch")));
         postRedraw();
@@ -692,6 +690,27 @@ void TUIClientAgentIO::openFilePickerOverlay() {
     postRedraw();
 }
 
+void TUIClientAgentIO::openInterruptListOverlay() {
+    if (!modal_ || modal_->hasModal()) {
+        return;
+    }
+    auto overlay = std::make_shared<InterruptOverlay>(
+        ctx_,
+        [this](
+            const agentxx::agent::WirePendingInterrupt& item,
+            utilxx_base::Json                           result,
+            bool                                        canceled
+        ) {
+            submitInterruptResponse(item, std::move(result), canceled);
+        }
+    );
+    overlay->onClose([this] {
+        modal_->popModal();
+    });
+    modal_->pushModal(overlay);
+    postRedraw();
+}
+
 void TUIClientAgentIO::switchToSession(std::string newThreadId) {
     if (newThreadId.empty() || newThreadId == currentSessionId()) {
         return;
@@ -707,12 +726,10 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
     // 消息历史由服务端回推的完整 Sync 整体替换 (onSync)
     if (messageList_) {
         messageList_->setStickToBottom(true);
-        messageList_->clearInterruptUiState();
         // 上一会话遗留的分页屏遮/看门狗随会话切换作废
         messageList_->setScrollSuspended(false);
         resetHistoryScrollSuspension();
     }
-    awaitingInterruptInput_.store(false, std::memory_order_release);
     // 清理上一会话遗留的排队输入与上下文弹窗数据 (正常路径下切换前
     // isStreaming == false 时排队输入已清空, 此处补充防御), 避免串扰新会话;
     // 保持当前选定模型不变 (不随会话切换自动重置), 记录为新会话的 pendingModel

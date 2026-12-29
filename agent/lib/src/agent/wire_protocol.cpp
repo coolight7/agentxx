@@ -605,31 +605,53 @@ WireSelectModel selectModelFromJson(const utilxx_base::Json& j) {
     return sm;
 }
 
-utilxx_base::Json toJson(const WireInterruptRequest& msg) {
-    utilxx_base::Json j = {{"type", MsgType::InterruptRequest}};
-    putAddr(j, msg.agentId, msg.sessionId);
-    j["id"]      = msg.id;
-    j["node"]    = msg.node;
-    j["value"]   = msg.value;
-    j["argJson"] = msg.argJson;
+utilxx_base::Json toJson(const WirePendingInterrupts& msg) {
+    utilxx_base::Json j = {{"type", MsgType::PendingInterrupts}};
+    j["revision"]       = msg.revision;
+    utilxx_base::Json items = utilxx_base::Json::array();
+    for (const auto& item : msg.items) {
+        utilxx_base::Json one = utilxx_base::Json::object();
+        putAddr(one, item.agentId, item.sessionId);
+        one["interruptId"]  = item.interruptId;
+        one["agentType"]    = item.agentType;
+        one["sessionTitle"] = item.sessionTitle;
+        one["node"]         = item.node;
+        one["handle"]       = item.handle;
+        one["argJson"]      = item.argJson;
+        one["createdAtMs"]  = item.createdAtMs;
+        one["deadlineMs"]   = item.deadlineMs;
+        items.push_back(std::move(one));
+    }
+    j["items"] = std::move(items);
     return j;
 }
 
-WireInterruptRequest interruptRequestFromJson(const utilxx_base::Json& j) {
-    WireInterruptRequest req;
-    req.agentId   = readAgentId(j);
-    req.sessionId = readSessionId(j);
-    req.id        = j.value("id", int64_t{0});
-    req.node      = j.value("node", std::string{});
-    req.value     = j.value("value", std::string{});
-    req.argJson   = j.value("argJson", std::string{});
-    return req;
+WirePendingInterrupts pendingInterruptsFromJson(const utilxx_base::Json& j) {
+    WirePendingInterrupts out;
+    out.revision = j.value("revision", uint64_t{0});
+    if (j.contains("items") && j["items"].is_array()) {
+        for (const auto& one : j["items"]) {
+            WirePendingInterrupt item;
+            item.agentId      = readAgentId(one);
+            item.sessionId    = readSessionId(one);
+            item.interruptId  = one.value("interruptId", int64_t{0});
+            item.agentType    = one.value("agentType", std::string{});
+            item.sessionTitle = one.value("sessionTitle", std::string{});
+            item.node         = one.value("node", std::string{});
+            item.handle       = one.value("handle", std::string{});
+            item.argJson      = one.value("argJson", std::string{});
+            item.createdAtMs  = one.value("createdAtMs", int64_t{0});
+            item.deadlineMs   = one.value("deadlineMs", int64_t{0});
+            out.items.push_back(std::move(item));
+        }
+    }
+    return out;
 }
 
 utilxx_base::Json toJson(const WireInterruptResponse& msg) {
     utilxx_base::Json j = {{"type", MsgType::InterruptResponse}};
     putAddr(j, msg.agentId, msg.sessionId);
-    j["id"] = msg.id;
+    j["interruptId"] = msg.interruptId;
     if (!msg.result.is_null()) {
         j["result"] = msg.result;
     }
@@ -641,29 +663,14 @@ utilxx_base::Json toJson(const WireInterruptResponse& msg) {
 
 WireInterruptResponse interruptResponseFromJson(const utilxx_base::Json& j) {
     WireInterruptResponse resp;
-    resp.agentId   = readAgentId(j);
-    resp.sessionId = readSessionId(j);
-    resp.id        = j.value("id", int64_t{0});
+    resp.agentId     = readAgentId(j);
+    resp.sessionId   = readSessionId(j);
+    resp.interruptId = j.value("interruptId", int64_t{0});
     if (j.contains("result")) {
         resp.result = j["result"];
     }
     resp.canceled = j.value("canceled", false);
     return resp;
-}
-
-utilxx_base::Json toJson(const WireInterruptExpired& msg) {
-    utilxx_base::Json j = {{"type", MsgType::InterruptExpired}};
-    putAddr(j, msg.agentId, msg.sessionId);
-    j["id"] = msg.id;
-    return j;
-}
-
-WireInterruptExpired interruptExpiredFromJson(const utilxx_base::Json& j) {
-    WireInterruptExpired expired;
-    expired.agentId   = readAgentId(j);
-    expired.sessionId = readSessionId(j);
-    expired.id        = j.value("id", int64_t{0});
-    return expired;
 }
 
 utilxx_base::Json toJson(const WireDelta& msg) {
@@ -1055,17 +1062,13 @@ static const std::unordered_map<std::string_view, DeserializerFn>& getDeserializ
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
              return WireMessage{selectModelFromJson(j)};
          }},
-        {MsgType::InterruptRequest,
+        {MsgType::PendingInterrupts,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return WireMessage{interruptRequestFromJson(j)};
+             return WireMessage{pendingInterruptsFromJson(j)};
          }},
         {MsgType::InterruptResponse,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
              return WireMessage{interruptResponseFromJson(j)};
-         }},
-        {MsgType::InterruptExpired,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return WireMessage{interruptExpiredFromJson(j)};
          }},
         {MsgType::DeltaMsg,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {

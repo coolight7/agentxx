@@ -156,9 +156,33 @@ Element InputComponent::OnRender() {
                        | bgcolor(theme.inputBgColor) | xflex;
     }
 
+    // 待处理中断行 (渲染在输入框上方; 无中断时不画): 数量 + [处理] 按钮
+    const size_t interruptCount
+        = config_.pendingInterruptCount ? config_.pendingInterruptCount() : size_t{0};
+    Element interruptsElement = text("");
+    if (interruptCount > 0) {
+        interruptsElement = hbox({
+                                text(trf("interrupts.barTitle", interruptCount))
+                                    | color(theme.accentColor) | bold,
+                                text("  "),
+                                hits_.add(
+                                    text(tr("interrupts.handle")) | bgcolor(theme.buttonBgColor)
+                                        | color(theme.buttonTextColor) | bold,
+                                    std::string{kInterruptsHandleHitId}
+                                ),
+                                filler(),
+                            })
+                            | bgcolor(theme.inputBgColor) | xflex;
+    }
+
     const int maxInputTotalLines = std::max(3, ctx_.terminalSize().dimy / 2);
 
     Elements vboxChildren;
+    if (interruptCount > 0) {
+        vboxChildren.push_back(text(" "));
+        vboxChildren.push_back(interruptsElement);
+        vboxChildren.push_back(separator() | color(theme.hintColor));
+    }
     if (ctx_.frameState && !ctx_.frameState->pendingInputs.empty()) {
         vboxChildren.push_back(text(" "));
         vboxChildren.push_back(queueElement);
@@ -323,6 +347,13 @@ bool InputComponent::handleClick(const Mouse& mouse) {
     if (id == kPendingInsertHitId) {
         if (config_.onRunNextPending) {
             config_.onRunNextPending();
+        }
+        return true;
+    }
+    // 待处理中断 [处理] (打开中断列表弹窗)
+    if (id == kInterruptsHandleHitId) {
+        if (config_.onOpenInterrupts) {
+            config_.onOpenInterrupts();
         }
         return true;
     }

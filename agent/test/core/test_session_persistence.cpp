@@ -7,8 +7,6 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/session_store.h"
-#include "agentxx/ui_desc/interrupt_presets.h"
-#include "agentxx/middlewares/middleware.h"
 #include "agentxx/store/value_store.h"
 #include "agentxx/util/sqlite.h"
 #include "agentxx/util/tool_args_fix.h"
@@ -101,22 +99,6 @@ agentxx::agent::ViewMessage makeMsg(agentxx::agent::ViewMessage::Role role, std:
             msg.tip   = std::move(s);
             break;
         }
-        case V::Role::Interrupt: {
-            V::InterruptData it;
-            it.interruptId = 7;
-            // 中断 UI 描述 (声明式表单: 一条消息 = 一份表单; 预设模板生成)
-            agentxx::middleware::preset::InputSpec spec;
-            spec.label         = "pick one";
-            spec.type          = "enum";
-            spec.defaultValue  = "b";
-            spec.enumValues    = {"a", "b", "c"};
-            auto ui            = agentxx::middleware::preset::inputForm({spec});
-            it.ui              = ui.toJson();
-            it.interruptStatus = V::InterruptStatus::Confirmed;
-            it.interruptResult = "b";
-            msg.interrupt      = std::move(it);
-            break;
-        }
         default:
             break;
     }
@@ -144,13 +126,23 @@ static TestResult testViewMessagesRoundtrip() {
         XX_TEST_EXPECT_TRUE(fresh.viewMessages.empty());
         XX_TEST_EXPECT_TRUE(!fs::exists(fs::path(root) / "not-exist-yet"));
 
+        // 带中断信息的提示: 中断编号/来源/状态/结果文本随消息持久化往返
+        auto interruptTip = makeMsg(V::Role::Tip, "interrupt-payload");
+        interruptTip.collapsed              = true;
+        interruptTip.tip->interrupt         = V::TipInterrupt{};
+        interruptTip.tip->interrupt->interruptId = 7;
+        interruptTip.tip->interrupt->node    = "ask";
+        interruptTip.tip->interrupt->handle  = "value";
+        interruptTip.tip->interrupt->status  = V::TipInterruptStatus::Handled;
+        interruptTip.tip->interrupt->resultText = "b";
+
         std::vector<V> msgs{
             makeMsg(V::Role::User, "hello"),
             makeMsg(V::Role::Assistant, "hi there"),
             makeMsg(V::Role::Tool, R"({"tool":"x"})"),
             makeMsg(V::Role::Tip, "tip"),
             makeMsg(V::Role::Think, "think"),
-            makeMsg(V::Role::Interrupt, "interrupt-payload"),
+            interruptTip,
         };
         for (size_t i = 0; i < msgs.size(); ++i) {
             p->appendViewMessage("t1", msgs[i], i + 1);
@@ -193,24 +185,42 @@ static TestResult testViewMessagesRoundtrip() {
             XX_TEST_EXPECT_TRUE(!sysMsg.tip->running);
         }
         const auto& intMsg = loaded.viewMessages[5];
-        XX_TEST_EXPECT_TRUE(intMsg.interrupt.has_value());
-        if (intMsg.interrupt) {
-            XX_TEST_EXPECT_EQ(intMsg.interrupt->interruptId, int64_t{7});
-            // 中断 UI 描述随消息持久化往返 (控件自包含: 候选值/默认值在块上)
-            const auto ui = agentxx::middleware::InterruptUi::fromJson(intMsg.interrupt->ui);
-            size_t     controlCount = 0;
-            for (const auto& block : ui.blocks) {
-                if (block.kind != "control") {
-                    continue;
-                }
-                ++controlCount;
-                XX_TEST_EXPECT_EQ(block.control, std::string("select"));
-                XX_TEST_EXPECT_EQ(block.id, std::string("value"));
-                XX_TEST_EXPECT_EQ(block.options.size(), size_t{3});
+        XX_TEST_EXPECT_TRUE(intMsg.tip.has_value());
+        if (intMsg.tip) {
+            XX_TEST_EXPECT_TRUE(intMsg.tip->interrupt.has_value());
+            if (intMsg.tip->interrupt) {
+                XX_TEST_EXPECT_EQ(intMsg.tip->interrupt->interruptId, int64_t{7});
+                XX_TEST_EXPECT_EQ(intMsg.tip->interrupt->node, std::string("ask"));
+                XX_TEST_EXPECT_EQ(intMsg.tip->interrupt->handle, std::string("value"));
+                XX_TEST_EXPECT_EQ(
+                    intMsg.tip->interrupt->status,
+                    V::TipInterruptStatus::Handled
+                );
+                XX_TEST_EXPECT_EQ(intMsg.tip->interrupt->resultText, std::string("b"));
             }
-            XX_TEST_EXPECT_EQ(controlCount, size_t{1});
-            XX_TEST_EXPECT_EQ(intMsg.interrupt->interruptStatus, V::InterruptStatus::Confirmed);
-            XX_TEST_EXPECT_EQ(intMsg.interrupt->interruptResult, "b");
+        }
+
+        // 读回时 "等待处理" 的中断提示标为失效: 进程重启后这条中断已不在表里
+        {
+            auto pending                    = makeMsg(V::Role::Tip, "waiting for interrupt");
+            pending.collapsed               = true;
+            pending.tip->interrupt          = V::TipInterrupt{};
+            pending.tip->interrupt->interruptId = 9;
+            pending.tip->interrupt->node    = "wait";
+            pending.tip->interrupt->status  = V::TipInterruptStatus::Pending;
+            p->appendViewMessage("t1-pending", pending, 1);
+            auto reloaded = p->loadSession("t1-pending");
+            XX_TEST_EXPECT_EQ(reloaded.viewMessages.size(), size_t{1});
+            if (!reloaded.viewMessages.empty()) {
+                const auto& vm = reloaded.viewMessages[0];
+                XX_TEST_EXPECT_TRUE(vm.tip.has_value() && vm.tip->interrupt.has_value());
+                if (vm.tip && vm.tip->interrupt) {
+                    XX_TEST_EXPECT_EQ(
+                        vm.tip->interrupt->status,
+                        V::TipInterruptStatus::Invalid
+                    );
+                }
+            }
         }
         // msgIdCounter 恢复
         XX_TEST_EXPECT_EQ(loaded.msgIdCounter, uint64_t{6});

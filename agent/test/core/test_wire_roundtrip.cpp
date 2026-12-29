@@ -786,34 +786,47 @@ TestResult testWireRoundtrip() {
     // ---------------- 中断 ----------------
 
     {
-        WireInterruptRequest req;
-        req.agentId   = "root";
-        req.sessionId = "s6";
-        req.id        = 42;
-        req.node      = "xx_Toolcall";
-        req.value     = "repeat_toolcall";
-        req.argJson   = R"({"tool_name":"x"})";
-        auto back     = roundTrip(req);
-        XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
-        XX_TEST_EXPECT_EQ(back.id, int64_t{42});
-        XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s6"});
-        XX_TEST_EXPECT_EQ(back.node, std::string{"xx_Toolcall"});
-        XX_TEST_EXPECT_EQ(back.value, std::string{"repeat_toolcall"});
-        XX_TEST_EXPECT_EQ(back.argJson, std::string{R"({"tool_name":"x"})"});
+        WirePendingInterrupt item;
+        item.agentId     = "root";
+        item.sessionId   = "s6";
+        item.interruptId = 42;
+        item.agentType   = "agent_task";
+        item.sessionTitle = "fix build";
+        item.node        = "xx_Toolcall";
+        item.handle      = "permission";
+        item.argJson     = R"({"tool_name":"x"})";
+        item.createdAtMs = 1700000000000LL;
+        item.deadlineMs  = 1700000060000LL;
+        WirePendingInterrupts list;
+        list.revision = 7;
+        list.items.push_back(item);
+        auto back = roundTrip(list);
+        XX_TEST_EXPECT_EQ(back.revision, uint64_t{7});
+        XX_TEST_EXPECT_EQ(back.items.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(back.items[0].agentId, std::string{"root"});
+        XX_TEST_EXPECT_EQ(back.items[0].sessionId, std::string{"s6"});
+        XX_TEST_EXPECT_EQ(back.items[0].interruptId, int64_t{42});
+        XX_TEST_EXPECT_EQ(back.items[0].agentType, std::string{"agent_task"});
+        XX_TEST_EXPECT_EQ(back.items[0].sessionTitle, std::string{"fix build"});
+        XX_TEST_EXPECT_EQ(back.items[0].node, std::string{"xx_Toolcall"});
+        XX_TEST_EXPECT_EQ(back.items[0].handle, std::string{"permission"});
+        XX_TEST_EXPECT_EQ(back.items[0].argJson, std::string{R"({"tool_name":"x"})"});
+        XX_TEST_EXPECT_EQ(back.items[0].createdAtMs, int64_t{1700000000000LL});
+        XX_TEST_EXPECT_EQ(back.items[0].deadlineMs, int64_t{1700000060000LL});
     }
     {
         WireInterruptResponse resp;
-        resp.agentId   = "root";
-        resp.sessionId = "s6";
-        resp.id        = 42;
-        resp.result    = utilxx_base::Json{
+        resp.agentId     = "root";
+        resp.sessionId   = "s6";
+        resp.interruptId = 42;
+        resp.result      = utilxx_base::Json{
             {"allow", "true"}
         };
         resp.reqId = 22;
         auto back  = roundTrip(resp);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s6"});
-        XX_TEST_EXPECT_EQ(back.id, int64_t{42});
+        XX_TEST_EXPECT_EQ(back.interruptId, int64_t{42});
         XX_TEST_EXPECT_EQ(back.result.value("allow", std::string{}), std::string{"true"});
         XX_TEST_EXPECT_EQ(back.reqId, uint64_t{22});
         XX_TEST_EXPECT_FALSE(back.canceled); // 缺省 false: 老对端不带该字段
@@ -821,21 +834,15 @@ TestResult testWireRoundtrip() {
     {
         // 用户取消整份表单: canceled 标志往返
         WireInterruptResponse resp;
-        resp.agentId   = "root";
-        resp.sessionId = "s6";
-        resp.id        = 43;
-        resp.result    = utilxx_base::Json::object();
-        resp.reqId     = 23;
-        resp.canceled  = true;
-        auto back      = roundTrip(resp);
-        XX_TEST_EXPECT_EQ(back.id, int64_t{43});
+        resp.agentId     = "root";
+        resp.sessionId   = "s6";
+        resp.interruptId = 43;
+        resp.result      = utilxx_base::Json::object();
+        resp.reqId       = 23;
+        resp.canceled    = true;
+        auto back        = roundTrip(resp);
+        XX_TEST_EXPECT_EQ(back.interruptId, int64_t{43});
         XX_TEST_EXPECT_TRUE(back.canceled);
-    }
-    {
-        auto back = roundTrip(WireInterruptExpired{.agentId = "root", .sessionId = "s6", .id = 42});
-        XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
-        XX_TEST_EXPECT_EQ(back.id, int64_t{42});
-        XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s6"});
     }
 
     // ---------------- 上下文相关请求 / 应答 ----------------

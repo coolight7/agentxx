@@ -2070,19 +2070,6 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
                 cancelToken,
                 AgentRunner::Hooks{
                     .eventCallback = eventCallback,
-                    .onInterruptTip =
-                        [&](std::string_view node, std::string_view value, std::string_view handle
-                        ) {
-                            // 中断头消息: 由 agent 线程插入会话历史并通知 UI
-                            // (原由 client 端 handleInterrupt 构造); 后续中断
-                            // 表单消息 (Role::Interrupt) 仍由 client 端插入
-                            std::string msg
-                                = fmt::format("Interrupted at: {}\nValue: {}", node, value);
-                            if (!handle.empty()) {
-                                msg += fmt::format("\nHandle: {}", handle);
-                            }
-                            insertMessageTip(std::move(msg), ViewMessage::TipLevel::Info);
-                        },
                     .onBeforeResume = nullptr,
                     .onRunResult =
                         [&](neograph::graph::RunResult& result, std::string_view) {

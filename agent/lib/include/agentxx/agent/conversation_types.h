@@ -23,8 +23,7 @@ namespace agent {
 /// 设计: 通用字段 (role/text/时间戳/折叠) 平铺, 角色专属字段按 role 放入
 /// optional 子结构, 避免单结构背负所有角色的字段:
 /// - Role::Tool:      tool (toolName/toolCallId/toolResult/toolFinished/diff)
-/// - Role::Interrupt: interrupt (中断 UI 描述 + 表单状态/结果)
-/// - Role::Tip:       tip (tipLevel/running)
+/// - Role::Tip:       tip (tipLevel/running/interrupt)
 ///
 /// 角色只决定**展示**形态, 与 LLM 上下文里的角色无关: 事件中心投递的输入在上下文里
 /// 仍是 user 消息, 展示历史里是 Role::Event (见 [roleOfInputSource])。
@@ -41,9 +40,7 @@ struct ViewMessage {
         Think,
         System,
         Tool,
-        /// 中断表单消息 (内嵌交互控件, 直接渲染在消息列表中)
-        Interrupt,
-        /// 消息提示
+        /// 消息提示 (也用于“等待中断处理”的提示消息, 附 [TipInterrupt])
         Tip,
         /// 事件中心投递的输入 (展示专用; 上下文里仍是 user 消息)
         /// - 正文是事件中心渲染好的 `[Event] ...` 文本, 事件名取结构化来源字段 `source`
@@ -56,16 +53,21 @@ struct ViewMessage {
         Warning,
         Error
     };
-    /// 中断表单状态 (Role::Interrupt 消息使用; 状态由服务端写入, 客户端只按下发值渲染)
-    enum class InterruptStatus : uint8_t {
-        /// 等待用户操作 (可交互)
-        Waiting,
-        /// 已提交 (interruptResult 保存结果展示文本)
-        Confirmed,
-        /// 已取消 (用户主动取消整个中断请求)
-        Canceled,
-        /// 已过期 (服务端结束等待: 超时/会话取消/进程重启后遗留, 不再可交互)
-        Expired
+    /// 提示消息里中断的状态 (只有 `Pending` 的条目算待处理中断)
+    enum class TipInterruptStatus : uint8_t {
+        Pending,   ///< 等待用户处理
+        Handled,   ///< 已提交 (resultText 是结果展示文本)
+        Canceled,  ///< 用户取消了这份中断
+        Timeout,   ///< 等待超时
+        Invalid    ///< 失效 (源会话已终止/回收)
+    };
+    /// 提示消息附带的中断信息 (等待用户处理的中断)
+    struct TipInterrupt {
+        int64_t            interruptId = 0; ///< 待处理中断的 id (全局唯一)
+        std::string        node;          ///< 中断源节点名
+        std::string        handle;        ///< 中断 handle 名
+        TipInterruptStatus status = TipInterruptStatus::Pending; ///< 中断状态
+        std::string        resultText;    ///< 终态时的结果摘要
     };
 
     // ---- Role::Tool 专属 ----
@@ -93,6 +95,9 @@ struct ViewMessage {
         /// - 从会话库读回的历史消息一律按 false 处理 (见 SessionStore 加载),
         ///   避免进程退出时未结束的提示重开后一直转动
         bool running = false;
+        /// 等待用户处理的中断 (没有时为 nullopt)
+        /// - 客户端看到有值时按中断提示渲染状态, 不渲染可点击表单
+        std::optional<TipInterrupt> interrupt = std::nullopt;
     };
 
     // ---- Role::Think 专属 ----
@@ -101,25 +106,7 @@ struct ViewMessage {
         bool isEncrypted     = false; ///< 是否为加密 thinking 内容
     };
 
-    // ---- Role::Interrupt 专属 ----
-    struct InterruptData {
-        /// 中断请求 wire id (对应 WireInterruptRequest.id); 0 = 非中断消息
-        int64_t interruptId = 0;
-        /// 中断 UI 描述 (声明式; 由 agent 侧生成, 客户端通用渲染)
-        /// - 一条中断请求 = 一份表单 (一条消息, ui.items 内可含多个输入控件),
-        ///   见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h)
-        /// - **必填** (服务端 InterruptHandleArg::toJson 恒下发; 缺失 = 违反约定,
-        ///   客户端输出诊断行且不可交互)
-        utilxx_base::Json ui;
-        /// 表单状态
-        InterruptStatus interruptStatus = InterruptStatus::Waiting;
-        /// 提交结果展示文本 (interruptStatus == Confirmed 时有效; 多控件时为
-        /// 各控件结果值的展示拼接)
-        std::string interruptResult;
-    };
-
-    std::optional<ToolData>      tool      = std::nullopt; ///< Role::Tool 有效
-    std::optional<InterruptData> interrupt = std::nullopt; ///< Role::Interrupt 有效
+    std::optional<ToolData> tool = std::nullopt; ///< Role::Tool 有效
 
     // ---- 成员: 按对齐/尺寸从大到小排列, 减少结构体内填充字节 ----
     // ---- 通用字段 (所有 role) ----
@@ -186,9 +173,9 @@ struct ViewMessage {
     /// - Think: 正文可见, 或带有加密思考/token 统计 (头部会展示这些信息);
     ///   **只有耗时的空思考不算** —— 它渲染出来只剩一个 `[思考]` 头部行,
     ///   看上去就是一条空消息
-    /// - Tool / Interrupt: 恒为有内容 (工具头部名称/参数与中断控件始终可见)
-    /// - Event: 恒为有内容 (头部行始终显示事件名)
-    /// - 其余角色 (User/Assistant/System/Tip): 正文可见即算有内容
+    /// - Tool / Event: 恒为有内容 (工具头部名称/参数与事件头部行始终可见)
+    /// - Tip: 带中断信息时恒为有内容; 其余正文可见即算有内容
+    /// - 其余角色 (User/Assistant/System): 正文可见即算有内容
     ///
     /// - `return` 该消息值得出现在展示历史里时为 true
     bool hasVisibleContent() const {
@@ -197,9 +184,13 @@ struct ViewMessage {
         }
         switch (role) {
             case Role::Tool:
-            case Role::Interrupt:
             case Role::Event:
                 return true;
+            case Role::Tip:
+                if (tip && tip->interrupt.has_value()) {
+                    return true;
+                }
+                return !agentxx::util::isVisuallyBlank(text);
             case Role::Think:
                 if (think && (think->isEncrypted || think->reasoningTokens > 0)) {
                     return true;
@@ -208,7 +199,6 @@ struct ViewMessage {
             case Role::User:
             case Role::Assistant:
             case Role::System:
-            case Role::Tip:
                 return !agentxx::util::isVisuallyBlank(text);
         }
         return true;
@@ -496,8 +486,6 @@ inline std::string_view viewMessageRoleToString(ViewMessage::Role role) noexcept
             return "tip";
         case R::Tool:
             return "tool";
-        case R::Interrupt:
-            return "interrupt";
         case R::Event:
             return "event";
     }
@@ -523,9 +511,6 @@ inline std::optional<ViewMessage::Role> viewMessageRoleFromString(std::string_vi
     }
     if (s == "tool") {
         return R::Tool;
-    }
-    if (s == "interrupt") {
-        return R::Interrupt;
     }
     if (s == "event") {
         return R::Event;
@@ -557,35 +542,41 @@ inline ViewMessage::TipLevel viewMessageTipLevelFromString(std::string_view s) n
     return T::Info;
 }
 
-inline std::string_view viewMessageInterruptStatusToString(ViewMessage::InterruptStatus s
+inline std::string_view viewMessageTipInterruptStatusToString(
+    ViewMessage::TipInterruptStatus s
 ) noexcept {
-    using S = ViewMessage::InterruptStatus;
+    using S = ViewMessage::TipInterruptStatus;
     switch (s) {
-        case S::Confirmed:
-            return "confirmed";
+        case S::Handled:
+            return "handled";
         case S::Canceled:
-            return "Canceled";
-        case S::Expired:
-            return "expired";
-        case S::Waiting:
-            return "waiting";
+            return "canceled";
+        case S::Timeout:
+            return "timeout";
+        case S::Invalid:
+            return "invalid";
+        case S::Pending:
+        default:
+            return "pending";
     }
-    return "waiting";
 }
 
-inline ViewMessage::InterruptStatus viewMessageInterruptStatusFromString(std::string_view s
-) noexcept {
-    using S = ViewMessage::InterruptStatus;
-    if (s == "confirmed") {
-        return S::Confirmed;
+inline ViewMessage::TipInterruptStatus
+    viewMessageTipInterruptStatusFromString(std::string_view s) noexcept {
+    using S = ViewMessage::TipInterruptStatus;
+    if (s == "handled") {
+        return S::Handled;
     }
-    if (s == "Canceled") {
+    if (s == "canceled") {
         return S::Canceled;
     }
-    if (s == "expired") {
-        return S::Expired;
+    if (s == "timeout") {
+        return S::Timeout;
     }
-    return S::Waiting;
+    if (s == "invalid") {
+        return S::Invalid;
+    }
+    return S::Pending;
 }
 
 inline utilxx_base::Json ViewMessage::toJson() const {
@@ -632,6 +623,17 @@ inline utilxx_base::Json ViewMessage::toJson() const {
         if (tip->running) {
             t["running"] = true;
         }
+        if (tip->interrupt) {
+            const auto&       in = *tip->interrupt;
+            utilxx_base::Json it = utilxx_base::Json::object();
+            it["interrupt_id"]   = in.interruptId;
+            it["node"]           = in.node;
+            it["handle"]         = in.handle;            it["status"]         = std::string(viewMessageTipInterruptStatusToString(in.status));
+            if (!in.resultText.empty()) {
+                it["result_text"] = in.resultText;
+            }
+            t["interrupt"] = std::move(it);
+        }
         j["tip"] = std::move(t);
     }
     if (think) {
@@ -645,20 +647,6 @@ inline utilxx_base::Json ViewMessage::toJson() const {
         if (!th.empty()) {
             j["think"] = std::move(th);
         }
-    }
-    if (interrupt) {
-        utilxx_base::Json it = utilxx_base::Json::object();
-        it["interrupt_id"]   = interrupt->interruptId;
-        // 中断 UI 描述 (声明式, 服务端生成): 客户端据此通用渲染表单控件
-        if (!interrupt->ui.is_null()) {
-            it["ui"] = interrupt->ui;
-        }
-        it["interrupt_status"]
-            = std::string(viewMessageInterruptStatusToString(interrupt->interruptStatus));
-        if (!interrupt->interruptResult.empty()) {
-            it["interrupt_result"] = interrupt->interruptResult;
-        }
-        j["interrupt"] = std::move(it);
     }
     if (!attachments.empty()) {
         utilxx_base::Json arr = utilxx_base::Json::array();
@@ -708,27 +696,24 @@ inline ViewMessage ViewMessage::fromJson(const utilxx_base::Json& j) {
         case ViewMessage::Role::Tip: {
             ViewMessage::TipData s;
             if (j.contains("tip")) {
+                const auto& tj = j["tip"];
                 s.tipLevel
-                    = viewMessageTipLevelFromString(j["tip"].value("tip_level", std::string{}));
-                s.running = j["tip"].value("running", false);
-            }
-            m.tip = std::move(s);
-            break;
-        }
-        case ViewMessage::Role::Interrupt: {
-            ViewMessage::InterruptData it;
-            if (j.contains("interrupt")) {
-                const auto& ij     = j["interrupt"];
-                it.interruptId     = ij.value("interrupt_id", int64_t{0});
-                it.interruptStatus = viewMessageInterruptStatusFromString(
-                    ij.value("interrupt_status", std::string{})
-                );
-                it.interruptResult = ij.value("interrupt_result", std::string{});
-                if (ij.contains("ui") && ij["ui"].is_object()) {
-                    it.ui = ij["ui"];
+                    = viewMessageTipLevelFromString(tj.value("tip_level", std::string{}));
+                s.running = tj.value("running", false);
+                if (tj.contains("interrupt") && tj["interrupt"].is_object()) {
+                    const auto&               ij = tj["interrupt"];
+                    ViewMessage::TipInterrupt in;
+                    in.interruptId = ij.value("interrupt_id", int64_t{0});
+                    in.node        = ij.value("node", std::string{});
+                    in.handle      = ij.value("handle", std::string{});
+                    in.status      = viewMessageTipInterruptStatusFromString(
+                        ij.value("status", std::string{})
+                    );
+                    in.resultText  = ij.value("result_text", std::string{});
+                    s.interrupt    = std::move(in);
                 }
             }
-            m.interrupt = std::move(it);
+            m.tip = std::move(s);
             break;
         }
         case ViewMessage::Role::Think: {

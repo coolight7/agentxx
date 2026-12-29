@@ -5,6 +5,7 @@
 #include "command_handlers.h"
 #include "command_util.h"
 
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_protocol.h"
@@ -376,11 +377,22 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInterruptList(CommandCall& c
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
+    auto endpoint = target->agentEndpoint ? target->agentEndpoint->endpoint() : nullptr;
+    auto host     = endpoint ? endpoint->host() : nullptr;
+    if (!host) {
+        co_return CommandOutcome::failure(CommandError::NotReady, "host 未就绪");
+    }
     utilxx_base::Json items = utilxx_base::Json::array();
-    for (const auto& request : target->session->pendingInterrupts()) {
+    for (const auto& pending : host->interrupts().pendingList()) {
+        if (pending.sessionId != target->sessionId) {
+            continue;
+        }
         utilxx_base::Json item = utilxx_base::Json::object();
-        item["id"]             = request.id;
+        item["id"]             = pending.interruptId;
         item["session"]        = target->sessionId;
+        item["node"]           = pending.node;
+        item["handle"]         = pending.handle;
+        item["deadlineMs"]     = pending.deadlineMs;
         items.push_back(std::move(item));
     }
     utilxx_base::Json data = utilxx_base::Json::object();
@@ -397,15 +409,10 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInterruptRespond(CommandCall
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    bool found = false;
-    for (const auto& request : target->session->pendingInterrupts()) {
-        if (request.id == id) {
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        co_return CommandOutcome::failure(CommandError::InvalidArgs, "这条询问已经结束", "id");
+    auto endpoint = target->agentEndpoint ? target->agentEndpoint->endpoint() : nullptr;
+    auto host     = endpoint ? endpoint->host() : nullptr;
+    if (!host) {
+        co_return CommandOutcome::failure(CommandError::NotReady, "host 未就绪");
     }
     auto result = call.args.is_object() ? call.args.find("result") : call.args.end();
     utilxx_base::Json values = utilxx_base::Json::object();
@@ -413,8 +420,14 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInterruptRespond(CommandCall
         values = *result;
     }
     const bool canceled = call.args.is_object() && call.args.value("canceled", false);
-    if (!target->session->respondInterrupt(id, std::move(values), canceled)) {
-        co_return CommandOutcome::failure(CommandError::Internal, "提交中断应答失败");
+    if (!host->interrupts().resolve(
+            target->agentEndpoint->agentId(),
+            target->sessionId,
+            id,
+            std::move(values),
+            canceled
+        )) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "这条询问已经结束", "id");
     }
     co_return CommandOutcome::success(utilxx_base::Json::object());
 }

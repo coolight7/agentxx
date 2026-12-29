@@ -331,7 +331,7 @@ TestResult testViewReplica() {
         XX_TEST_EXPECT_EQ(r.trimHead(1), size_t{0});
     }
 
-    // ---- 11. 服务端的提示与中断表单行照常进副本 (与其他角色同一入口) ----
+    // ---- 11. 服务端的提示与中断提示行照常进副本 (与其他角色同一入口) ----
     {
         ViewReplica r;
         ViewMessage tip;
@@ -341,24 +341,27 @@ TestResult testViewReplica() {
         tip.tip  = ViewMessage::TipData{.tipLevel = ViewMessage::TipLevel::Warning};
         XX_TEST_EXPECT_TRUE(r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, tip)));
         ViewMessage form;
-        form.id                     = "m1";
-        form.role                   = Role::Interrupt;
-        form.text                   = "Allow write?";
-        form.interrupt              = ViewMessage::InterruptData{};
-        form.interrupt->interruptId = 7;
+        form.id                        = "m1";
+        form.role                      = Role::Tip;
+        form.text                      = "Waiting for interrupt handling";
+        form.tip                       = ViewMessage::TipData{};
+        form.tip->interrupt            = ViewMessage::TipInterrupt{};
+        form.tip->interrupt->interruptId = 7;
+        form.tip->interrupt->node      = "ask";
+        form.tip->interrupt->handle    = "ask_user";
         XX_TEST_EXPECT_TRUE(r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, form)));
         XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m0,m1"});
-        // 服务端处理完以 update_message 改写同一条中断行 (换新对象)
+        // 服务端处理完以 update_message 改写同一条提示行 (换新对象)
         const auto before = r.rows()[1];
-        form.interrupt->interruptStatus = ViewMessage::InterruptStatus::Confirmed;
-        form.interrupt->interruptResult = "decision: true";
+        form.tip->interrupt->status = ViewMessage::TipInterruptStatus::Handled;
+        form.tip->interrupt->resultText = "decision: true";
         form.collapsed                  = true;
         XX_TEST_EXPECT_TRUE(r.applyDelta(rowDelta(WireDelta::Type::UpdateMessage, form)));
         XX_TEST_EXPECT_TRUE(r.rows()[1].get() != before.get());
         XX_TEST_EXPECT_TRUE(r.rows()[1]->collapsed);
         XX_TEST_EXPECT_EQ(
-            static_cast<int>(r.rows()[1]->interrupt->interruptStatus),
-            static_cast<int>(ViewMessage::InterruptStatus::Confirmed)
+            static_cast<int>(r.rows()[1]->tip->interrupt->status),
+            static_cast<int>(ViewMessage::TipInterruptStatus::Handled)
         );
     }
 

@@ -12,7 +12,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -25,8 +27,8 @@ namespace agent {
 /// 这一类端点的"上层"不是终端界面, 而是**嵌入了 libagentxx 的程序** (FFI 的 C 回调、
 /// 插件的通道事件回调)。这些上层共同的约束带来同一套实现:
 ///
-/// - **中断应答**: 服务端发来 `WireInterruptRequest` 后, 把询问交给上层, 挂起等
-///   上层回话, 再把答案回送服务端; 停止/关闭时把挂起的中断全部失败掉, 避免
+/// - **中断应答**: 服务端推来待处理中断列表 (`WirePendingInterrupts`) 后, 把新出现的中断交给
+///   上层, 挂起等上层回话, 再把答案回送服务端; 停止/关闭时把挂起的中断全部失败掉, 避免
 ///   协程卡死;
 /// - **文本增量合批**: 逐 token 回调太密, 可按时间窗口合并成一段;
 /// - **线程判定**: 后端点的状态只在 client io 线程读写, 需要判断"我是不是在那条线程"。
@@ -34,7 +36,7 @@ namespace agent {
 /// 子类只需实现"怎么把事件交出去" (两个私有虚函数) 和端点特有的消息处理。
 ///
 /// 线程约定: 本类状态 (`pending_` / `sessionId_` / 合批缓冲) 只在 client io 线程
-/// 读写; 中断 id 用原子量保存, 任意线程可无锁查询。
+/// 读写; 挂起的中断 id 另在互斥锁保护的集合里存一份, 任意线程可查询。
 class EmbeddedClientAgentIO : public AgentIOBase {
 public:
 
@@ -89,7 +91,7 @@ public:
     // 中断应答
     // -----------------------------------------------------------------------
 
-    /// 是否仍有指定 id 的中断等待上层应答 (任意线程, 无锁读取)
+    /// 是否仍有指定 id 的中断等待上层应答 (任意线程可调用)
     bool hasPendingInterrupt(int64_t interruptId) const;
 
     /// 提交中断应答 (须在 client io 线程): 完成挂起的等待并触发回送
@@ -143,8 +145,11 @@ protected:
     /// - 不捕获自身, 由子类在 co_spawn 时持有 shared_ptr 保活
     asio::awaitable<void> awaitInterruptResponse(int64_t id, std::shared_ptr<RespChannel> ch);
 
-    /// 记录"当前挂起的中断 id" (0 = 无; 供任意线程无锁查询)
-    void setCurrentPendingInterrupt(int64_t id);
+    /// 记录挂起的中断 id (同一会话可能同时挂多条; 任意线程可查询)
+    void addPendingInterruptId(int64_t id);
+
+    /// 去掉挂起的中断 id (已应答、已过期或停止)
+    void removePendingInterruptId(int64_t id);
 
     /// 对端通知中断过期 (超时/取消): 关闭通道并移除记录
     void expireInterrupt(int64_t id);
@@ -174,8 +179,9 @@ private:
     /// 发出一条非合批的增量 (消息级 op / 轮次边界等)
     virtual void emitDeltaEvent(const agent::WireDelta& delta) = 0;
 
-    /// 当前挂起等待的中断 ID (0 表示无; 原子量, 跨线程无锁查询)
-    std::atomic<int64_t> currentPendingInterruptId_{0};
+    /// 挂起等待应答的中断 id (任意线程可查询; 由互斥锁保护)
+    mutable std::mutex pendingIdsMutex_;
+    std::set<int64_t>  pendingIds_;
 
     /// 挂起的中断应答通道 (wire id → 所属会话 + channel; 仅 client io 线程访问)
     struct PendingInterrupt {

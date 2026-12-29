@@ -8,7 +8,7 @@
 >
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-协议版本: `6` · 消息类型数: 44
+协议版本: `6` · 消息类型数: 43
 
 字段类型按序列化后的 JSON 取值推导 (`array<T>` 表示数组, `object{...}` 展开一层
 字段); 省略的字段表示该字段可缺省 (取零值/默认值), 老对端不认识的新字段会被忽略。
@@ -41,24 +41,23 @@
 | 23 | user_input | `user_input` | `type` string, `agentId` string, `sessionId` string, `text` string, `model` string, `delivery` string, `attachments` array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}>, `reqId` integer |
 | 24 | cancel | `cancel` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
 | 25 | select_model | `select_model` | `type` string, `agentId` string, `sessionId` string, `model` string, `reqId` integer |
-| 26 | interrupt_request | `interrupt_request` | `type` string, `agentId` string, `sessionId` string, `id` integer, `node` string, `value` string, `argJson` string |
-| 27 | interrupt_response | `interrupt_response` | `type` string, `agentId` string, `sessionId` string, `id` integer, `result` object{allow:string}, `canceled` boolean, `reqId` integer |
-| 28 | interrupt_expired | `interrupt_expired` | `type` string, `agentId` string, `sessionId` string, `id` integer |
-| 29 | delta | `delta` | `type` string, `agentId` string, `sessionId` string, `seq` integer, `text` string, `msgId` string, `tool_name` string, `startTimeMs` integer, `durationMs` integer, `tps` number, `nodeName` string, `think` object{reasoning_tokens:integer, is_encrypted:boolean}, `message` object{role:string, text:string, startTimeMs:integer, durationMs:integer, tool:object{tool_name:string, tool_call_id:string, tool_result:string, tool_finished:boolean}}, `kind` string |
-| 30 | sync | `sync` | `fromIndex` integer, `agentId` string, `sessionId` string, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
-| 31 | turn_result | `turn_result` | `type` string, `agentId` string, `sessionId` string, `hasError` boolean, `interrupted` boolean, `startTimeMs` integer, `durationMs` integer, `errorMessage` string |
-| 32 | context_stats | `context_stats` | `type` string, `agentId` string, `sessionId` string, `contextTokens` integer, `maxContextTokens` integer, `tps` number, `promptTokens` integer, `completionTokens` integer, `totalTokens` integer, `cachedPromptTokens` integer |
-| 33 | model_info | `model_info` | `type` string, `agentId` string, `sessionId` string, `currentModel` string |
-| 34 | queue_update | `queue_update` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, text:string, createdAtMs:integer}>, `state` string |
-| 35 | session_title | `session_title` | `type` string, `agentId` string, `sessionId` string, `title` string |
-| 36 | async_works | `async_works` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
-| 37 | compact_context | `compact_context` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
-| 38 | get_context | `get_context` | `type` string, `agentId` string, `sessionId` string, `tail` integer, `reqId` integer |
-| 39 | clear_message_queue | `clear_message_queue` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
-| 40 | remove_queue_item | `remove_queue_item` | `type` string, `agentId` string, `sessionId` string, `itemId` string, `reqId` integer |
-| 41 | interrupt_and_run_next | `interrupt_and_run_next` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
-| 42 | get_view_messages | `get_view_messages` | `type` string, `agentId` string, `sessionId` string, `beforeIndex` integer, `count` integer, `reqId` integer |
-| 43 | list_dir | `list_dir` | `type` string, `agentId` string, `sessionId` string, `path` string, `allowedExtensions` array<string>, `reqId` integer |
+| 26 | pending_interrupts | `pending_interrupts` | `type` string, `revision` integer, `items` array<object{agentId:string, sessionId:string, interruptId:integer, agentType:string, sessionTitle:string, node:string, handle:string, argJson:string, createdAtMs:integer, deadlineMs:integer}> |
+| 27 | interrupt_response | `interrupt_response` | `type` string, `agentId` string, `sessionId` string, `interruptId` integer, `result` object{allow:string}, `canceled` boolean, `reqId` integer |
+| 28 | delta | `delta` | `type` string, `agentId` string, `sessionId` string, `seq` integer, `text` string, `msgId` string, `tool_name` string, `startTimeMs` integer, `durationMs` integer, `tps` number, `nodeName` string, `think` object{reasoning_tokens:integer, is_encrypted:boolean}, `message` object{role:string, text:string, startTimeMs:integer, durationMs:integer, tool:object{tool_name:string, tool_call_id:string, tool_result:string, tool_finished:boolean}}, `kind` string |
+| 29 | sync | `sync` | `fromIndex` integer, `agentId` string, `sessionId` string, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
+| 30 | turn_result | `turn_result` | `type` string, `agentId` string, `sessionId` string, `hasError` boolean, `interrupted` boolean, `startTimeMs` integer, `durationMs` integer, `errorMessage` string |
+| 31 | context_stats | `context_stats` | `type` string, `agentId` string, `sessionId` string, `contextTokens` integer, `maxContextTokens` integer, `tps` number, `promptTokens` integer, `completionTokens` integer, `totalTokens` integer, `cachedPromptTokens` integer |
+| 32 | model_info | `model_info` | `type` string, `agentId` string, `sessionId` string, `currentModel` string |
+| 33 | queue_update | `queue_update` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, text:string, createdAtMs:integer}>, `state` string |
+| 34 | session_title | `session_title` | `type` string, `agentId` string, `sessionId` string, `title` string |
+| 35 | async_works | `async_works` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
+| 36 | compact_context | `compact_context` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 37 | get_context | `get_context` | `type` string, `agentId` string, `sessionId` string, `tail` integer, `reqId` integer |
+| 38 | clear_message_queue | `clear_message_queue` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 39 | remove_queue_item | `remove_queue_item` | `type` string, `agentId` string, `sessionId` string, `itemId` string, `reqId` integer |
+| 40 | interrupt_and_run_next | `interrupt_and_run_next` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 41 | get_view_messages | `get_view_messages` | `type` string, `agentId` string, `sessionId` string, `beforeIndex` integer, `count` integer, `reqId` integer |
+| 42 | list_dir | `list_dir` | `type` string, `agentId` string, `sessionId` string, `path` string, `allowedExtensions` array<string>, `reqId` integer |
 
 ## 说明
 

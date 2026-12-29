@@ -729,7 +729,7 @@ static asio::awaitable<void> test_session_controller_seq_regression_fallback() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. 请求级超时 (中断询问无响应 -> 超时返回, 并通知客户端中断已过期)
+// 6. 请求级超时 (中断询问无响应 -> 超时返回, 待处理列表清空, 提示行记为已超时)
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_session_controller_interrupt_timeout() {
@@ -743,7 +743,7 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
 
     fx->hello();
     fx->focus("session", /*historyTail=*/0);
-    // 中断展示行写在会话的展示历史里: 先把会话对象建出来
+    // 中断提示行写在会话的展示历史里: 先把会话对象建出来
     auto sess = agent->agentContext->sessions->getOrCreate("session");
     XX_TEST_EXPECT_TRUE(sess != nullptr);
     auto rt = fx->endpoint()->findSessionRuntime("root", "session");
@@ -752,7 +752,7 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
         co_return;
     }
 
-    // 中断参数带 UI 描述: 服务端把描述放进中断展示行
+    // 中断参数带 UI 描述 (中断结果文本与列表项里的概要会用到)
     agentxx::middleware::InterruptUi ui;
     ui.blocks.push_back(agentxx::middleware::preset::textBlock("Proceed?"));
     ui.blocks.push_back(agentxx::middleware::preset::submitBlock());
@@ -775,36 +775,42 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
     XX_TEST_EXPECT_TRUE(result.is_array());
     XX_TEST_EXPECT_TRUE(elapsed.count() >= 250 && elapsed.count() < 3000);
 
-    // 关注该会话的连接先收到询问请求, 超时后再收到"已过期"
-    auto req = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    // 连接收到全量待处理中断列表: 中断入表时有一条, 超时后列表清空
+    auto list = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty();
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(req);
-    auto expired = co_await fx->waitFor<agentxx::agent::WireInterruptExpired>(
-        [](const agentxx::agent::WireInterruptExpired&) {
-            return true;
-        },
-        3000
-    );
-    XX_TEST_EXPECT_HAS_VALUE(expired);
-    if (req && expired) {
-        XX_TEST_EXPECT_EQ(expired->id, req->id);
-        XX_TEST_EXPECT_EQ(expired->sessionId, std::string{"session"});
+    XX_TEST_EXPECT_HAS_VALUE(list);
+    int64_t interruptId = 0;
+    if (list && !list->items.empty()) {
+        interruptId = list->items[0].interruptId;
+        XX_TEST_EXPECT_EQ(list->items[0].sessionId, std::string{"session"});
+        XX_TEST_EXPECT_EQ(list->items[0].node, std::string{"node"});
+        XX_TEST_EXPECT_EQ(list->items[0].handle, std::string{"ask"});
+        XX_TEST_EXPECT_TRUE(list->items[0].deadlineMs > list->items[0].createdAtMs);
     }
+    const uint64_t afterAdd = list ? list->revision : 0;
+    auto cleared = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [afterAdd](const agentxx::agent::WirePendingInterrupts& l) {
+            return l.revision > afterAdd && l.items.empty();
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(cleared);
 
-    // 超时也是服务端结算中断行: 询问时 Waiting, 超时后同一行变 Expired 并折叠
+    // 超时也是服务端结算提示行: 询问时等待中, 超时后同一条变已超时并折叠
     if (sess) {
         const auto rows = sess->viewWindow();
         XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
-        if (!rows.empty() && rows[0].interrupt) {
-            XX_TEST_EXPECT_EQ(rows[0].interrupt->interruptId, req ? req->id : 0);
-            XX_TEST_EXPECT_FALSE(rows[0].interrupt->ui.empty());
+        if (!rows.empty() && rows[0].tip && rows[0].tip->interrupt) {
+            XX_TEST_EXPECT_EQ(rows[0].role, agentxx::agent::ViewMessage::Role::Tip);
+            XX_TEST_EXPECT_EQ(rows[0].tip->interrupt->interruptId, interruptId);
+            XX_TEST_EXPECT_EQ(rows[0].tip->interrupt->node, std::string{"node"});
             XX_TEST_EXPECT_TRUE(
-                rows[0].interrupt->interruptStatus
-                == agentxx::agent::ViewMessage::InterruptStatus::Expired
+                rows[0].tip->interrupt->status
+                == agentxx::agent::ViewMessage::TipInterruptStatus::Timeout
             );
             XX_TEST_EXPECT_TRUE(rows[0].collapsed);
         } else {
@@ -817,10 +823,10 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
 }
 
 // ---------------------------------------------------------------------------
-// 6b. 中断展示行由服务端写入与结算
-//     - 询问: insert_message 一条 Waiting 行 (在询问请求之前下发), 带 UI 描述
-//     - 应答: update_message 覆盖同一行 (Confirmed + 结果文案 + 折叠)
-//     - 取消: 应答带 canceled 标志, 行记为 Canceled
+// 6b. 中断提示行由服务端写入与结算
+//     - 询问: insert_message 一条等待中的提示行, 并推送待处理列表
+//     - 应答: update_message 覆盖同一行 (已处理 + 结果文本 + 折叠)
+//     - 取消: 应答带 canceled 标志, 行记为已取消
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
@@ -834,7 +840,7 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
 
     fx->hello();
     fx->focus("interrupt-rows", /*historyTail=*/0);
-    // 中断展示行写在会话的展示历史里: 先把会话对象建出来
+    // 中断提示行写在会话的展示历史里: 先把会话对象建出来
     auto sess = agent->agentContext->sessions->getOrCreate("interrupt-rows");
     XX_TEST_EXPECT_TRUE(sess != nullptr);
     auto rt = fx->endpoint()->findSessionRuntime("root", "interrupt-rows");
@@ -843,8 +849,8 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         fx->close();
         co_return;
     }
-    // 中断展示行的增量经会话的 io 发出 (产品里由 runTurnAsync 在轮次开始时设为端点的
-    // 适配口；这个用例不跑轮次，直接把适配口交给会话，与产品里询问时的状态一致)
+    // 提示行的增量经会话的 io 发出 (产品里由 runTurnAsync 在轮次开始时设为端点的
+    // 适配口; 这个用例不跑轮次, 直接把适配口交给会话, 与产品里询问时的状态一致)
     sess->io = rt->ioAdapter();
 
     agentxx::middleware::InterruptUi ui;
@@ -871,99 +877,118 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         asio::detached
     );
 
-    auto req = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    // 待处理列表里有这条中断
+    auto list = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty();
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(req);
-    const int64_t reqId = req ? req->id : 0;
-    // 询问行先到: insert_message (Waiting, 带描述)
+    XX_TEST_EXPECT_HAS_VALUE(list);
+    const int64_t reqId = (list && !list->items.empty()) ? list->items[0].interruptId : 0;
+    XX_TEST_EXPECT_TRUE(reqId > 0);
+    if (list && !list->items.empty()) {
+        XX_TEST_EXPECT_EQ(list->items[0].sessionId, std::string{"interrupt-rows"});
+        XX_TEST_EXPECT_EQ(list->items[0].node, std::string{"ask"});
+        XX_TEST_EXPECT_EQ(list->items[0].handle, std::string{"ask"});
+    }
+
+    // 提示行先到: insert_message (等待中, 不可点击的提示)
     auto ins = co_await fx->waitFor<agentxx::agent::WireDelta>(
         [reqId](const agentxx::agent::WireDelta& d) {
             return d.type == agentxx::agent::WireDelta::Type::InsertMessage && d.message
-                   && d.message->role == agentxx::agent::ViewMessage::Role::Interrupt
-                   && d.message->interrupt && d.message->interrupt->interruptId == reqId;
+                   && d.message->role == agentxx::agent::ViewMessage::Role::Tip
+                   && d.message->tip && d.message->tip->interrupt
+                   && d.message->tip->interrupt->interruptId == reqId;
         },
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(ins);
-    if (ins && ins->message && ins->message->interrupt) {
+    if (ins && ins->message && ins->message->tip && ins->message->tip->interrupt) {
         XX_TEST_EXPECT_FALSE(ins->message->id.empty());
         XX_TEST_EXPECT_TRUE(
-            ins->message->interrupt->interruptStatus
-            == agentxx::agent::ViewMessage::InterruptStatus::Waiting
+            ins->message->tip->interrupt->status
+            == agentxx::agent::ViewMessage::TipInterruptStatus::Pending
         );
-        XX_TEST_EXPECT_FALSE(ins->message->collapsed);
-        XX_TEST_EXPECT_FALSE(ins->message->interrupt->ui.empty());
     } else {
         XX_TEST_EXPECT_TRUE(false);
     }
     {
         const auto rows = sess->viewWindow();
         XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
-        if (!rows.empty() && rows[0].interrupt) {
-            XX_TEST_EXPECT_EQ(rows[0].interrupt->interruptId, reqId);
+        if (!rows.empty() && rows[0].tip && rows[0].tip->interrupt) {
+            XX_TEST_EXPECT_EQ(rows[0].role, agentxx::agent::ViewMessage::Role::Tip);
+            XX_TEST_EXPECT_EQ(rows[0].tip->interrupt->interruptId, reqId);
             XX_TEST_EXPECT_TRUE(
-                rows[0].interrupt->interruptStatus
-                == agentxx::agent::ViewMessage::InterruptStatus::Waiting
+                rows[0].tip->interrupt->status
+                == agentxx::agent::ViewMessage::TipInterruptStatus::Pending
             );
+        } else {
+            XX_TEST_EXPECT_TRUE(false);
         }
     }
 
     // 应答: {"values": {"path": "/tmp/b.txt"}}
     agentxx::agent::WireInterruptResponse resp;
-    resp.agentId   = "root";
-    resp.sessionId = "interrupt-rows";
-    resp.id        = reqId;
-    resp.result    = agentxx::middleware::makeInterruptResult(
+    resp.agentId     = "root";
+    resp.sessionId   = "interrupt-rows";
+    resp.interruptId = reqId;
+    resp.result      = agentxx::middleware::makeInterruptResult(
         utilxx_base::Json{{"path", "/tmp/b.txt"}}
     );
     resp.reqId = fx->nextReqId();
     fx->send(agentxx::agent::WireMessage{std::move(resp)});
     co_await testSleep(ex, std::chrono::milliseconds{100});
     XX_TEST_EXPECT_TRUE(*done);
+    if (result->is_object()) {
+        XX_TEST_EXPECT_EQ(
+            (*result)["values"]["path"].get<std::string>(),
+            std::string{"/tmp/b.txt"}
+        );
+    } else {
+        XX_TEST_EXPECT_TRUE(false);
+    }
 
     auto upd = co_await fx->waitFor<agentxx::agent::WireDelta>(
         [reqId](const agentxx::agent::WireDelta& d) {
             return d.type == agentxx::agent::WireDelta::Type::UpdateMessage && d.message
-                   && d.message->role == agentxx::agent::ViewMessage::Role::Interrupt
-                   && d.message->interrupt && d.message->interrupt->interruptId == reqId;
+                   && d.message->role == agentxx::agent::ViewMessage::Role::Tip
+                   && d.message->tip && d.message->tip->interrupt
+                   && d.message->tip->interrupt->interruptId == reqId;
         },
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(upd);
-    if (upd && upd->message && upd->message->interrupt) {
+    if (upd && upd->message && upd->message->tip && upd->message->tip->interrupt) {
         XX_TEST_EXPECT_TRUE(
-            upd->message->interrupt->interruptStatus
-            == agentxx::agent::ViewMessage::InterruptStatus::Confirmed
+            upd->message->tip->interrupt->status
+            == agentxx::agent::ViewMessage::TipInterruptStatus::Handled
         );
         XX_TEST_EXPECT_TRUE(upd->message->collapsed);
         XX_TEST_EXPECT_TRUE(
-            upd->message->interrupt->interruptResult.find("Path: /tmp/b.txt")
+            upd->message->tip->interrupt->resultText.find("Path: /tmp/b.txt")
             != std::string::npos
         );
     } else {
         XX_TEST_EXPECT_TRUE(false);
     }
-    // 同一条行按 id 原地覆盖 (会话历史里仍是 1 条)
+    // 同一条提示行按 id 原地覆盖 (会话历史里仍是 1 条)
     {
         const auto rows = sess->viewWindow();
         XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
-        if (!rows.empty() && rows[0].interrupt) {
+        if (!rows.empty() && rows[0].tip && rows[0].tip->interrupt) {
             XX_TEST_EXPECT_TRUE(
-                rows[0].interrupt->interruptStatus
-                == agentxx::agent::ViewMessage::InterruptStatus::Confirmed
+                rows[0].tip->interrupt->status
+                == agentxx::agent::ViewMessage::TipInterruptStatus::Handled
             );
             XX_TEST_EXPECT_TRUE(rows[0].collapsed);
             XX_TEST_EXPECT_TRUE(
-                rows[0].interrupt->interruptResult.find("Path: /tmp/b.txt") != std::string::npos
+                rows[0].tip->interrupt->resultText.find("Path: /tmp/b.txt") != std::string::npos
             );
         }
     }
 
-    // ---- 2. 取消: 应答带 canceled 标志, 行记为 Canceled ----
+    // ---- 2. 取消: 应答带 canceled 标志, 行记为已取消 ----
     done   = std::make_shared<bool>(false);
     result = std::make_shared<utilxx_base::Json>();
     asio::co_spawn(
@@ -975,43 +1000,43 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         }),
         asio::detached
     );
-    auto req2 = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    auto list2 = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty();
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(req2);
-    const int64_t reqId2 = req2 ? req2->id : 0;
+    XX_TEST_EXPECT_HAS_VALUE(list2);
+    const int64_t reqId2 = (list2 && !list2->items.empty()) ? list2->items[0].interruptId : 0;
     XX_TEST_EXPECT_TRUE(reqId2 != reqId);
     {
         const auto rows = sess->viewWindow();
         XX_TEST_EXPECT_EQ(rows.size(), size_t{2});
-        if (rows.size() == 2 && rows[1].interrupt) {
+        if (rows.size() == 2 && rows[1].tip && rows[1].tip->interrupt) {
             XX_TEST_EXPECT_TRUE(
-                rows[1].interrupt->interruptStatus
-                == agentxx::agent::ViewMessage::InterruptStatus::Waiting
+                rows[1].tip->interrupt->status
+                == agentxx::agent::ViewMessage::TipInterruptStatus::Pending
             );
         }
     }
 
     agentxx::agent::WireInterruptResponse cancelResp;
-    cancelResp.agentId   = "root";
-    cancelResp.sessionId = "interrupt-rows";
-    cancelResp.id        = reqId2;
-    cancelResp.result    = utilxx_base::Json::object();
-    cancelResp.reqId     = fx->nextReqId();
-    cancelResp.canceled  = true;
+    cancelResp.agentId     = "root";
+    cancelResp.sessionId   = "interrupt-rows";
+    cancelResp.interruptId = reqId2;
+    cancelResp.result      = utilxx_base::Json::object();
+    cancelResp.reqId       = fx->nextReqId();
+    cancelResp.canceled    = true;
     fx->send(agentxx::agent::WireMessage{std::move(cancelResp)});
     co_await testSleep(ex, std::chrono::milliseconds{100});
     XX_TEST_EXPECT_TRUE(*done);
     {
         const auto rows = sess->viewWindow();
         XX_TEST_EXPECT_EQ(rows.size(), size_t{2});
-        if (rows.size() == 2 && rows[1].interrupt) {
+        if (rows.size() == 2 && rows[1].tip && rows[1].tip->interrupt) {
             XX_TEST_EXPECT_TRUE(
-                rows[1].interrupt->interruptStatus
-                == agentxx::agent::ViewMessage::InterruptStatus::Canceled
+                rows[1].tip->interrupt->status
+                == agentxx::agent::ViewMessage::TipInterruptStatus::Canceled
             );
             XX_TEST_EXPECT_TRUE(rows[1].collapsed);
         }
@@ -1020,7 +1045,6 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
     fx->close();
     co_return;
 }
-
 // ---------------------------------------------------------------------------
 // 7. grace period 断线 -> 宽限期满失败挂起请求
 //    (需显式打开 stopWhenAllClientsDisconnected; 默认断线不停止会话见下一用例)
@@ -1105,17 +1129,17 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
         asio::detached
     );
 
-    // 客户端收到询问请求后断开连接
-    auto req = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    // 客户端收到待处理中断列表后断开连接
+    auto list = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty();
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(req);
+    XX_TEST_EXPECT_HAS_VALUE(list);
     int64_t reqId = 0;
-    if (req) {
-        reqId = req->id;
+    if (list && !list->items.empty()) {
+        reqId = list->items[0].interruptId;
     }
     fx->close();
     XX_TEST_EXPECT_FALSE(fx->endpoint()->hasAliveUiConnection());
@@ -1128,11 +1152,11 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
     auto late = fx->addConnection();
     late->hello();
     agentxx::agent::WireInterruptResponse resp;
-    resp.agentId   = "root";
-    resp.sessionId = "session-keep-running";
-    resp.id        = reqId;
-    resp.result    = utilxx_base::Json::array({"true"});
-    resp.reqId     = late->nextReqId();
+    resp.agentId     = "root";
+    resp.sessionId   = "session-keep-running";
+    resp.interruptId = reqId;
+    resp.result      = utilxx_base::Json::array({"true"});
+    resp.reqId       = late->nextReqId();
     late->send(agentxx::agent::WireMessage{std::move(resp)});
     co_await testSleep(ex, std::chrono::milliseconds{50});
     XX_TEST_EXPECT_TRUE(*done);
@@ -2522,7 +2546,7 @@ static asio::awaitable<void> test_model_switch_with_next_input() {
 // - 广播: 实时 Delta 发给所有关注的连接
 // - 单播: 新连接关注时按 lastSeq 独立重放, 不重复发给已在线连接
 // - 消息队列: 任意连接发送输入, 所有连接都收到队列更新
-// - 中断: 所有连接收到询问, 某一个响应后全员收到过期通知
+// - 中断: 所有连接收到全量待处理列表, 某一个响应后全员收到列表清空
 // - 宽限期: 单条连接断开不触发宽限期, 只有全部界面连接断开才触发
 // ---------------------------------------------------------------------------
 
@@ -2639,7 +2663,7 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
     }
     rt->setTurnActiveForTest(false);
 
-    // 6. 中断配合: 两条连接都收到询问, 客户端 1 答复后双方收到过期通知
+    // 6. 中断配合: 两条连接都收到全量待处理列表, 客户端 1 答复后列表清空并推给全员
     auto interruptDone = std::make_shared<bool>(false);
     asio::co_spawn(
         ex,
@@ -2652,61 +2676,65 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
         asio::detached
     );
 
-    auto c1ir = co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    auto c1pl = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty();
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(c1ir);
-    int64_t reqId = 0;
-    if (c1ir) {
-        reqId = c1ir->id;
-        XX_TEST_EXPECT_EQ(c1ir->node, std::string("perm"));
+    XX_TEST_EXPECT_HAS_VALUE(c1pl);
+    int64_t  reqId   = 0;
+    uint64_t listRev = 0;
+    if (c1pl) {
+        reqId   = c1pl->items[0].interruptId;
+        listRev = c1pl->revision;
+        XX_TEST_EXPECT_EQ(c1pl->items[0].node, std::string("perm"));
     }
-    auto c2ir = co_await peer2->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    auto c2pl = co_await peer2->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [reqId](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty() && l.items[0].interruptId == reqId;
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(c2ir);
-    if (c2ir) {
-        XX_TEST_EXPECT_EQ(c2ir->id, reqId);
+    XX_TEST_EXPECT_HAS_VALUE(c2pl);
+    if (c2pl) {
+        XX_TEST_EXPECT_EQ(c2pl->items[0].interruptId, reqId);
     }
 
-    // 客户端 1 回复中断允许
+    // 客户端 1 回复中断允许 (按 agentId + sessionId + interruptId 定位)
     agentxx::agent::WireInterruptResponse resp;
-    resp.agentId   = "root";
-    resp.sessionId = "multi-client-session";
-    resp.id        = reqId;
-    resp.result    = utilxx_base::Json::array({"true"});
-    resp.reqId     = fx->nextReqId();
+    resp.agentId     = "root";
+    resp.sessionId   = "multi-client-session";
+    resp.interruptId = reqId;
+    resp.result      = utilxx_base::Json::object({
+        {"ask", true}
+    });
+    resp.reqId       = fx->nextReqId();
     fx->send(agentxx::agent::WireMessage{std::move(resp)});
 
     co_await testSleep(ex, std::chrono::milliseconds{50});
     XX_TEST_EXPECT_TRUE(*interruptDone);
 
-    // 两条连接都收到 WireInterruptExpired
-    auto c1exp = co_await fx->waitFor<agentxx::agent::WireInterruptExpired>(
-        [](const agentxx::agent::WireInterruptExpired&) {
-            return true;
+    // 两条连接都收到清空后的全量列表 (修订号比带条目那条更大)
+    auto c1clr = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [listRev](const agentxx::agent::WirePendingInterrupts& l) {
+            return l.items.empty() && l.revision > listRev;
         },
         3000
     );
-    auto c2exp = co_await peer2->waitFor<agentxx::agent::WireInterruptExpired>(
-        [](const agentxx::agent::WireInterruptExpired&) {
-            return true;
+    auto c2clr = co_await peer2->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [listRev](const agentxx::agent::WirePendingInterrupts& l) {
+            return l.items.empty() && l.revision > listRev;
         },
         3000
     );
-    XX_TEST_EXPECT_HAS_VALUE(c1exp);
-    XX_TEST_EXPECT_HAS_VALUE(c2exp);
-    if (c1exp) {
-        XX_TEST_EXPECT_EQ(c1exp->id, reqId);
+    XX_TEST_EXPECT_HAS_VALUE(c1clr);
+    XX_TEST_EXPECT_HAS_VALUE(c2clr);
+    if (c1clr) {
+        XX_TEST_EXPECT_TRUE(c1clr->revision > listRev);
     }
-    if (c2exp) {
-        XX_TEST_EXPECT_EQ(c2exp->id, reqId);
+    if (c2clr) {
+        XX_TEST_EXPECT_TRUE(c2clr->revision > listRev);
     }
 
     // 7. 多连接断开与宽限期:
@@ -2722,16 +2750,16 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
         }),
         asio::detached
     );
-    // 处理掉两条连接上的询问请求
-    (void)co_await fx->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    // 处理掉两条连接上的全量待处理列表 (含这条等待中的中断)
+    (void)co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty() && l.items[0].node == "wait";
         },
         3000
     );
-    (void)co_await peer2->waitFor<agentxx::agent::WireInterruptRequest>(
-        [](const agentxx::agent::WireInterruptRequest&) {
-            return true;
+    (void)co_await peer2->waitFor<agentxx::agent::WirePendingInterrupts>(
+        [](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty() && l.items[0].node == "wait";
         },
         3000
     );

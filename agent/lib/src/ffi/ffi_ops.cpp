@@ -546,9 +546,9 @@ int32_t opInterruptRespond(
         return AGENTXX_FFI_ERR_INTERRUPT;
     }
     agent::WireInterruptResponse msg;
-    msg.agentId   = ctx.agentId;
-    msg.sessionId = ctx.sessionId;
-    msg.id        = interruptId;
+    msg.agentId     = ctx.agentId;
+    msg.sessionId   = ctx.sessionId;
+    msg.interruptId = interruptId;
     msg.result    = utilxx_base::Json::object();
     msg.result["values"] = values;
     msg.reqId            = ctx.reqId;

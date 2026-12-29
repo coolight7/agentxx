@@ -4,6 +4,7 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/pending_interrupt.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/io/service_result.h"
 #include "agentxx/agent/session_store.h"
@@ -130,31 +131,6 @@ SessionRuntime::SessionRuntime(
     config_(config),
     deltaBuffer_(config_.deltaBufferCap),
     inbox_(sessionId_, config_.collectWindow, *this),
-    interruptBroker_(InterruptBroker::Port{
-        .ex      = ex_,
-        .agentId = agentId_,
-        .sessionId   = sessionId_,
-        .timeout     = config_.interruptTimeout,
-        .publish     = [this](WireMessage msg) {
-            publish(std::move(msg));
-        },
-        .hasAliveUiClient = [this]() -> bool {
-            auto ep   = agentEndpoint_.lock();
-            auto host = ep ? ep->endpoint() : nullptr;
-            return host && host->hasAliveUiConnection();
-        },
-        .cancelToken = [this]() -> std::shared_ptr<neograph::graph::CancelToken> {
-            auto sess = session();
-            return sess ? sess->getCancelToken() : nullptr;
-        },
-        .onAsked = [this](int64_t id, std::string_view argJson) {
-            onInterruptAsked(id, argJson);
-        },
-        .onSettled =
-            [this](int64_t id, InterruptBroker::Outcome outcome, const utilxx_base::Json& result) {
-                onInterruptSettled(id, outcome, result);
-            },
-    }),
     graceTimer_(ex_, [this]() {
         onGraceExpired();
     }),
@@ -904,9 +880,7 @@ void SessionRuntime::sendFocusState(
         ep->sendAgentState(transport);
     }
 
-    for (const auto& req : interruptBroker_.pendingRequests()) {
-        send(req);
-    }
+    // 待处理中断由容器级全量列表推送 (WirePendingInterrupts), 关注会话时不单独补发
 }
 
 std::string SessionRuntime::currentTitle() {
@@ -1594,33 +1568,6 @@ void SessionRuntime::handleSelectModel(
     completeRequest(sender, reqId, selectModel(req.model));
 }
 
-bool SessionRuntime::respondInterrupt(int64_t id, utilxx_base::Json values, bool canceled) {
-    return interruptBroker_.resolve(id, std::move(values), canceled);
-}
-
-std::vector<WireInterruptRequest> SessionRuntime::pendingInterrupts() const {
-    return interruptBroker_.pendingRequests();
-}
-
-void SessionRuntime::handleInterruptResponse(
-    const std::shared_ptr<AgentIOTransportBase>& sender,
-    const WireInterruptResponse&                 req,
-    uint64_t                                     reqId
-) {
-    if (respondInterrupt(req.id, utilxx_base::Json{req.result}, req.canceled)) {
-        completeRequest(sender, reqId, ServiceResult::success());
-        return;
-    }
-    completeRequest(
-        sender,
-        reqId,
-        ServiceResult::failure(
-            WireReplyReason::InterruptNotFound,
-            fmt::format("interrupt #{} is unknown or already answered", req.id)
-        )
-    );
-}
-
 utilxx_base::Json SessionRuntime::contextMessages(uint32_t tail) {
     auto agent = this->agent();
     auto sess  = session();
@@ -1962,90 +1909,39 @@ void SessionRuntime::handleListDir(
 
 asio::awaitable<utilxx_base::Json> SessionRuntime::handleInterrupt(
     std::string_view interruptNode,
-    std::string_view interruptValue,
+    std::string_view /*interruptValue*/,
     std::string_view interruptArgJson
 ) {
-    co_return co_await interruptBroker_.ask(interruptNode, interruptValue, interruptArgJson);
-}
-
-void SessionRuntime::onInterruptAsked(int64_t id, std::string_view argJson) {
-    auto sess = session();
-    if (!sess) {
-        // 会话对象还没有建立 (直接调用 handleInterrupt 的无会话场景): 没有展示历史可写
-        return;
+    // 中断统一登记到容器级待处理中断表: 由它写源会话的等待提示、推全量列表并等应答
+    auto agent = this->agent();
+    auto host  = (agent && agent->agentContext) ? agent->agentContext->host.lock() : nullptr;
+    if (!agent || !agent->agentContext || !host) {
+        XX_LOGW(
+            "[session] interrupt requested without an agent host, treated as unanswered "
+            "(session={} node={})",
+            sessionId_,
+            interruptNode
+        );
+        co_return utilxx_base::Json::array();
     }
-    // 中断描述: 取参数 JSON 里的 ui 原样放进展示行 (缺失/非法时留空, 界面显示
-    // 诊断行且不可交互)
-    utilxx_base::Json uiJson;
-    agentxx::util::catchError<bool>(
-        [&]() -> bool {
-            const auto argObj = utilxx_base::Json::parse(argJson);
-            auto       arg    = agentxx::middleware::InterruptHandleArg::fromJson(argObj);
-            if (arg.has_value() && !arg->ui.empty()) {
-                uiJson = arg->ui.toJson();
-            }
-            return true;
+    std::string agentType = agentId_;
+    if (agent->agentContext->agentConfig && !agent->agentContext->agentConfig->agentName.empty()) {
+        agentType = agent->agentContext->agentConfig->agentName;
+    }
+    auto sess = session();
+    co_return co_await host->interrupts().ask(
+        PendingInterruptAsk{
+            .agentId   = agentId_,
+            .sessionId = sessionId_,
+            .agentType = std::move(agentType),
+            .node      = std::string{interruptNode},
+            .handle    = {},
+            .argJson   = std::string{interruptArgJson},
+            .timeout   = config_.interruptTimeout,
         },
-        [id](std::string errmsg) -> bool {
-            XX_LOGW("[session] interrupt #{} argJson parse failed: {}", id, errmsg);
-            return true;
-        }
+        sess,
+        sess ? sess->getCancelToken() : nullptr
     );
-    ViewMessage vm;
-    vm.role                       = ViewMessage::Role::Interrupt;
-    vm.interrupt                  = ViewMessage::InterruptData{};
-    vm.interrupt->interruptId     = id;
-    vm.interrupt->ui              = std::move(uiJson);
-    vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Waiting;
-    vm.collapsed                  = false;
-    vm.id                         = sess->appendViewMessage(vm);
-    interruptRows_[id]            = InterruptRowRef{vm.id, vm.interrupt->ui};
-    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
-    sess->flushViewMessages();
-}
-
-void SessionRuntime::onInterruptSettled(
-    int64_t                  id,
-    InterruptBroker::Outcome outcome,
-    const utilxx_base::Json& result
-) {
-    auto it = interruptRows_.find(id);
-    if (it == interruptRows_.end()) {
-        return;
-    }
-    auto ref = std::move(it->second);
-    interruptRows_.erase(it);
-    auto sess = session();
-    if (!sess) {
-        return;
-    }
-    ViewMessage vm;
-    vm.id                     = ref.msgId;
-    vm.role                   = ViewMessage::Role::Interrupt;
-    vm.interrupt              = ViewMessage::InterruptData{};
-    vm.interrupt->interruptId = id;
-    vm.interrupt->ui          = ref.ui;
-    // 处理完成后自动折叠成一行摘要 (之后用户可在界面上自行展开/收起)
-    vm.collapsed = true;
-    switch (outcome) {
-        case InterruptBroker::Outcome::Confirmed: {
-            vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Confirmed;
-            // 结果展示文本由服务端按描述生成 (客户端不拼文案)
-            const auto ui = agentxx::middleware::InterruptUi::fromJson(ref.ui);
-            vm.interrupt->interruptResult = agentxx::middleware::interruptResultText(ui, result);
-            break;
-        }
-        case InterruptBroker::Outcome::Canceled:
-            vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Canceled;
-            break;
-        case InterruptBroker::Outcome::Expired:
-        default:
-            vm.interrupt->interruptStatus = ViewMessage::InterruptStatus::Expired;
-            break;
-    }
-    sess->updateViewMessage(vm);
-    // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 UpdateMessage
-    sess->flushViewMessages();
 }
 
 void SessionRuntime::onCancel(std::string_view reason) {
@@ -2057,6 +1953,12 @@ void SessionRuntime::onCancel(std::string_view reason) {
         }
         if (token) {
             token->cancel();
+        }
+    }
+    // 本会话名下等待应答的中断跟着本轮一起结束: 轮次取消后它们不会再有用户回答
+    if (auto agent = this->agent(); agent && agent->agentContext) {
+        if (auto host = agent->agentContext->host.lock(); host) {
+            host->interrupts().cancelSession(sessionId_);
         }
     }
 }
@@ -2236,8 +2138,6 @@ void SessionRuntime::onGraceExpired() {
     if (turnActive_.load(std::memory_order_acquire)) {
         inbox_.setState(SessionQueueState::Paused, "grace period expired");
         onCancel("grace_period_expired");
-        // 宽限期满: 挂起的中断询问一并结束 (否则调用方要等到自己超时)
-        interruptBroker_.failAllPending();
     }
 }
 
@@ -2552,7 +2452,12 @@ void SessionRuntime::stopImpl() {
         }
     }
     cancelGraceTimer();
-    interruptBroker_.failAllPending();
+    // 运行时停止: 本会话名下等待应答的中断标为失效 (等待方按未应答返回)
+    if (auto agent = this->agent(); agent && agent->agentContext) {
+        if (auto host = agent->agentContext->host.lock(); host) {
+            host->interrupts().invalidateSession(sessionId_);
+        }
+    }
     if (wakeChannel_) {
         wakeChannel_->close();
     }

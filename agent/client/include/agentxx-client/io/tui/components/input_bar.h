@@ -56,6 +56,10 @@ public:
         std::function<void()> onOpenPendingQueue;
         /// 点击待发送队列 [立即发送] 按钮 (中断当前轮次, 立即执行队列下一条)
         std::function<void()> onRunNextPending;
+        /// 服务端全部会话的待处理中断数 (0 = 不显示"待处理中断"行)
+        std::function<size_t()> pendingInterruptCount;
+        /// 点击待处理中断行的 [处理] 打开中断列表弹窗
+        std::function<void()> onOpenInterrupts;
     };
 
     InputComponent(TUICtx& ctx, Config config);
@@ -110,6 +114,11 @@ public:
         return hitBox(kPendingInsertHitId);
     }
 
+    /// 测试辅助: 待处理中断 [处理] 按钮的命中框 (未渲染时为空区域)
+    ftxui::Box interruptsHandleBox() const {
+        return hitBox(kInterruptsHandleHitId);
+    }
+
     /// 测试辅助: [ @︎ ] 按钮的命中框 (未渲染时为空区域)
     ftxui::Box attachButtonBox() const {
         return hitBox(kAttachHitId);
@@ -126,6 +135,8 @@ public:
     static constexpr std::string_view kAttachDeletePrefix  = "input/attach-delete/";
     static constexpr std::string_view kPendingCounterHitId = "input/pending-counter";
     static constexpr std::string_view kPendingInsertHitId  = "input/pending-insert";
+    /// 待处理中断行的 [处理] 按钮
+    static constexpr std::string_view kInterruptsHandleHitId = "input/interrupts-handle";
 
 private:
 

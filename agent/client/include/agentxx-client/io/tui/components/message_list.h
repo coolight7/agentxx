@@ -1,7 +1,6 @@
 #pragma once
 
 #include "agentxx-client/io/tui/components/banner_art.h"
-#include "agentxx-client/io/tui/components/interrupt_view.h"
 #include "agentxx-client/io/tui/components/spinner.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/ui_hit.h"
@@ -48,17 +47,8 @@ namespace agentxx::client {
 /// - 左键点击右侧跳转按钮列 (自上而下 `▲ - + ▼`): 顶部 / 上一条用户消息 /
 ///   下一条用户消息 / 底部 (见 [NavButton])
 /// - 左键点击 Think/Tool 消息: 折叠/展开
-/// - 左键点击中断输入消息的控件: 由 InterruptView 按中断 UI 描述通用处理
-///   (值按钮/枚举/数值步进/输入框/勾选项/确认/取消); 键盘 (字符/Backspace/
-///   方向键/Enter/Esc) 作用于最近点击激活的中断消息
 class MessageListComponent : public ftxui::ComponentBase {
 public:
-
-    /// 中断控件命中区域 (转发自 InterruptView; 见其 HitBox 说明)
-    using InterruptHitBox = agentxx::client::InterruptView::HitBox;
-
-    /// 中断输入项表单状态 (转发自 InterruptView::FormState)
-    using InterruptUIState = agentxx::client::InterruptView::FormState;
 
     /// 消息列表右侧跳转按钮 (顺序即自上而下的排列顺序; 按钮之间空一行, 整组竖直居中)
     enum class NavButton : size_t {
@@ -223,14 +213,6 @@ public:
         return scrollable_->anchorIndex();
     }
 
-    /// 测试辅助: 中断消息块的高度估算 (行数; 含末尾附件列表, 不含消息尾部空行)
-    size_t interruptEstimate(size_t msgIndex, int width) const;
-
-    /// 测试辅助: 最近一次渲染的中断控件命中区域 (转发自 InterruptView)
-    const std::vector<InterruptHitBox>& interruptHitBoxes() const {
-        return interruptView_.hitBoxes();
-    }
-
     /// 测试辅助: 上一帧可折叠消息 (Think/Tool/System) 的命中区域
     /// (按 collapsibleHits_ 顺序; 供测试模拟点击折叠/展开)
     std::vector<ftxui::Box> collapsibleBoxes() const {
@@ -278,32 +260,6 @@ public:
     /// 测试辅助: 最近一次渲染的附件行命中区域
     const std::vector<AttachmentHitBox>& attachmentHitBoxes() const {
         return attachmentHits_;
-    }
-
-    /// 测试辅助: 当前激活的中断消息索引 (npos = 无)
-    size_t activeInterruptMsg() const {
-        return interruptView_.activeMsg();
-    }
-#endif
-
-    // ---- 中断 UI 状态 (client 线程注入 / 组件内部维护) ----
-
-    /// 注册中断请求结果回传通道 (client 线程经 enqueueUiAction 调用;
-    /// 同请求的所有输入项共享同一通道)
-    void attachInterruptChannel(int64_t wireId, std::shared_ptr<InterruptResultChannel> ch);
-
-    /// 释放指定中断请求的通道映射与该请求全部 UI 状态 (中断流程结束时调用;
-    /// 消息已固定状态, 状态行渲染不再需要编辑状态)
-    void releaseInterruptChannel(int64_t wireId);
-
-    /// 清空全部中断 UI 状态与通道映射 (消息整体替换/重连时调用)
-    void clearInterruptUiState();
-
-#ifdef AGENTXX_TUI_TEST_ACCESS
-    /// 测试辅助: 指定消息的中断表单状态副本 (必要时按描述惰性初始化;
-    /// 非 Interrupt 消息或已处理的消息返回默认值)
-    InterruptUIState interruptUiState(size_t msgIndex) {
-        return interruptView_.formState(msgIndex);
     }
 #endif
 
@@ -360,10 +316,6 @@ private:
     /// [重试] 按钮点击回调 (连接失败后重新发起连接; 由 TUIClientAgentIO 加载)
     std::function<void()> onRetryClick_;
 
-    /// 中断输入项通用视图 (渲染/估算/交互/结果生成; 形态由中断 UI 描述数据决定,
-    /// 本组件不再含任何具体询问 (含权限) 的特化分支)
-    agentxx::client::InterruptView interruptView_;
-
     // ---- LazyScrollable 回调 ----
     size_t   itemCount();
     uint64_t itemKey(size_t index);
@@ -419,11 +371,6 @@ private:
     std::string   genPlaceholderToolDisplayName(const TUIRenderState& st) const;
 
     /// 工具显示名 (只按工具名查询; 与 [genPlaceholderToolDisplayName] 同一路径)
-    ///
-    /// 用途: 中断摘要/头行的 `kind == "tool"` 分段要把原始工具名换成显示名
-    /// (如 agentxx_filesystem_write -> Write)。名字是注册时确定的静态信息,
-    /// 同步查表即可, 不投递渲染请求。
-    ///
     /// - 未命中注册表: 返回原始工具名 (结果不会再变)
     std::string toolDisplayNameOf(const TUIRenderState& st, std::string_view toolName) const;
     LazyBuiltItem buildGenPlaceholderItem(const TUIRenderState& st);
@@ -475,8 +422,7 @@ private:
     /// 插件装饰工具体通用渲染 (items: 组件项; 内容由插件定义)
     /// - button 走通用 action_id 派发: owner=tool_call_id (decor 按钮以 toolCallId
     ///   作 owner_id, 插件 bind 一次永久生效, 见方案 A fallback)
-    /// - decor 按钮命中挂载到 decorHits_ (与 InterruptView 的控件命中区域/
-    ///   collapsibleHits_ 同生命期:
+    /// - decor 按钮命中挂载到 decorHits_ (与 collapsibleHits_ 同生命期:
     ///   OnRender 清空 + 构建期填充, OnEvent/命中检测读取); 全局 CatchEvent 侧经
     ///   pluginDecorHits() 读取 (MessageListComponent 有独立事件流, 不能只靠全局)
     /// - text/button 解析与配色走 plugin_ui_items 共享 helper; diff 走 renderPluginDiff

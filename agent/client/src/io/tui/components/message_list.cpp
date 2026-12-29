@@ -1,6 +1,5 @@
 #include "agentxx-client/io/tui/components/message_list.h"
 #include "agentxx-client/io/tui/agent_tui.h" // formatDurationMilliseconds / oneLinePreview
-#include "agentxx-client/io/tui/components/interrupt_view.h"
 #include "agentxx-client/io/tui/framework/trim_index.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
@@ -55,7 +54,7 @@ constexpr int kDecorItemIndent = 4;
 /// - Assistant/User: 正文无可见字符且无附件 (纯附件消息的附件列表本身可见) 时为空白
 /// - Think/System/Tip/Event: 头部行 (折叠标记 + 角色标签/事件名 + 可能的耗时/预览)
 ///   始终渲染, 所以恒为 false —— 否则头部行不跟随尾部空行, 会和下一条消息贴在一起
-/// - Tool/Interrupt: 工具头部与交互控件始终可见
+/// - Tool: 工具头部始终可见
 bool isBlankMessage(const TUIMessage& msg) {
     switch (msg.role) {
         case TUIMessage::Role::Assistant:
@@ -69,7 +68,6 @@ bool isBlankMessage(const TUIMessage& msg) {
             // 头部行始终存在 (见上), 不再按正文判空白
             return false;
         case TUIMessage::Role::Tool:
-        case TUIMessage::Role::Interrupt:
             return false;
     }
     return false;
@@ -347,7 +345,8 @@ std::string eventContentPreview(std::string_view text, size_t maxWidth) {
 
 /// 该角色的消息块是否支持点击折叠
 /// - 与 OnRender 的折叠命中登记、附件排版判定共用同一份角色名单
-/// - Assistant / Interrupt 没有折叠形态 (永远展开), 带附件时总是列出附件列表
+/// - Assistant 没有折叠形态 (永远展开), 带附件时总是列出附件列表
+/// - 带中断信息的提示消息 (Role::Tip + TipInterrupt) 也不能折叠: 它只显示状态
 bool isCollapsibleRole(TUIMessage::Role role) {
     switch (role) {
         case TUIMessage::Role::User:
@@ -358,10 +357,14 @@ bool isCollapsibleRole(TUIMessage::Role role) {
         case TUIMessage::Role::Tip:
             return true;
         case TUIMessage::Role::Assistant:
-        case TUIMessage::Role::Interrupt:
             return false;
     }
     return false;
+}
+
+/// 带中断信息的提示消息 (中断状态提示行): 不参与折叠
+bool isInterruptTip(const TUIMessage& msg) {
+    return msg.role == TUIMessage::Role::Tip && msg.tip && msg.tip->interrupt.has_value();
 }
 
 } // namespace
@@ -377,9 +380,6 @@ size_t MessageListComponent::attachmentListLinesOf(const TUIMessage& msg) {
 }
 
 MessageListComponent::MessageListComponent(TUICtx& ctx) :
-    // 成员初始化顺序与声明顺序一致: 中断通用视图 (渲染/估算/交互/结果生成;
-    // 形态由中断 UI 描述数据决定) 先于 ctx_ (两者都只持有外部对象的引用)
-    interruptView_(ctx),
     ctx_(ctx) {
     LazyScrollable::CacheBudget budget;
     // 渲染树内存放大: FTXUI text()/paragraph() 按 glyph/词拆对象, 实测渲染树
@@ -449,16 +449,6 @@ MessageListComponent::MessageListComponent(TUICtx& ctx) :
     // - 注册为子项: 与两个 spinner 同款, 播放中的动画回调经组件树转发
     bannerArt_ = std::make_shared<BannerArtComponent>();
     Add(bannerArt_);
-
-    // 中断描述里的工具名分段 (`kind == "tool"`) 要走工具特化渲染的名称查询:
-    // 中断视图只定义"工具名 -> 显示名"这一个注入点, 具体怎么查由本组件决定
-    // (与占位提示/工具消息同一套渲染器与缓存, 见 [toolDisplayNameOf])
-    interruptView_.setToolDisplayNameResolver([this](std::string_view toolName) {
-        // 渲染总在帧内发生 (ctx_.frameState 已指向本帧快照); 没有快照时按
-        // "无渲染器"处理 (直接用原始工具名, 不投递请求)
-        return ctx_.frameState ? toolDisplayNameOf(*ctx_.frameState, toolName)
-                               : std::string{toolName};
-    });
 }
 
 void MessageListComponent::invalidateCache() {
@@ -505,9 +495,9 @@ Element MessageListComponent::OnRender() {
         const auto& msgs   = ctx_.frameState->messages();
         for (size_t i = 0; i < vboxes.size() && i < msgs.size(); ++i) {
             const auto& msg = *msgs[i];
-            // 可折叠消息: User / Event / Think / Tool / System / Tip
-            // (点击消息块任意位置折叠/展开; 角色名单与附件排版共用 isCollapsibleRole)
-            const bool collapsible = isCollapsibleRole(msg.role);
+            // 可折叠集合: 带中断信息的提示只显示状态, 不可折叠(不登记命中区)
+            // (角色名单与附件排版共用 isCollapsibleRole)
+            const bool collapsible = isCollapsibleRole(msg.role) && !isInterruptTip(msg);
             if (!collapsible || vboxes[i].IsEmpty()) {
                 continue;
             }
@@ -543,10 +533,6 @@ Element MessageListComponent::OnRender() {
     if (ctx_.frameState && !showEmptyBanner(*ctx_.frameState)) {
         bannerHits_.beginFrame();
     }
-
-    // 中断控件命中区域: 由本帧 scrollable_->Render() 中构建可见 Interrupt 消息
-    // 时填充 (InterruptView::build), 供下一帧点击命中检测
-    interruptView_.beginFrame();
 
     // decor 按钮命中: 同中断控件命中区域生命期 (OnRender 清空 + 构建期填充)
     decorHits_.clear();
@@ -629,11 +615,6 @@ bool MessageListComponent::OnEvent(Event event) {
         if (handleCollapsibleClick(mouse)) {
             return true;
         }
-        // 中断输入项控件 (值按钮/枚举/数值步进/输入框/勾选项/确认/取消):
-        // 语义完全由中断 UI 描述数据决定 (InterruptView 通用实现)
-        if (interruptView_.handleClick(mouse, areaBox_)) {
-            return true;
-        }
         const bool handled = scrollable_->OnEvent(event);
         // 历史分页: 上滚接近窗口顶部时预取更早历史 (只有上滚才拉, 判定见实现)。
         // 只在列表实际接下滚轮时检查: 指针不在消息区时事件会冒给别的组件,
@@ -642,12 +623,6 @@ bool MessageListComponent::OnEvent(Event event) {
             maybeRequestMoreHistory(mouse.button == Mouse::WheelUp);
         }
         return handled;
-    }
-    // 键盘: 优先作用于当前激活的中断消息 (输入框编辑/选中切换/确认/取消)
-    if (interruptView_.activeMsg() != static_cast<size_t>(-1)) {
-        if (interruptView_.handleKey(event)) {
-            return true;
-        }
     }
     return false;
 }
@@ -1051,20 +1026,14 @@ uint64_t MessageListComponent::itemKey(size_t index) {
         h = combine(h, m.text.size());
         h = combine(h, m.tool ? m.tool->toolResult.size() : size_t{0});
         h = combine(h, m.tool ? m.tool->toolName.size() : size_t{0});
-        // 中断消息: 状态变化经 mutableMessage 复制 (指针已变), 此处附加
-        // 结构特征进一步防 ABA
-        h = combine(
-            h,
-            static_cast<uint64_t>(
-                m.interrupt ? m.interrupt->interruptStatus : TUIMessage::InterruptStatus::Waiting
-            )
-        );
-        h = combine(h, static_cast<uint64_t>(m.interrupt ? m.interrupt->interruptId : 0));
-        h = combine(h, m.interrupt ? m.interrupt->interruptResult.size() : size_t{0});
-        // 中断表单状态 (编辑文本/选中项/勾选项/提示) 变化经 version 递增反映到
-        // key, 触发高度重估 (提示增删影响估算行数)
-        if (m.role == TUIMessage::Role::Interrupt) {
-            h = combine(h, interruptView_.stateVersion(m));
+        // 带中断信息的提示消息: 状态或结果文本变化经 mutableMessage 复制
+        // (指针已变), 此处附加结构特征进一步防 ABA
+        if (m.role == TUIMessage::Role::Tip && m.tip && m.tip->interrupt) {
+            h = combine(h, static_cast<uint64_t>(m.tip->interrupt->status));
+            h = combine(h, static_cast<uint64_t>(m.tip->interrupt->interruptId));
+            h = combine(h, m.tip->interrupt->resultText.size());
+            h = combine(h, m.tip->interrupt->node.size());
+            h = combine(h, m.tip->interrupt->handle.size());
         }
         if (m.role == TUIMessage::Role::Think) {
             h = combine(h, static_cast<uint64_t>(TUISettings::instance().tailThinkingMode()));
@@ -1235,6 +1204,11 @@ size_t MessageListComponent::quickHeight(size_t index, int width) {
                 contentLines = msg.collapsed ? 1 : 1 + estimateMarkdownLines(msg.text, width);
                 break;
             case TUIMessage::Role::Tip:
+                // 带中断信息的提示行: 恒一行状态文本 (不可折叠)
+                if (isInterruptTip(msg)) {
+                    contentLines = 1;
+                    break;
+                }
                 // 折叠: 仅 header 行; 展开: header + 内容
                 // (展开内容走 renderMarkdown, 同 Assistant/Think 用 markdown 语义估算)
                 contentLines = msg.collapsed ? 1 : 1 + estimateMarkdownLines(msg.text, width);
@@ -1251,19 +1225,6 @@ size_t MessageListComponent::quickHeight(size_t index, int width) {
                 contentLines        += roughRows(msg.text.size());
                 contentLines        += finished ? roughRows(msg.tool->toolResult.size()) : 1;
             } break;
-            case TUIMessage::Role::Interrupt:
-                // 中断消息: 形态由处理状态 + 折叠标志决定 (与 InterruptView::estimate
-                // 同一判定):
-                // - 等待用户操作: 头行 + 描述块 (+ 控件), 只给一个"头行 + 描述若干行"
-                //   的量级估计 (不 layoutForm 实测)
-                // - 已处理且折叠: 一行摘要
-                // - 已处理且展开: 同样按量级估计 (进入视口后实测修正)
-                if (!InterruptView::isWaiting(msg) && msg.collapsed) {
-                    contentLines = 1; // 摘要行
-                } else {
-                    contentLines = roughRows(msg.text.size()) + 5;
-                }
-                break;
             default:
                 contentLines = 1; // 未知角色按默认处理: 内容 1 行
                 break;
@@ -1355,8 +1316,6 @@ void MessageListComponent::onHistoryTrimmed(size_t count) {
     // 滚动列表: 并行数组头删 + 被删条目的渲染缓存立即释放 + 锚点随索引前移
     // (视口顶行仍指向同一条消息, 不需要任何偏移校正)
     scrollable_->notifyTrimmedHead(count);
-    // 中断视图: 激活消息与上一帧命中区下标同步前移
-    interruptView_.onMessagesTrimmedHead(count);
     // 附件行命中区与折叠行命中区: 指向被删消息的丢弃, 其余下标前移。这些
     // 命中区在下一帧渲染重建之前仍参与点击判定, 不跟着前移会点到"下一条"消息
     trimHeadHits(
@@ -1508,11 +1467,9 @@ LazyBuiltItem MessageListComponent::buildMessageItem(const TUIMessage& msg, size
     const int maxWidth = std::max(1, scrollable_->contentWidth());
     std::vector<std::unique_ptr<markdown::DomBuilder>> builders;
     const size_t                                       decorHitsBefore = decorHits_.size();
-    const size_t interruptHitsBefore  = interruptView_.hitBoxes().size();
     const size_t attachmentHitsBefore = attachmentHits_.size();
     auto         block                = buildMessageBlock(msg, index, maxWidth, builders);
     const bool   hasDecorHits         = (decorHits_.size() > decorHitsBefore);
-    const bool   hasInterruptHits     = (interruptView_.hitBoxes().size() > interruptHitsBefore);
     const bool   hasAttachmentHits    = (attachmentHits_.size() > attachmentHitsBefore);
 
     LazyBuiltItem out;
@@ -1533,9 +1490,7 @@ LazyBuiltItem MessageListComponent::buildMessageItem(const TUIMessage& msg, size
     // 链接区段等)。旧实现按 ×64 折算 (与旧的逐字素/逐词渲染树相符), 现在明显
     // 偏高, 会把预算耗在虚高的估算上 (见构造函数预算注释)
     out.sourceBytes = srcBytes * 24 + 2048;
-    // 中断消息不缓存: 每帧重建以刷新控件 reflect 命中区域 (InterruptView),
-    // 否则缓存命中时控件 Box 丢失, 点击无法命中; 中断消息数量少, 成本可忽略
-    // 带有可点击 decor 按钮的工具消息同样不缓存: 每帧重建以刷新 decorHits_,
+    // 带有可点击 decor 按钮的工具消息不缓存: 每帧重建以刷新 decorHits_,
     // 避免缓存命中时 reflect 持有的 Box 随 decorHits_.clear() 被释放导致 UAF,
     // 且保证每帧点击命中区域有效
     // 运行中的 Tool 消息在头部使用加载动画时同样不缓存: 缓存命中的旧 Element
@@ -1546,24 +1501,18 @@ LazyBuiltItem MessageListComponent::buildMessageItem(const TUIMessage& msg, size
     // 运行中的提示消息 (如正在压缩上下文) 头部同样使用加载动画, 因同一原因不可缓存
     const bool runTipAnimating = msg.role == TUIMessage::Role::Tip && msg.tip && msg.tip->running
                                  && runSpinner_->animationEnabled();
-    out.cacheable = (msg.role != TUIMessage::Role::Interrupt) && !hasInterruptHits
-                    && !runToolAnimating && !runTipAnimating && !hasDecorHits && !hasAttachmentHits;
+    out.cacheable = !runToolAnimating && !runTipAnimating && !hasDecorHits && !hasAttachmentHits;
     // markdown DomBuilder 生命周期与 Element 绑定
     // (Element 内 reflect 的链接 Box 指向 builder 内部容器)
     for (auto& b : builders) {
         out.attachments.push_back(std::move(b));
     }
     // 控件 Box 的生命周期与 Element 绑定:
-    // 即使 decorHits_ / 中断命中区域在下一帧被清空, Reflect 所引用的 Box
+    // 即使 decorHits_ / 附件命中区域在下一帧被清空, Reflect 所引用的 Box
     // 也由 Element 的 attachments 持有而不会被提前析构, 杜绝 UAF 悬空指针
     for (size_t i = decorHitsBefore; i < decorHits_.size(); ++i) {
         if (decorHits_[i].box) {
             out.attachments.push_back(decorHits_[i].box);
-        }
-    }
-    for (size_t i = interruptHitsBefore; i < interruptView_.hitBoxes().size(); ++i) {
-        if (interruptView_.hitBoxes()[i].box) {
-            out.attachments.push_back(interruptView_.hitBoxes()[i].box);
         }
     }
     for (size_t i = attachmentHitsBefore; i < attachmentHits_.size(); ++i) {
@@ -2042,6 +1991,48 @@ Element MessageListComponent::buildMessageBlock(
             return vbox(std::move(lines));
         }
         case TUIMessage::Role::Tip: {
+            // 带中断信息的提示行: 只提示中断的当前状态, 不可点击、不折叠
+            // (来源: 中断建立时服务端往源会话展示历史写的提示消息)
+            if (isInterruptTip(msg)) {
+                const auto& intr       = *msg.tip->interrupt;
+                ftxui::Color stateColor = theme.thinkingColor;
+                std::string statusText;
+                switch (intr.status) {
+                    case TUIMessage::TipInterruptStatus::Pending:
+                        statusText = intr.handle.empty()
+                                         ? std::string{trf("interrupt.tipPendingNode", intr.node)}
+                                         : std::string{trf(
+                                               "interrupt.tipPending",
+                                               intr.node,
+                                               intr.handle
+                                           )};
+                        break;
+                    case TUIMessage::TipInterruptStatus::Handled:
+                        stateColor = theme.accentColor;
+                        statusText = intr.resultText.empty()
+                                         ? std::string{tr("interrupt.tipHandledEmpty")}
+                                         : std::string{trf("interrupt.tipHandled", intr.resultText)};
+                        break;
+                    case TUIMessage::TipInterruptStatus::Canceled:
+                        stateColor = theme.errorColor;
+                        statusText = tr("interrupt.tipCanceled");
+                        break;
+                    case TUIMessage::TipInterruptStatus::Timeout:
+                        stateColor = theme.errorColor;
+                        statusText = tr("interrupt.tipTimeout");
+                        break;
+                    case TUIMessage::TipInterruptStatus::Invalid:
+                    default:
+                        stateColor = theme.errorColor;
+                        statusText = tr("interrupt.tipInvalid");
+                        break;
+                }
+                Elements line;
+                line.push_back(text("!") | color(stateColor) | bold);
+                line.push_back(text(std::string{tr("interrupt.header")}) | color(stateColor));
+                line.push_back(text(statusText) | color(stateColor) | theme.dim() | xflex_shrink);
+                return vbox({hbox(std::move(line))});
+            }
             // 提示消息: 折叠标记、级别标签与正文都按提示级别着色
             // (Info = hint, Warning = thinking, Error = error; 标签随界面语言切换),
             // 折叠态的单行预览再叠加 dim 弱化, 展开态全文保持原色
@@ -2416,20 +2407,6 @@ Element MessageListComponent::buildMessageBlock(
             }
             return vbox(std::move(lines));
         }
-        case TUIMessage::Role::Interrupt: {
-            // 中断输入消息: 渲染/交互完全由消息携带的 UI 描述数据决定
-            // (InterruptView 通用实现: 头行 + 描述块 (内容块共享块渲染层,
-            // 控件块/提交行由中断视图实现)), 本组件不关心任何具体询问类型 (含权限)
-            Element block = interruptView_.build(msg, msgIndex, maxWidth, mdBuilders);
-            if (msg.attachments.empty()) {
-                return block;
-            }
-            // 中断消息不可折叠: 带附件时同样把列表放在消息末尾
-            Elements lines;
-            lines.push_back(std::move(block));
-            appendAttachmentList(lines, msg, msgIndex);
-            return vbox(std::move(lines));
-        }
     }
     return text("");
 }
@@ -2718,27 +2695,6 @@ bool MessageListComponent::handleAttachmentClick(const Mouse& mouse) {
         return true;
     }
     return false;
-}
-
-// ---------------------------------------------------------------------------
-// 中断输入消息 (渲染/交互由 InterruptView 通用实现, 见 interrupt_view.{h,cpp}):
-// 本组件仅转发通道注入与命中区域/状态查询, 并以 interruptView_ 作为
-// buildMessageBlock / quickHeight / itemKey / OnEvent 的实现
-// ---------------------------------------------------------------------------
-
-void MessageListComponent::attachInterruptChannel(
-    int64_t                                 wireId,
-    std::shared_ptr<InterruptResultChannel> ch
-) {
-    interruptView_.attachChannel(wireId, std::move(ch));
-}
-
-void MessageListComponent::releaseInterruptChannel(int64_t wireId) {
-    interruptView_.releaseChannel(wireId);
-}
-
-void MessageListComponent::clearInterruptUiState() {
-    interruptView_.clear();
 }
 
 } // namespace agentxx::client

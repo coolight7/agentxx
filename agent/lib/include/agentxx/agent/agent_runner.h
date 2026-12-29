@@ -51,10 +51,6 @@ public:
         /// 子代理的进度回调由 EventBridge 的 origCb 转发)
         neograph::graph::GraphStreamCallback eventCallback;
 
-        /// 中断头消息回调 (核心用它写展示历史的提示行)
-        std::function<void(std::string_view node, std::string_view value, std::string_view handle)>
-            onInterruptTip;
-
         /// 中断处理完成、resume 前的回调 (核心默认为空)
         std::function<asio::awaitable<void>(std::string_view sessionId)> onBeforeResume;
 

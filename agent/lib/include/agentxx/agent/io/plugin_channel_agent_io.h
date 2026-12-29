@@ -7,6 +7,7 @@
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <functional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -115,6 +116,9 @@ private:
 
     /// 当前挂起的询问 id (0 = 无; 原子量供任意线程读取)
     std::atomic<int64_t> pendingInterruptId_{0};
+
+    /// 已经在通道里发过询问事件的待处理中断 id (全量列表刷新时对比出新增与消失)
+    std::set<int64_t> seenPendingInterrupts_;
 
     // ---- 本轮正文累积 (TURN_END 的 text 取最后一段非空正文) ----
     std::string turnText_;    ///< 本轮全部正文 (拼接后作为 payload.fullText)

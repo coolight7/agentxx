@@ -528,6 +528,15 @@ public:
                  std::string_view interruptValue,
                  std::string_view interruptArgJson
              ) override;
+
+    /// 提交一条待处理中断的结果 (任意线程可调用)
+    /// - [item] 目标中断 (取 agentId / sessionId / interruptId 定位)
+    /// - [result] 结果对象 `{"values": {控件 id: 值}}`; [canceled] 为真时表示用户取消
+    void submitInterruptResponse(
+        const agentxx::agent::WirePendingInterrupt& item,
+        utilxx_base::Json                          result,
+        bool                                        canceled
+    );
     uint64_t requestCancel(std::string sessionId) override;
 
     /// 关注会话 (覆盖基类: 同时登记待应答条目, 应答的 {workDir, title} 按 reqId 配对)
@@ -612,25 +621,6 @@ protected:
     bool isCurrentSessionPush(const std::string& sessionId) const;
 
 private:
-
-    // -----------------------------------------------------------------------
-    // 中断表单等待 (client 线程)
-    // -----------------------------------------------------------------------
-
-    /// 一次中断表单的等待结果
-    struct InterruptFormOutcome {
-        /// 是否有可用结果: false = 通道被关闭 (过期/退出), 不回应用答
-        bool answered = false;
-        /// 用户取消整份表单 (否则为提交)
-        bool              canceled = false;
-        utilxx_base::Json values   = utilxx_base::Json::object();
-    };
-
-    /// 等一次中断表单的提交或取消 (client 线程)
-    /// - 中断展示行由服务端写入并下发 (一条询问一条 Role::Interrupt 行), 本端
-    ///   只把后端结果通道挂到 UI 线程的表单上
-    /// - 通道被关闭 (服务端过期通知 / 退出) 时结束, `answered` 为 false
-    asio::awaitable<InterruptFormOutcome> awaitInterruptForm(int64_t wireId);
 
     // -----------------------------------------------------------------------
     // 协议处理辅助 (client 线程, 须持有 sharedState_.mutex())
@@ -906,8 +896,6 @@ private:
     std::shared_ptr<ftxui::ScreenInteractive> screen_;
     std::thread                               uiThread_;
     std::atomic<bool>                         running_{false};
-    /// 有中断表单在等待用户操作 (输入栏显示 ! 指示, 期间不允许压缩/切会话)
-    std::atomic<bool> awaitingInterruptInput_{false};
     /// 启动信息 (MCP/Skill/Memory/插件清单) 是否已请求过 (只请求一次)
     std::atomic<bool> componentsRequested_{false};
 
@@ -1012,14 +1000,6 @@ private:
     std::mutex                         uiActionsMutex_;
     std::vector<std::function<void()>> uiActions_;
 
-    // ---- 中断请求 (client 线程独占) ----
-    /// 当前进行中中断的 wire id (onPeerMessage 收到 WireInterruptRequest 时设置,
-    /// 与等待表单的协程同线程顺序执行, 无需同步)
-    int64_t interruptWireId_ = 0;
-    /// 进行中中断的结果回传通道: wireId → 通道 (一条询问一份表单)。
-    /// awaitInterruptForm 插入/移除; WireInterruptExpired / stop() 关闭通道以终止等待
-    std::map<int64_t, std::shared_ptr<InterruptResultChannel>> activeInterrupts_;
-
     // ---- 连接失败重试 (跨线程原子标志) ----
     /// 用户点击 banner"重试"按钮的标志 (UI 线程 requestRetry 置位;
     /// 连接协程 waitRetry 轮询处理并据此返回重试连接)
@@ -1048,6 +1028,9 @@ private:
 
     /// 打开 Logs 侧边栏底部 [Menu] 菜单弹窗 (LLM 上下文 / 压缩上下文 / 清空日志)
     void openLogsMenu();
+
+    /// 打开待处理中断列表弹窗 (输入框上方"待处理中断"行的 [处理] 按钮)
+    void openInterruptListOverlay();
 
     static constexpr std::string_view kLogTabId            = kSidebarLogsTabId;
     static constexpr std::string_view kInfoTabId           = kSidebarInfoTabId;

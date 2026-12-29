@@ -484,32 +484,36 @@ struct WireSelectModel {
     uint64_t    reqId = 0;
 };
 
-struct WireInterruptRequest {
-    std::string agentId;
-    std::string sessionId;
-    int64_t     id = 0;
-    std::string node;
-    std::string value;
-    std::string argJson;
+/// 一条待处理中断 (全量列表里的一项; 源会话产生的等待用户处理的中断)
+struct WirePendingInterrupt {
+    std::string agentId;      ///< 源会话所在 agent 的 id
+    std::string sessionId;    ///< 源会话 id
+    int64_t     interruptId = 0; ///< 中断 id (全局唯一; 应答时原样带回)
+    std::string agentType;    ///< agent 类型 (显示用; 空 = 未知)
+    std::string sessionTitle; ///< 源会话标题 (空 = 未命名, 显示 sessionId)
+    std::string node;         ///< 中断源节点名
+    std::string handle;       ///< 中断 handle 名
+    std::string argJson;      ///< 中断参数 JSON (含 ui 描述)
+    int64_t     createdAtMs = 0; ///< 中断建立时间 (毫秒时间戳)
+    int64_t     deadlineMs  = 0; ///< 绝对截止时间 (毫秒时间戳; 0 = 不限)
 };
 
+/// 服务端全部会话的待处理中断全量列表
+/// - 任何增删改后推给所有已连接客户端; 客户端据此刷新计数与列表弹窗
+struct WirePendingInterrupts {
+    uint64_t                          revision = 0; ///< 修订号 (每次变化加一)
+    std::vector<WirePendingInterrupt> items;
+};
+
+/// 客户端对某条待处理中断的应答 (定位: agentId + sessionId + interruptId)
 struct WireInterruptResponse {
     std::string       agentId;
     std::string       sessionId;
-    int64_t           id = 0;
+    int64_t           interruptId = 0;
     utilxx_base::Json result;
     uint64_t          reqId = 0;
-    /// 用户取消整份表单 (而非提交): 服务端据此把中断行记为已取消
+    /// 用户取消这份中断 (而非提交): 服务端把这条中断记为已取消
     bool canceled = false;
-};
-
-/// 服务端通知中断已过期 (超时/会话取消/被其它端处理)
-/// - id 对应 WireInterruptRequest.id; 客户端收到后关闭该请求的表单通道
-/// - 展示行的状态由服务端 update_message 下发, 不由本消息修改
-struct WireInterruptExpired {
-    std::string agentId;
-    std::string sessionId;
-    int64_t     id = 0;
 };
 
 struct WireTurnResult {
@@ -703,9 +707,8 @@ using WireMessage = std::variant<
     WireUserInput,
     WireCancel,
     WireSelectModel,
-    WireInterruptRequest,
+    WirePendingInterrupts,
     WireInterruptResponse,
-    WireInterruptExpired,
     WireDelta,
     WireSyncPayload,
     WireTurnResult,

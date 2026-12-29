@@ -165,6 +165,9 @@ private:
     /// 已下发 EVT_HOST_TOOL_CALL 但嵌入方程序尚未应答的调用 id (用于停止时上报取消)
     std::set<int64_t> pendingHostToolCalls_;
 
+    /// 上一份待处理中断列表里的中断 id (用来算新增与消失)
+    std::set<int64_t> seenPendingInterrupts_;
+
     /// 服务端推送的最近一份状态 (模型清单 / 各会话当前模型 / 权限状态)
     std::vector<std::string>              models_;
     std::vector<agent::ModelCapabilityInfo> capabilities_;

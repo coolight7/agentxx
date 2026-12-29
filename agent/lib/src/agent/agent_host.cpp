@@ -341,6 +341,8 @@ AgentHost::AgentHost(Config cfg) :
         ioCtx_ = std::make_shared<asio::io_context>();
     }
     hostBus_ = std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor());
+    // 待处理中断表: 所有会话的中断询都登记在这里 (构造即可用, 不需要等到有端点)
+    interrupts_ = std::make_unique<PendingInterruptCenter>(*this);
     // 插件管理器: 构造即建 (插件执行线程 + 工作池随之起来), 没配插件也不空着 ——
     // 插件在 `start` 里就会建自己的根, 那时就要有管理器与总线的镜像。
     pluginHost_ = std::make_shared<agentxx::plugin::PluginManager>(
@@ -394,6 +396,21 @@ HostMessaging& AgentHost::messaging() {
 
 const HostMessaging& AgentHost::messaging() const {
     return messaging_;
+}
+
+PendingInterruptCenter& AgentHost::interrupts() {
+    return *interrupts_;
+}
+
+const PendingInterruptCenter& AgentHost::interrupts() const {
+    return *interrupts_;
+}
+
+void AgentHost::broadcastToClients(WireMessage msg) {
+    // 没有端点时没有客户端可推 (直接调用与服务未启动)
+    if (endpoint_) {
+        endpoint_->publishHost(std::move(msg));
+    }
 }
 
 asio::awaitable<void> AgentHost::loadPluginsAsync() {
@@ -682,6 +699,12 @@ std::vector<AgentHost::PendingClose> AgentHost::detachNodeForClose(std::string_v
     if (auto node = registry_.get(agentId)) {
         auto agent = node->agent;
         registry_.remove(agentId);
+        if (agent && agent->agentContext && agent->agentContext->sessions) {
+            // 节点销毁: 它名下会话的待处理中断标为失效
+            for (const auto& item : agent->agentContext->sessions->all()) {
+                interrupts_->invalidateSession(item.first);
+            }
+        }
         if (agent) {
             out.push_back(PendingClose{std::move(agent), std::string{agentId}});
         }
@@ -1856,6 +1879,12 @@ asio::awaitable<bool>
     }
     unregisterSubagentService(agentId);
     registry_.remove(agentId);
+    // 节点销毁: 它名下会话的待处理中断标为失效
+    if (node->agent && node->agent->agentContext && node->agent->agentContext->sessions) {
+        for (const auto& item : node->agent->agentContext->sessions->all()) {
+            interrupts_->invalidateSession(item.first);
+        }
+    }
     node->agent.reset();
     sessionClaims_.releaseStoreRoot(agentId);
     // 若是根, 把它从根表里摘掉 (调用方显式销毁就尊重它)

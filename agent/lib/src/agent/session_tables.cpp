@@ -47,10 +47,12 @@ void normalizeLoadedViewMessage(ViewMessage& msg) {
     if (msg.tip) {
         msg.tip->running = false;
     }
-    if (msg.interrupt
-        && msg.interrupt->interruptStatus == ViewMessage::InterruptStatus::Waiting) {
-        msg.interrupt->interruptStatus = ViewMessage::InterruptStatus::Expired;
-        msg.collapsed                  = true;
+    // 读回的提示里若还挂着"等待处理"的中断, 先标为失效: 进程重启后这条中断
+    // 已不在待处理表里, 要等会话加载并重建中断时才重新置为等待
+    if (msg.tip && msg.tip->interrupt
+        && msg.tip->interrupt->status == ViewMessage::TipInterruptStatus::Pending) {
+        msg.tip->interrupt->status = ViewMessage::TipInterruptStatus::Invalid;
+        msg.collapsed              = true;
     }
 }
 

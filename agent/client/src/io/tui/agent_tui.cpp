@@ -307,13 +307,14 @@ void TUIClientAgentIO::buildUiComponents() {
             postRedraw();
             return false;
         }
-        // 中断等待期间也走普通输入路径: 中断表单在消息列表内嵌的控件里填,
+        // 中断等待期间也走普通输入路径: 中断在"待处理中断"弹窗里填写，
         // 用户消息由服务端写入展示历史后回推 (客户端不自己造消息行)
         sendUserInputLocked(st, std::move(text), std::move(attachments));
         return true;
     };
     inputCfg.isAwaitingInterrupt = [this] {
-        return awaitingInterruptInput_.load(std::memory_order_acquire);
+        // 有中断待处理时输入框前的指示符用"!"提示
+        return ctx_.frameState && !ctx_.frameState->pendingInterrupts.empty();
     };
     inputCfg.isStreaming = [this] {
         return ctx_.frameState && ctx_.frameState->isStreaming;
@@ -347,6 +348,14 @@ void TUIClientAgentIO::buildUiComponents() {
         });
         modal_->pushModal(overlay);
         postRedraw();
+    };
+    // 待处理中断计数: 服务端全部会话的待处理中断数 (0 = 不显示这一行)
+    inputCfg.pendingInterruptCount = [this]() -> size_t {
+        return ctx_.frameState ? ctx_.frameState->pendingInterrupts.size() : size_t{0};
+    };
+    // 点击待处理中断行的 [处理] → 打开中断列表弹窗
+    inputCfg.onOpenInterrupts = [this] {
+        openInterruptListOverlay();
     };
     // 待发队列 [立即发送] → 中断当前轮次并让队列下一条立即执行
     inputCfg.onRunNextPending = [this] {
@@ -725,12 +734,6 @@ void TUIClientAgentIO::stop() {
     // detached 协程残留挂起操作会阻塞 client io_context 的 run(), 进程无法退出。
     // (close 幂等; 之后 async_send/async_receive 以 channel_closed 错误返回)
     inputChannel_->close();
-    // 同上: 关闭所有进行中中断的结果回传通道, 打断 handleInterrupt 中挂起在
-    // async_receive 上的等待, 避免退出时残留挂起操作阻塞 io_context
-    for (auto& [id, ch] : activeInterrupts_) {
-        ch->close();
-    }
-    activeInterrupts_.clear();
     std::shared_ptr<ScreenInteractive> s;
     {
         std::lock_guard<std::mutex> lock(screenMutex_);

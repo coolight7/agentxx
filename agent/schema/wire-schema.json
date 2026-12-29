@@ -1,6 +1,6 @@
 {
   "protocolVersion": 6,
-  "messageCount": 44,
+  "messageCount": 43,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_WIRE_SCHEMA=1 agentxx_test wire_schema",
   "messages": [
     {
@@ -586,25 +586,30 @@
     },
     {
       "index": 26,
-      "name": "interrupt_request",
-      "type": "interrupt_request",
+      "name": "pending_interrupts",
+      "type": "pending_interrupts",
       "fields": {
         "type": "string",
-        "agentId": "string",
-        "sessionId": "string",
-        "id": "integer",
-        "node": "string",
-        "value": "string",
-        "argJson": "string"
+        "revision": "integer",
+        "items": "array<object{agentId:string, sessionId:string, interruptId:integer, agentType:string, sessionTitle:string, node:string, handle:string, argJson:string, createdAtMs:integer, deadlineMs:integer}>"
       },
       "sample": {
-        "type": "interrupt_request",
-        "agentId": "root",
-        "sessionId": "s1",
-        "id": 42,
-        "node": "xx_Toolcall",
-        "value": "repeat_toolcall",
-        "argJson": "{\"tool_name\":\"x\"}"
+        "type": "pending_interrupts",
+        "revision": 3,
+        "items": [
+          {
+            "agentId": "root",
+            "sessionId": "s1",
+            "interruptId": 42,
+            "agentType": "agent_task",
+            "sessionTitle": "fix build",
+            "node": "xx_Toolcall",
+            "handle": "permission",
+            "argJson": "{\"tool_name\":\"x\"}",
+            "createdAtMs": 1700000000000,
+            "deadlineMs": 1700000060000
+          }
+        ]
       }
     },
     {
@@ -615,7 +620,7 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "id": "integer",
+        "interruptId": "integer",
         "result": "object{allow:string}",
         "canceled": "boolean",
         "reqId": "integer"
@@ -624,7 +629,7 @@
         "type": "interrupt_response",
         "agentId": "root",
         "sessionId": "s1",
-        "id": 42,
+        "interruptId": 42,
         "result": {
           "allow": "true"
         },
@@ -634,23 +639,6 @@
     },
     {
       "index": 28,
-      "name": "interrupt_expired",
-      "type": "interrupt_expired",
-      "fields": {
-        "type": "string",
-        "agentId": "string",
-        "sessionId": "string",
-        "id": "integer"
-      },
-      "sample": {
-        "type": "interrupt_expired",
-        "agentId": "root",
-        "sessionId": "s1",
-        "id": 42
-      }
-    },
-    {
-      "index": 29,
       "name": "delta",
       "type": "delta",
       "fields": {
@@ -701,7 +689,7 @@
       }
     },
     {
-      "index": 30,
+      "index": 29,
       "name": "sync",
       "type": "sync",
       "fields": {
@@ -750,7 +738,7 @@
       }
     },
     {
-      "index": 31,
+      "index": 30,
       "name": "turn_result",
       "type": "turn_result",
       "fields": {
@@ -775,7 +763,7 @@
       }
     },
     {
-      "index": 32,
+      "index": 31,
       "name": "context_stats",
       "type": "context_stats",
       "fields": {
@@ -804,7 +792,7 @@
       }
     },
     {
-      "index": 33,
+      "index": 32,
       "name": "model_info",
       "type": "model_info",
       "fields": {
@@ -821,7 +809,7 @@
       }
     },
     {
-      "index": 34,
+      "index": 33,
       "name": "queue_update",
       "type": "queue_update",
       "fields": {
@@ -846,7 +834,7 @@
       }
     },
     {
-      "index": 35,
+      "index": 34,
       "name": "session_title",
       "type": "session_title",
       "fields": {
@@ -863,7 +851,7 @@
       }
     },
     {
-      "index": 36,
+      "index": 35,
       "name": "async_works",
       "type": "async_works",
       "fields": {
@@ -897,7 +885,7 @@
       }
     },
     {
-      "index": 37,
+      "index": 36,
       "name": "compact_context",
       "type": "compact_context",
       "fields": {
@@ -914,7 +902,7 @@
       }
     },
     {
-      "index": 38,
+      "index": 37,
       "name": "get_context",
       "type": "get_context",
       "fields": {
@@ -933,7 +921,7 @@
       }
     },
     {
-      "index": 39,
+      "index": 38,
       "name": "clear_message_queue",
       "type": "clear_message_queue",
       "fields": {
@@ -950,7 +938,7 @@
       }
     },
     {
-      "index": 40,
+      "index": 39,
       "name": "remove_queue_item",
       "type": "remove_queue_item",
       "fields": {
@@ -969,7 +957,7 @@
       }
     },
     {
-      "index": 41,
+      "index": 40,
       "name": "interrupt_and_run_next",
       "type": "interrupt_and_run_next",
       "fields": {
@@ -986,7 +974,7 @@
       }
     },
     {
-      "index": 42,
+      "index": 41,
       "name": "get_view_messages",
       "type": "get_view_messages",
       "fields": {
@@ -1007,7 +995,7 @@
       }
     },
     {
-      "index": 43,
+      "index": 42,
       "name": "list_dir",
       "type": "list_dir",
       "fields": {

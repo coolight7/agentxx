@@ -23,35 +23,15 @@
 
 namespace agentxx::client {
 
-/// 中断表单提交结果 (UI 线程 → client 线程; 一次提交/取消整份表单)
-///
-/// - `Canceled == false`: `values` 为 **控件 id → 值** 的对象
-///   (`{"decision": "true", "remember": false}`; 值类型随控件形态:
-///   checkbox=布尔 / number=数值 / buttons|select=候选项原始值 / text=字符串),
-///   语义由 agent 侧处理 (客户端只回传表单值, 不解释业务含义)
-/// - `Canceled == true`: 用户取消整份表单, values 无意义 (空对象)
-///
-/// 一次中断请求 (一份表单 = 一条消息) 对应一个 channel: client 线程
-/// handleInterrupt 挂起接收, UI 线程 (消息列表中断视图) 提交/取消后发送。
-struct InterruptFormSubmit {
-    /// true = 用户取消整份表单 (表单值全部丢弃)
-    bool Canceled = false;
-    /// 控件 id → 值 (对象; 空对象 = 未提交/取消)
-    utilxx_base::Json values = utilxx_base::Json::object();
-};
-
-using InterruptResultChannel
-    = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, InterruptFormSubmit)>;
-
 /// TUI 消息模型: 统一使用 agentxx::agent::ViewMessage
 /// (与 server Session::viewMessages / wire Sync 同型, 见
 /// [conversation_types.h](/agent/lib/include/agentxx/agent/conversation_types.h))
 ///
 /// 设计说明:
 /// - 通用字段 (role/text/startTimeMs/durationMs/collapsed) 平铺,
-///   角色专属字段按 role 放入 optional 子结构 (tool/system/interrupt)
-/// - 纯 UI 交互状态 (中断输入框编辑文本/选中项/校验提示/结果回传通道)
-///   不属于消息内容, 由 MessageListComponent 独立维护 (InterruptUIState 表)
+///   角色专属字段按 role 放入 optional 子结构 (tool/tip)
+/// - 待处理中断列表 (来自服务端的全量推送) 放在 [TUIRenderState::pendingInterrupts],
+///   不放进单条消息: 中断弹窗与输入框计数都读那一份
 using TUIMessage = agentxx::agent::ViewMessage;
 
 /// 用户消息按正文折成折叠态的阈值 (见 [shouldCollapseUserMessage])
@@ -261,6 +241,13 @@ struct TUIRenderState : TUISyncKeptState {
     /// - 信息侧边栏在 Context 段之后、Append 段之前显示「后台任务」段
     /// - 服务端没有任务时不下发该字段, 这里保持空数组 (界面显示"( 无 )")
     std::vector<TUIAsyncWorkItem> asyncWorks;
+
+    /// 服务端全部会话的待处理中断 (WirePendingInterrupts 全量列表)
+    /// - 任何增删改服务端都重推整份列表, 这里也整份替换
+    /// - 输入框上方的"待处理中断"行与中断列表弹窗读这一份
+    std::vector<agentxx::agent::WirePendingInterrupt> pendingInterrupts;
+    /// 待处理中断列表的修订号 (服务端每次变化加一)
+    uint64_t pendingInterruptsRevision = 0;
 
     /// 流式末尾 Think 折叠态的用户点击覆盖 (tri-state; UI 线程写, client 线程读):
     /// - -1 = 用户未点击 (跟随 TUISettings::tailThinkingMode 设置)
