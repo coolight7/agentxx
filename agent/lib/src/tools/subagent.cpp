@@ -6,6 +6,8 @@
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
+#include <chrono>
+#include <expected>
 #include <map>
 #include <memory>
 #include <optional>
@@ -97,6 +99,8 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
                                 : std::nullopt,
                 // 指定运行 session (同上下文模式): 空时保持默认独立 subagent 线程
                 .sessionId = t.value("sessionId", std::string{}),
+                // 续跑已有子代理会话: 来自上一次结果里的 `[subagent session: ...]`
+                .resumeSessionId = t.value("session_id", std::string{}),
                 // 工具策略 (无工具/继承父/自定义): 缺省不设置 (子代理默认全部)
                 .tools = (t.contains("tools") && t["tools"].is_array())
                              ? std::optional<utilxx_base::Json>{t["tools"]}
@@ -129,6 +133,8 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
                                 ? std::optional<utilxx_base::Json>{arg["messages"]}
                                 : std::nullopt,
             .sessionId    = arg.value("sessionId", std::string{}),
+            // 续跑已有子代理会话: 来自上一次结果里的 `[subagent session: ...]`
+            .resumeSessionId = arg.value("session_id", std::string{}),
             .tools        = (arg.contains("tools") && arg["tools"].is_array())
                                 ? std::optional<utilxx_base::Json>{arg["tools"]}
                                 : std::nullopt,
@@ -348,6 +354,8 @@ asio::awaitable<agentxx::util::ToolResult>
         std::string                      message;
         std::optional<utilxx_base::Json> messages;
         std::string                      sessionId;
+        /// 续跑已有子代理会话: 空 = 新建独立子代理会话
+        std::string                      resumeSessionId;
         std::optional<utilxx_base::Json> tools;
         std::optional<bool>              enableSummarization;
         // 前缀复用与工具执行策略 (上下文压缩用); 缺省 false = 旧行为
@@ -359,11 +367,12 @@ asio::awaitable<agentxx::util::ToolResult>
 
     auto parseTask = [](const utilxx_base::Json& t) -> TaskArg {
         TaskArg task;
-        task.subagent     = t.value("subagent", std::string{});
-        task.systemPrompt = t.value("system_prompt", std::string{});
-        task.message      = t.value("message", std::string{});
-        task.sessionId    = t.value("sessionId", std::string{});
-        task.resultId     = t.value("result_id", std::string{});
+        task.subagent        = t.value("subagent", std::string{});
+        task.systemPrompt    = t.value("system_prompt", std::string{});
+        task.message         = t.value("message", std::string{});
+        task.sessionId       = t.value("sessionId", std::string{});
+        task.resumeSessionId = t.value("session_id", std::string{});
+        task.resultId        = t.value("result_id", std::string{});
         if (t.contains("messages") && t["messages"].is_array()) {
             task.messages = t["messages"];
         }
@@ -408,6 +417,19 @@ asio::awaitable<agentxx::util::ToolResult>
             if (task.subagent.empty()) {
                 throw std::invalid_argument{"Arg `subagent` is empty"};
             }
+            if (!task.resumeSessionId.empty()) {
+                // 续跑: 历史已在子代理会话里, 只能追加 message
+                if (task.messages.has_value()) {
+                    throw std::invalid_argument{
+                        "Arg `messages` cannot be combined with `session_id`"
+                    };
+                }
+                if (task.message.empty()) {
+                    throw std::invalid_argument{
+                        "Arg `message` is empty (required when `session_id` is given)"
+                    };
+                }
+            }
             if (task.message.empty() && !task.messages.has_value()) {
                 throw std::invalid_argument{"Arg `message` is empty (need `message` or `messages`)"
                 };
@@ -422,7 +444,7 @@ asio::awaitable<agentxx::util::ToolResult>
     }
 
     auto agentCtxPtr = agentContext.lock();
-    if (!agentCtxPtr || !agentCtxPtr->middlewareHandleContext) {
+    if (!agentCtxPtr) {
         throw std::runtime_error{"AgentContext not available"};
     }
     // sessionId 由 toolcall 节点在执行前注入 arguments (见
@@ -447,77 +469,132 @@ asio::awaitable<agentxx::util::ToolResult>
             task.keepProvidedSystemMessage = !callerPrompt.empty();
             task.inheritRequestTools       = false;
             task.toolExecutionDisabled     = false;
+            // `sessionId` 是执行层注入的调用会话 id, 不是模型参数: 同上下文模式
+            // 只给内部调用方; 模型续跑子代理会话只走 `session_id`
+            task.sessionId.clear();
         }
     }
 
-    // 子代理始终同步返回结果: 要后台跑由 `agentxx_async_run`
-    // （`tool="agentxx_subagent"` + 同样的参数）提交, 不再随 `async_work.enable` 改变形态
+    // 子代理始终同步返回结果: 要后台跑由 `agentxx_async_run` 提交
+    // (`tool="agentxx_subagent"` + 同样的参数), 不再随 `async_work.enable` 改变形态
 
-    // 通过 requestInterrupt 触发/恢复中断
-    // - 首次: 存储中断参数 (tasks 数组) 到 graphData, 抛出 NodeInterrupt
-    // - 恢复: 从 graphData 读取中断结果, 按 resultId 提取
-    auto result = co_await agentCtxPtr->middlewareHandleContext->requestInterrupt(
-        sessionId,
-        [&]() {
-            auto tasksJson = utilxx_base::Json::array();
-            for (const auto& task : tasks) {
-                auto t = utilxx_base::Json{
-                    {"subagent",      task.subagent    },
-                    {"system_prompt", task.systemPrompt},
-                    {"message",       task.message     },
-                };
-                // 结构化消息原样转发 (同上下文模式): 中断参数携带完整消息前缀
-                if (task.messages.has_value()) {
-                    t["messages"] = *task.messages;
-                }
-                // 指定运行 session (同上下文模式): 空时保持默认独立 subagent 线程
-                if (!task.sessionId.empty()) {
-                    t["sessionId"] = task.sessionId;
-                }
-                // 工具策略 (无工具/继承父/自定义): 缺省不设置 (子代理默认全部)
-                if (task.tools.has_value()) {
-                    t["tools"] = *task.tools;
-                }
-                // 压缩中间件开关: 缺省不设置 (继承 config 默认)
-                if (task.enableSummarization.has_value()) {
-                    t["enable_summarization"] = *task.enableSummarization;
-                }
-                // 前缀复用与工具执行策略: 缺省不设置 (= false, 旧行为)
-                if (task.keepProvidedSystemMessage) {
-                    t["keep_provided_system"] = true;
-                }
-                if (task.inheritRequestTools) {
-                    t["inherit_request_tools"] = true;
-                }
-                if (task.toolExecutionDisabled) {
-                    t["disable_tool_execution"] = true;
-                }
-                // 环境继承: 模型派发的子代理与主会话用同一套插件/工具/MCP/Skill/Memory
-                // - 内部路径 (压缩、事件等待) 不经过本工具, 它们的参数里没有这一项,
-                //   继续走轻量子代理
-                t["inherit"] = utilxx_base::Json{
-                    {"plugins", true},
-                    {"mcp",     true},
-                    {"skills",  true},
-                    {"memory",  true},
-                    {"rag",     true},
-                };
-                // 任务结果标识: 缺省按任务序号生成默认值
-                if (!task.resultId.empty()) {
-                    t["result_id"] = task.resultId;
-                }
-                tasksJson.push_back(std::move(t));
-            }
-            return agentxx::middleware::InterruptHandleArg{
-                .name     = "subagent",
-                .arg      = utilxx_base::Json{{"tasks", std::move(tasksJson)}},
-                .resultId = resultId,
-                // ui 留空: 该中断由 AgentRunner 按 name 拦截并经总线请求
-                // service.subagent 交主程序执行子代理, **不进入客户端渲染路径**
-                // (客户端 HIL 中断才需要描述, 见 InterruptHandleArg::ui)
+    // 中断参数: tasks 数组 (首次调用写入 graphData, 恢复时从中断结果提取)
+    auto buildInterruptArg = [&]() {
+        auto tasksJson = utilxx_base::Json::array();
+        for (const auto& task : tasks) {
+            auto t = utilxx_base::Json{
+                {"subagent",      task.subagent    },
+                {"system_prompt", task.systemPrompt},
+                {"message",       task.message     },
             };
+            // 结构化消息原样转发 (同上下文模式): 中断参数携带完整消息前缀
+            if (task.messages.has_value()) {
+                t["messages"] = *task.messages;
+            }
+            // 指定运行 session (同上下文模式): 空时保持默认独立 subagent 线程
+            if (!task.sessionId.empty()) {
+                t["sessionId"] = task.sessionId;
+            }
+            // 续跑已有子代理会话: 上次结果里附带的会话 id
+            if (!task.resumeSessionId.empty()) {
+                t["session_id"] = task.resumeSessionId;
+            }
+            // 工具策略 (无工具/继承父/自定义): 缺省不设置 (子代理默认全部)
+            if (task.tools.has_value()) {
+                t["tools"] = *task.tools;
+            }
+            // 压缩中间件开关: 缺省不设置 (继承 config 默认)
+            if (task.enableSummarization.has_value()) {
+                t["enable_summarization"] = *task.enableSummarization;
+            }
+            // 前缀复用与工具执行策略: 缺省不设置 (= false, 旧行为)
+            if (task.keepProvidedSystemMessage) {
+                t["keep_provided_system"] = true;
+            }
+            if (task.inheritRequestTools) {
+                t["inherit_request_tools"] = true;
+            }
+            if (task.toolExecutionDisabled) {
+                t["disable_tool_execution"] = true;
+            }
+            // 环境继承: 模型派发的子代理与主会话用同一套插件/工具/MCP/Skill/Memory
+            // - 内部路径 (压缩、事件等待) 不经过本工具, 它们的参数里没有这一项,
+            //   继续走轻量子代理
+            t["inherit"] = utilxx_base::Json{
+                {"plugins", true},
+                {"mcp",     true},
+                {"skills",  true},
+                {"memory",  true},
+                {"rag",     true},
+            };
+            // 任务结果标识: 缺省按任务序号生成默认值
+            if (!task.resultId.empty()) {
+                t["result_id"] = task.resultId;
+            }
+            tasksJson.push_back(std::move(t));
         }
-    );
+        return agentxx::middleware::InterruptHandleArg{
+            .name     = "subagent",
+            .arg      = utilxx_base::Json{{"tasks", std::move(tasksJson)}},
+            .resultId = resultId,
+            // ui 留空: 该中断由 AgentRunner 按 name 拦截并经总线请求
+            // service.subagent 交主程序执行子代理, **不进入客户端渲染路径**
+            // (客户端 HIL 中断才需要描述, 见 InterruptHandleArg::ui)
+        };
+    };
+
+    utilxx_base::Json result = utilxx_base::Json::object();
+    if (!arguments.value(std::string{kAsyncWorkIdArg}, std::string{}).empty()) {
+        // 后台任务里执行 (参数带 [kAsyncWorkIdArg]): 没有父轮次可以中断,
+        // 直接经创建者的总线请求子代理委派 (与 AgentRunner 处理 `subagent` 中断同一条路),
+        // 响应按同一套 key 写入 result, 下面的提取逻辑不用变
+        std::string delegationError;
+        if (agentCtxPtr->bus) {
+            auto batchReq = parseSubagentBatchFromInterrupt(
+                buildInterruptArg(),
+                agentCtxPtr->agentConfig ? agentCtxPtr->agentConfig->agentName : std::string{},
+                sessionId,
+                getSessionCancelToken(agentCtxPtr, arguments)
+            );
+            // 委派请求不限制超时: 子代理可能长时间运行, 总线默认 30s 会截断长任务
+            auto batchResp = co_await agentCtxPtr->bus
+                                 ->request<events::ReqSubagentBatch, events::RespSubagentBatch>(
+                                     events::Topic::Subagent,
+                                     std::move(batchReq),
+                                     std::chrono::milliseconds{0}
+                                 );
+            if (batchResp.has_value()) {
+                buildSubagentResumeValues(result, *batchResp, resultId);
+            } else {
+                delegationError = batchResp.error();
+            }
+        } else {
+            delegationError = "agent bus not available";
+        }
+        if (!delegationError.empty()) {
+            // 每个任务都写一条错误结果 (后面的提取逻辑按 key 找到它)
+            size_t idx = 0;
+            for (const auto& task : tasks) {
+                ++idx;
+                result[makeSubagentResumeKey(resultId, task.resultId, idx)] =
+                    utilxx_base::Json{
+                        {"error",
+                         fmt::format("Subagent delegation failed: {}", delegationError)},
+                    };
+            }
+        }
+    } else {
+        if (!agentCtxPtr->middlewareHandleContext) {
+            throw std::runtime_error{"AgentContext not available"};
+        }
+        // 通过 requestInterrupt 触发/恢复中断
+        // - 首次: 存储中断参数 (tasks 数组) 到 graphData, 抛出 NodeInterrupt
+        // - 恢复: 从 graphData 读取中断结果, 按 resultId 提取
+        result = co_await agentCtxPtr->middlewareHandleContext->requestInterrupt(
+            sessionId,
+            buildInterruptArg
+        );
+    }
 
     // 提取结果: key = (tool_call_id + "_") + (task.result_id | 任务序号)
     // (与中断处理循环 buildSubagentResumeValues 共用 makeSubagentResumeKey 规则;

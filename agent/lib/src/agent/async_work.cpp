@@ -12,6 +12,7 @@
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/store/value_store.h"
+#include "agentxx/tools/subagent.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/name_match.h"
@@ -30,7 +31,6 @@
 #include "utilxx_base/string_util.h"
 #include <algorithm>
 #include <chrono>
-#include <filesystem>
 #include <map>
 
 namespace agentxx {
@@ -717,45 +717,6 @@ AsyncWorkSubmitResult
         spec.interruptPolicy = policy;
     }
 
-    // 会话持久化 (可选): 未指定时跟随配置; 开启时算出存储根
-    // - 目录 = {创建者会话目录}/agent, 会话 id = asyncId
-    //   → 库文件 `{存储根}/{asyncId}/session.db`
-    // - 显式要求写盘却没地方写 (没有 dataDir / sessionStoreDirectory) 时拒绝提交;
-    //   仅来自配置默认值的请求退回不写盘, 只记一条警告 —— 否则没配 dataDir 的嵌入方
-    //   会让每个后台任务都提交失败
-    const bool sessionStoreExplicit = spec.sessionStore.has_value();
-    if (!sessionStoreExplicit) {
-        spec.sessionStore = spec.baseConfig ? spec.baseConfig->asyncWorkSessionStore : true;
-    }
-    if (*spec.sessionStore) {
-        std::string root = spec.sessionStoreDir;
-        if (root.empty() && spec.baseConfig && !spec.creatorSessionId.empty()) {
-            std::string creatorRoot = spec.baseConfig->sessionStoreDirectory;
-            if (creatorRoot.empty() && !spec.baseConfig->dataDir.empty()) {
-                // 未配 dataDir = 不写入磁盘 (与 agent 自身的会话存储开关同规则)
-                creatorRoot = AgentConfigStatic::getSessionsDir(spec.baseConfig->dataDir);
-            }
-            if (!creatorRoot.empty()) {
-                root = (std::filesystem::path(creatorRoot) / spec.creatorSessionId / "agent")
-                           .string();
-            }
-        }
-        if (root.empty()) {
-            if (sessionStoreExplicit) {
-                out.error = "session_store requested but no store directory "
-                            "(dataDir/sessionStoreDirectory empty)";
-                return out;
-            }
-            XX_LOGW(
-                "[async_work] no store directory (dataDir/sessionStoreDirectory empty): "
-                "session of this task stays in memory"
-            );
-            spec.sessionStore = false;
-        } else {
-            spec.sessionStoreRoot = std::move(root);
-        }
-    }
-
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
@@ -791,21 +752,6 @@ AsyncWorkSubmitResult
         entry.internal.metrics    = creator ? creator->metrics : nullptr;
         spec.asyncId              = entry.asyncId;
         entry.internal.spec       = spec;
-
-        // 会话写入磁盘: 同一存储根 + 会话 id 只能有一个驱动者 (有冲突就拒绝, 早失败)
-        if (!spec.sessionStoreRoot.empty()
-            && !host->sessionClaims().claim(
-                spec.sessionStoreRoot,
-                entry.asyncId,
-                fmt::format("async_work:{}", entry.asyncId)
-            )) {
-            out.error = fmt::format(
-                "session store `{}` is busy with session `{}`",
-                spec.sessionStoreRoot,
-                entry.asyncId
-            );
-            return out;
-        }
 
         out.accepted   = true;
         out.asyncId    = entry.asyncId;
@@ -1014,8 +960,7 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
             ),
             /*startedAtMs=*/0,
             systemNowMs(),
-            std::string{},
-            /*releaseClaim=*/true
+            std::string{}
         );
     }
     for (auto& launch : launches) {
@@ -1269,6 +1214,13 @@ asio::awaitable<void>
     if ((hasError || canceled) && content.empty()) {
         content = error.empty() ? std::string{"(no result)"} : error;
     }
+    // 子代理任务的结果末尾带上它的会话 id (与直接调用同一个格式): 调用方可据此续跑
+    if (!canceled && !result.sessionId.empty()) {
+        if (!content.empty()) {
+            content += "\n\n";
+        }
+        content += agentxx::tools::renderSubagentSessionFooter(result.sessionId);
+    }
 
     finishEntry(
         entryId,
@@ -1278,8 +1230,7 @@ asio::awaitable<void>
         std::move(error),
         startedAtMs,
         finishedAtMs,
-        result.agentId,
-        /*releaseClaim=*/true
+        result.agentId
     );
     co_return;
 }
@@ -1292,8 +1243,7 @@ void AsyncWorkManager::finishEntry(
     std::string      error,
     int64_t          startedAtMs,
     int64_t          finishedAtMs,
-    std::string      agentId,
-    bool             releaseClaim
+    std::string      agentId
 ) {
     auto host = host_.lock();
     if (!host) {
@@ -1312,7 +1262,6 @@ void AsyncWorkManager::finishEntry(
     std::string                                sessionId;
     std::string                                eventName;
     std::string                                notifyDelivery;
-    std::string                                sessionStoreRoot;
     std::vector<std::weak_ptr<AsyncResultTicket>> waiters;
     /// 调用方已接管结果 (工具侧主动取消): 不投递给会话
     bool                                       resultClaimed = false;
@@ -1337,7 +1286,6 @@ void AsyncWorkManager::finishEntry(
         sessionId        = entry.creatorSessionId;
         eventName        = entry.internal.spec.eventName;
         notifyDelivery   = entry.internal.spec.notifyDelivery;
-        sessionStoreRoot = entry.internal.spec.sessionStoreRoot;
         creator          = entry.internal.creatorCtx.lock();
         onEvent          = entry.internal.spec.onEvent;
         metrics          = entry.internal.metrics;
@@ -1454,16 +1402,6 @@ void AsyncWorkManager::finishEntry(
             delivery.deliveryReason.empty() ? std::string{"not delivered"}
                                             : delivery.deliveryReason,
             sessionId
-        );
-    }
-
-    // 会话存储占用: 提交时就 claim, 排队期终态也要释放
-    // (否则同一存储根的下一个任务会被报 "session store ... is busy")
-    if (releaseClaim && !sessionStoreRoot.empty()) {
-        host->sessionClaims().release(
-            sessionStoreRoot,
-            std::string{entryId},
-            fmt::format("async_work:{}", entryId)
         );
     }
 
@@ -1633,8 +1571,7 @@ bool AsyncWorkManager::cancel(std::string_view asyncId, bool claimResult) {
             "canceled while queued",
             /*startedAtMs=*/0,
             systemNowMs(),
-            std::string{},
-            /*releaseClaim=*/true
+            std::string{}
         );
         return true;
     }

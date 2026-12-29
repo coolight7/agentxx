@@ -1379,7 +1379,8 @@ typedef struct AgentxxPluginAsyncWorkSpec {
     int32_t kind;
     /// 中断策略: 0 = bubble 1 = deny 2 = allow; -1 = 跟随创建者配置
     int32_t interrupt_policy;
-    /// 任务会话是否写入磁盘: 0 = 否, 1 = 是, -1 = 跟随创建者配置
+    /// 已废弃: 保留字段位置以兼容旧插件, 运行时忽略
+    /// - 子代理与后台任务的会话是否写盘跟随创建者主会话的会话存储开关
     int32_t session_store;
     int32_t _reserved;
     int64_t interrupt_timeout_ms; ///< 0 = 不限

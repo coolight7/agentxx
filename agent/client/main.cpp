@@ -428,12 +428,11 @@ static void applyServerRuntimeConfig(
         }
         agentxx::verify::setRuntimeOptions(verifyOptions);
     }
-    // 异步任务 (yaml `async_work.*`): 开关 / 并发额度 / 中断策略 / 会话写入磁盘
+    // 异步任务 (yaml `async_work.*`): 开关 / 并发额度 / 中断策略
     config->enableAsyncWork = yamlCfg.asyncWork.enable;
     // 取值下限已在解析层校验 (见 parseAsyncWorkSection), 这里直接转成 size_t
     config->asyncWorkMaxConcurrent = static_cast<size_t>(yamlCfg.asyncWork.maxConcurrent);
     config->asyncWorkInterruptPolicy = yamlCfg.asyncWork.interruptPolicy;
-    config->asyncWorkSessionStore    = yamlCfg.asyncWork.sessionStore;
     // 任务条目与结果正文不再按时间丢弃: 结果正文写在共享存储里, 条目只带引用与预览
     // 展示历史常驻窗口 (yaml `session.view_window_messages`, 0 = 不淘汰)
     config->sessionViewWindowMessages

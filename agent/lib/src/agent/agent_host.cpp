@@ -4,6 +4,7 @@
 #include "agentxx/agent/async_work_service.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config_fragments.h"
+#include "agentxx/agent/config_static.h"
 #include "agentxx/agent/host_messaging.h"
 #include "agentxx/agent/session_claims.h"
 #include "agentxx/agent/session_store.h"
@@ -29,6 +30,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <filesystem>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -130,13 +132,29 @@ void applyAsyncWorkOverrides(
             subCfg.permissionDenyPaths.push_back(path);
         }
     }
+}
 
-    // 会话写入磁盘 (§3.8): 目录 = {创建者会话目录}/agent, 会话 id = asyncId
-    // - 只改本任务自己的会话; 存储根已在提交时独占登记
-    if (spec.sessionStore.value_or(false) && !spec.sessionStoreRoot.empty()) {
-        subCfg.enableSessionStore     = true;
-        subCfg.sessionStoreDirectory  = spec.sessionStoreRoot;
+/// 子代理会话存储根 (跟随创建者主会话的会话存储开关)
+/// - 创建者没开 `enableSessionStore`、没有父会话 id 或算不出存储根时返回空串 (会话只在内存)
+/// - 目录 = `{创建者存储根}/{父会话 id}/agent`, 与后台任务同一套约定;
+///   会话目录在父会话目录下, 删除父会话目录时一并清理
+std::string
+    subagentStoreRoot(const agentxx::agent::AgentConfig& parentConfig,
+                      std::string_view                    parentSessionId) {
+    if (!parentConfig.enableSessionStore || parentSessionId.empty()) {
+        return {};
     }
+    std::string creatorRoot = parentConfig.sessionStoreDirectory;
+    if (creatorRoot.empty() && !parentConfig.dataDir.empty()) {
+        creatorRoot = agentxx::agent::AgentConfigStatic::getSessionsDir(parentConfig.dataDir);
+    }
+    if (creatorRoot.empty()) {
+        return {};
+    }
+    // 父会话目录名沿用会话库同一套清洗规则, 保证就在父会话自己的目录下
+    return (std::filesystem::path{creatorRoot}
+            / SessionStore::sanitizeSessionId(parentSessionId) / "agent")
+        .generic_string();
 }
 
 /// 把子代理的模型固定到它的会话上
@@ -804,7 +822,7 @@ std::shared_ptr<AgentConfig> AgentHost::makeSubagentConfig(
     assert(parentConfig && "makeSubagentConfig: parent config is null");
     auto cfg = std::make_shared<AgentConfig>(*parentConfig);
     // 子代理默认轻量: 不重复建立 MCP 连接 / 不加载插件 / RAG / CodeGraph,
-    // 不注入父级 Skill/Memory (子代理上下文独立), 一次性运行不持久化
+    // 不注入父级 Skill/Memory
     // - 逐项开关由 `inherit` 决定: 缺省全关 = 旧行为; 委派方要求"与主会话
     //   完全一致"时打开对应项 (见 SubagentInherit)
     if (!inherit.mcp) {
@@ -828,6 +846,8 @@ std::shared_ptr<AgentConfig> AgentHost::makeSubagentConfig(
     if (!inherit.memory) {
         cfg->memoryFilePaths.clear();
     }
+    // 先清掉从父配置拷来的会话存储: spawnOneTask 按创建者主会话的开关
+    // 重新决定 (开启时写到创建者会话目录下的 `agent/`)
     cfg->enableSessionStore = false;
     cfg->sessionStoreDirectory.clear();
     // 模型: 与旧 subgraph 语义一致, 默认使用配置的 subagent 模型
@@ -951,6 +971,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     }
     /// 同上下文模式: 任务指定了 sessionId (子代理与父会话共享上下文前缀与模型)
     const bool sameContext = !task.sessionId.empty();
+    /// 续跑: 任务指定了要恢复并继续运行的既有子代理会话 id
+    const bool resume = !task.resumeSessionId.empty();
 
     // ---- 工作目录继承: 跟随父会话当前生效的工作目录 ----
     // - 生效值 = worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir
@@ -1032,6 +1054,56 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     // - 这里是"创建者先销毁也能跑"的关键: 不靠父上下文, 只用快照
     if (spec != nullptr) {
         applyAsyncWorkOverrides(*spec, *subCfg);
+    }
+
+    // ---- 子代理会话存储: 跟随创建者主会话的会话存储开关 ----
+    // - 同上下文模式与父会话共用会话 id (压缩), 不建子代理自己的库
+    // - 其余: 创建者开启会话存储时写到 {创建者存储根}/{父会话 id}/agent,
+    //   会话 id 不变 (新建用生成 id, 后台任务用 asyncId, 续跑用传入的会话 id)
+    const std::string subStoreRoot
+        = sameContext ? std::string{} : subagentStoreRoot(*parentConfig, parentSessionId);
+    if (!subStoreRoot.empty()) {
+        subCfg->enableSessionStore    = true;
+        subCfg->sessionStoreDirectory = subStoreRoot;
+    } else {
+        subCfg->enableSessionStore    = false;
+        subCfg->sessionStoreDirectory.clear();
+    }
+    const bool subHasStore = !subStoreRoot.empty();
+
+    // ---- 续跑已有子代理会话: 会话必须存在 ----
+    if (resume) {
+        if (sameContext) {
+            co_return events::RespSubagentBatchItem{
+                .resultId     = task.resultId,
+                .hasError     = true,
+                .errorMessage = "`session_id` cannot be combined with the same-context session",
+            };
+        }
+        if (subStoreRoot.empty()) {
+            co_return events::RespSubagentBatchItem{
+                .resultId     = task.resultId,
+                .hasError     = true,
+                .errorMessage = fmt::format(
+                    "Sub-agent session `{}` cannot be continued: session storage is disabled",
+                    task.resumeSessionId
+                ),
+            };
+        }
+        const auto sessionDb = std::filesystem::path{subStoreRoot}
+                               / SessionStore::sanitizeSessionId(task.resumeSessionId)
+                               / "session.db";
+        std::error_code ec;
+        if (!std::filesystem::exists(sessionDb, ec)) {
+            co_return events::RespSubagentBatchItem{
+                .resultId     = task.resultId,
+                .hasError     = true,
+                .errorMessage = fmt::format(
+                    "Sub-agent session `{}` not found",
+                    task.resumeSessionId
+                ),
+            };
+        }
     }
 
     // 子代理固定使用的模型名: 异步任务显式指定的优先, 否则用配置的 subagent 模型
@@ -1154,27 +1226,54 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     subCtx->agentId     = agentId;
     const auto parentId = std::string{parentSessionId};
     // 同上下文模式: 子代理直接运行在指定 session (与父会话同 session),
-    // 共享上下文前缀; 异步任务直接用 asyncId 作 session 名 (一个值, 不另造);
+    // 共享上下文前缀; 续跑: 沿用指定的子代理会话 id (从会话库恢复历史);
+    // 异步任务直接用 asyncId 作 session 名 (一个值, 不另造);
     // 其余默认模式使用独立 subagent 线程 id (上下文隔离)
     const auto subagentSessionId
         = sameContext ? std::string{task.sessionId}
-                      : (spec != nullptr && !spec->asyncId.empty()
-                             ? spec->asyncId
-                             : fmt::format("subagent_{}_{}_{}", subagentName, agentId, agentIdSeq_));
-    // 会话存储独占: 子代理默认没有会话存储 (直接通过); 调用方自己开了存储时
+                      : (!task.resumeSessionId.empty()
+                             ? std::string{task.resumeSessionId}
+                             : (spec != nullptr && !spec->asyncId.empty()
+                                    ? spec->asyncId
+                                    : fmt::format(
+                                          "subagent_{}_{}_{}",
+                                          subagentName,
+                                          agentId,
+                                          agentIdSeq_
+                                      )));
+    // 会话存储独占: 创建者没开存储时直接通过; 开了存储时
     // 同一个 (存储根, 会话) 已被别的 agent 占用就拒绝派生 (否则写库时会静默串数据)
     // - 只占本子代理自己的会话: 同一存储根下并发的多个异步任务各有各的会话
     if (!sessionClaims_.claimStoreRoot(*subCtx, agentId, subagentSessionId)) {
         co_return events::RespSubagentBatchItem{
             .resultId     = task.resultId,
             .hasError     = true,
-            .errorMessage = fmt::format(
-                "AgentHost: session store root already opened by another agent, refusing "
-                "to spawn `{}`",
-                agentId
-            ),
+            .errorMessage = resume
+                                ? fmt::format(
+                                      "Sub-agent session `{}` is busy (already running)",
+                                      subagentSessionId
+                                  )
+                                : fmt::format(
+                                      "AgentHost: session store root already opened by another "
+                                      "agent, refusing to spawn `{}`",
+                                      agentId
+                                  ),
         };
     }
+
+    // 结果里回传的子代理会话 id: 会话库文件已生成才回传 (调用方据此续跑)
+    auto resultSessionId = [&]() -> std::string {
+        if (!subHasStore) {
+            return {};
+        }
+        std::error_code ec;
+        const auto      dbFile = std::filesystem::path{subStoreRoot}
+                            / SessionStore::sanitizeSessionId(subagentSessionId) / "session.db";
+        if (!std::filesystem::exists(dbFile, ec)) {
+            return {};
+        }
+        return subagentSessionId;
+    };
 
     // 注册节点 (平等成员; 父为创建者节点)
     // - 拿不到创建者节点时退回主根; 都没有就留空 (不写死 "root":
@@ -1357,25 +1456,28 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             // 否则回退 systemPrompt + message 文本 (默认独立行为)
             // - 上下文以会话为唯一权威: 直接写入子会话的上下文, 不再经
             //   RunConfig.input 播种 (图状态不再持有 messages 通道)
+            // - 续跑: 会话已从会话库恢复历史, 由 UserText 输入只追加本次 message
             std::vector<neograph::ChatMessage> inputMessages;
-            if (task.messages.has_value()) {
-                // task.messages 为 utilxx_base::Json (事件层类型): 逐条转 typed
-                if (task.messages->is_array()) {
-                    inputMessages.reserve(task.messages->size());
-                    for (const auto& item : *task.messages) {
-                        neograph::ChatMessage msg;
-                        auto                  neoItem = agentxx::util::toNeographJson(item);
-                        neograph::from_json(neoItem, msg);
-                        inputMessages.push_back(std::move(msg));
+            if (!resume) {
+                if (task.messages.has_value()) {
+                    // task.messages 为 utilxx_base::Json (事件层类型): 逐条转 typed
+                    if (task.messages->is_array()) {
+                        inputMessages.reserve(task.messages->size());
+                        for (const auto& item : *task.messages) {
+                            neograph::ChatMessage msg;
+                            auto                  neoItem = agentxx::util::toNeographJson(item);
+                            neograph::from_json(neoItem, msg);
+                            inputMessages.push_back(std::move(msg));
+                        }
                     }
+                } else {
+                    inputMessages.push_back(
+                        neograph::ChatMessage{.role = "system", .content = sysPrompt}
+                    );
+                    inputMessages.push_back(
+                        neograph::ChatMessage{.role = "user", .content = std::string{task.message}}
+                    );
                 }
-            } else {
-                inputMessages.push_back(
-                    neograph::ChatMessage{.role = "system", .content = sysPrompt}
-                );
-                inputMessages.push_back(
-                    neograph::ChatMessage{.role = "user", .content = std::string{task.message}}
-                );
             }
             std::ostringstream oss;
             // 事件回调: token 收集 (content) + hostBus 进度发布
@@ -1423,8 +1525,14 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             // - 子代理没有 IO 端点: 展示历史只写入子代理会话, 不向父会话推实时增量
             BaseAgent::TurnRequest turnRequest;
             turnRequest.sessionId = subagentSessionId;
-            turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::Messages;
-            turnRequest.messages  = std::move(inputMessages);
+            if (resume) {
+                // 续跑: 会话已恢复原有消息，只追加本次输入
+                turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::UserText;
+                turnRequest.userInput = std::string{task.message};
+            } else {
+                turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::Messages;
+                turnRequest.messages  = std::move(inputMessages);
+            }
             // 同上下文模式与父会话共用 sessionId 与整段前缀: 不重复追加父会话的用户消息,
             // 也不在共享事件中心重复发布同一会话的轮次事件
             turnRequest.appendUserViewMessages = !sameContext;
@@ -1445,6 +1553,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .Canceled    = true,
                     .errorMessage = "Sub-agent Canceled",
                     .agentId      = agentId,
+                    .sessionId    = resultSessionId(),
                 };
             } else if (turnOutcome.unresolvedInterrupt) {
                 // 中断仍未完成 (无处理者/未响应): 显式报错
@@ -1456,7 +1565,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                         "Sub-agent interrupted at node `{}` (interrupt not handled in subagent scope)",
                         turnOutcome.interruptNode
                     ),
-                    .agentId = agentId,
+                    .agentId   = agentId,
+                    .sessionId = resultSessionId(),
                 };
             } else if (turnOutcome.result.hasError) {
                 respItem = events::RespSubagentBatchItem{
@@ -1467,7 +1577,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                         "Sub-agent failed: {}",
                         turnOutcome.result.errorMessage
                     ),
-                    .agentId = agentId,
+                    .agentId   = agentId,
+                    .sessionId = resultSessionId(),
                 };
             } else {
                 respItem = events::RespSubagentBatchItem{
@@ -1476,6 +1587,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .hasError  = false,
                     .Canceled  = false,
                     .agentId   = agentId,
+                    .sessionId = resultSessionId(),
                 };
             }
             publishProgress(agentId, node->parentAgentId, "turn_end", "");
@@ -1503,7 +1615,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             }
             co_return respItem;
         },
-        [&agentId, &task](std::string errmsg) -> asio::awaitable<events::RespSubagentBatchItem> {
+        [&](std::string errmsg) -> asio::awaitable<events::RespSubagentBatchItem> {
             // 节点回收由 SpawnCleanup guard 统一处理
             co_return events::RespSubagentBatchItem{
                 .resultId     = task.resultId,
@@ -1511,9 +1623,10 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 .Canceled    = false,
                 .errorMessage = fmt::format("Sub-agent failed: {}", errmsg),
                 .agentId      = agentId,
+                .sessionId    = resultSessionId(),
             };
         },
-        [&agentId, &task](std::string& errmsg) -> std::optional<events::RespSubagentBatchItem> {
+        [&](std::string& errmsg) -> std::optional<events::RespSubagentBatchItem> {
             // 取消类异常: 转为错误结果快速返回 (父轮次随后按取消语义中止)
             return events::RespSubagentBatchItem{
                 .resultId     = task.resultId,
@@ -1521,6 +1634,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 .Canceled    = true,
                 .errorMessage = fmt::format("Sub-agent Canceled: {}", errmsg),
                 .agentId      = agentId,
+                .sessionId    = resultSessionId(),
             };
         },
         // 传入取消令牌: operation_aborted 按取消语义处理

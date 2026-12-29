@@ -129,14 +129,6 @@ struct AsyncWorkSpec : SubagentTask {
     std::vector<std::string>         permissionAllowPaths;
     std::vector<std::string>         permissionDenyPaths;
 
-    /// 会话持久化: 目录 = {创建者会话目录}/agent/{asyncId}, sessionId = asyncId
-    /// - 空 = 跟随创建者配置 `async_work.session_store`
-    /// - 开启时任务自己的会话写入磁盘 (事后可回看; 不做重启后继续跑)
-    std::optional<bool> sessionStore;
-    std::string         sessionStoreDir; ///< 空 = {创建者会话目录}/agent
-    /// 由提交入口算出的存储根 (内部使用; 也是会话独占的键)
-    std::string sessionStoreRoot;
-
     /// 中断策略与时限
     /// - `中断策略` 为空 = 跟随创建者配置 `async_work.interrupt_policy` (默认 bubble);
     ///   单次提交可直接指定, 覆盖配置 (插件/内部调用用法)
@@ -422,7 +414,6 @@ private:
     /// 任务收尾 (唯一入口): 任务表 + 结果事件 + 界面通知 + 提交方回调 + 队列补位
     /// - `runner` (正常/失败/取消)、排队中被取消、排队超时三条路径都走它
     /// - 只有它发 `agentxx.agent.async.done`: 否则等它的人 (await / notify) 会挂到超时
-    /// - `releaseClaim`: 释放提交时占用的会话存储根 (排队期终态也要释放)
     void finishEntry(
         std::string_view entryId,
         bool             hasError,
@@ -431,8 +422,7 @@ private:
         std::string      error,
         int64_t          startedAtMs,
         int64_t          finishedAtMs,
-        std::string      agentId,
-        bool             releaseClaim
+        std::string      agentId
     );
 
     std::weak_ptr<AgentHost> host_;

@@ -357,9 +357,6 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
             cfg->asyncWorkInterruptPolicy
                 = agentxx::agent::parseInterruptPolicy(policy, &parsed) ? policy : "bubble";
         }
-        if (aw.contains("sessionStore")) {
-            cfg->asyncWorkSessionStore = aw.value("sessionStore", true);
-        }
     }
 
     // ---- 模型 ----

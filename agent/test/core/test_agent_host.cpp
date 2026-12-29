@@ -17,6 +17,8 @@
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/a2a_server.h"
+#include "agentxx/tools/subagent.h"
+#include "agentxx/util/tool_result.h"
 #include "neograph/graph/cancel.h"
 #include "asio/co_spawn.hpp"
 #include "asio/executor_work_guard.hpp"
@@ -2887,6 +2889,342 @@ asio::awaitable<void> test_host_subagent_long_tool_loop() {
     co_return;
 }
 
+/// 验证: 子代理会话存储跟随创建者主会话的会话存储开关, 并支持续跑
+/// - 创建者开启会话存储: 响应带回子代理会话 id, 会话文件落在
+///   `{创建者存储根}/{父会话 id}/agent/{子代理会话 id}/session.db`
+/// - 续跑 (`resumeSessionId`): 恢复该会话的历史, 只追加本次 message
+/// - 续跑不存在的会话 / 未开存储 / 与同上下文模式同时给: 都返回错误
+/// - 后台任务里执行 `agentxx_subagent` 工具 (参数带 async_work_id): 不经中断,
+///   直接经总线委派; 结果文本末尾带会话标识行, 可用该 id 续跑
+asio::awaitable<void> test_host_subagent_session_store_and_resume() {
+#if XX_IS_WIN_D
+    const long pid = static_cast<long>(::GetCurrentProcessId());
+#else
+    const long pid = static_cast<long>(::getpid());
+#endif
+    const auto baseDir = std::filesystem::temp_directory_path()
+                         / fmt::format("agentxx_host_substore_{}", static_cast<uint64_t>(pid));
+    std::error_code ec;
+    std::filesystem::remove_all(baseDir, ec);
+    const std::string storeRoot = (baseDir / "sessions").string();
+    std::filesystem::create_directories(storeRoot, ec);
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+
+    g_da_sim_response_content = "first answer";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_delay_ms         = 0;
+    g_da_sim_requests.clear();
+
+    struct Outcome {
+        bool        hasError = true;
+        std::string error;
+        std::string content;
+        std::string sessionId;
+    };
+    Outcome first, resumed, missingErr, sameCtxErr, sameCtxRun, bgTool, bgResumed;
+    Outcome noStoreFirst, noStoreResume;
+
+    // ---- 1) 创建者开启会话存储 ----
+    {
+        auto cfg                   = makeSimConfig(baseUrl);
+        cfg->enableSessionStore    = true;
+        cfg->sessionStoreDirectory = storeRoot;
+
+        auto                              io = std::make_shared<asio::io_context>();
+        agentxx::agent::AgentHost::Config hostCfg;
+        hostCfg.ioCtx = io;
+        auto              host = agentxx::agent::AgentHost::create(hostCfg);
+        std::atomic<bool> finished{false};
+
+        asio::co_spawn(
+            *io,
+            keepAliveRun([&]() -> asio::awaitable<void> {
+                auto agent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+                co_await agent->init();
+                host->attachRoot(agent);
+                auto ctx           = agent->getContext();
+                auto parentSession = ctx->getSession("parent-session");
+                parentSession->bus = std::make_shared<agentxx::events::EventBus>(
+                    co_await asio::this_coro::executor
+                );
+
+                const auto request = [&](events::SubagentBatchItem task
+                                       ) -> asio::awaitable<Outcome> {
+                    Outcome out;
+                    auto    resp = co_await ctx->bus
+                                     ->request<
+                                         events::ReqSubagentBatch,
+                                         events::RespSubagentBatch>(
+                                         events::Topic::Subagent,
+                                         events::ReqSubagentBatch{
+                                             .parentAgentName = "root",
+                                             .parentSessionId = "parent-session",
+                                             .tasks           = {std::move(task)},
+                                         },
+                                         std::chrono::seconds(30)
+                                     );
+                    if (resp.has_value() && resp->results.size() == 1) {
+                        const auto& item = resp->results[0];
+                        out.hasError     = item.hasError;
+                        out.error        = item.errorMessage;
+                        out.content      = item.content;
+                        out.sessionId    = item.sessionId;
+                    }
+                    co_return out;
+                };
+
+                // 第一次: 新建子代理会话, 响应带回会话 id
+                first = co_await request(events::SubagentBatchItem{
+                    .name         = "subagent_task",
+                    .systemPrompt = "You are a worker.",
+                    .message      = "first question",
+                    .resultId     = "call_1",
+                });
+
+                // 第二次: 续跑同一个子代理会话
+                g_da_sim_response_content = "second answer";
+                resumed                   = co_await request(events::SubagentBatchItem{
+                    .name            = "subagent_task",
+                    .systemPrompt    = "You are a worker.",
+                    .message         = "second question",
+                    .resumeSessionId = first.sessionId,
+                    .resultId        = "call_2",
+                });
+
+                // 续跑不存在的会话
+                missingErr = co_await request(events::SubagentBatchItem{
+                    .name            = "subagent_task",
+                    .systemPrompt    = "You are a worker.",
+                    .message         = "who?",
+                    .resumeSessionId = "no-such-subagent-session",
+                    .resultId        = "call_3",
+                });
+
+                // 同上下文模式与续跑不能同时给
+                sameCtxErr = co_await request(events::SubagentBatchItem{
+                    .name            = "subagent_task",
+                    .systemPrompt    = "You are a worker.",
+                    .message         = "both",
+                    .sessionId       = "parent-session",
+                    .resumeSessionId = first.sessionId,
+                    .resultId        = "call_4",
+                });
+
+                // 同上下文模式不建子代理自己的库 (与父会话共用会话 id, 不写盘)
+                g_da_sim_response_content = "same context answer";
+                sameCtxRun                = co_await request(events::SubagentBatchItem{
+                    .name         = "subagent_task",
+                    .systemPrompt = "You are a worker.",
+                    .message      = "same context question",
+                    .sessionId    = "parent-session",
+                    .resultId     = "call_5",
+                });
+
+                // 后台任务里执行 `agentxx_subagent` 工具 (参数带 async_work_id)
+                g_da_sim_response_content = "background answer";
+                auto subTool              = std::make_shared<agentxx::tools::SubAgentManagerTool>(
+                    "subagent_manager",
+                    ctx
+                );
+                subTool->subAgentList.insert(std::make_pair(
+                    "subagent_task",
+                    std::make_shared<agentxx::tools::SubAgentNormalTask>(
+                        "subagent_task",
+                        "isolated worker"
+                    )
+                ));
+                utilxx_base::Json toolArgs{
+                    {"subagent",     "subagent_task"        },
+                    {"message",      "background question"  },
+                    {"sessionId",    "parent-session"       },
+                    {"tool_call_id", "call_bg"              },
+                };
+                toolArgs[std::string{agentxx::tools::kAsyncWorkIdArg}] = "async-1";
+                auto toolResult = co_await subTool->execute_async(toolArgs);
+                bgTool.hasError = toolResult.status != agentxx::util::ToolStatus::Ok;
+                bgTool.content  = toolResult.text;
+
+                // 结果文本末尾的会话标识行里取出会话 id, 用它续跑
+                const std::string marker = "[subagent session: ";
+                const auto        at     = bgTool.content.rfind(marker);
+                if (at != std::string::npos) {
+                    const auto begin = at + marker.size();
+                    const auto end   = bgTool.content.find(']', begin);
+                    if (end != std::string::npos) {
+                        bgTool.sessionId = bgTool.content.substr(begin, end - begin);
+                    }
+                }
+                if (!bgTool.sessionId.empty()) {
+                    g_da_sim_response_content = "background follow-up answer";
+                    bgResumed                 = co_await request(events::SubagentBatchItem{
+                        .name            = "subagent_task",
+                        .systemPrompt    = "You are a worker.",
+                        .message         = "background follow-up",
+                        .resumeSessionId = bgTool.sessionId,
+                        .resultId        = "call_bg2",
+                    });
+                }
+                finished = true;
+            }),
+            asio::detached
+        );
+        pumpIoUntil(io, finished);
+    }
+
+    XX_TEST_EXPECT_FALSE(first.hasError);
+    XX_TEST_EXPECT_EQ(first.content, std::string{"first answer"});
+    XX_TEST_EXPECT_FALSE(first.sessionId.empty());
+    // 会话文件在创建者会话目录下的 agent/ 里
+    std::error_code existsEc;
+    XX_TEST_EXPECT_TRUE(std::filesystem::exists(
+        std::filesystem::path{storeRoot} / "parent-session" / "agent" / first.sessionId
+            / "session.db",
+        existsEc
+    ));
+
+    // 续跑: 同一个会话 id, 模型请求里带着上一轮的消息
+    XX_TEST_EXPECT_FALSE(resumed.hasError);
+    XX_TEST_EXPECT_EQ(resumed.content, std::string{"second answer"});
+    XX_TEST_EXPECT_EQ(resumed.sessionId, first.sessionId);
+    // 续跑请求里带着上一轮的消息 (请求记录里核对)
+    {
+        const auto history = g_da_sim_requests.get();
+        // 第二次请求 (下标 1) 应含上一轮的 user/assistant 与本次 user
+        bool checked = false;
+        for (const auto& req : history) {
+            const auto text = req.dump();
+            if (text.find("second question") != std::string::npos) {
+                XX_TEST_EXPECT_TRUE(text.find("first question") != std::string::npos);
+                XX_TEST_EXPECT_TRUE(text.find("first answer") != std::string::npos);
+                checked = true;
+                break;
+            }
+        }
+        XX_TEST_EXPECT_TRUE(checked);
+    }
+
+    // 续跑不存在的会话 / 与同上下文模式同时给: 都报错
+    XX_TEST_EXPECT_TRUE(missingErr.hasError);
+    XX_TEST_EXPECT_TRUE(missingErr.error.find("not found") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(sameCtxErr.hasError);
+    XX_TEST_EXPECT_TRUE(
+        sameCtxErr.error.find("cannot be combined with the same-context session")
+        != std::string::npos
+    );
+
+    // 同上下文模式不建子代理自己的会话库: 响应不带会话 id, 也没有会话目录
+    XX_TEST_EXPECT_FALSE(sameCtxRun.hasError);
+    XX_TEST_EXPECT_EQ(sameCtxRun.content, std::string{"same context answer"});
+    XX_TEST_EXPECT_TRUE(sameCtxRun.sessionId.empty());
+    {
+        std::error_code ctxEc;
+        XX_TEST_EXPECT_FALSE(std::filesystem::exists(
+            std::filesystem::path{storeRoot} / "parent-session" / "agent" / "parent-session",
+            ctxEc
+        ));
+    }
+
+    // 后台任务路径: 结果文本带会话标识行, 会话文件在创建者会话目录下
+    XX_TEST_EXPECT_FALSE(bgTool.hasError);
+    XX_TEST_EXPECT_TRUE(bgTool.content.find("background answer") != std::string::npos);
+    XX_TEST_EXPECT_FALSE(bgTool.sessionId.empty());
+    XX_TEST_EXPECT_TRUE(
+        bgTool.content.find("[subagent session: " + bgTool.sessionId + "]") != std::string::npos
+    );
+    XX_TEST_EXPECT_TRUE(std::filesystem::exists(
+        std::filesystem::path{storeRoot} / "parent-session" / "agent" / bgTool.sessionId
+            / "session.db",
+        existsEc
+    ));
+    // 后台工具返回的会话 id 也能续跑
+    XX_TEST_EXPECT_FALSE(bgResumed.hasError);
+    XX_TEST_EXPECT_EQ(bgResumed.content, std::string{"background follow-up answer"});
+    XX_TEST_EXPECT_EQ(bgResumed.sessionId, bgTool.sessionId);
+
+    // ---- 2) 创建者未开会话存储: 不写库, 响应不带会话 id, 续跑被拒 ----
+    {
+        g_da_sim_response_content = "no store answer";
+        auto cfg                  = makeSimConfig(baseUrl);
+        cfg->enableSessionStore    = false;
+        cfg->sessionStoreDirectory.clear();
+
+        auto                              io = std::make_shared<asio::io_context>();
+        agentxx::agent::AgentHost::Config hostCfg;
+        hostCfg.ioCtx = io;
+        auto              host = agentxx::agent::AgentHost::create(hostCfg);
+        std::atomic<bool> finished{false};
+
+        asio::co_spawn(
+            *io,
+            keepAliveRun([&]() -> asio::awaitable<void> {
+                auto agent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+                co_await agent->init();
+                host->attachRoot(agent);
+                auto ctx           = agent->getContext();
+                auto parentSession = ctx->getSession("parent-session");
+                parentSession->bus = std::make_shared<agentxx::events::EventBus>(
+                    co_await asio::this_coro::executor
+                );
+                const auto request = [&](events::SubagentBatchItem task
+                                       ) -> asio::awaitable<Outcome> {
+                    Outcome out;
+                    auto    resp = co_await ctx->bus
+                                     ->request<
+                                         events::ReqSubagentBatch,
+                                         events::RespSubagentBatch>(
+                                         events::Topic::Subagent,
+                                         events::ReqSubagentBatch{
+                                             .parentAgentName = "root",
+                                             .parentSessionId = "parent-session",
+                                             .tasks           = {std::move(task)},
+                                         },
+                                         std::chrono::seconds(30)
+                                     );
+                    if (resp.has_value() && resp->results.size() == 1) {
+                        const auto& item = resp->results[0];
+                        out.hasError     = item.hasError;
+                        out.error        = item.errorMessage;
+                        out.content      = item.content;
+                        out.sessionId    = item.sessionId;
+                    }
+                    co_return out;
+                };
+                noStoreFirst = co_await request(events::SubagentBatchItem{
+                    .name         = "subagent_task",
+                    .systemPrompt = "You are a worker.",
+                    .message      = "no store question",
+                    .resultId     = "call_nostore_1",
+                });
+                noStoreResume = co_await request(events::SubagentBatchItem{
+                    .name            = "subagent_task",
+                    .systemPrompt    = "You are a worker.",
+                    .message         = "resume without storage",
+                    .resumeSessionId = "any-session",
+                    .resultId        = "call_nostore_2",
+                });
+                finished = true;
+            }),
+            asio::detached
+        );
+        pumpIoUntil(io, finished);
+    }
+    // 没开存储: 正常跑完但不返回会话 id
+    XX_TEST_EXPECT_FALSE(noStoreFirst.hasError);
+    XX_TEST_EXPECT_EQ(noStoreFirst.content, std::string{"no store answer"});
+    XX_TEST_EXPECT_TRUE(noStoreFirst.sessionId.empty());
+    // 续跑被明确拒绝
+    XX_TEST_EXPECT_TRUE(noStoreResume.hasError);
+    XX_TEST_EXPECT_TRUE(
+        noStoreResume.error.find("session storage is disabled") != std::string::npos
+    );
+
+    std::filesystem::remove_all(baseDir, ec);
+    g_da_sim_response_content = "";
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_host_tests() {
     g_host_passed = 0;
     g_host_failed = 0;
@@ -2909,6 +3247,7 @@ asio::awaitable<TestResult> run_agent_host_tests() {
         co_await test_host_spawn_nested_delegation();
         co_await test_host_spawn_batch();
         co_await test_host_subagent_long_tool_loop();
+        co_await test_host_subagent_session_store_and_resume();
         co_await test_host_mailbox_message();
         co_await test_host_remote_a2a();
         co_await test_host_multi_root();

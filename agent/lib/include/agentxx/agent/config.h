@@ -581,11 +581,6 @@ public:
     /// - `deny`: 一律拒绝; `allow`: 一律允许
     std::string asyncWorkInterruptPolicy = "bubble";
 
-    /// 后台任务的会话是否写入磁盘 (yaml `async_work.session_store`, 默认 true)
-    /// - 目录: `{创建者会话目录}/agent/{async_id}`
-    /// - 写入磁盘后可以在界面上查看会话列表与占用, 由使用方决定何时删除
-    bool asyncWorkSessionStore = true;
-
     /// 是否启用 git worktree 模式 (yaml `worktree.enable`, 默认关闭)
     /// - 开启后注册 `agentxx_git_worktree` 工具 + 程序初始化时一次性追加
     ///   worktree 行为提示词到 system prompt (提示模型在涉及代码修改的任务

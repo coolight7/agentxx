@@ -570,7 +570,9 @@ asio::awaitable<void> test_start_notify_off() {
     co_return;
 }
 
-/// 3. 子代理目标: 参数与直接调用一致, 结果同样回到会话
+/// 3. 子代理目标 (普通工具): 后台跑的就是 `agentxx_subagent` 工具本身
+/// - 提交时按普通工具受理 (kind=tool), 参数原样交给工具
+/// - 结果与直接调用一致 (文本), 同样回到会话
 asio::awaitable<void> test_start_subagent_target() {
     auto fx = std::make_shared<AtFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
@@ -601,12 +603,70 @@ asio::awaitable<void> test_start_subagent_target() {
     }));
 
     XX_TEST_EXPECT_TRUE(text.starts_with("Async started, id="));
-    XX_TEST_EXPECT_TRUE(contains(text, "subagent=subagent_task"));
+    // 不再特化: 目标行是普通工具名
+    XX_TEST_EXPECT_TRUE(contains(text, "tool=agentxx_subagent"));
     const auto entry = fx->host->asyncWork().entryJson(asyncId);
-    XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"agent"});
+    XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"tool"});
     XX_TEST_EXPECT_EQ(entry.value("name", std::string{}), std::string{"my worker"});
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_TRUE(contains(entry.value("result", std::string{}), "async subagent result"));
+    co_return;
+}
+
+/// 3b. 子代理目标缺参数: 提交时受理, 跑工具时按工具自己的参数校验报错
+asio::awaitable<void> test_start_subagent_invalid_args() {
+    auto fx = std::make_shared<AtFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx));
+
+    agentxx::tools::AsyncRunTool tool{fx->ctx()};
+    std::string                  textA;
+    std::string                  textB;
+
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        // 缺 subagent
+        textA = co_await execTool(
+            tool,
+            Json{
+                {"tool",      "agentxx_subagent"    },
+                {"args",      Json{{"message", "x"}}},
+                {"sessionId", fx->sessionId         }
+        }
+        );
+        // 缺 message
+        textB = co_await execTool(
+            tool,
+            Json{
+                {"tool",      "agentxx_subagent"                 },
+                {"args",      Json{{"subagent", "subagent_task"}}},
+                {"sessionId", fx->sessionId                      }
+        }
+        );
+        const auto idA = parseAsyncId(textA);
+        const auto idB = parseAsyncId(textB);
+        if (idA.empty() || idB.empty()) {
+            co_return false;
+        }
+        co_return co_await waitUntil(
+            [&] {
+                const auto stateA = fx->host->asyncWork().entryJson(idA).value("state", std::string{});
+                const auto stateB = fx->host->asyncWork().entryJson(idB).value("state", std::string{});
+                const auto terminal = [](const std::string& s) {
+                    return s == "done" || s == "failed" || s == "canceled";
+                };
+                return terminal(stateA) && terminal(stateB);
+            },
+            30000
+        );
+    }));
+
+    XX_TEST_EXPECT_TRUE(textA.starts_with("Async started, id="));
+    XX_TEST_EXPECT_TRUE(textB.starts_with("Async started, id="));
+    const auto entryA = fx->host->asyncWork().entryJson(parseAsyncId(textA));
+    const auto entryB = fx->host->asyncWork().entryJson(parseAsyncId(textB));
+    XX_TEST_EXPECT_EQ(entryA.value("state", std::string{}), std::string{"failed"});
+    XX_TEST_EXPECT_TRUE(contains(entryA.value("error", std::string{}), "`subagent` is empty"));
+    XX_TEST_EXPECT_EQ(entryB.value("state", std::string{}), std::string{"failed"});
+    XX_TEST_EXPECT_TRUE(contains(entryB.value("error", std::string{}), "`message` is empty"));
     co_return;
 }
 
@@ -649,27 +709,10 @@ asio::awaitable<void> test_start_errors() {
                 {"sessionId", fx->sessionId         }
         }
         ));
-        // 子代理缺 subagent / 缺 message
-        texts.push_back(co_await execTool(
-            tool,
-            Json{
-                {"tool",      "agentxx_subagent"    },
-                {"args",      Json{{"message", "x"}}},
-                {"sessionId", fx->sessionId         }
-        }
-        ));
-        texts.push_back(co_await execTool(
-            tool,
-            Json{
-                {"tool",      "agentxx_subagent"                 },
-                {"args",      Json{{"subagent", "subagent_task"}}},
-                {"sessionId", fx->sessionId                      }
-        }
-        ));
         co_return true;
     }));
 
-    XX_TEST_EXPECT_EQ(texts.size(), size_t{6});
+    XX_TEST_EXPECT_EQ(texts.size(), size_t{4});
     XX_TEST_EXPECT_TRUE(texts[0].starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(texts[0], "tool"));
     XX_TEST_EXPECT_TRUE(texts[1].starts_with("[threw] "));
@@ -678,10 +721,6 @@ asio::awaitable<void> test_start_errors() {
     XX_TEST_EXPECT_TRUE(contains(texts[2], "itself"));
     XX_TEST_EXPECT_TRUE(texts[3].starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(texts[3], "not available"));
-    XX_TEST_EXPECT_TRUE(texts[4].starts_with("[threw] "));
-    XX_TEST_EXPECT_TRUE(contains(texts[4], "subagent"));
-    XX_TEST_EXPECT_TRUE(texts[5].starts_with("[threw] "));
-    XX_TEST_EXPECT_TRUE(contains(texts[5], "message"));
     co_return;
 }
 
@@ -1976,6 +2015,7 @@ asio::awaitable<TestResult> run_async_tools_tests() {
     co_await test_async_tool_args_normalize();
     co_await test_start_notify_off();
     co_await test_start_subagent_target();
+    co_await test_start_subagent_invalid_args();
     co_await test_start_errors();
     co_await test_start_builtin_and_async_tools();
     co_await test_delay();

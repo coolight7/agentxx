@@ -82,7 +82,6 @@ inline constexpr ConfigKeyName kSessionViewWindowMessages{"session.view_window_m
 inline constexpr ConfigKeyName kAsyncWorkEnable{"async_work.enable", ""};
 inline constexpr ConfigKeyName kAsyncWorkMaxConcurrent{"async_work.max_concurrent", ""};
 inline constexpr ConfigKeyName kAsyncWorkInterruptPolicy{"async_work.interrupt_policy", ""};
-inline constexpr ConfigKeyName kAsyncWorkSessionStore{"async_work.session_store", ""};
 inline constexpr ConfigKeyName kPluginThreadPoolWorkers{"plugin.thread_pool_workers", ""};
 inline constexpr ConfigKeyName kModelUseDefault{"model.use.default", ""};
 inline constexpr ConfigKeyName kModelUseSubagent{"model.use.subagent", ""};

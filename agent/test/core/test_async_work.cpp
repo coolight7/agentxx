@@ -111,7 +111,12 @@ struct AwFixture {
 };
 
 /// 建夹具 + 挂根 (maxConcurrent = 每队列额度)
-bool buildFixture(const std::shared_ptr<AwFixture>& fx, size_t maxConcurrent = 3) {
+/// - `storeRoot` 非空: 打开创建者的会话存储 (它的子代理会话写到这个根下)
+bool buildFixture(
+    const std::shared_ptr<AwFixture>& fx,
+    size_t                            maxConcurrent = 3,
+    const std::string&                storeRoot     = {}
+) {
     fx->sim = startDaSimServer();
     g_da_sim_response_content     = "async work result";
     g_da_sim_tool_calls           = Json::array();
@@ -129,6 +134,10 @@ bool buildFixture(const std::shared_ptr<AwFixture>& fx, size_t maxConcurrent = 3
     fx->cfg->permissionMode      = agentxx::agent::PermissionMode::Pass;
     fx->cfg->llmMaxRetry         = 1;
     fx->cfg->asyncWorkMaxConcurrent = maxConcurrent;
+    if (!storeRoot.empty()) {
+        fx->cfg->enableSessionStore    = true;
+        fx->cfg->sessionStoreDirectory = storeRoot;
+    }
 
     auto              io = fx->io;
     std::atomic<bool> done{false};
@@ -899,24 +908,39 @@ asio::awaitable<void> test_interrupt_responders() {
     co_return;
 }
 
-/// 10. 会话写入磁盘 (`session_store`): 提交时独占登记存储根+会话, 任务结束后释放
-/// - 未给目录且创建者没有 dataDir/sessionStoreDirectory 时明确拒绝
-/// - 目录 = 调用方指定的存储根; 会话 id = asyncId (同一根下多个任务互不冲突)
-asio::awaitable<void> test_session_store_claim() {
-    auto fx = std::make_shared<AwFixture>();
-    XX_TEST_EXPECT_TRUE(buildFixture(fx));
-
-    // 未给目录、创建者也没有数据目录: 拒绝 (不能默默不写入磁盘)
+/// 10. 子代理会话写入磁盘: 跟创建者的会话存储开关走
+/// - 创建者没开 `enableSessionStore`: 不产生会话目录, 结果不带会话 id
+/// - 创建者开了存储: 目录 = `{存储根}/{创建者会话 id}/agent/{asyncId}`,
+///   运行期间登记占用 (`存储根|asyncId`), 结束后释放; 结果末尾带会话标识行
+asio::awaitable<void> test_session_store_follows_creator() {
+    // 创建者没开存储: 不写盘
     {
-        auto spec            = makeSpec(fx, "store-no-dir");
-        spec.sessionStore    = true;
-        spec.sessionStoreDir.clear();
-        auto rejected        = fx->host->asyncWork().submit(std::move(spec), fx->ctx());
-        XX_TEST_EXPECT_FALSE(rejected.accepted);
-        XX_TEST_EXPECT_TRUE(rejected.error.find("store") != std::string::npos);
+        auto fx = std::make_shared<AwFixture>();
+        XX_TEST_EXPECT_TRUE(buildFixture(fx));
+
+        std::string asyncId;
+        XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+            auto r  = fx->host->asyncWork().submit(makeSpec(fx, "no-store-job"), fx->ctx());
+            asyncId = r.asyncId;
+            co_return r.accepted && !asyncId.empty();
+        }));
+        XX_TEST_EXPECT_FALSE(asyncId.empty());
+        XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+            co_return co_await waitUntil([&] {
+                const auto state
+                    = fx->host->asyncWork().entryJson(asyncId).value("state", std::string{});
+                return state == "done" || state == "failed" || state == "canceled";
+            });
+        }));
+        const auto entry = fx->host->asyncWork().entryJson(asyncId);
+        XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
+        // 没有会话库: 结果里没有会话标识行, 也没有存储占用
+        XX_TEST_EXPECT_TRUE(
+            entry.value("result", std::string{}).find("[subagent session:") == std::string::npos
+        );
+        XX_TEST_EXPECT_TRUE(fx->host->sessionClaims().storeOwnersJson().empty());
     }
 
-    // 指定临时存储根: 提交即占用 (键为 存储根|会话Id), 任务结束后释放
 #if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
 #else
@@ -926,43 +950,75 @@ asio::awaitable<void> test_session_store_claim() {
                          / fmt::format("agentxx_aw_store_{}", static_cast<uint64_t>(pid));
     std::error_code ec;
     std::filesystem::remove_all(baseDir, ec);
-    const std::string root = (baseDir / "agent").string();
+    const std::string root = (baseDir / "sessions").string();
+    std::filesystem::create_directories(root, ec);
+
+    // 创建者开了存储: 子代理的会话建在创建者会话目录下的 `agent/` 里
+    auto fx = std::make_shared<AwFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx, 3, root));
+    g_da_sim_delay_ms = 300;
 
     std::string asyncId;
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        auto spec            = makeSpec(fx, "store-job");
-        spec.sessionStore    = true;
-        spec.sessionStoreDir = root;
-        auto r               = fx->host->asyncWork().submit(std::move(spec), fx->ctx());
-        asyncId              = r.asyncId;
-        co_return r.accepted && !r.asyncId.empty();
+        auto r  = fx->host->asyncWork().submit(makeSpec(fx, "store-job"), fx->ctx());
+        asyncId = r.asyncId;
+        co_return r.accepted && !asyncId.empty();
     }));
     XX_TEST_EXPECT_FALSE(asyncId.empty());
 
-    const auto ownsSession = [&] {
-        const auto occ = fx->host->sessionClaims().occupancyJson();
-        for (const auto& [key, value] : occ.items()) {
-            if (key.find(asyncId) != std::string::npos) {
-                return value.is_string()
-                       && value.get<std::string>().find(asyncId) != std::string::npos;
-            }
-        }
-        return false;
-    };
-    XX_TEST_EXPECT_TRUE(ownsSession());
-
-    // 等任务结束: 占用释放 (磁盘上的会话目录保留, 供事后回看)
+    // 运行期间登记了占用 (键带会话 id)
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0;
+            const auto owners = fx->host->sessionClaims().storeOwnersJson();
+            for (const auto& [key, value] : owners.items()) {
+                if (key.find(asyncId) != std::string::npos && !value.get<std::string>().empty()) {
+                    return true;
+                }
+            }
+            return false;
         });
     }));
-    XX_TEST_EXPECT_FALSE(ownsSession());
-    XX_TEST_EXPECT_EQ(
-        fx->host->asyncWork().entryJson(asyncId).value("state", std::string{}),
-        std::string{"done"}
-    );
 
+    const auto sessionDb = std::filesystem::path{root} / fx->sessionId / "agent" / asyncId
+                           / "session.db";
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        co_return co_await waitUntil([&] {
+            std::error_code existsEc;
+            return std::filesystem::exists(sessionDb, existsEc);
+        });
+    }));
+
+    // 等任务结束: 占用释放, 磁盘上的会话文件保留
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        co_return co_await waitUntil([&] {
+            return fx->host->asyncWork().runningCount() == 0
+                   && fx->host->asyncWork().queuedCount() == 0;
+        });
+    }));
+    // 子代理自己的会话占用已释放 (根 agent 自己占的整根保留到关闭)
+    {
+        const auto owners = fx->host->sessionClaims().storeOwnersJson();
+        const auto suffix = "|" + asyncId;
+        bool       owns   = false;
+        for (const auto& [key, value] : owners.items()) {
+            (void)value;
+            if (key.size() >= suffix.size()
+                && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                owns = true;
+            }
+        }
+        XX_TEST_EXPECT_FALSE(owns);
+    }
+    const auto entry = fx->host->asyncWork().entryJson(asyncId);
+    XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
+    XX_TEST_EXPECT_TRUE(
+        entry.value("result", std::string{}).find("[subagent session: " + asyncId + "]")
+        != std::string::npos
+    );
+    std::error_code existsEc;
+    XX_TEST_EXPECT_TRUE(std::filesystem::exists(sessionDb, existsEc));
+
+    g_da_sim_delay_ms = 0;
     std::filesystem::remove_all(baseDir, ec);
     co_return;
 }
@@ -1110,9 +1166,6 @@ asio::awaitable<void> test_works_changed_notification() {
 
 /// 10b. 同一创建者会话并发两个写盘后台任务: 各自占用自己的会话, 都能跑完
 asio::awaitable<void> test_session_store_concurrent_subagents() {
-    auto fx = std::make_shared<AwFixture>();
-    XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/2));
-
 #if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
 #else
@@ -1122,23 +1175,21 @@ asio::awaitable<void> test_session_store_concurrent_subagents() {
                          / fmt::format("agentxx_aw_store_conc_{}", static_cast<uint64_t>(pid));
     std::error_code ec;
     std::filesystem::remove_all(baseDir, ec);
-    const std::string root = (baseDir / "agent").string();
+    const std::string root = (baseDir / "sessions").string();
+    std::filesystem::create_directories(root, ec);
+
+    auto fx = std::make_shared<AwFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/2, root));
 
     g_da_sim_delay_ms = 200;
 
     std::string idA;
     std::string idB;
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        auto specA             = makeSpec(fx, "store-conc-a");
-        specA.sessionStore     = true;
-        specA.sessionStoreDir  = root;
-        auto specB             = makeSpec(fx, "store-conc-b");
-        specB.sessionStore     = true;
-        specB.sessionStoreDir  = root;
-        auto a                 = fx->host->asyncWork().submit(std::move(specA), fx->ctx());
-        auto b                 = fx->host->asyncWork().submit(std::move(specB), fx->ctx());
-        idA                    = a.asyncId;
-        idB                    = b.asyncId;
+        auto a = fx->host->asyncWork().submit(makeSpec(fx, "store-conc-a"), fx->ctx());
+        auto b = fx->host->asyncWork().submit(makeSpec(fx, "store-conc-b"), fx->ctx());
+        idA    = a.asyncId;
+        idB    = b.asyncId;
         co_return a.accepted && b.accepted && !idA.empty() && !idB.empty() && idA != idB;
     }));
     XX_TEST_EXPECT_FALSE(idA.empty());
@@ -1160,6 +1211,33 @@ asio::awaitable<void> test_session_store_concurrent_subagents() {
         fx->host->asyncWork().entryJson(idB).value("state", std::string{}),
         std::string{"done"}
     );
+    // 两个任务各写各的会话目录
+    std::error_code existsEc;
+    XX_TEST_EXPECT_TRUE(std::filesystem::exists(
+        std::filesystem::path{root} / fx->sessionId / "agent" / idA / "session.db",
+        existsEc
+    ));
+    XX_TEST_EXPECT_TRUE(std::filesystem::exists(
+        std::filesystem::path{root} / fx->sessionId / "agent" / idB / "session.db",
+        existsEc
+    ));
+    // 都结束后不再有子代理会话的占用 (根 agent 自己占的整根保留到关闭)
+    {
+        const auto owners = fx->host->sessionClaims().storeOwnersJson();
+        bool       ownsA  = false;
+        bool       ownsB  = false;
+        for (const auto& [key, value] : owners.items()) {
+            (void)value;
+            const auto endsWith = [&key](const std::string& suffix) {
+                return key.size() >= suffix.size()
+                       && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0;
+            };
+            ownsA = ownsA || endsWith("|" + idA);
+            ownsB = ownsB || endsWith("|" + idB);
+        }
+        XX_TEST_EXPECT_FALSE(ownsA);
+        XX_TEST_EXPECT_FALSE(ownsB);
+    }
 
     g_da_sim_delay_ms = 0;
     std::filesystem::remove_all(baseDir, ec);
@@ -1221,7 +1299,7 @@ asio::awaitable<TestResult> run_async_work_tests() {
     co_await test_tool_kind_cancel();
     co_await test_interrupt_policy_from_config();
     co_await test_interrupt_responders();
-    co_await test_session_store_claim();
+    co_await test_session_store_follows_creator();
     co_await test_session_store_concurrent_subagents();
     co_await test_queue_quota_shared();
     co_await test_creator_gone_still_runs();

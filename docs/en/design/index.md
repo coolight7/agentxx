@@ -94,7 +94,7 @@ Rich suite of tools organized by functional categories. Core programming utiliti
 | | `agentxx_codegraph_path` | Finds call-chain paths connecting two symbols. |
 | | | 5 tools actually registered (search/context/callers/callees/path; the 6th count in the `loaded (6 tools)` log covers the client-side Info section, not an agent tool); registered only when configured in the YAML `plugins` section and compiled with `AGENTXX_ENABLE_PLUGIN_CODEGRAPH`. |
 | **Planning** | `agentxx_planning` | Two-layer task planning (Mermaid state diagrams + Todo lists + Memo notes; dual-sided plugin: plans persisted to `{dataDir}/plans/{thread}.json`, publishes `plugin.agentxx_planning.planning` events, renders on the client via a type-level tool renderer (live + replayed history) plus runtime decor and an Info section, resubscribes to `agentxx.agent.host.client_attached` for re-attach self-healing). |
-| **Sub-Agent** | `agentxx_subagent` | Spawns and manages subagents for delegated task execution (single-task fields subagent/message, or parallel `tasks` batch; injected as a singleton by the SubagentManager middleware, default `subagent_task` registered). |
+| **Sub-Agent** | `agentxx_subagent` | Spawns and manages subagents for delegated task execution (single-task fields subagent/message, or parallel `tasks` batch; injected as a singleton by the SubagentManager middleware, default `subagent_task` registered). Subagent session storage follows the creator session's session-store switch; a result ends with `[subagent session: <id>]`, and passing that id back as `session_id` continues the same subagent session. |
 | | `tool_skill_search` logic | Lazy tool/skill search: `ToolSkillSearchSubAgentTask` is only a system-prompt template (currently not registered as a standalone tool; retrieval logic is inlined by subagents on demand). |
 | **Data** | `agentxx_share_store` | Text storage for context economy. An entry is addressed by the handle `[scope/]namespace:id` (`tool:` manual storage / `call:` tool output / `input:` user and injected input live in the session scope; `event:` event values and background task results live in the host scope); each namespace numbers its ids independently. |
 | | `agentxx_string_html_to_markdown` | Converts HTML to Markdown. |
@@ -277,7 +277,9 @@ statistics (`Session::emitViewDelta` returns directly). Internal paths and subag
 (error, cancel, interrupt, turn statistics) and the `message_tip` channel into view history as well;
 the headless main call `runTurnAsync(io=nullptr)` keeps its old behavior and writes no tip rows
 (user, assistant and tool rows are still written). A subagent's view history stays in its own
-session. Reading it later for a viewer can therefore use the session view history
+session (written to disk when the creator's session storage is on, under the `agent/` directory
+inside the creator session directory; an existing subagent session can be continued with
+`session_id`). Reading it later for a viewer can therefore use the session view history
 directly without a second record. After the core returns, `runInternalAsync` still throws
 cancellation or errors as before; `AgentHost::spawnOneTask` runs subagents through the same core and
 maps cancellation or an unresolved interrupt into the response fields.
@@ -301,8 +303,10 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
   → AgentHost::spawnBatch → spawnOneTask:
       → Spawns an "independent agent" per task (isolated AgentContext / engine / SessionStore /
         middleware stack), registered as equal peer (AgentNode). Configured as lightweight subagent:
-        no MCP connections / no plugins / no RAG / no CodeGraph, no parent Skill/Memory injected,
-        no persistence; the model is pinned to the subagent session at creation from
+        no MCP connections / no plugins / no RAG / no CodeGraph, no parent Skill/Memory injected;
+        session storage follows the creator session's `enableSessionStore` (written under
+        `{creator store root}/{creator session id}/agent/{subagent session id}`, claimed per session
+        while running); the model is pinned to the subagent session at creation from
         `model.use.subagent` (primary model when unset)
       → Host enforces nesting depth (maxDepth) and concurrency limits (maxConcurrentSubagents)
       → After subagent construction, host serves service.subagent on its global bus:
@@ -322,6 +326,10 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
         endpoint, so view history goes to its own session only and no live deltas go to the parent
         session. Same-context mode shares the parent sessionId and full prompt prefix, so it does
         not append duplicate user view rows and does not publish turn events.
+      → Resume (`resumeSessionId` set): checks the target session exists (missing session /
+        storage off / same-context `sessionId` given too all return an error), restores its
+        history from the session store and appends only this `message` as a user message; both
+        new and resumed runs return the subagent session id in the response
       → Cancellation propagation: parent cancellation cascades to subagent (engine run cancelled)
       → Progress reported via hostBus agent.progress; completion notified via agent.done
       → On completion (success/error/cancel), host immediately reclaims AgentNode: session and middleware
@@ -331,6 +339,18 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
     (tool_call_id + "_") + (result_id | task_index) (plain text for single task, JSON array for batch)
 ```
 
+- Subagent session storage follows the creator session's `enableSessionStore`: when on, sessions
+  are written to `{creator store root}/{creator session id}/agent/{subagent session id}` (the
+  directory lives inside the parent session directory and goes away with it); with storage off
+  nothing is written and no session id is returned.
+- Continuation: `session_id` on `agentxx_subagent` (task field `resumeSessionId`) names an
+  existing subagent session, restores its history and appends only this message; it requires
+  `message` and cannot be combined with `messages`. Model calls ignore the injected execution
+  `sessionId` (same-context mode is for internal callers only).
+- Background tool path: when `agentxx_subagent` runs inside a background task (arguments carry
+  `async_work_id`) there is no parent turn to interrupt, so it sends the `subagent` delegation
+  request over the creator bus directly (the same path as AgentRunner's interrupt handling);
+  the result text ends with `[subagent session: <id>]` and error objects carry a `sessionId` key.
 - Subagents are fully independent agents: Isomorphic to root agent (`AgentNode`), message contexts are completely isolated.
 - Single unified interrupt implementation (`AgentRunner`): Shared between root and subagents, with behavioral differences parameterized via hooks (checkpoint persistence / interrupt headers / event callbacks / pre-and-post resume logic). Delegation timeout is unlimited, preventing premature 30s timeouts on long tasks.
 - Shared resume key generation: `(tool_call_id + "_") + (result_id | task_index)` is centralized in `makeSubagentResumeKey` / `buildSubagentResumeValues`, eliminating collisions during concurrent multi-task runs.

@@ -301,6 +301,49 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_TRUE(env->interruptArgs().empty());
         }
 
+        // --- E2. 续跑参数校验: 带 session_id 时必须有 message, 且不能带 messages ---
+        {
+            env->resetInterruptState();
+            bool threw = false;
+            try {
+                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                    {"subagent",   "alpha"},
+                    {"session_id", "sub-1"},
+                    {"messages",
+                     utilxx_base::Json::array({utilxx_base::Json{
+                         {"role", "user"},
+                         {"content", "hi"},
+                     }})                    },
+                });
+            } catch (const std::invalid_argument& e) {
+                threw = true;
+                XX_TEST_EXPECT_TRUE(
+                    std::string_view{e.what()}.find("cannot be combined with `session_id`")
+                    != std::string::npos
+                );
+            }
+            XX_TEST_EXPECT_TRUE(threw);
+            XX_TEST_EXPECT_TRUE(env->interruptArgs().empty());
+        }
+        {
+            env->resetInterruptState();
+            bool threw = false;
+            try {
+                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                    {"subagent",   "alpha"},
+                    {"session_id", "sub-1"},
+                });
+            } catch (const std::invalid_argument& e) {
+                threw = true;
+                XX_TEST_EXPECT_TRUE(
+                    std::string_view{e.what()}.find("required when `session_id` is given")
+                    != std::string::npos
+                );
+            }
+            XX_TEST_EXPECT_TRUE(threw);
+            XX_TEST_EXPECT_TRUE(env->interruptArgs().empty());
+        }
+
         // --- F. AgentContext 失效 (weak_ptr 过期) → 抛错而非崩溃 ---
         {
             auto orphanTool = std::make_shared<agentxx::tools::SubAgentManagerTool>(
@@ -369,6 +412,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                           // 模型传了也忽略: 工具定义里已经没有这三个参数
                           {"system_prompt", "sp-1"},
                           {"message", "task one"},
+                          {"session_id", "resume-1"},
                           {"sessionId", "ctx-thread-1"},
                           {"tools", utilxx_base::Json::array({"agentxx_share_store"})},
                           {"enable_summarization", false},
@@ -403,9 +447,13 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_TRUE(!callerPrompt.empty());
             XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
             XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"task one"});
+            // `sessionId` 是执行层注入的调用会话 id: 模型调用不认它 (同上下文模式
+            // 只给内部调用方), 不写入中断参数
+            XX_TEST_EXPECT_FALSE(tasks[0].contains("sessionId"));
+            // 模型经 `session_id` 续跑子代理会话: 原样转发
             XX_TEST_EXPECT_EQ(
-                tasks[0].value("sessionId", std::string{}),
-                std::string{"ctx-thread-1"}
+                tasks[0].value("session_id", std::string{}),
+                std::string{"resume-1"}
             );
             XX_TEST_EXPECT_TRUE(tasks[0]["tools"].is_array());
             XX_TEST_EXPECT_EQ(tasks[0]["tools"].size(), size_t{1});
@@ -431,6 +479,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"subagent",      "worker"      },
                 {"system_prompt", "solo-sp"     },
                 {"message",       "solo task"   },
+                {"session_id",    "resume-solo" },
                 {"sessionId",     env->sessionId},
                 {"tool_call_id",  "call_solo"   },
             };
@@ -450,6 +499,9 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"solo task"});
             // 模型传的 system_prompt 被忽略, 用调用会话的系统提示词
             XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
+            // 续跑参数原样转发; 注入的调用会话 id 不写入
+            XX_TEST_EXPECT_EQ(tasks[0].value("session_id", std::string{}), std::string{"resume-solo"});
+            XX_TEST_EXPECT_FALSE(tasks[0].contains("sessionId"));
         }
 
         // --- C. 三个内部开关 (keep_provided_system / inherit_request_tools /
@@ -775,6 +827,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"message",              "find foo"                                       },
                 {"messages",             std::move(passthroughMsgs)                       },
                 {"sessionId",            "same-ctx-thread"                                },
+                {"session_id",           "resume-ctx-1"                                   },
                 {"tools",                utilxx_base::Json::array({"agentxx_share_store"})},
                 {"enable_summarization", false                                            },
                 {"result_id",            "parse-r1"                                       },
@@ -805,6 +858,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 XX_TEST_EXPECT_EQ(t.messages->size(), size_t{1});
             }
             XX_TEST_EXPECT_EQ(t.sessionId, std::string{"same-ctx-thread"});
+            XX_TEST_EXPECT_EQ(t.resumeSessionId, std::string{"resume-ctx-1"});
             XX_TEST_EXPECT_TRUE(t.tools.has_value());
             if (t.tools.has_value()) {
                 XX_TEST_EXPECT_EQ(t.tools->size(), size_t{1});
@@ -841,6 +895,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_FALSE(batch.tasks[0].tools.has_value());
             XX_TEST_EXPECT_FALSE(batch.tasks[0].enableSummarization.has_value());
             XX_TEST_EXPECT_EQ(batch.tasks[0].sessionId, std::string{""});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].resumeSessionId, std::string{""});
         }
 
         // --- C. 旧单发格式兼容: 直接含 subagent 字段 → 包装为 1 个 task,
@@ -853,6 +908,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                      {"subagent",             "old-style"},
                      {"system_prompt",        "old-sp"   },
                      {"message",              "old-msg"  },
+                     {"session_id",           "old-sub"  },
                      {"enable_summarization", true       },
             };
             auto batch
@@ -862,6 +918,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_EQ(t.name, std::string{"old-style"});
             XX_TEST_EXPECT_EQ(t.systemPrompt, std::string{"old-sp"});
             XX_TEST_EXPECT_EQ(t.message, std::string{"old-msg"});
+            XX_TEST_EXPECT_EQ(t.resumeSessionId, std::string{"old-sub"});
             XX_TEST_EXPECT_TRUE(t.enableSummarization.has_value());
             XX_TEST_EXPECT_TRUE(t.enableSummarization.value_or(false));
             // 旧格式无任务级 result_id → 使用中断级 resultId
@@ -1038,6 +1095,34 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 resumeValues["tc_p03_cancel-order-task"].value("error", std::string{}),
                 std::string{"Failed to cancel remote order: order already finalized"}
             );
+        }
+
+        // --- E. 子代理会话 id: 正常结果末尾附会话标识行, 错误对象带 sessionId ---
+        {
+            agentxx::events::RespSubagentBatch resp;
+            resp.results.push_back(agentxx::events::RespSubagentBatchItem{
+                .resultId  = "",
+                .content   = "did the job",
+                .sessionId = "subagent_w_1_1",
+            });
+            resp.results.push_back(agentxx::events::RespSubagentBatchItem{
+                .resultId     = "boom",
+                .hasError     = true,
+                .errorMessage = "model failed",
+                .sessionId    = "subagent_w_1_2",
+            });
+            utilxx_base::Json resumeValues;
+            agentxx::tools::buildSubagentResumeValues(resumeValues, resp, "tc_sess");
+            // 正常结果: 末尾一行给出会话 id (调用方据此续跑)
+            XX_TEST_EXPECT_EQ(
+                resumeValues["tc_sess_1"].get<std::string>(),
+                std::string{"did the job\n\n[subagent session: subagent_w_1_1]"}
+            );
+            // 失败结果: 错误对象多一个 sessionId 字段
+            const auto& err = resumeValues["tc_sess_boom"];
+            XX_TEST_EXPECT_TRUE(err.is_object());
+            XX_TEST_EXPECT_EQ(err.value("error", std::string{}), std::string{"model failed"});
+            XX_TEST_EXPECT_EQ(err.value("sessionId", std::string{}), std::string{"subagent_w_1_2"});
         }
     }
 

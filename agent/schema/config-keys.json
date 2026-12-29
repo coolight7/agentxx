@@ -2,7 +2,7 @@
   "version": 1,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_CONFIG_KEYS=1 agentxx_test config_keys",
   "source": "agent/client/src/config_loader.cpp",
-  "count": 68,
+  "count": 67,
   "keys": [
     {
       "path": "data_dir",
@@ -94,13 +94,6 @@
       "type": "enum (bubble | deny | allow)",
       "default": "bubble",
       "sample": "async_work:\n  interrupt_policy: allow"
-    },
-    {
-      "path": "async_work.session_store",
-      "owner": "server",
-      "type": "bool",
-      "default": "true",
-      "sample": "async_work:\n  session_store: false"
     },
     {
       "path": "session.view_window_messages",

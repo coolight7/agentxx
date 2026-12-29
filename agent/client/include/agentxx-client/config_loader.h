@@ -172,7 +172,7 @@ struct YamlSessionConfig {
     int64_t viewWindowMessages = 400;
 };
 
-/// 后台任务段 (`async_work.*`): 开关、并发额度、中断策略与写入磁盘
+/// 后台任务段 (`async_work.*`): 开关、并发额度与中断策略
 struct YamlAsyncWorkConfig {
     /// 每个队列的并发额度 (yaml `async_work.max_concurrent`, 默认 3)
     int64_t maxConcurrent = 3;
@@ -181,8 +181,6 @@ struct YamlAsyncWorkConfig {
     /// 异步任务开关 (yaml `async_work.enable`, 默认 true)
     /// - 关 = 模型委派同步执行, 插件提交被拒
     bool enable = true;
-    /// 后台任务会话是否写入磁盘 (yaml `async_work.session_store`, 默认 true)
-    bool sessionStore = true;
 };
 
 /// 服务段 (`server.*`): 监听地址与 `/agent` 服务凭据

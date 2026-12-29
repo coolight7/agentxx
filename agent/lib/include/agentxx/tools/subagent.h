@@ -151,8 +151,17 @@ inline std::string renderSubagentStartedText(const events::RespSubagentBatchItem
     );
 }
 
+/// 子代理结果末尾的会话标识行
+/// - 子代理有自己的会话库时附在结果末尾; 调用方把 id 作为 `session_id` 传回
+///   `agentxx_subagent` 即可续跑同一个子代理会话
+inline std::string renderSubagentSessionFooter(std::string_view sessionId) {
+    return fmt::format("[subagent session: {}]", sessionId);
+}
+
 /// 将批量委派响应写入中断结果 map (key 规则见 makeSubagentResumeKey)
 /// - 单任务返回纯文本, 多任务按任务顺序编号; 错误任务写入 {"error": ...}
+/// - 子代理会话 id 非空时: 正常结果末尾附 [renderSubagentSessionFooter] 一行,
+///   错误对象多一个 `sessionId` 字段 (调用方据此续跑)
 /// - 异步受理的任务写入 [renderSubagentStartedText] 的文本
 inline void buildSubagentResumeValues(
     utilxx_base::Json&               resumeValues,
@@ -169,9 +178,16 @@ inline void buildSubagentResumeValues(
         if (r.started) {
             resumeValues[key] = renderSubagentStartedText(r);
         } else if (r.hasError) {
-            resumeValues[key] = utilxx_base::Json{
-                {"error", std::string{r.errorMessage}}
-            };
+            utilxx_base::Json err{{"error", std::string{r.errorMessage}}};
+            if (!r.sessionId.empty()) {
+                // 会话库已建好 (只是运行失败): 带上会话 id, 调用方仍可续跑
+                err["sessionId"] = r.sessionId;
+            }
+            resumeValues[key] = std::move(err);
+        } else if (!r.sessionId.empty()) {
+            resumeValues[key] = utilxx_base::Json(
+                fmt::format("{}\n\n{}", r.content, renderSubagentSessionFooter(r.sessionId))
+            );
         } else {
             resumeValues[key] = utilxx_base::Json(r.content);
         }

@@ -316,6 +316,7 @@ The sub-agent cannot see the parent conversation history; its final text output 
 - This call waits for the sub-agent to finish: the parent turn pauses until the text result comes back.
 - To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_subagent"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done` (use `agentxx_async_query` / `agentxx_async_await` / `agentxx_async_manager` to inspect, wait for, or drop it).
 - Provide a clear, self-contained task description in `message`; the sub-agent has no access to the parent's conversation context.
+- A sub-agent that has its own session returns a result ending with `[subagent session: <id>]`. Pass that id as `session_id` to continue the same sub-agent session: it loads the earlier messages and appends `message` as the next user message. Omit `session_id` to start a new sub-agent session. Without session storage no session id is returned and `session_id` fails.
 - The sub-agent always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
 - `subagent` must be one of the registered sub-agent names (see the enum values in the parameter description).)_",
               .args =
@@ -326,7 +327,7 @@ The sub-agent cannot see the parent conversation history; its final text output 
                       {"messages",
                        R"_(Optional. Structured message list (array of {role, content, tool_calls, ...}) passed through verbatim as the sub-agent's initial context (may include a system message). Takes precedence over `message`. Use this for same-context delegation (e.g. context compression) that must preserve the exact message prefix.)_"},
                       {"session_id",
-                       R"_(Optional. Session id the sub-agent should run on. Empty (default): the sub-agent runs on its own isolated subagent thread. Non-empty (same-context mode): the sub-agent runs on the given thread with the parent session's current model, so the shared context prefix + thread id + model let the provider reuse its KV/prefix cache.)_"},
+                       R"_(Optional. Existing sub-agent session id to continue, taken from a previous result's `[subagent session: <id>]` line. The sub-agent loads that session's messages and appends `message` as the next user message; `messages` cannot be combined with it. Empty (default): starts a new sub-agent session. Fails when the session does not exist or session storage is off.)_"},
                   },
           },
       },
@@ -364,11 +365,11 @@ The sub-agent cannot see the parent conversation history; its final text output 
           "agentxx_async_run",
           ToolPrompt{
               .depict =
-                  R"_(Start ONE tool call or ONE sub-agent task in the background.
+                  R"_(Start ONE tool call in the background.
 
 ## When to use
-- The call takes long (a slow command, a big search, a long fetch, a whole sub-agent task) and you want to keep working instead of blocking the turn.
-- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...) or `agentxx_subagent` (then `args` is exactly what you would pass to it: `{"subagent":"task","message":"..."}`).
+- The call takes long (a slow command, a big search, a long fetch) and you want to keep working instead of blocking the turn.
+- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_subagent`. `args` is exactly what you would pass to that tool.
 - The only tool you cannot start in the background is `agentxx_async_run` itself.
 - `args` is handed to that tool unchanged.
 
@@ -394,13 +395,13 @@ The sub-agent cannot see the parent conversation history; its final text output 
               .args =
                   {
                       {"tool",
-                       "Tool to run in the background: any tool you can call directly (built-in or plugin), or `agentxx_subagent`. `agentxx_async_run` itself is rejected."},
+                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_subagent`). `agentxx_async_run` itself is rejected."},
                       {"args",
                        "Argument object for that tool, passed through unchanged (same schema as calling it directly)."},
                       {"notify",
                        "Insert the result into this conversation when the task finishes (default `true`). Set `false` to keep it in the task table only."},
                       {"label",
-                       "Optional short display name for the task (default: the tool name or the sub-agent name)."},
+                       "Optional short display name for the task (default: the tool name)."},
                       {"delayMs",
                        R"_(Optional. Wait this many milliseconds before the task may start (default `0` = as soon as the queue allows). The whole delay counts as `queued`, never as `running`; other queued tasks are not blocked by it. Adjust or drop it later with `agentxx_async_manager`.)_"},
                       {"queueTimeoutMs",

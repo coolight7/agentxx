@@ -1486,7 +1486,6 @@ JSValue JsEngine::bridgeCall(
             spec.struct_size          = sizeof(AgentxxPluginAsyncWorkSpec);
             spec.kind                 = kind;
             spec.interrupt_policy     = interruptPolicy;
-            spec.session_store        = static_cast<int32_t>(propInt64(ctx, opt, "sessionStore", -1));
             spec.interrupt_timeout_ms = propInt64(ctx, opt, "interruptTimeoutMs", 0);
             spec.run_timeout_ms       = propInt64(ctx, opt, "runTimeoutMs", 0);
             spec.delay_ms             = propInt64(ctx, opt, "delayMs", 0);

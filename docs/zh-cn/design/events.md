@@ -289,7 +289,7 @@ status: value
 
 | 工具 | 参数 | 作用 |
 |---|---|---|
-| `agentxx_async_run` | `tool`, `args`, `notify`（默认 `true`）, `label`, `delayMs`, `queueTimeoutMs`, `runTimeoutMs` | 把一次工具调用或一条 `agentxx_subagent` 子代理任务放到后台；`notify=true` 时结果自动插回会话；`queueTimeoutMs`/`runTimeoutMs` 是排队与运行的时限（默认 0 = 不限） |
+| `agentxx_async_run` | `tool`, `args`, `notify`（默认 `true`）, `label`, `delayMs`, `queueTimeoutMs`, `runTimeoutMs` | 把一次工具调用放到后台（`agentxx_subagent` 也是普通工具之一，没有单独的任务种类）；`notify=true` 时结果自动插回会话；`queueTimeoutMs`/`runTimeoutMs` 是排队与运行的时限（默认 0 = 不限） |
 | `agentxx_async_query` | `group`（`all`/`queued`/`running`/`done`/`failed`/`canceled`, 默认 `all`）, `id` | 按分组列本会话的后台任务；给 `id` 查单条（含结果正文）；还在延时里的排队项列表项开头带 `*` |
 | `agentxx_async_await` | `id`, `timeoutMs`（默认 30000，上限 300000） | 等该任务结束并返回结果：`timeoutMs` 是整段等待的超时，延时、排队与运行全算；已结束的直接读任务表返回。运行中等待时自动通知那一份不再插入会话，见下方“结果怎么回到会话” |
 | `agentxx_async_manager` | `opt`（`cancel` / `delay`）, `id`（**数组**）, `delayMs` | 对已存在的任务动手：`cancel` 取消、`delay` 改起跑延时，`delayMs:0` 表示去掉延时；`group` 批量入口已删除，模型给单个 id 时由执行层按 schema 转成数组 |
@@ -370,20 +370,21 @@ status: value
 ## 8. 后台任务 async work
 
 模型侧“开始即提交”：任何工具调用都可以通过
-`agentxx_async_run {tool, args, notify, delayMs, queueTimeoutMs, runTimeoutMs}` 放到后台跑,
-`agentxx_subagent` 也算, 唯一不允许的是 `agentxx_async_run` 自己；`notify` 默认 `true`, 结果完成时
+`agentxx_async_run {tool, args, notify, delayMs, queueTimeoutMs, runTimeoutMs}` 放到后台跑，
+`agentxx_subagent` 也一样按普通工具提交，唯一不允许的是 `agentxx_async_run` 自己；`notify` 默认 `true`, 结果完成时
 **主动插回上下文**, 轮次在跑就插到下一次 `ModelCallNode` 之前, 轮次已结束就入队开新一轮。
 到点没跑上、跑得太久、或者不要了，都用一个入口 `agentxx_async_manager` 处理（见 8.2）。
 `agentxx_subagent` 自己不再隐式异步, 隐式异步已删除：直接调用就是同步等结果,
-后台跑只是把同一组参数交给 `agentxx_async_run`。
+后台跑只是把同一组参数交给 `agentxx_async_run`，参数校验与结果文本跟直接调用完全一致。
 
-一次后台执行叫一个 async work, `kind` 区分两种：`agent` 启动一个 agent 跑任务,
-`tool` 把一次工具调用放到后台跑。
+一次后台执行叫一个 async work, `kind` 区分两种：`tool` 把一次工具调用放到后台跑,
+`agent` 启动一个 agent 跑任务（`agentxx_async_run` 只提交 `tool`；`agent` 留给委派批量里
+带 `async` 标记的任务与插件 `submit_async_work`）。
 ```text
 父会话 toolcall: agentxx_async_run {tool:"agentxx_subagent", args:{subagent:"task", message:"..."}}
   或:          agentxx_async_run {tool:"agentxx_execute_bash_command", args:{command:"...", timeout:0}}
   -> AsyncWorkService::submit 立即受理: 入队, 返回 {started:true, asyncId:"async-7"}
-  -> 工具结果文本: Async started, id=async-7 / tool=<工具名> (子代理任务给 subagent=<名字>)
+  -> 工具结果文本: Async started, id=async-7 / tool=<工具名>
      后续还有通知/时限说明 (结果默认自己回来, 也可 query/await/manager)
   -> 队列 (默认按创建者) 有名额时后台跑; 失败/取消同样发布
   -> 结果值发到固定事件名 agentxx.agent.async.done, 值里用 asyncId 区分是哪一条
@@ -447,12 +448,13 @@ status: value
   权限询问与 HIL 冒泡到创建者会话；创建者会话已销毁时按拒绝。`deny` / `allow` 不冒泡,
   改为在任务自己的会话总线上注册固定应答器 —— 权限询问一律拒绝或允许，不记住选择、
   不切完全授权），其他 HIL 中断 `allow` 用空结果恢复、`deny` 按取消收尾；
-- **会话写入磁盘**：配置键是 `async_work.session_store`, 默认 true；目录是
-  `{创建者会话目录}/agent/{asyncId}`, 提交时按存储根与 asyncId 独占登记、任务结束释放；
-  只服务事后回看，不做重启续跑；显式要求写盘但创建者没有 `dataDir` / `sessionStoreDirectory`
-  时明确拒绝，不默默跳过保存；只是沿用默认值, 即配置里 `session_store: true`, 却没有可写目录时
-  退回"不写盘"并记一条警告，避免没配 `data_dir` 的嵌入方每个任务都提交失败；目录不再按天数
-  自动清理，由使用方按会话列表里的占用决定删除；
+- **子代理会话写入磁盘**：跟随创建者主会话的会话存储开关 `enableSessionStore`, 没有单独的
+  配置键。开启时目录是 `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}`, 会话 id 直接用
+  asyncId（`kind=tool` 的任务里由工具自己新建会话）；目录在创建者会话目录之下, 删除
+  创建者会话目录时一并清理。运行期间按存储根与会话 id 独占登记, 子代理回收时释放。
+  会话 id 随结果带回: 结果末尾附一行 `[subagent session: <id>]`, 模型把该 id 作为
+  `session_id` 传给 `agentxx_subagent` 即可续跑同一个子代理会话（恢复历史后只追加本次输入）;
+  目录不按天数自动清理，由使用方按会话列表里的占用决定删除；
 - 任务表是纯内存记录，**不按时间清扫**, `async_work.linger_ms` 已移除:
   运行中一直在，结束后也保留供查询; 已结束项超过 100 条或结果正文超过 32 MB 时
   从最旧的开始丢弃;
@@ -469,7 +471,7 @@ status: value
 - **`kind=tool` 异步工具**：`agentxx_async_run` 把**一次工具调用**放到后台,
   提交的规格是 `AsyncWorkSpec{toolName, toolArgs}`。工具在**创建者**身上按名字查，两个来源都算：
   内置与中间件工具由执行图引擎持有，经 `AgentContext::builtinToolIndex` 拿到，例如
-  `share_store` / 事件发布 / 后台任务族 / `agentxx_subagent` 之外那些中间件贡献的工具；
+  `share_store` / 事件发布 / 后台任务族 / `agentxx_subagent` 这些中间件贡献的工具；
   工具对象归引擎所有，任务期间先锁住 `AgentContext::engine` 再解引用，引擎没了按失败收尾。
   插件与动态注册的工具在 `AgentContext::toolRegistry` 里，用 shared_ptr 保活。两处都没有时
   运行期按失败收尾。参数原样转交，执行层补 `sessionId` / `tool_call_id` 与 `async_work_id`；
@@ -491,12 +493,13 @@ status: value
   都允许，等同于"在后台跑一次这个工具调用"。
   插件侧同一能力走 `submit_async_work` 的追加字段 `tool_name` / `tool_args_json`,
   旧布局填不出来时按 `ERR_ARG` 拒。
-- **`kind=agent` 子代理**：`agentxx_async_run {tool:"agentxx_subagent", args:{...}}`
-  与直接调用 `agentxx_subagent` 的参数完全一致, 即 `subagent` / `message` 或 `messages`；
-  系统提示词、工具范围与上下文压缩开关不由模型给，固定为调用会话的系统提示词、
-  继承调用会话的工具、开启压缩，与直接调用同一条规则，内部转成 `kind=agent` 的提交快照。
-  代码与插件仍可按参数给这三项, 对应 `SubagentTask` 字段与 `service.subagent.execute`；
-  插件 `submit_async_work` 的 `system_prompt` / `tools_json` 同样不受影响。
+  `agentxx_subagent` 也在这一条路径上：后台执行时它没有父轮次可以中断, 直接经创建者的总线
+  请求子代理委派（与 AgentRunner 处理 `subagent` 中断同一条路）, 参数、校验与结果跟直接
+  调用相同。
+- **`kind=agent` 子代理**：`agentxx_async_run` 不再特化 `agentxx_subagent`。`kind=agent` 留给
+  委派批量里带 `async` 标记的任务（内部传输用）与插件 `submit_async_work` 的提交；
+  任务参数是 `SubagentTask`, 会话 id 就是 asyncId, 有会话存储时结果末尾同样带会话标识行。
+  插件提交的 `system_prompt` / `tools_json` 不受影响。
 
 自动压缩这类内部委派没有 `tool_call_id`，一律同步等结果，不受开关影响。
 
@@ -518,7 +521,7 @@ status: value
   “还在延时里就被判排队超时”；
 - 任务表里 `queueRemainingMs` 与 `delayRemainingMs` 分别是排队与延时的剩余，
   前者还没起跑才带，后者还在延时中才带；两者都不带时说明正在跑或已经结束；
-- 两条超时走同一个收尾函数, 依次发结果事件、通知界面、释放会话存储占用、队列补位,
+- 两条超时走同一个收尾函数, 依次发结果事件、通知界面、归还名额、队列补位,
   所以 `notify` 的自动投递与 `agentxx_async_await` 都能立刻拿到终态，不会挂到自己的超时；
 - **`runTimeoutMs` 两种任务都算数，但能停到哪一步不同**：`kind=agent` 置取消令牌，
   引擎在检查点真的停下来；`kind=tool` 同样置任务令牌并通知工具体，但能不能停取决于工具
@@ -527,7 +530,7 @@ status: value
 ### 8.2 取消是怎么做的
 
 **排队中**, 含延时中：锁内把条目从队列里移除，然后立刻按终态收尾 —— 状态 `canceled`、
-发 `agentxx.agent.async.done`、通知界面、释放会话存储占用、给队列补位。等待方立即拿到结果，
+发 `agentxx.agent.async.done`、通知界面、给队列补位。等待方立即拿到结果，
 不会有“取消了但 `await` 还在等”的空窗。
 
 **运行中**：置这个任务的 `neograph::graph::CancelToken`。之后分成两条路：
@@ -669,8 +672,8 @@ status: value
 | `event_tools` | `agentxx_async_emit`：定义字段 `event`/`value`/`end`/`public_publish`/`label`、创建与计数、投递统计、收尾与幂等、发布权限, 默认只有创建者、`public_publish` 后公开、插件族拒绝内置源、失败形态 |
 | `event_delivery` | 空闲/在跑/无驱动端/暂停态四种投递路径、轮末补入下一轮、端点停止后解绑、关停丢弃、展示消息的来源标记 |
 | `event_subagent` | 后台任务立即受理、单一事件名与值里的 `asyncId`、经 `agentxx_async_run` 的受理文本、结果自动投递, 走驱动端或待注入、非法事件名拒绝、取消后仍发终态 |
-| `async_work` | 任务表与状态机、每队列 FIFO 与额度、排队/运行的取消、任务表不按时间清扫、已结束项按条数与字节清理、结果留在任务项并在投递/查询时写入会话、指标计数、`listJson` 的 `queueAhead` 与提交序号倒序、`kind=tool` 的执行/失败/取消 |
-| `async_tools` | `agentxx_async_run`, 工具与子代理两种目标、notify 默认与关闭、权限与参数; `_query`, 六档 group、单条 id、归属隔离; `_await`, 已完成/运行中/超时、运行中等待时自动通知不再插一份、结束后再 await 再给一份、`notify:false` 仍给正文; `_manager`, cancel / delay、id 数组、排队与运行超时、`*` 延时标记、终态与归属 |
+| `async_work` | 任务表与状态机、每队列 FIFO 与额度、排队/运行的取消、任务表不按时间清扫、已结束项按条数与字节清理、结果留在任务项并在投递/查询时写入会话、指标计数、`listJson` 的 `queueAhead` 与提交序号倒序、`kind=tool` 的执行/失败/取消、子代理会话存储跟随创建者开关 (含并发) |
+| `async_tools` | `agentxx_async_run`, 工具目标（含 `agentxx_subagent`，按普通工具处理）、notify 默认与关闭、权限与参数; `_query`, 六档 group、单条 id、归属隔离; `_await`, 已完成/运行中/超时、运行中等待时自动通知不再插一份、结束后再 await 再给一份、`notify:false` 仍给正文; `_manager`, cancel / delay、id 数组、排队与运行超时、`*` 延时标记、终态与归属 |
 | `plugin_broadcast` | 插件通知面, 含广播表与示例插件 `example_event`：声明与发布、发布权限、订阅与读当前值、结束流、禁用/启用/卸载的可逆性 |
 
 `event_delivery` / `event_subagent` 每个用例都起一次本地模拟 LLM 服务，单模块耗时十几秒，

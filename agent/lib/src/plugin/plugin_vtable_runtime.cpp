@@ -694,9 +694,6 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
         work.interruptPolicy
             = static_cast<agent::AsyncInterruptPolicy>(spec->interrupt_policy);
     }
-    if (spec->session_store >= 0) {
-        work.sessionStore = spec->session_store != 0;
-    }
     work.interruptTimeout = std::chrono::milliseconds{spec->interrupt_timeout_ms};
     // 插件侧的 `run_timeout_ms` 就是运行超时 (排队与延时不计入)
     work.runTimeout = std::chrono::milliseconds{spec->run_timeout_ms};

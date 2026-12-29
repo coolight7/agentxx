@@ -547,7 +547,6 @@ utilxx_base::Json buildRuntimeSnapshot(const AgentContext& ctx) {
             {"enable",           cfg.enableAsyncWork          },
             {"max_concurrent",   cfg.asyncWorkMaxConcurrent   },
             {"interrupt_policy", cfg.asyncWorkInterruptPolicy },
-            {"session_store",    cfg.asyncWorkSessionStore    },
             {"running",          running                     },
             {"queued",           queued                      },
             {"entries",          entries                     },
@@ -954,12 +953,11 @@ std::vector<std::string> renderAssemblySnapshot(const utilxx_base::Json& snapsho
     if (snapshot.contains("async_work") && snapshot["async_work"].is_object()) {
         const auto& aw = snapshot["async_work"];
         add(fmt::format(
-            "async_work: enable={} max_concurrent={} interrupt_policy={} session_store={} "
+            "async_work: enable={} max_concurrent={} interrupt_policy={} "
             "running={} queued={} entries={}",
             aw.value("enable", true),
             aw.value("max_concurrent", 0),
             aw.value("interrupt_policy", std::string{}),
-            aw.value("session_store", false),
             aw.value("running", 0),
             aw.value("queued", 0),
             aw.contains("entries") && aw["entries"].is_array() ? aw["entries"].size() : 0

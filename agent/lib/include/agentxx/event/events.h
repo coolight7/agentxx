@@ -355,6 +355,8 @@ struct RespSubagentBatchItem {
     std::string errorMessage;
     /// agent 节点容器派生时的 agent 唯一 id (AgentHost 填充; 节点已回收, 仅用于日志/关联)
     std::string agentId;
+    /// 子代理会话 id (子代理有会话存储时填充; 模型可用它续跑同一个子代理会话)
+    std::string sessionId;
     /// 异步任务已受理 (started=true 时本次响应不含结果, 结果经事件到达)
     bool started = false;
     /// 后台任务 id (`async-<n>`; started=true 时有效)

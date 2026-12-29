@@ -8,7 +8,6 @@
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"
-#include "agentxx/tools/subagent.h"
 #include "agentxx/util/name_match.h"
 #include "agentxx/util/tool_result.h"
 #include "fmt/format.h"
@@ -498,13 +497,13 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     }
 
     agentxx::agent::AsyncWorkSpec spec;
-    /// 任务目标行: 让模型一眼看出这次后台跑的是哪个工具/哪个子代理
-    std::string targetLine;
-    spec.creatorAgentId   = state.ctx->agentId;
-    spec.creatorSessionId = sessionId;
-    spec.resultId         = callId;
-    spec.owner            = "tool:agentxx_async_run";
-    spec.baseConfig       = state.ctx->agentConfig;
+    /// 任务目标行: 让模型一眼看出这次后台跑的是哪个工具
+    std::string                targetLine;
+    spec.creatorAgentId        = state.ctx->agentId;
+    spec.creatorSessionId      = sessionId;
+    spec.resultId              = callId;
+    spec.owner                 = "tool:agentxx_async_run";
+    spec.baseConfig            = state.ctx->agentConfig;
     // 工作目录快照: 创建者销毁后仍沿用提交时该会话生效的工作目录
     // (worktree 绑定 > 会话覆写 > agent 配置)
     spec.workDir = state.ctx->getSessionWorkDir(sessionId);
@@ -512,53 +511,22 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     spec.notifyDelivery = notify ? std::string{"next-step"} : std::string{};
     spec.name           = label;
 
-    if (toolName == "agentxx_subagent") {
-        // 子代理: 参数与直接调用完全一致, 内部按 agent 任务提交
-        const auto subagent = toolArgs.value("subagent", std::string{});
-        if (subagent.empty()) {
-            throw std::invalid_argument{"Arg `args.subagent` is required for `agentxx_subagent`"};
-        }
-        spec.kind    = agentxx::agent::AsyncWorkKind::Agent;
-        targetLine   = fmt::format("subagent={}\n", subagent);
-        spec.message = toolArgs.value("message", std::string{});
-        if (toolArgs.contains("messages") && toolArgs["messages"].is_array()) {
-            spec.messages = toolArgs["messages"];
-        }
-        if (spec.message.empty()
-            && !(spec.messages.has_value() && spec.messages->is_array())) {
-            throw std::invalid_argument{
-                "Arg `args.message` (or `args.messages`) is required for `agentxx_subagent`"
-            };
-        }
-        if (spec.name.empty()) {
-            spec.name = subagent;
-        }
-        // 系统提示词 / 工具 / 上下文压缩三项不由模型给出 (与直接调用
-        // `agentxx_subagent` 一致): 调用会话的系统提示词 (原样保留)、
-        // 继承调用会话的工具、开启上下文压缩
-        spec.systemPrompt              = agentxx::tools::callerSystemPrompt(state.ctx, sessionId);
-        spec.tools                     = Json::array({"*"});
-        spec.enableSummarization       = true;
-        spec.keepProvidedSystemMessage = !spec.systemPrompt.empty();
-        // 环境继承: 后台跑的也是"同一个主会话的子代理", 插件/工具/MCP/Skill/Memory
-        // 与直接调用 `agentxx_subagent` 一致 (tools=[] 时执行层仍会跳过插件挂载)
-        spec.inherit = agentxx::agent::SubagentInherit::full();
-    } else {
-        // 普通工具: 内置/中间件工具 (图引擎持有) 与插件/动态注册工具都可以
-        if (!creatorHasTool(state.ctx, toolName)) {
-            throw std::invalid_argument{fmt::format(
-                "tool `{}` is not available to this agent (not a built-in tool and not in the "
-                "dynamic tool registry)",
-                toolName
-            )};
-        }
-        spec.kind     = agentxx::agent::AsyncWorkKind::Tool;
-        spec.toolName = toolName;
-        spec.toolArgs = toolArgs;
-        targetLine    = fmt::format("tool={}\n", toolName);
-        if (spec.name.empty()) {
-            spec.name = toolName;
-        }
+    // 普通工具: 内置/中间件工具 (图引擎持有) 与插件/动态注册工具都可以
+    // - `agentxx_subagent` 不特殊处理: 后台执行时工具自己直接经总线请求子代理,
+    //   参数与结果与直接调用一致
+    if (!creatorHasTool(state.ctx, toolName)) {
+        throw std::invalid_argument{fmt::format(
+            "tool `{}` is not available to this agent (not a built-in tool and not in the "
+            "dynamic tool registry)",
+            toolName
+        )};
+    }
+    spec.kind     = agentxx::agent::AsyncWorkKind::Tool;
+    spec.toolName = toolName;
+    spec.toolArgs = toolArgs;
+    targetLine    = fmt::format("tool={}\n", toolName);
+    if (spec.name.empty()) {
+        spec.name = toolName;
     }
     spec.delay        = std::chrono::milliseconds{delayMs};
     spec.queueTimeout = std::chrono::milliseconds{queueTimeoutMs};

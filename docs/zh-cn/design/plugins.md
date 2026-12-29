@@ -2823,9 +2823,10 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 - `submit_async_work` 的参数是 `AgentxxPluginAsyncWorkSpec` (带 `struct_size`, 字段语义
   与 C++ 侧 `AsyncWorkSpec` 一致): 任务正文 `message`、身份 `name` / `system_prompt` /
   `model`、显式挂载清单 (`tools_json` / `plugins_json` / `mcp_servers_json` / `skills_json` /
-  `memory_files_json` / `rag_docs_json`)、目录与语言、权限清单、`session_store` /
-  `interrupt_policy` (-1 = 跟随创建者配置)、`notify_delivery`、`on_event` 回调、
-  起跑延时与两个任务侧时限 (见下一条);
+  `memory_files_json` / `rag_docs_json`)、目录与语言、权限清单、`interrupt_policy`
+  (-1 = 跟随创建者配置)、`notify_delivery`、`on_event` 回调、
+  起跑延时与两个任务侧时限 (见下一条); `session_store` 字段已废弃, 保留位置以兼容旧插件,
+  运行时忽略 (子代理会话存储跟随创建者主会话的会话存储开关);
 - 提交**只校验参数**, 不因额度或排队条数被拒 (额度只决定何时起跑); 返回的 `asyncId`
   同时是该任务 agent 的 `sessionId`;
 - 结果统一发 `agentxx.agent.async.done` (值里用 `asyncId` 区分); 模型侧的读取入口是
@@ -2888,7 +2889,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `mcpServers` / `skills` / `memoryFiles` | 清空 | `inherit.mcp/skill/memory` 为 true 才拷贝 |
 | `enableSessionStore` | 跟随主程序 | 会话目录固定为 `{主程序会话根}/{rootId}` (每根独占) |
 | `enableSubagent` | `false` | 对外应答的根通常不需要子代理 |
-| `asyncWork` | 继承 | 后台任务开关/额度/中断策略/写入磁盘: `enable` / `maxConcurrent` / `interruptPolicy` (bubble\|deny\|allow) / `sessionStore` / `lingerMs` / `resultMaxBytes`, 非法取值退回默认 |
+| `asyncWork` | 继承 | 后台任务开关/额度/中断策略: `enable` / `maxConcurrent` / `interruptPolicy` (bubble\|deny\|allow), 非法取值退回默认; 子代理会话写入磁盘跟随会话存储开关 `enableSessionStore` (原 `sessionStore` 键已删除) |
 | `pluginMount*` | **不要给** | 插件挂载用 `spec.mount_plugins`, 两处都给 → `ERR_ARG` |
 
 `spec.mount_plugins` 与 yaml `plugin.mount` 同构:

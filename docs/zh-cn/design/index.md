@@ -100,11 +100,11 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `agentxx_codegraph_path` | 查找两符号间的调用流程径 |
 | | 实际注册 5 工具 (search/context/callers/callees/path; 日志 `loaded (6 tools)` 中的第 6 个是 client 侧 Info 段, 非 agent 工具); 仅当该插件经 yaml `plugin.list` 段配置加载且编译启用 `AGENTXX_ENABLE_PLUGIN_CODEGRAPH` 时注册 |
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
-| **子代理** | `agentxx_subagent` | 创建和管理子代理执行委派任务 (单任务字段 subagent/message, 或批量 tasks 数组并行; 由 SubagentManager 中间件持有单实例注入, 默认注册 `subagent_task`) |
+| **子代理** | `agentxx_subagent` | 创建和管理子代理执行委派任务 (单任务字段 subagent/message, 或批量 tasks 数组并行; 由 SubagentManager 中间件持有单实例注入, 默认注册 `subagent_task`); 子代理会话的存储跟随创建者主会话的会话存储开关, 结果末尾附 `[subagent session: <id>]`, 把 id 作为 `session_id` 传回可续跑同一个子代理会话 |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
 | **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入 / `event:` 事件值与后台任务结果), 各命名空间的 id 在同一会话里独立编号; 存储只属于会话 |
 | **事件/后台** | `agentxx_async_emit` | 发布值 / 结束事件流 (`value` + `end`)；能不能发由事件创建时声明的发布者决定 |
-| | `agentxx_async_run` | 把**一次工具调用或子代理任务**放后台跑, `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
+| | `agentxx_async_run` | 把**一次工具调用**放后台跑 (`agentxx_subagent` 也一样按普通工具提交), `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
 | | `agentxx_async_query` | 查本会话的后台任务 (`group` 六档 / `id` 单条, 含结果正文; 延时中的项开头 `*`) |
 | | `agentxx_async_await` | 阻塞本轮等某条任务 (`timeoutMs` 默认 30s, 上限 5min) |
 | | `agentxx_async_manager` | `opt`=`cancel` 取消任务, `opt`=`delay` 改起跑延时, `0` = 去掉; `id` 是 id 数组 |
@@ -226,9 +226,9 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 `agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`：任务表 + 每队列 FIFO + 额度，
 额度由 `async_work.max_concurrent` 控制，默认 3，队列 = 创建者 agentId；不设排队条数/嵌套深度/
 全局上限。`agentxx_async_run {tool:"agentxx_subagent", args:{subagent, message, ...}}`
-把子代理放后台，参数与直接调用完全一致；`agentxx_subagent` 自己已回到同步语义；
-返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
-`asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`，
+把子代理工具放后台: 它按普通工具 (`kind=tool`) 执行, 参数、校验与结果跟直接调用完全一致;
+`agentxx_subagent` 自己就是同步语义；返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
+`kind=agent` 的 `asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`，
 其中 `opt` = `cancel` / `delay`，`id` 可以是数组；agent 关停走
 `AsyncWorkService::cancelByCreator`。
 
@@ -455,7 +455,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 `EventBridge` 不建直播流式段、不推实时增量和 tps 统计，`Session::emitViewDelta` 直接返回。
 内部路径与子代理的提示行 (错误、取消、中断、轮次统计) 与 `message_tip` 通道同样写入展示历史；
 主轮次 `runTurnAsync(io=nullptr)` 的 headless 调用保持原行为，不写提示行 (用户行、助手行、
-工具行照常写入)。子代理的展示历史留在自己的会话里，后续要做查看可直接读会话展示历史，不需要另外维护一份记录。
+工具行照常写入)。子代理的展示历史留在自己的会话里 (创建者开启会话存储时一并写入磁盘,
+目录在创建者会话目录下的 `agent/` 里; 已存在的子代理会话可用 `session_id` 续跑)，后续要做查看可直接读会话展示历史，不需要另外维护一份记录。
 `runInternalAsync` 在核心返回后按原语义抛出取消或错误；`AgentHost::spawnOneTask` 用同一核心
 运行子代理，取消或未处理的中断按响应字段返回。
 
@@ -484,7 +485,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         中间件栈), 与主 agent 完全平等 (AgentNode); 配置由
         `makeSubagentConfig(parentConfig, SubagentInherit)` 派生:
         - **缺省 (inherit 全关)** = 轻量子代理: 不建 MCP 连接 / 不加载插件 /
-          RAG / CodeGraph, 不注入父级 Skill/Memory, 不持久化; 模型在创建时按
+          RAG / CodeGraph, 不注入父级 Skill/Memory; 会话存储跟随创建者主会话的
+          `enableSessionStore` (`session_store` 另设的键已删除); 模型在创建时按
           `model.use.subagent` 固定到子代理会话 (未配置时用主模型)
         - **inherit 全开** (`agentxx_subagent` 工具与 `agentxx_async_run` 的
           子代理任务写的值) = 与主会话同一套插件 / 工具 / MCP / Skill / Memory:
@@ -516,6 +518,13 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         IO 端点, 展示历史只写入自己的会话, 不向父会话推实时增量; 同上下文模式
         与父会话共用 sessionId 与整段前缀, 不重复追加用户消息展示行, 也不发布
         轮次事件
+      → 会话存储: 创建者开了会话存储时写到
+        `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}`
+        (会话 id 新建时生成, 后台任务用 asyncId; 同上下文模式与父会话共 id, 不建自己的库),
+        运行期间按存储根与会话 id 独占登记, 子代理回收时释放
+      → 续跑 (resumeSessionId 非空): 先校验目标会话存在 (不存在 / 未开存储 / 同时给了
+        同上下文 sessionId 都返回错误), 从会话库恢复历史后只把本次 message 追回成
+        user 消息; 新建或续跑都在响应里带回子代理会话 id
       → 取消令牌传递: 父取消级联中止子代理 (engine run 取消)
       → 进度经 hostBus agent.progress 发布, 结束经 agent.done 通知
       → 运行结束 (成功/错误/取消) 主程序立即回收 AgentNode: 会话与中间件状态
@@ -526,6 +535,16 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (单任务返回纯文本, 多任务返回 json 数组)
 ```
 
+- 子代理会话存储跟随创建者主会话的 `enableSessionStore`: 开启时写到
+  `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}` (目录在父会话目录下,
+  删除父会话目录时一并清理); 目录名沿用会话库的清洗规则; 没开存储时不写盘、响应里
+  不带会话 id
+- 续跑: `agentxx_subagent` 的 `session_id` (任务字段 `resumeSessionId`) 指定已有子代理
+  会话, 恢复历史后只追加本次 message; 带 `session_id` 时必须有 message 且不能同时
+  给 `messages`; 模型调用不认执行层注入的 `sessionId` (同上下文模式只给内部调用方)
+- 后台工具路径: `agentxx_subagent` 在后台任务里执行时 (参数带 `async_work_id`) 没有
+  父轮次可以中断, 直接经创建者总线请求 `subagent` 委派, 与 AgentRunner 的中断处理
+  同一条路; 结果文本末尾附 `[subagent session: <id>]`, 错误对象带 `sessionId` 字段
 - `agentxx_subagent` 工具在模型侧不接受 `system_prompt` / `tools` /
   `enable_summarization` 三个参数: 工具自己填成调用会话当前的系统提示词，并要求子代理
   原样保留，对应参数 `keep_provided_system`；`tools=["*"]` 继承调用会话的工具；
@@ -2092,8 +2111,8 @@ AgentContext
 - 返回值必须由调用方持有到会话结束 (总线 handler 只持 `weak_ptr`)
 - **会话存储根独占**: agent 开始用某个存储根前先登记
   (`SessionClaims::claimStoreRoot`), 路径规范化后相同即冲突 (同一份磁盘会话只能由
-  一个 agent 写), 记 ERROR 并拒绝该 agent, 不等写库时才发现; 子代理默认没有会话存储
-  (不占用), agent 关闭时释放
+  一个 agent 写), 记 ERROR 并拒绝该 agent, 不等写库时才发现; 子代理开了会话存储时
+  按 (存储根, 子代理会话 id) 只占自己那一条会话, 没开存储的直通过; agent 关闭时释放
 - **加载快照分两段**: `plugins` 是进程角度 (每插件挂载数 / 挂载到哪些 agent / 清单资源 /
   禁用原因), `plugins_agent` 是本 agent 角度 (本挂载装了哪些插件 + 各插件实体计数),
   界面与诊断不必自己拼这两份事实
@@ -2102,8 +2121,8 @@ AgentContext
   `unschedulable`), 看“是不是插件在拖慢执行器”; 线程模型见
   [plugins.md](plugins.md) §15.3
 
-**子代理用量计入父会话**: 子代理有自己的 `AgentContext` / `SessionsManager`, 但没有
-`sessionStore`, 直接记账会丢掉。`AgentHost::spawnOneTask` 派生时把父上下文的记账目标
+**子代理用量计入父会话**: 子代理有自己的 `AgentContext` / `SessionsManager`, 直接记账会记进
+子代理自己的会话 (用户看不见)。`AgentHost::spawnOneTask` 派生时把父上下文的记账目标
 写进子上下文 (`AgentContext::usageAccountSessions` + `usageAccountSessionId`),
 模型调用 (`modelcall.cpp` 的 `recordUsage`) 优先记到该目标:
 

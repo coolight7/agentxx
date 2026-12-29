@@ -1899,8 +1899,6 @@ struct AsyncWorkOptions {
     utilxx_base::Json permissionDeny;
     /// 中断策略: -1 = 跟随配置, 0 = bubble, 1 = deny, 2 = allow
     int32_t interruptPolicy = -1;
-    /// 会话写入磁盘: -1 = 跟随配置, 0 = 否, 1 = 是
-    int32_t sessionStore     = -1;
     int64_t interruptTimeoutMs = 0;
     /// 运行时限 (毫秒; 0 = 不限制): 计时从起跑开始, 排队与延时不算
     /// - `kind=agent`: 到点置取消令牌, 引擎在检查点停下
@@ -1948,7 +1946,6 @@ struct AsyncWorkSpecKeep {
     std::string toolArgs;
     int32_t     kind               = 0;
     int32_t     interruptPolicy    = -1;
-    int32_t     sessionStore       = -1;
     int64_t     interruptTimeoutMs = 0;
     int64_t     runTimeoutMs       = 0;
     int64_t     delayMs            = 0;
@@ -1984,7 +1981,6 @@ inline AsyncWorkSpecKeep keepAsyncWorkOptions(const AsyncWorkOptions& opt) {
     k.toolArgs           = jsonText(opt.toolArgs);
     k.kind               = opt.toolName.empty() ? 0 : 1;
     k.interruptPolicy    = opt.interruptPolicy;
-    k.sessionStore       = opt.sessionStore;
     k.interruptTimeoutMs = opt.interruptTimeoutMs;
     k.runTimeoutMs       = opt.runTimeoutMs;
     k.delayMs            = opt.delayMs;
@@ -1999,7 +1995,6 @@ inline void fillAsyncWorkSpec(const AsyncWorkSpecKeep& keep, AgentxxPluginAsyncW
     spec.struct_size           = sizeof(AgentxxPluginAsyncWorkSpec);
     spec.kind                  = keep.kind;
     spec.interrupt_policy      = keep.interruptPolicy;
-    spec.session_store         = keep.sessionStore;
     spec.interrupt_timeout_ms  = keep.interruptTimeoutMs;
     spec.run_timeout_ms        = keep.runTimeoutMs;
     spec.session_id            = PluginStringView::from(keep.sessionId);

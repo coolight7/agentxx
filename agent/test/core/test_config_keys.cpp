@@ -394,19 +394,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          }}
     );
     out.push_back(
-        {"async_work.session_store",
-         "bool",
-         "true",
-         "async_work:\n  session_store: false\n",
-         "",
-         false,
-         "true",
-         "false",
-         [](const YamlAppConfig& cfg) {
-             return boolText(cfg.asyncWork.sessionStore);
-         }}
-    );
-    out.push_back(
         {"session.view_window_messages",
          "int (0 = 不淘汰)",
          "400",
