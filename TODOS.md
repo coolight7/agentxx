@@ -1,11 +1,6 @@
 # TODO
 - 调整 PluginChannelAgentIO 头文件位置
-- 应当const &:
-  - PluginGraphNode 构造函数参数 `AgentxxPluginGraphNodeTypeSpec  spec`
-  - PluginTool 构造函数参数 `AgentxxPluginToolSpec spec`
-  - PluginManager::qualifyEventTopic 不能放过 `client.*`，客户端插件事件也应当 plugin.client.*
-
-  - PluginTool 不保存 parametersJson_
+- PluginTool 不保存 parametersJson_
 
 - 配置 languageExplicit 疑似无用
 
@@ -48,10 +43,10 @@
 - planning 增加模式，自动在轮次完成时追加消息让模型确认停下
 - 生成 agentxx cli、HTTP、局域网发现 等使用说明的 skill，以便打包附带
 - 修正 history 的格式和说明
-- 部分插件更名
 - js kit 迁移到 js runtime
 - 插件测试迁移到各自的文件夹内
 - client 端反向注入tool到agent端，调用时转发
+- 模型分组配置，允许创建session时按负载自动选择，或是请求失败后切换模型
 
 - SVG/HTML绘制支持
 - 透视UI，虚拟现实/玻璃显示(车挡风玻璃、眼镜)
