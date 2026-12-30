@@ -16,6 +16,7 @@
 #include "agentxx/agent/io/embedded_client_agent_io.h"
 #include "agentxx/agent/io/user_input_json.h"
 #include "agentxx/agent/local_host_runtime.h"
+#include "agentxx/control/control_plane.h"
 #include "asio/executor_work_guard.hpp"
 #include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
@@ -611,6 +612,180 @@ asio::awaitable<void> testStandaloneSessionServerIO() {
     harness.shutdown();
 }
 
+// ---------------------------------------------------------------------------
+// 主运行壳与附加运行壳 (插件通道): 只有主运行壳改端点配置、设默认会话与启停控制面
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testRuntimePrimaryFlag() {
+    auto agent = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
+    RuntimeHarness harness{agent};
+    co_await asio::co_spawn(
+        harness.executor(),
+        [agent]() -> asio::awaitable<void> {
+            co_await agent->init();
+        },
+        asio::use_awaitable
+    );
+
+    auto host = agentxx::agent::AgentHost::create({.ioCtx = agent->ioCtx});
+    host->attachRoot(agent);
+
+    // 宿主已有的端点配置: 附加运行壳不能把它改掉
+    agentxx::agent::EndpointConfig hostEp;
+    hostEp.initialSyncTailCount = 42;
+    hostEp.deltaBufferCap       = 777;
+    hostEp.collectWindow        = std::chrono::milliseconds{123};
+    host->setEndpointConfig(hostEp);
+
+    // 控制面: 只有主运行壳设默认会话并启动它 (这里不开 HTTP, 只看状态)
+    agentxx::control::ControlPlane::Config planeCfg;
+    planeCfg.mode            = "tui";
+    planeCfg.enableHttp      = false;
+    planeCfg.enableDiscovery = false;
+    planeCfg.enableScheme    = false;
+    auto plane               = agentxx::control::ControlPlane::create(host, planeCfg);
+    plane->setDefaultSessionId("primary-session");
+
+    // 在 agent io 线程上读当前状态 (端点与控制面都不加锁, 只能在它们自己的线程上读)
+    struct HostState {
+        agentxx::agent::EndpointConfig endpointConfig;
+        std::string                     defaultSession;
+        bool                            planeStarted = false;
+        bool                            planeAttached = false;
+    };
+    auto readState = [&]() -> asio::awaitable<std::shared_ptr<HostState>> {
+        auto state = std::make_shared<HostState>();
+        co_await asio::co_spawn(
+            harness.executor(),
+            [host, plane, state]() -> asio::awaitable<void> {
+                state->endpointConfig = host->endpoint()->config();
+                state->defaultSession = plane->defaultSessionId();
+                state->planeStarted   = plane->started();
+                state->planeAttached  = host->controlPlane().get() == plane.get();
+                co_return;
+            },
+            asio::use_awaitable
+        );
+        co_return state;
+    };
+
+    auto makeChannelRuntime = [&](std::string sessionId) {
+        auto io = std::make_shared<RecordingClientIO>(harness.executor());
+        io->initSelf(io);
+        agent::LocalHostRuntime::Config cfg;
+        cfg.sessionId             = std::move(sessionId);
+        cfg.clientExecutor        = harness.executor();
+        cfg.skipInit              = true;
+        cfg.autoRequestComponents = false;
+        cfg.forwardInitProgress   = false;
+        cfg.loadPluginsInHost     = false;
+        cfg.historyTail           = 0;
+        cfg.host                  = host;
+        cfg.primaryRuntime        = false;
+        return LocalHostRuntime::create(agent, io, std::move(cfg));
+    };
+
+    // 1) 附加运行壳: 端点配置与控制面默认会话保持原样, 控制面也没被启动
+    auto channelA = makeChannelRuntime("channel-session");
+    XX_TEST_EXPECT_TRUE(channelA != nullptr);
+    if (!channelA) {
+        co_return;
+    }
+    channelA->start();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return channelA->running() && channelA->endpoint() != nullptr;
+    }));
+    {
+        auto state = co_await readState();
+        XX_TEST_EXPECT_EQ(state->endpointConfig.initialSyncTailCount, size_t{42});
+        XX_TEST_EXPECT_EQ(state->endpointConfig.deltaBufferCap, size_t{777});
+        XX_TEST_EXPECT_EQ(state->endpointConfig.collectWindow.count(), int64_t{123});
+        XX_TEST_EXPECT_EQ(state->defaultSession, std::string{"primary-session"});
+        XX_TEST_EXPECT_FALSE(state->planeStarted);
+        XX_TEST_EXPECT_TRUE(state->planeAttached);
+    }
+
+    // 2) 关掉附加运行壳: 不改默认会话, 也不停控制面
+    channelA->stop();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return !channelA->running();
+    }));
+    {
+        auto state = co_await readState();
+        XX_TEST_EXPECT_EQ(state->defaultSession, std::string{"primary-session"});
+        XX_TEST_EXPECT_TRUE(state->planeAttached);
+    }
+
+    // 3) 主运行壳: 设默认会话、启动控制面, 端点配置换成它给的
+    auto ioPrimary = std::make_shared<RecordingClientIO>(harness.executor());
+    ioPrimary->initSelf(ioPrimary);
+    agent::LocalHostRuntime::Config primaryCfg;
+    primaryCfg.sessionId             = "primary-session";
+    primaryCfg.clientExecutor        = harness.executor();
+    primaryCfg.skipInit              = true;
+    primaryCfg.autoRequestComponents = false;
+    primaryCfg.forwardInitProgress   = false;
+    primaryCfg.loadPluginsInHost     = false;
+    primaryCfg.host                  = host;
+    primaryCfg.initialSyncTailCount  = 12;
+    primaryCfg.deltaBufferCap        = 64;
+    primaryCfg.collectWindow         = std::chrono::milliseconds{200};
+    auto primaryRuntime              = LocalHostRuntime::create(agent, ioPrimary, std::move(primaryCfg));
+    XX_TEST_EXPECT_TRUE(primaryRuntime != nullptr);
+    if (!primaryRuntime) {
+        co_return;
+    }
+    primaryRuntime->start();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return primaryRuntime->running() && primaryRuntime->endpoint() != nullptr;
+    }));
+    {
+        auto state = co_await readState();
+        XX_TEST_EXPECT_EQ(state->endpointConfig.initialSyncTailCount, size_t{12});
+        XX_TEST_EXPECT_EQ(state->endpointConfig.deltaBufferCap, size_t{64});
+        XX_TEST_EXPECT_EQ(state->endpointConfig.collectWindow.count(), int64_t{200});
+        XX_TEST_EXPECT_EQ(state->defaultSession, std::string{"primary-session"});
+        XX_TEST_EXPECT_TRUE(state->planeStarted);
+    }
+
+    // 4) 主运行壳在跑时再开一个附加运行壳: 不改宿主的端点配置; 关掉它后控制面仍挂着
+    auto channelB = makeChannelRuntime("channel-session-2");
+    XX_TEST_EXPECT_TRUE(channelB != nullptr);
+    if (channelB) {
+        channelB->start();
+        XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+            return channelB->running() && channelB->endpoint() != nullptr;
+        }));
+        {
+            auto state = co_await readState();
+            XX_TEST_EXPECT_EQ(state->endpointConfig.initialSyncTailCount, size_t{12});
+            XX_TEST_EXPECT_EQ(state->endpointConfig.deltaBufferCap, size_t{64});
+            XX_TEST_EXPECT_EQ(state->defaultSession, std::string{"primary-session"});
+        }
+        channelB->stop();
+        XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+            return !channelB->running();
+        }));
+        auto state = co_await readState();
+        XX_TEST_EXPECT_EQ(state->defaultSession, std::string{"primary-session"});
+        XX_TEST_EXPECT_TRUE(state->planeAttached);
+        XX_TEST_EXPECT_TRUE(state->planeStarted);
+    }
+
+    // 5) 主运行壳停止: 控制面随之停止 (从 host 上拆开)
+    primaryRuntime->stop();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return !primaryRuntime->running();
+    }));
+    {
+        auto state = co_await readState();
+        XX_TEST_EXPECT_FALSE(state->planeAttached);
+    }
+
+    plane.reset();
+    co_await agent->shutdownAsync(std::chrono::seconds{10});
+    harness.shutdown();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -625,6 +800,7 @@ asio::awaitable<TestResult> run_local_host_runtime_tests() {
     co_await testRuntimeTurn();
     co_await testRuntimeStandalone();
     co_await testStandaloneSessionServerIO();
+    co_await testRuntimePrimaryFlag();
     co_return TestResult{g_srt_passed, g_srt_failed};
 }
 

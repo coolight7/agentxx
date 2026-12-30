@@ -12,12 +12,15 @@
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/io/ws_io_transport.h"
 #include "agentxx/agent/model_registry.h"
+#include "agentxx/control/agent_ws.h"
+#include "agentxx/control/control_plane.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/ui_desc/interrupt_presets.h"
 #include "utilxx/http_server.h"
 #include "utilxx/ws_client.h"
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
+#include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <asio/redirect_error.hpp>
 #include <asio/steady_timer.hpp>
@@ -2927,6 +2930,506 @@ static asio::awaitable<void> test_endpoint_multi_client() {
     client2->close();
     co_return;
 }
+
+// ---------------------------------------------------------------------------
+// 23. 控制面 `/agent` 入口: 来源与密码鉴权
+//     - 非本机来源: 未打开 public 回 not_public; 打开 public 后密码不对或未配置
+//       密码回 not_authorized; 密码正确才进到 host 端点并收到 ok 的 hello_ack
+//     - peer 为空 (进程内来源) 不做密码检查
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<std::optional<agentxx::agent::WireHelloAck>> runAgentWsHandshake(
+    const std::shared_ptr<agentxx::agent::AgentHost>& host,
+    asio::any_io_executor                              agentEx,
+    bool                                               isPublic,
+    const std::string&                                 password,
+    const std::string&                                 token,
+    const std::string&                                 peer
+) {
+    auto ex = co_await asio::this_coro::executor;
+
+    agentxx::control::ControlPlane::Config cfg;
+    cfg.mode              = "tui";
+    cfg.enableHttp        = false;
+    cfg.enableDiscovery   = false;
+    cfg.enableScheme      = false;
+    cfg.password          = password;
+    cfg.agentServerPublic = isPublic;
+    auto plane            = agentxx::control::ControlPlane::create(host, cfg);
+
+    auto pair   = agentxx::agent::ChannelAgentIOTransport::makePair(ex, agentEx);
+    auto client = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair.first));
+    auto server = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair.second));
+
+    asio::co_spawn(
+        agentEx,
+        keepAliveRun([plane, server, peer]() -> asio::awaitable<void> {
+            co_await agentxx::control::serveAgentWsConnection(*plane, server, peer);
+        }),
+        asio::detached
+    );
+
+    client->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireHello{token, agentxx::agent::WireProtocol::kVersion, {}}
+    });
+    auto                                        msg = co_await recvPumping(ex, client);
+    std::optional<agentxx::agent::WireHelloAck> ack;
+    if (msg) {
+        if (auto* a = std::get_if<agentxx::agent::WireHelloAck>(&*msg)) {
+            ack = *a;
+        }
+    }
+    // 关闭连接: 让服务端协程从收包循环里退出
+    client->close();
+    co_await testSleep(ex, std::chrono::milliseconds{80});
+    co_return ack;
+}
+
+static asio::awaitable<void> test_agent_ws_auth() {
+    auto agent = makeBareAgent();
+
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = agent->ioCtx;
+    auto host     = agentxx::agent::AgentHost::create(std::move(hostCfg));
+    host->attachRoot(agent);
+    agentxx::test::registerEndpointIo(agent->ioCtx);
+    const auto agentEx = agent->ioCtx->get_executor();
+
+    // 1) 未打开 public: 非本机来源直接拒绝, 与密码对不对无关
+    {
+        auto ack = co_await runAgentWsHandshake(
+            host,
+            agentEx,
+            /*isPublic=*/false,
+            "pw-123",
+            "pw-123",
+            "203.0.113.5:5555"
+        );
+        XX_TEST_EXPECT_HAS_VALUE(ack);
+        if (ack) {
+            XX_TEST_EXPECT_FALSE(ack->ok);
+            XX_TEST_EXPECT_TRUE(ack->error.starts_with("not_public"));
+        }
+    }
+    // 2) 打开 public + 错误密码
+    {
+        auto ack = co_await runAgentWsHandshake(
+            host,
+            agentEx,
+            /*isPublic=*/true,
+            "pw-123",
+            "wrong",
+            "203.0.113.5:5555"
+        );
+        XX_TEST_EXPECT_HAS_VALUE(ack);
+        if (ack) {
+            XX_TEST_EXPECT_FALSE(ack->ok);
+            XX_TEST_EXPECT_TRUE(ack->error.starts_with("not_authorized"));
+        }
+    }
+    // 3) 打开 public 但没配置密码: 非本机来源同样拒绝
+    {
+        auto ack = co_await runAgentWsHandshake(
+            host,
+            agentEx,
+            /*isPublic=*/true,
+            "",
+            "",
+            "203.0.113.5:5555"
+        );
+        XX_TEST_EXPECT_HAS_VALUE(ack);
+        if (ack) {
+            XX_TEST_EXPECT_FALSE(ack->ok);
+            XX_TEST_EXPECT_TRUE(ack->error.starts_with("not_authorized"));
+        }
+    }
+    // 4) 打开 public + 正确密码: 握手成功 (协议版本与能力来自端点)
+    {
+        auto ack = co_await runAgentWsHandshake(
+            host,
+            agentEx,
+            /*isPublic=*/true,
+            "pw-123",
+            "pw-123",
+            "203.0.113.5:5555"
+        );
+        XX_TEST_EXPECT_HAS_VALUE(ack);
+        if (ack) {
+            XX_TEST_EXPECT_TRUE(ack->ok);
+            XX_TEST_EXPECT_EQ(ack->protocolVersion, agentxx::agent::WireProtocol::kVersion);
+            XX_TEST_EXPECT_GE(ack->capabilities.size(), size_t{1});
+        }
+    }
+    // 5) 进程内来源 (peer 为空): 不做密码检查
+    {
+        auto ack = co_await runAgentWsHandshake(
+            host,
+            agentEx,
+            /*isPublic=*/false,
+            "pw-123",
+            "whatever",
+            ""
+        );
+        XX_TEST_EXPECT_HAS_VALUE(ack);
+        if (ack) {
+            XX_TEST_EXPECT_TRUE(ack->ok);
+        }
+    }
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 24. 控制面 HTTP 服务同时提供 `/agent`: TUI 配置下远程 WS 连接与进程内
+//     channel 连接落到同一个 host 端点与同一个 SessionRuntime
+//     - 两条连接各自关注同一会话, 都收到该会话的增量推送
+//     - 请求的应答只回发起连接
+// ---------------------------------------------------------------------------
+
+/// 一条连接收到的消息 (按顺序保存, 供按类型与条件查找)
+struct ConnectionInbox {
+    mutable std::mutex                       mu;
+    std::vector<agentxx::agent::WireMessage> messages;
+
+    void push(agentxx::agent::WireMessage msg) {
+        std::lock_guard<std::mutex> lock(mu);
+        messages.push_back(std::move(msg));
+    }
+
+    template<typename T, typename Pred>
+    bool has(Pred pred) const {
+        std::lock_guard<std::mutex> lock(mu);
+        for (const auto& m : messages) {
+            if (auto* p = std::get_if<T>(&m); p != nullptr && pred(*p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+/// 在用例 executor 上起接收循环, 把这条连接收到的消息放进 inbox
+static void startInboxReceiver(
+    asio::any_io_executor                                 ex,
+    std::shared_ptr<agentxx::agent::AgentIOTransportBase> transport,
+    std::shared_ptr<ConnectionInbox>                     inbox
+) {
+    asio::co_spawn(
+        ex,
+        keepAliveRun([transport, inbox]() -> asio::awaitable<void> {
+            for (;;) {
+                auto msg = co_await transport->recv();
+                if (!msg) {
+                    co_return;
+                }
+                inbox->push(std::move(*msg));
+            }
+        }),
+        asio::detached
+    );
+}
+
+/// 在用例 executor 上按条件轮询 (期间照常推进用例 executor 上的其它协程)
+static asio::awaitable<bool> waitConditionOn(
+    asio::any_io_executor  ex,
+    std::function<bool()>  cond,
+    int                    timeoutMs = 8000
+) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (cond()) {
+            co_return true;
+        }
+        asio::steady_timer         t(ex);
+        t.expires_after(std::chrono::milliseconds{10});
+        utilxx_base::AsioErrorCode ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    co_return cond();
+}
+
+/// 测试收尾: 停控制面与会话运行时, 停掉 agent io 线程
+static asio::awaitable<void> stopControlHttpTest(
+    asio::any_io_executor                                 ex,
+    const std::shared_ptr<agentxx::agent::AgentHost>&     host,
+    const std::shared_ptr<agentxx::control::ControlPlane>& plane,
+    const std::shared_ptr<asio::io_context>&              agentIoCtx,
+    const std::shared_ptr<asio::executor_work_guard<asio::io_context::executor_type>>& work,
+    std::thread&                                          ioThread
+) {
+    std::atomic<bool> planeStopped{false};
+    asio::post(*agentIoCtx, [plane, &planeStopped]() {
+        plane->stop();
+        planeStopped.store(true, std::memory_order_release);
+    });
+    (void)co_await waitConditionOn(ex, [&]() {
+        return planeStopped.load(std::memory_order_acquire);
+    });
+    std::atomic<bool> sessionsStopped{false};
+    asio::post(*agentIoCtx, [host, &sessionsStopped]() {
+        host->endpoint()->shutdownSessions();
+        sessionsStopped.store(true, std::memory_order_release);
+    });
+    (void)co_await waitConditionOn(ex, [&]() {
+        return sessionsStopped.load(std::memory_order_acquire);
+    });
+    {
+        asio::steady_timer         t(ex);
+        t.expires_after(std::chrono::milliseconds{200});
+        utilxx_base::AsioErrorCode ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    work->reset();
+    agentIoCtx->stop();
+    if (ioThread.joinable()) {
+        ioThread.join();
+    }
+}
+
+static asio::awaitable<void> test_control_http_agent_ws() {
+    auto       ex         = co_await asio::this_coro::executor;
+    auto       agent      = makeBareAgent();
+    const auto agentIoCtx = agent->ioCtx;
+
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = agentIoCtx;
+    auto host     = agentxx::agent::AgentHost::create(std::move(hostCfg));
+    host->attachRoot(agent);
+
+    agentxx::control::ControlPlane::Config planeCfg;
+    planeCfg.mode            = "tui";
+    planeCfg.host            = "127.0.0.1";
+    planeCfg.port            = 0;
+    planeCfg.password        = "ws-test-pw";
+    planeCfg.enableHttp      = true;
+    planeCfg.enableDiscovery = false;
+    planeCfg.enableScheme    = false;
+    auto plane               = agentxx::control::ControlPlane::create(host, planeCfg);
+
+    // agent io 线程: HTTP 服务、端点与会话运行时都在它上面跑
+    auto work = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
+        asio::make_work_guard(*agentIoCtx)
+    );
+    std::thread ioThread([io = agentIoCtx]() {
+        io->run();
+    });
+
+    // 启动控制面 (在 agent io 线程上) 并等监听端口就绪
+    std::atomic<uint16_t> readyPort{0};
+    asio::post(*agentIoCtx, [plane, &readyPort]() {
+        plane->start();
+        readyPort.store(plane->port(), std::memory_order_release);
+    });
+    if (!(co_await waitConditionOn(ex, [&]() {
+              return readyPort.load(std::memory_order_acquire) != 0;
+          }))) {
+        XX_TEST_EXPECT_TRUE(false);
+        co_await stopControlHttpTest(ex, host, plane, agentIoCtx, work, ioThread);
+        co_return;
+    }
+    const uint16_t port = readyPort.load(std::memory_order_acquire);
+    XX_TEST_EXPECT_TRUE(port != 0);
+
+    // ---- 连接 1: 进程内 channel (与 TUI 本地连接同一条路) ----
+    auto pair = agentxx::agent::ChannelAgentIOTransport::makePair(
+        ex,
+        agentIoCtx->get_executor()
+    );
+    auto channelClient
+        = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair.first));
+    auto channelServer
+        = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair.second));
+    auto channelInbox = std::make_shared<ConnectionInbox>();
+    startInboxReceiver(ex, channelClient, channelInbox);
+    asio::post(*agentIoCtx, [host, agentIoCtx, channelServer]() mutable {
+        auto endpoint = host->endpoint();
+        asio::co_spawn(
+            agentIoCtx->get_executor(),
+            keepAliveRun([endpoint, channelServer]() -> asio::awaitable<void> {
+                co_await endpoint->serveTransport(channelServer, {});
+            }),
+            asio::detached
+        );
+    });
+    channelClient->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireHello{"", agentxx::agent::WireProtocol::kVersion, {}}
+    });
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        return channelInbox->has<agentxx::agent::WireHelloAck>(
+            [](const agentxx::agent::WireHelloAck& ack) {
+                return ack.ok;
+            }
+        );
+    }));
+
+    // ---- 连接 2: `/agent` WebSocket (TUI 形态也开着这条路由) ----
+    agentxx::agent::WsAgentIOTransport::Config wsCfg;
+    wsCfg.heartbeatInterval = std::chrono::seconds{60};
+    utilxx::WsClientConfig clientCfg;
+    clientCfg.recvTimeout = std::chrono::seconds{10};
+    const auto wsUrl      = "ws://127.0.0.1:" + std::to_string(port) + "/agent";
+    auto       ws         = std::make_shared<agentxx::agent::WsAgentIOTransport>(
+        ex,
+        wsUrl,
+        planeCfg.password,
+        wsCfg,
+        clientCfg
+    );
+    const bool connected = co_await ws->connect(
+        agentxx::agent::WireHello{planeCfg.password, agentxx::agent::WireProtocol::kVersion, {}}
+    );
+    XX_TEST_EXPECT_TRUE(connected);
+    if (!connected) {
+        ws->close();
+        channelClient->close();
+        co_await stopControlHttpTest(ex, host, plane, agentIoCtx, work, ioThread);
+        co_return;
+    }
+    auto wsInbox = std::make_shared<ConnectionInbox>();
+    startInboxReceiver(ex, ws, wsInbox);
+
+    // ---- 两条连接关注同一个会话 ----
+    const std::string sessionId       = "control-ws-session";
+    const uint64_t    focusReqChannel = 7001;
+    const uint64_t    focusReqWs      = 7002;
+    channelClient->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireSessionFocus{
+            .agentId     = "root",
+            .sessionId   = sessionId,
+            .reqId       = focusReqChannel,
+            .historyTail = 0,
+        }
+    });
+    ws->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireSessionFocus{
+            .agentId     = "root",
+            .sessionId   = sessionId,
+            .reqId       = focusReqWs,
+            .historyTail = 0,
+        }
+    });
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        return channelInbox->has<agentxx::agent::WireReply>(
+                   [focusReqChannel](const agentxx::agent::WireReply& r) {
+                       return r.reqId == focusReqChannel && r.ok;
+                   }
+               )
+               && wsInbox->has<agentxx::agent::WireReply>(
+                   [focusReqWs](const agentxx::agent::WireReply& r) {
+                       return r.reqId == focusReqWs && r.ok;
+                   }
+               );
+    }));
+
+    // ---- 会话推送: 两条连接都收到同一条 delta ----
+    struct RuntimeSlot {
+        std::mutex                                      mu;
+        std::shared_ptr<agentxx::agent::SessionRuntime> runtime;
+    };
+    auto slot = std::make_shared<RuntimeSlot>();
+    asio::post(*agentIoCtx, [host, slot, sessionId]() {
+        auto                        runtime = host->endpoint()->findSessionRuntime("root", sessionId);
+        std::lock_guard<std::mutex> lock(slot->mu);
+        slot->runtime = std::move(runtime);
+    });
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        return slot->runtime != nullptr;
+    }));
+    asio::post(*agentIoCtx, [slot]() {
+        std::shared_ptr<agentxx::agent::SessionRuntime> runtime;
+        {
+            std::lock_guard<std::mutex> lock(slot->mu);
+            runtime = slot->runtime;
+        }
+        if (!runtime) {
+            return;
+        }
+        agentxx::agent::WireDelta delta;
+        delta.type = agentxx::agent::WireDelta::Type::TextToken;
+        delta.seq  = 1;
+        delta.text = "shared-session-delta";
+        runtime->publishFromSession(agentxx::agent::WireMessage{std::move(delta)});
+    });
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        const auto matchDelta = [](const ConnectionInbox& inbox) {
+            return inbox.has<agentxx::agent::WireDelta>(
+                [](const agentxx::agent::WireDelta& d) {
+                    return d.seq == 1 && d.text == "shared-session-delta";
+                }
+            );
+        };
+        return matchDelta(*channelInbox) && matchDelta(*wsInbox);
+    }));
+
+    // ---- 应答只回发起连接: WS 发的请求只回 WS ----
+    const uint64_t wsReqId = 7010;
+    ws->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireGetViewMessages{
+            .agentId   = "root",
+            .sessionId = sessionId,
+            .reqId     = wsReqId,
+        }
+    });
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        return wsInbox->has<agentxx::agent::WireReply>(
+            [wsReqId](const agentxx::agent::WireReply& r) {
+                return r.reqId == wsReqId;
+            }
+        );
+    }));
+    {
+        // 给可能串线的投递留一段时间
+        asio::steady_timer         t(ex);
+        t.expires_after(std::chrono::milliseconds{200});
+        utilxx_base::AsioErrorCode ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    XX_TEST_EXPECT_FALSE(channelInbox->has<agentxx::agent::WireReply>(
+        [wsReqId](const agentxx::agent::WireReply& r) {
+            return r.reqId == wsReqId;
+        }
+    ));
+
+    // ---- 反向: channel 发的请求只回 channel ----
+    const uint64_t channelReqId = 7011;
+    channelClient->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireGetContext{
+            .agentId   = "root",
+            .sessionId = sessionId,
+            .reqId     = channelReqId,
+        }
+    });
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        return channelInbox->has<agentxx::agent::WireReply>(
+            [channelReqId](const agentxx::agent::WireReply& r) {
+                return r.reqId == channelReqId;
+            }
+        );
+    }));
+    {
+        asio::steady_timer         t(ex);
+        t.expires_after(std::chrono::milliseconds{200});
+        utilxx_base::AsioErrorCode ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    XX_TEST_EXPECT_FALSE(wsInbox->has<agentxx::agent::WireReply>(
+        [channelReqId](const agentxx::agent::WireReply& r) {
+            return r.reqId == channelReqId;
+        }
+    ));
+
+    // ---- 收尾 ----
+    ws->close();
+    channelClient->close();
+    {
+        asio::steady_timer         t(ex);
+        t.expires_after(std::chrono::milliseconds{150});
+        utilxx_base::AsioErrorCode ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    co_await stopControlHttpTest(ex, host, plane, agentIoCtx, work, ioThread);
+    co_return;
+}
 // ---------------------------------------------------------------------------
 // 22. viewMessages 历史分页: 尾窗同步 + WireGetViewMessages 分页拉取
 //     (initialSyncTailCount>0 时首次接入仅同步末尾窗口; 客户端按绝对下标
@@ -4419,6 +4922,12 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     TEST_INFO << "  [remote] endpoint multi client..." << std::endl;
     co_await test_endpoint_multi_client();
+
+    TEST_INFO << "  [remote] agent ws auth..." << std::endl;
+    co_await test_agent_ws_auth();
+
+    TEST_INFO << "  [remote] control http agent ws..." << std::endl;
+    co_await test_control_http_agent_ws();
 
     TEST_INFO << "  [remote] view messages pagination..." << std::endl;
     co_await test_view_messages_pagination();
