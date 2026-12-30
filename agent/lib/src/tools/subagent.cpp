@@ -1,5 +1,4 @@
 #include "agentxx/tools/subagent.h"
-#include "agentxx/base/media_attachment.h"
 #include "agentxx/util/neograph_json_bridge.h"
 
 #include "agentxx/event/event_bus.h"

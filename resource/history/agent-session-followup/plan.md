@@ -105,6 +105,16 @@
 
 ## 4. 方案：其余项
 
+### 4.3 `agentxx_agent_run` 附件（项 3）
+
+1. `ReqAgentRun` 加 `attachments` 字段（`std::vector<agent::MediaAttachment>`）。
+2. 工具参数 `attachments` 是数组：字符串按路径/URL 解析（后缀定类型与 MIME，未知后缀按图片），
+   对象走 `MediaAttachment::fromJson`；数量上限沿用单条消息的 5 个，超出由参数校验拒绝。
+   `tools` 子模块不能直接引用 `agentxx/base/`，类型经 `event/events.h` 取得。
+3. `AgentHost::runAgentSession`：目标空闲时附件随队列项进入本轮；目标正在跑且带附件时按主会话规则
+   进队列作为下一轮（不解除暂停）；不带附件仍走 next-step 待注入输入。
+4. `prompt.cpp` 的 depict 与中英文设计文档同步。
+
 - 项 2、4、5、7 的方案在现状调查补充后填写。
 
 ## 5. 验证

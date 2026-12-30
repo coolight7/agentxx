@@ -100,7 +100,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `agentxx_codegraph_path` | 查找两符号间的调用流程径 |
 | | 实际注册 5 工具 (search/context/callers/callees/path; 日志 `loaded (6 tools)` 中的第 6 个是 client 侧 Info 段, 非 agent 工具); 仅当该插件经 yaml `plugin.list` 段配置加载且编译启用 `AGENTXX_ENABLE_PLUGIN_CODEGRAPH` 时注册 |
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
-| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (默认注册 `agent_task`); 等包含这条消息的轮次跑完后返回结果, 末尾附 `[agent session: <id>]`; 会话由主程序的会话登记表持有, 空闲 5 分钟回收、最多保留 5 个 |
+| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (默认注册 `agent_task`); `attachments` 随消息带媒体附件 (文件路径或 URL, 最多 5 个); 等包含这条消息的轮次跑完后返回结果, 末尾附 `[agent session: <id>]`; 会话由主程序的会话登记表持有, 空闲 5 分钟回收、最多保留 5 个 |
 | | `agentxx_agent_cancel` | 取消 agent 会话当前正在跑的轮次 (只取消当前轮, 队列置为暂停不清空, 下一次 `run` 解除暂停) |
 | | `agentxx_agent_query` | 查询 agent 会话 (`opt` = info / interrupt / result): 状态、待处理中断列表、最近一轮结果 |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
@@ -471,13 +471,14 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 (上下文压缩、后台 `kind=agent` 任务等), 不再注入给模型。
 
 ```
-父 agent LLM 发起 agentxx_agent_run {agent_type?, agentSessionId?, message}
+父 agent LLM 发起 agentxx_agent_run {agent_type?, agentSessionId?, message, attachments?}
   → AgentRunTool::execute_async → 总线请求 agentxx.agent.service.agent.run
   → AgentHost::runAgentSession
       → agentSessionId 空: createAgentSession 新建登记 (派生 agent 节点 + 会话)
       → 非空: 内存里有登记则复用; 没有则 loadAgentSession 从会话库加载 (会话不存在时返回错误)
       → 目标空闲: 消息进 Session 队列, 解除暂停, 启动驱动循环
-      → 目标正在跑 / 等中断: 登记为 next-step 待注入输入 (下一次 modelcall 注入), 不开新轮
+      → 目标正在跑 / 等中断: 登记为 next-step 待注入输入 (下一次 modelcall 注入), 不开新轮;
+        带附件时按主会话规则进队列作为下一轮
       → 等包含这条消息的轮次跑完 (驱动循环退出) 后返回; 正常结果末尾附 [agent session: <id>]
   → driveAgentSession (每个会话一个驱动循环)
       → 反复从 Session 队列取消息, 经统一轮次核心 runSessionTurnAsync 跑一轮

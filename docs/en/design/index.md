@@ -94,7 +94,7 @@ Rich suite of tools organized by functional categories. Core programming utiliti
 | | `agentxx_codegraph_path` | Finds call-chain paths connecting two symbols. |
 | | | 5 tools actually registered (search/context/callers/callees/path; the 6th count in the `loaded (6 tools)` log covers the client-side Info section, not an agent tool); registered only when configured in the YAML `plugins` section and compiled with `AGENTXX_ENABLE_PLUGIN_CODEGRAPH`. |
 | **Planning** | `agentxx_planning` | Two-layer task planning (Mermaid state diagrams + Todo lists + Memo notes; dual-sided plugin: plans persisted to `{dataDir}/plans/{thread}.json`, publishes `plugin.agentxx_planning.planning` events, renders on the client via a type-level tool renderer (live + replayed history) plus runtime decor and an Info section, resubscribes to `agentxx.agent.host.client_attached` for re-attach self-healing). |
-| **Agent Session** | `agentxx_agent_run` | Runs one user message on a new or existing agent session (empty `agentSessionId` = new; non-empty = continue on that session, loading it from the session store when it is not in memory); `agent_type` picks the template (default registered `agent_task`); waits for the turn containing the message to end and returns its result ending with `[agent session: <id>]`; sessions are held by the host session registry, idle ones are reclaimed after 5 minutes and at most 5 are kept |
+| **Agent Session** | `agentxx_agent_run` | Runs one user message on a new or existing agent session (empty `agentSessionId` = new; non-empty = continue on that session, loading it from the session store when it is not in memory); `agent_type` picks the template (default registered `agent_task`); `attachments` sends media files (paths or URLs, at most 5) with the message; waits for the turn containing the message to end and returns its result ending with `[agent session: <id>]`; sessions are held by the host session registry, idle ones are reclaimed after 5 minutes and at most 5 are kept |
 | | `agentxx_agent_cancel` | Cancels the turn currently running on the agent session (only the current turn; the queue is set to paused and not cleared; the next `run` clears the pause) |
 | | `agentxx_agent_query` | Queries an agent session (`opt` = info / interrupt / result): state, pending interrupt list, last turn result |
 | | `tool_skill_search` logic | Lazy tool/skill search: `ToolSkillSearchSubAgentTask` is only a system-prompt template (currently not registered as a standalone tool; retrieval logic is inlined by subagents on demand). |
@@ -296,7 +296,7 @@ service (`agentxx.agent.service.agent.run` / `.cancel` / `.query`); `SubAgentMan
 compaction, background `kind=agent` tasks) and are no longer injected into models.
 
 ```
-Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message}
+Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message, attachments?}
   → AgentRunTool::execute_async → bus request agentxx.agent.service.agent.run
   → AgentHost::runAgentSession
       → empty agentSessionId: createAgentSession registers a new session (agent node + session)
@@ -304,7 +304,8 @@ Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message}
         (returns an error when the session does not exist)
       → target idle: push the message into the Session queue, clear the pause, start the driver loop
       → target running / waiting for an interrupt: record it as a next-step pending input (injected at the
-        next model call), no new turn is started
+        next model call), no new turn is started; with attachments it is queued as the next turn instead
+        (same rule as the main session)
       → waits until the turn containing this message finishes (driver loop exits); a normal result ends with
         [agent session: <id>]
   → driveAgentSession (one driver loop per session)
