@@ -90,7 +90,7 @@ std::string generateUniqueSessionId() {
 /// loadConfiguredClientPlugins):
 /// - 端点经 setEventSink 注入 (AgentIOBase 关键路径事件 → 插件订阅分发)
 /// - TUI 额外经 setPluginManager 注入 (组件渲染/命令管线读取)
-/// - 注册 lib 内置工具 (agentxx_share_store/agentxx_subagent 等, 无对应插件)
+/// - 注册 lib 内置工具 (agentxx_share_store/agentxx_agent_run 等, 无对应插件)
 ///   的特化渲染器: 与插件渲染器同路径 (client io 线程执行 + 语义缓存),
 ///   须在任何工具消息渲染前完成
 template<typename IoT, typename AdapterT>

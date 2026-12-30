@@ -171,173 +171,18 @@ SubAgentTaskBase::SubAgentTaskBase(
 SubAgentTaskBase::~SubAgentTaskBase() {}
 
 SubAgentManagerTool::SubAgentManagerTool(
-    std::string_view                            in_nodeName,
     std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
 ) :
-    XXToolBase(in_nodeName, in_agentContext, true, false) {}
-
-std::string SubAgentManagerTool::get_name() const {
-    return "agentxx_subagent";
-}
-
-neograph::ChatTool SubAgentManagerTool::get_definition() const {
-    auto        agentPtr = agentContext.lock();
-    const auto& prompt   = agentPtr->agentConfig->prompt.toolPrompt[get_name()];
-
-    auto               subagentNameList = std::vector<std::string>{};
-    std::ostringstream subagentNameDepict;
-    if (agentPtr && agentPtr->agentTypes) {
-        subagentNameList = agentPtr->agentTypes->names();
-        subagentNameDepict << agentPtr->agentTypes->depicts();
-    }
-
-    // 任务项结构 (tasks 数组元素, 与顶层单任务字段一致)
-    const auto taskItemSchema = utilxx_base::Json{
-        {"type", "object"},
-        {
-         "properties", {
-                {
-                    "subagent",
-                    {
-                        {"type", "string"},
-                        // 注意: 必须用圆括号直接初始化 (而非 {} 列表初始化),
-                        // 否则重载决议会优先选择 initializer_list 构造函数,
-                        // 把 vector 包成单个元素产生 [[...]] 嵌套数组,
-                        // 生成非法 enum schema 导致严格校验的上游 (如 gpt-5.6-luna) HTTP 400
-                        {"enum", subagentNameList},
-                        {
-                            "description",
-                            fmt::format(
-                                "{}\n{}",
-                                prompt.getArg("subagent"),
-                                subagentNameDepict.str()
-                            ),
-                        },
-                    },
-                },
-                {
-                    "message",
-                    {
-                        {"type", "string"},
-                        {"description", prompt.getArg("message")},
-                    },
-                },
-                {
-                    "messages",
-                    {
-                        {"type", "array"},
-                        // Gemini 网关要求 array 类型必须带 items 字段 (缺失报
-                        // INVALID_ARGUMENT 400 "missing field"), 元素为消息对象
-                        {"items", {{"type", "object"}}},
-                        {"description", prompt.getArg("messages")},
-                    },
-                },
-                {
-                    "session_id",
-                    {
-                        {"type", "string"},
-                        {"description", prompt.getArg("session_id")},
-                    },
-                },
-                {
-                    "result_id",
-                    {
-                        {"type", "string"},
-                        {
-                            "description",
-                            "Optional task result id (used to identify this task's result "
-                            "when multiple tasks are submitted in one call; empty = numbered "
-                            "by task order)",
-                        },
-                    },
-                },
-            }, },
-        {"required", utilxx_base::Json::array({"subagent", "message"})},
-    };
-
-    utilxx_base::Json params = utilxx_base::Json{
-        {"type", "object"},
-        {
-         "properties", {
-                {
-                    "tasks",
-                    {
-                        {"type", "array"},
-                        {
-                            "description",
-                            "Optional batch of subagent tasks, each an object of "
-                            "{subagent, message, messages, session_id, result_id}. "
-                            "When provided "
-                            "(non-empty), the top-level single-task fields are ignored "
-                            "and all tasks run in parallel.",
-                        },
-                        {"items", taskItemSchema},
-                    },
-                },
-                {
-                    "subagent",
-                    {
-                        {"type", "string"},
-                        // 注意: 必须用圆括号直接初始化 (而非 {} 列表初始化),
-                        // 否则重载决议会优先选择 initializer_list 构造函数,
-                        // 把 vector 包成单个元素产生 [[...]] 嵌套数组,
-                        // 生成非法 enum schema 导致严格校验的上游 (如 gpt-5.6-luna) HTTP 400
-                        {"enum", utilxx_base::Json(subagentNameList)},
-                        {
-                            "description",
-                            fmt::format(
-                                "{}\n{}",
-                                prompt.getArg("subagent"),
-                                subagentNameDepict.str()
-                            ),
-                        },
-                    },
-                },
-                {
-                    "message",
-                    {
-                        {"type", "string"},
-                        {"description", prompt.getArg("message")},
-                    },
-                },
-                {
-                    "messages",
-                    {
-                        {"type", "array"},
-                        // 同 taskItemSchema: Gemini 要求 array 必须带 items
-                        {"items", {{"type", "object"}}},
-                        {"description", prompt.getArg("messages")},
-                    },
-                },
-                {
-                    "session_id",
-                    {
-                        {"type", "string"},
-                        {"description", prompt.getArg("session_id")},
-                    },
-                },
-            }, },
-        {
-         "required", utilxx_base::Json::array({"subagent", "message"}),
-         },
-    };
-    return {"agentxx_subagent", prompt.depict, agentxx::util::toNeographJson(params)};
-}
-
-asio::awaitable<agentxx::util::ToolResult>
-    SubAgentManagerTool::execute_async(const utilxx_base::Json& arguments
-) {
-    co_return co_await executeImpl(arguments, true);
-}
+    agentContext_(std::move(in_agentContext)) {}
 
 asio::awaitable<agentxx::util::ToolResult>
     SubAgentManagerTool::executeInternalAsync(const utilxx_base::Json& arguments
 ) {
-    co_return co_await executeImpl(arguments, false);
+    co_return co_await executeImpl(arguments);
 }
 
 asio::awaitable<agentxx::util::ToolResult>
-    SubAgentManagerTool::executeImpl(const utilxx_base::Json& arguments, bool modelCall) {
+    SubAgentManagerTool::executeImpl(const utilxx_base::Json& arguments) {
     // 统一批量委派 (单发与批量合并):
     // - `tasks` 数组非空: 批量模式 (每项一个子代理任务, 并行运行)
     // - 无 `tasks`: 单任务模式 (顶层 subagent/message 字段), 包装为 1 个 task
@@ -397,7 +242,7 @@ asio::awaitable<agentxx::util::ToolResult>
         tasks.push_back(parseTask(arguments));
     }
 
-    auto agentCtxPtr = agentContext.lock();
+    auto agentCtxPtr = agentContext_.lock();
     if (!agentCtxPtr) {
         throw std::runtime_error{"AgentContext not available"};
     }
@@ -452,30 +297,7 @@ asio::awaitable<agentxx::util::ToolResult>
     auto sessionId = arguments.value("sessionId", std::string{});
     auto resultId  = arguments.value("tool_call_id", std::string{});
 
-    if (modelCall) {
-        // 模型看到的工具定义里没有 system_prompt / tools / enable_summarization 三个参数,
-        // 这里按固定值填:
-        // - 系统提示词 = 调用会话当前的系统提示词, 并要求子代理原样保留
-        //   (不按子代理自己的配置重建)
-        // - 工具 = 继承调用会话的工具 ("*" 在派生时解成调用方 agent 的工具名白名单)
-        // - 上下文压缩 = 开
-        // 三个内部开关 (keep_provided_system / inherit_request_tools /
-        // disable_tool_execution) 同样不认模型传的值, 按上面的固定策略取值
-        const auto callerPrompt = callerSystemPrompt(agentCtxPtr, sessionId);
-        for (auto& task : tasks) {
-            task.systemPrompt              = callerPrompt;
-            task.tools                     = utilxx_base::Json::array({"*"});
-            task.enableSummarization       = true;
-            task.keepProvidedSystemMessage = !callerPrompt.empty();
-            task.inheritRequestTools       = false;
-            task.toolExecutionDisabled     = false;
-            // `sessionId` 是执行层注入的调用会话 id, 不是模型参数: 同上下文模式
-            // 只给内部调用方; 模型续跑子代理会话只走 `session_id`
-            task.sessionId.clear();
-        }
-    }
-
-    // 内部路径 (上下文压缩、事件等待等) 始终同步返回结果: 要后台跑由 `agentxx_async_run` 提交工具调用
+    // 内部路径 (上下文压缩、事件等待等) 始终同步返回结果
 
     // 中断参数: tasks 数组 (首次调用写入 graphData, 恢复时从中断结果提取)
     auto buildInterruptArg = [&]() {

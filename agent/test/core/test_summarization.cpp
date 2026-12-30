@@ -78,10 +78,9 @@ public:
     bool throwException = false;
 
     FakeSubAgentManagerTool(
-        std::string_view                            in_nodeName,
         std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
     ) :
-        SubAgentManagerTool(in_nodeName, std::move(in_agentContext)) {}
+        SubAgentManagerTool(std::move(in_agentContext)) {}
 
     asio::awaitable<agentxx::util::ToolResult> executeInternalAsync(const utilxx_base::Json& arguments
     ) override {
@@ -156,7 +155,7 @@ struct SummarizationTestEnv {
         ctx->agentConfig->prompt.appendSystemPromptMeta.clear();
 
         // 伪造 subagent 管理器 (压缩走 subagent 路径)
-        subagent = std::make_shared<FakeSubAgentManagerTool>("fake_subagent", ctx);
+        subagent = std::make_shared<FakeSubAgentManagerTool>(ctx);
         subagent->registerOnBus(ctx->bus);
 
         handle = std::make_shared<agentxx::middleware::SummarizationMiddlewareHandle>(
@@ -1662,7 +1661,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
 
         // 真实 SubAgentManagerTool (内置 `agentxx.agent_task` 已在上下文注册表里)
         auto realTool
-            = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", ctx);
+            = std::make_shared<agentxx::tools::SubAgentManagerTool>(ctx);
         realTool->registerOnBus(ctx->bus);
 
         const std::string sid = "sum_real_tool_thread";
@@ -2159,7 +2158,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
 
         // 真实 SubAgentManagerTool: 首次调用抛 NodeInterrupt (与生产一致)
         auto realTool
-            = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", ctx);
+            = std::make_shared<agentxx::tools::SubAgentManagerTool>(ctx);
         realTool->registerOnBus(ctx->bus);
 
         const std::string sid     = "sum_resume_tip_thread";

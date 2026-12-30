@@ -18,7 +18,7 @@ public:
 };
 
 /// subagent 委派管理中间件
-/// - 持有 [agentxx::tools::SubAgentManagerTool] (`agentxx_subagent` 执行服务), 并负责
+/// - 持有 [agentxx::tools::SubAgentManagerTool] (`service.subagent.execute` 执行服务), 并负责
 ///   其生命周期: 经 [registerOnBus] 在 EventBus 上注册 subagent 执行服务
 ///   (service.subagent.execute), 供 summarization 压缩等非 toolcall 路径调用
 /// - 按 [agentxx::agent::AgentConfig::enableSubagent] 决定是否把 agent 会话工具

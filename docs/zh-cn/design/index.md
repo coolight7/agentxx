@@ -184,7 +184,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
-| **SubagentManagerMiddleware** | agent 会话管理: 持有 `SubAgentManagerTool` 单实例 (`agentxx_subagent` 执行服务, `service.subagent.execute` 始终注册供上下文压缩等内部路径调用), 按 yaml `subagent.enable` 决定是否向模型注入 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 三个工具 |
+| **SubagentManagerMiddleware** | agent 会话管理: 持有 `SubAgentManagerTool` 单实例 (`service.subagent.execute` 执行服务, 始终注册供上下文压缩等内部路径调用), 按 yaml `subagent.enable` 决定是否向模型注入 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 三个工具 |
 | **AgentHost** | 进程级 agent 主程序: 主 agent 与子代理平等注册 (AgentNode), 派生独立 agent 运行子代理, 在根与每个子代理的全局总线上 serve service.subagent (委派扁平化: 嵌套委派与根委派同路径), HostBus 跨 agent 消息路由, 生命周期回收 |
 | **EventBridge** | 将 GraphEngine 事件翻译为 EventBus 强类型事件 |
 | **LogPrint** | 调试日志输出中间件 (条件编译，按配置控制日志级别) |
@@ -476,8 +476,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 模型侧的三个工具由 `SubagentManagerMiddlewareHandle` 注入 (按 `AgentConfig::enableSubagent`):
 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query`。它们只经本 agent 的总线
 请求主程序的 agent 会话服务 (`agentxx.agent.service.agent.run` / `.cancel` / `.query`);
-`SubAgentManagerTool` (`agentxx_subagent`) 与 `service.subagent.execute` 保留给内部路径
-(上下文压缩、后台 `kind=agent` 任务等), 不再注入给模型。
+`SubAgentManagerTool` 只做 `service.subagent.execute` 的执行服务, 留给内部路径
+(上下文压缩、后台 `kind=agent` 任务等) 使用。
 
 `agent_type` 取自调用者上下文里的 `AgentTypeRegistry` (`agentxx/agent/agent_type.h`, 每个 agent 一份):
 构造时登记内置 `agentxx.agent_task`, 插件经 `agentxx.agent_type` 接口表在自己的挂载里登记

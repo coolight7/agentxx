@@ -35,7 +35,7 @@ namespace plugin {
 namespace {
 
 /// 工具名 (与 lib 内置工具实现一致: agentxx::tools::SessionShareStoreTool /
-/// agentxx::tools::SubAgentManagerTool 以及 async_tools / async_emit 的工具族)
+/// agent 会话工具以及 async_tools / async_emit 的工具族)
 constexpr std::string_view kToolShareStore  = "agentxx_share_store";
 constexpr std::string_view kToolAgentRun    = "agentxx_agent_run";
 constexpr std::string_view kToolAgentCancel = "agentxx_agent_cancel";

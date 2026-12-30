@@ -142,7 +142,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
 | **SkillMiddleware** | Progressive discovery and loading of skill definitions (`SKILL.md`). |
 | **MemoryFileMiddleware** | Reads and caches context memory files; content is appended to the end of the system message (stable prefix, so upstream KV/prefix caching can hit it). |
 | **SummarizationMiddleware** | Token tracking and automatic context compaction, preventing model window overflow. |
-| **SubagentManagerMiddleware** | Agent session management: owns the `SubAgentManagerTool` singleton (`agentxx_subagent` execution service; `service.subagent.execute` stays registered for internal paths like context compaction), and per YAML `subagent.enable` decides whether to inject the three tools `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` for models. |
+| **SubagentManagerMiddleware** | Agent session management: owns the `SubAgentManagerTool` singleton (`service.subagent.execute` execution service, stays registered for internal paths like context compaction), and per YAML `subagent.enable` decides whether to inject the three tools `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` for models. |
 | **AgentHost** | Process-level agent host: Registers root agent and subagents as equal peers (`AgentNode`), spawning independent agents for subagent execution, serving `service.subagent` on both root and child global buses (flattening nested and root delegations into identical paths), routing inter-agent messages via `HostBus`, and handling lifecycle cleanup. It holds three process-wide services: `AsyncWorkService` (`async_work_service.h`, owns `AsyncWorkManager` in `async_work.h`: per-queue FIFO + quota; no global or nesting-depth limit), `SessionClaims` (`session_claims.h`: session store root and per-session exclusivity) and `HostMessaging` (`host_messaging.h`: local mailboxes and the A2A bridge). |
 | **EventBridge** | Translates internal GraphEngine events into strongly-typed EventBus events. |
 | **LogPrint** | Debug logging middleware (conditionally compiled, log levels controlled by configuration). |
@@ -295,9 +295,8 @@ maps cancellation or an unresolved interrupt into the response fields.
 The model-facing tools are injected by `SubagentManagerMiddlewareHandle` (per
 `AgentConfig::enableSubagent`): `agentxx_agent_run` / `agentxx_agent_cancel` /
 `agentxx_agent_query`. They only send a request on the local bus to the host's agent session
-service (`agentxx.agent.service.agent.run` / `.cancel` / `.query`); `SubAgentManagerTool`
-(`agentxx_subagent`) and `service.subagent.execute` stay for internal paths (context
-compaction, background `kind=agent` tasks) and are no longer injected into models.
+service (`agentxx.agent.service.agent.run` / `.cancel` / `.query`); `SubAgentManagerTool` only serves `service.subagent.execute` for internal paths (context
+compaction, background `kind=agent` tasks, etc.).
 
 `agent_type` comes from the caller context's `AgentTypeRegistry`
 (`agentxx/agent/agent_type.h`, one per agent): the built-in `agentxx.agent_task` is registered at

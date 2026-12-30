@@ -34,32 +34,25 @@ public:
     virtual ~SubAgentTaskBase();
 };
 
-class SubAgentManagerTool : public XXToolBase {
+/// 子代理执行服务 (总线请求-响应 service.subagent.execute)
+/// - 上下文压缩等内部路径经总线调用它: 校验任务参数后经
+///   MiddlewareContext::requestInterrupt 抛出子代理中断 (由 AgentRunner 转成批量委派)
+/// - 不是模型工具: 没有工具定义, 不向模型提供
+class SubAgentManagerTool {
 public:
 
-    SubAgentManagerTool(
-        std::string_view                            in_nodeName,
+    explicit SubAgentManagerTool(
         std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
     );
 
-    std::string get_name() const override;
-
-    neograph::ChatTool get_definition() const override;
-
-    /// 模型调用入口 (工具参数)
-    /// - 系统提示词 / 工具范围 / 上下文压缩三项不由模型给出: 固定为调用会话的系统提示词、
-    ///   继承调用会话的工具、开启上下文压缩 (参数里带了也忽略)
-    asio::awaitable<agentxx::util::ToolResult> execute_async(const utilxx_base::Json& arguments
-    ) override;
-
     /// 代码调用入口 (总线服务 service.subagent.execute, 上下文压缩等内部路径)
-    /// - 与 execute_async 的区别: system_prompt / tools / enable_summarization 仍按参数取值
+    /// - system_prompt / tools / enable_summarization 按参数取值
     /// - 虚函数: 测试可以换成伪造的子代理管理器 (只替这条路径)
     virtual asio::awaitable<agentxx::util::ToolResult> executeInternalAsync(
         const utilxx_base::Json& arguments
     );
 
-    ~SubAgentManagerTool() override;
+    ~SubAgentManagerTool();
 
     /// 在 EventBus 上注册 subagent 执行服务 (service.subagent.execute)
     void registerOnBus(const std::shared_ptr<agentxx::events::EventBus>& bus);
@@ -69,16 +62,12 @@ public:
 
 private:
 
-    /// execute_async / executeInternalAsync 的共同实现
-    /// - modelCall = true: 模型调用, 系统提示词 / 工具 / 上下文压缩三项按固定值填充
-    /// - modelCall = false: 代码调用, 三项按参数取值
-    asio::awaitable<agentxx::util::ToolResult> executeImpl(
-        const utilxx_base::Json& arguments,
-        bool                     modelCall
-    );
+    /// executeInternalAsync 的实现
+    asio::awaitable<agentxx::util::ToolResult> executeImpl(const utilxx_base::Json& arguments);
 
-    std::weak_ptr<agentxx::events::EventBus> registeredBus_;
-    size_t                                   executeServerId_ = 0;
+    std::weak_ptr<agentxx::agent::AgentContext> agentContext_;
+    std::weak_ptr<agentxx::events::EventBus>    registeredBus_;
+    size_t                                      executeServerId_ = 0;
 };
 
 /// agent 会话工具的共同部分: 经 `Topic::AgentService` 请求 AgentHost 驱动 agent 会话
@@ -173,7 +162,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
 /// 子代理结果 key 规则: (tool_call_id + "_") + (result_id | 任务序号)
 /// - 前缀避免同一轮多个中断的序号 key 互相覆盖
 /// - 写入侧 (中断处理循环 buildSubagentResumeValues) 与读取侧
-///   (SubAgentManagerTool::execute_async) 必须使用同一函数
+///   (SubAgentManagerTool::executeInternalAsync 的结果提取) 必须使用同一函数
 inline std::string
     makeSubagentResumeKey(std::string_view toolCallId, std::string_view resultId, size_t idx) {
     auto key = resultId.empty() ? std::to_string(idx) : std::string{resultId};

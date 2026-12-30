@@ -1,21 +1,19 @@
-// SubAgentManagerTool (`agentxx_subagent` 工具) 单元测试
+// SubAgentManagerTool (`service.subagent.execute` 执行服务) 单元测试
 //
 // 设计要点 (见 [subagent.h](/agent/lib/include/agentxx/tools/subagent.h)):
-// - 注册表只保存静态元数据 (SubAgentTaskBase); 实际执行由 AgentHost 派生
-//   独立 agent 完成 (中断委派), 本模块聚焦工具层行为:
-//   1) 可用性: 工具名/定义 schema (enum 列表随注册表更新, required 字段,
-//      tasks 数组结构)
-//   2) 参数校验错误: 空 subagent / 空 message+messages / 未知 subagent
+// - 模型工具 `agentxx_subagent` 已删除, 类只保留上下文压缩等内部路径用的总线服务:
+//   1) 参数校验错误: 空 subagent / 空 message+messages / 未知 subagent
 //      名 / AgentContext 失效 → 均抛异常 (std::invalid_argument /
 //      std::runtime_error), 而非返回编码后的错误 JSON 或崩溃
-//   3) 中断流程: 合法请求首次调用抛 NodeInterrupt 并存储中断参数
+//   2) 中断流程: 合法请求首次调用抛 NodeInterrupt 并存储中断参数
 //      (interruptArgs: name="subagent", tasks 数组字段完整映射, resultId)
-//   4) resume 结果提取: 预置 interruptResult 后按 makeSubagentResumeKey 规则
+//   3) resume 结果提取: 预置 interruptResult 后按 makeSubagentResumeKey 规则
 //      提取; 单任务返回纯文本 / 多任务返回 json 数组 / 缺失 key 的任务跳过 /
 //      resultId 为空时按任务序号生成默认值 (summarization 直接调用路径)
-//   5) parseSubagentBatchFromInterrupt: 统一批量语义解析 + 旧单发格式兼容
-//   6) 写入侧 buildSubagentResumeValues 与读取侧 execute_async 的 key 规则
-//      一致 (含 hasError 任务写 {"error": ...})
+//   4) parseSubagentBatchFromInterrupt: 统一批量语义解析 + 旧单发格式兼容
+//   5) 写入侧 buildSubagentResumeValues 与读取侧结果提取的 key 规则一致
+//      (含 hasError 任务写 {"error": ...})
+//   6) agent 类型注册表: 命名规则 / 重名拒绝 / 只能按同名 owner 注销
 
 #include "agentxx-test/core/test_subagent_tool.h"
 
@@ -57,7 +55,7 @@ struct SubagentToolEnv {
         ctx                          = std::make_shared<agentxx::agent::AgentContext>();
         ctx->agentConfig             = std::make_shared<agentxx::agent::AgentConfig>();
         ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
-        tool = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", ctx);
+        tool = std::make_shared<agentxx::tools::SubAgentManagerTool>(ctx);
     }
 
     /// 注册一个 agent 类型模板 (名字按 `agentxx.` 族给出)
@@ -100,99 +98,10 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
     g_sat_passed = 0;
     g_sat_failed = 0;
 
-    // ==================== 可用性: 工具名与定义 schema ====================
+    // ==================== agent 类型注册表 ====================
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
-
-        // 工具名固定为 agentxx_subagent (LLM 侧调用名)
-        XX_TEST_EXPECT_EQ(env->tool->get_name(), std::string{"agentxx_subagent"});
-
-        // 未额外登记时定义即可生成: enum 只有内置的 `agentxx.agent_task`
-        {
-            const auto def = env->tool->get_definition();
-            XX_TEST_EXPECT_EQ(def.name, std::string{"agentxx_subagent"});
-            const auto& params = def.parameters;
-            XX_TEST_EXPECT_TRUE(params.is_object());
-            XX_TEST_EXPECT_EQ(params.value("type", std::string{}), std::string{"object"});
-            // required 字段: LLM 必须提供 subagent 与 message
-            const auto& required = params["required"];
-            XX_TEST_EXPECT_TRUE(required.is_array() && required.size() == 2);
-            bool hasSubagentReq = false, hasMessageReq = false;
-            for (const auto& r : required) {
-                if (r == "subagent") {
-                    hasSubagentReq = true;
-                }
-                if (r == "message") {
-                    hasMessageReq = true;
-                }
-            }
-            XX_TEST_EXPECT_TRUE(hasSubagentReq && hasMessageReq);
-            // 顶层属性齐备
-            const auto& props = params["properties"];
-            for (const char* key :
-                 {"tasks", "subagent", "message", "messages", "session_id"}) {
-                XX_TEST_EXPECT_TRUE(props.contains(key));
-            }
-            // 系统提示词 / 工具 / 上下文压缩三项不由模型选: 工具定义里没有这三个参数
-            for (const char* removed : {"system_prompt", "tools", "enable_summarization"}) {
-                XX_TEST_EXPECT_FALSE(props.contains(removed));
-            }
-            // enum 只有内置模板
-            XX_TEST_EXPECT_TRUE(props["subagent"]["enum"].is_array());
-            XX_TEST_EXPECT_EQ(props["subagent"]["enum"].size(), size_t{1});
-            XX_TEST_EXPECT_EQ(
-                props["subagent"]["enum"][0].get<std::string>(),
-                std::string{agentxx::agent::kDefaultAgentType}
-            );
-        }
-
-        // 注册后 enum 同步更新且描述携带注册表内容
-        env->registerTask("agentxx.researcher", "Do research");
-        env->registerTask("agentxx.coder", "Write code");
-        {
-            const auto  def     = env->tool->get_definition();
-            const auto& topEnum = def.parameters["properties"]["subagent"]["enum"];
-            XX_TEST_EXPECT_EQ(topEnum.size(), size_t{3});
-            bool hasResearcher = false, hasCoder = false;
-            for (const auto& e : topEnum) {
-                if (e == "agentxx.researcher") {
-                    hasResearcher = true;
-                }
-                if (e == "agentxx.coder") {
-                    hasCoder = true;
-                }
-            }
-            XX_TEST_EXPECT_TRUE(hasResearcher && hasCoder);
-            // 描述中包含注册表的 depict 文本 (LLM 据此选择)
-            const auto& desc = def.parameters["properties"]["subagent"]["description"];
-            XX_TEST_EXPECT_TRUE(desc.is_string());
-            XX_TEST_EXPECT_TRUE(desc.get<std::string>().find("Do research") != std::string::npos);
-            XX_TEST_EXPECT_TRUE(desc.get<std::string>().find("Write code") != std::string::npos);
-
-            // tasks 数组元素 schema 同样携带 enum
-            const auto& taskItems = def.parameters["properties"]["tasks"]["items"];
-            XX_TEST_EXPECT_TRUE(taskItems.is_object());
-            const auto& taskEnum = taskItems["properties"]["subagent"]["enum"];
-            XX_TEST_EXPECT_EQ(taskEnum.size(), size_t{3});
-            // 任务项 required: subagent + message
-            const auto& taskRequired = taskItems["required"];
-            bool        tHasSubagent = false, tHasMessage = false;
-            for (const auto& r : taskRequired) {
-                if (r == "subagent") {
-                    tHasSubagent = true;
-                }
-                if (r == "message") {
-                    tHasMessage = true;
-                }
-            }
-            XX_TEST_EXPECT_TRUE(tHasSubagent && tHasMessage);
-            // 任务项 schema 同样没有那三个参数
-            const auto& taskProps = taskItems["properties"];
-            for (const char* removed : {"system_prompt", "tools", "enable_summarization"}) {
-                XX_TEST_EXPECT_FALSE(taskProps.contains(removed));
-            }
-        }
 
         // 注册表: 内置项 + 命名规则 + 重名拒绝
         {
@@ -249,7 +158,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             bool threw = false;
             try {
-                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
                     {"message", "m"}
                 });
             } catch (const std::invalid_argument& e) {
@@ -265,7 +174,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             bool threw = false;
             try {
-                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
                     {"subagent", "agentxx.alpha"}
                 });
             } catch (const std::invalid_argument& e) {
@@ -294,7 +203,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             };
             bool threwInterrupt = false;
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
                 threwInterrupt = true;
             }
@@ -307,7 +216,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             env->registerTask("agentxx.beta", "B");
             bool threw = false;
             try {
-                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
                     {"subagent", "nope"},
                     {"message",  "m"   },
                 });
@@ -325,7 +234,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             env->resetInterruptState();
             bool threw = false;
             try {
-                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
                     {"tasks",
                      utilxx_base::Json::array(
                          {utilxx_base::Json{{"subagent", "agentxx.alpha"}, {"message", "ok"}},
@@ -348,7 +257,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             env->resetInterruptState();
             bool threw = false;
             try {
-                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
                     {"subagent",   "agentxx.alpha"},
                     {"session_id", "sub-1"},
                     {"messages",
@@ -371,7 +280,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             env->resetInterruptState();
             bool threw = false;
             try {
-                (void)co_await env->tool->execute_async(utilxx_base::Json{
+                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
                     {"subagent",   "agentxx.alpha"},
                     {"session_id", "sub-1"},
                 });
@@ -389,12 +298,11 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         // --- F. AgentContext 失效 (weak_ptr 过期) → 抛错而非崩溃 ---
         {
             auto orphanTool = std::make_shared<agentxx::tools::SubAgentManagerTool>(
-                "orphan",
                 std::weak_ptr<agentxx::agent::AgentContext>{}
             );
             bool threw = false;
             try {
-                (void)co_await orphanTool->execute_async(utilxx_base::Json{
+                (void)co_await orphanTool->executeInternalAsync(utilxx_base::Json{
                     {"subagent", "agentxx.alpha"},
                     {"message",  "m"    },
                 });
@@ -415,7 +323,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             envNoMctx->registerTask("agentxx.alpha", "A");
             bool threw = false;
             try {
-                (void)co_await envNoMctx->tool->execute_async(utilxx_base::Json{
+                (void)co_await envNoMctx->tool->executeInternalAsync(utilxx_base::Json{
                     {"subagent", "agentxx.alpha"},
                     {"message",  "m"    },
                 });
@@ -436,173 +344,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         auto env = std::make_shared<SubagentToolEnv>();
         env->registerTask("agentxx.worker", "W");
 
-        // 模型侧固定值: 调用会话的 system 提示词 + 继承调用会话的工具 + 开着压缩
-        const auto callerPrompt = env->ctx->buildSystemPromptStable(env->sessionId);
-
-        // --- A. 批量任务: 三项固定, message/sessionId/result_id 照旧转发 ---
-        {
-            env->resetInterruptState();
-            utilxx_base::Json args{
-                {"tasks",
-                 utilxx_base::Json::array(
-                     {utilxx_base::Json{
-                          {"subagent", "agentxx.worker"},
-                          // 模型传了也忽略: 工具定义里已经没有这三个参数
-                          {"system_prompt", "sp-1"},
-                          {"message", "task one"},
-                          {"session_id", "resume-1"},
-                          {"sessionId", "ctx-thread-1"},
-                          {"tools", utilxx_base::Json::array({"agentxx_share_store"})},
-                          {"enable_summarization", false},
-                          {"result_id", "rid-1"},
-                      },
-                      utilxx_base::Json{
-                          {"subagent", "agentxx.worker"},
-                          {"message", "task two"},
-                      }}
-                 )                             },
-                {"sessionId",    env->sessionId},
-                {"tool_call_id", "call_batch"  },
-            };
-            bool threwInterrupt = false;
-            try {
-                (void)co_await env->tool->execute_async(args);
-            } catch (const neograph::graph::NodeInterrupt&) {
-                threwInterrupt = true;
-            }
-            XX_TEST_EXPECT_TRUE(threwInterrupt);
-
-            const auto& stored = env->interruptArgs();
-            XX_TEST_EXPECT_EQ(stored.size(), size_t{1});
-            const auto& arg = stored[0];
-            XX_TEST_EXPECT_EQ(arg.name, std::string{"subagent"});
-            XX_TEST_EXPECT_EQ(arg.resultId, std::string{"call_batch"});
-            const auto& tasks = arg.arg["tasks"];
-            XX_TEST_EXPECT_TRUE(tasks.is_array());
-            XX_TEST_EXPECT_EQ(tasks.size(), size_t{2});
-            // 任务 1: 系统提示词 / 工具 / 压缩三项按固定值写入, 不看模型传的参数
-            XX_TEST_EXPECT_EQ(tasks[0].value("subagent", std::string{}), std::string{"agentxx.worker"});
-            XX_TEST_EXPECT_TRUE(!callerPrompt.empty());
-            XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
-            XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"task one"});
-            // `sessionId` 是执行层注入的调用会话 id: 模型调用不认它 (同上下文模式
-            // 只给内部调用方), 不写入中断参数
-            XX_TEST_EXPECT_FALSE(tasks[0].contains("sessionId"));
-            // 模型经 `session_id` 续跑子代理会话: 原样转发
-            XX_TEST_EXPECT_EQ(
-                tasks[0].value("session_id", std::string{}),
-                std::string{"resume-1"}
-            );
-            XX_TEST_EXPECT_TRUE(tasks[0]["tools"].is_array());
-            XX_TEST_EXPECT_EQ(tasks[0]["tools"].size(), size_t{1});
-            XX_TEST_EXPECT_EQ(tasks[0]["tools"][0].get<std::string>(), std::string{"*"});
-            XX_TEST_EXPECT_TRUE(tasks[0]["enable_summarization"].is_boolean());
-            XX_TEST_EXPECT_TRUE(tasks[0]["enable_summarization"].get<bool>());
-            // 给了系统提示词 → 子代理原样保留 (按调用会话的提示词跑)
-            XX_TEST_EXPECT_TRUE(tasks[0].value("keep_provided_system", false));
-            XX_TEST_EXPECT_EQ(tasks[0].value("result_id", std::string{}), std::string{"rid-1"});
-            // 任务 2: 只给必填字段, 固定值一样写入; 可选字段不写入
-            XX_TEST_EXPECT_EQ(tasks[1].value("message", std::string{}), std::string{"task two"});
-            XX_TEST_EXPECT_EQ(tasks[1].value("system_prompt", std::string{}), callerPrompt);
-            XX_TEST_EXPECT_EQ(tasks[1]["tools"][0].get<std::string>(), std::string{"*"});
-            XX_TEST_EXPECT_TRUE(tasks[1]["enable_summarization"].get<bool>());
-            XX_TEST_EXPECT_FALSE(tasks[1].contains("sessionId"));
-            XX_TEST_EXPECT_FALSE(tasks[1].contains("result_id"));
-        }
-
-        // --- B. 单任务模式 (顶层字段): 包装为 1 个 task, resultId 取 tool_call_id ---
-        {
-            env->resetInterruptState();
-            utilxx_base::Json args{
-                {"subagent",      "agentxx.worker"      },
-                {"system_prompt", "solo-sp"     },
-                {"message",       "solo task"   },
-                {"session_id",    "resume-solo" },
-                {"sessionId",     env->sessionId},
-                {"tool_call_id",  "call_solo"   },
-            };
-            bool threwInterrupt = false;
-            try {
-                (void)co_await env->tool->execute_async(args);
-            } catch (const neograph::graph::NodeInterrupt&) {
-                threwInterrupt = true;
-            }
-            XX_TEST_EXPECT_TRUE(threwInterrupt);
-            const auto& stored = env->interruptArgs();
-            XX_TEST_EXPECT_EQ(stored.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(stored[0].name, std::string{"subagent"});
-            XX_TEST_EXPECT_EQ(stored[0].resultId, std::string{"call_solo"});
-            const auto& tasks = stored[0].arg["tasks"];
-            XX_TEST_EXPECT_EQ(tasks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"solo task"});
-            // 模型传的 system_prompt 被忽略, 用调用会话的系统提示词
-            XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
-            // 续跑参数原样转发; 注入的调用会话 id 不写入
-            XX_TEST_EXPECT_EQ(tasks[0].value("session_id", std::string{}), std::string{"resume-solo"});
-            XX_TEST_EXPECT_FALSE(tasks[0].contains("sessionId"));
-        }
-
-        // --- C. 三个内部开关 (keep_provided_system / inherit_request_tools /
-        //        disable_tool_execution) 模型侧不认 ---
-        // 它们只给代码调用方 (上下文压缩等) 用; 模型传了也按固定策略取值:
-        // 系统提示词保留、不继承父会话的请求工具定义、正常执行工具
-        {
-            env->resetInterruptState();
-            utilxx_base::Json args{
-                {"tasks",
-                 utilxx_base::Json::array(
-                     {utilxx_base::Json{
-                          {"subagent", "agentxx.worker"},
-                          {"message", "compress"},
-                          {"sessionId", env->sessionId},
-                          {"keep_provided_system", true},
-                          {"inherit_request_tools", true},
-                          {"disable_tool_execution", true},
-                      },
-                      utilxx_base::Json{
-                          {"subagent", "agentxx.worker"},
-                          {"message", "plain"},
-                          {"sessionId", env->sessionId},
-                      }}
-                 )                             },
-                {"sessionId",    env->sessionId},
-                {"tool_call_id", "call_switch" },
-            };
-            bool threwInterrupt = false;
-            try {
-                (void)co_await env->tool->execute_async(args);
-            } catch (const neograph::graph::NodeInterrupt&) {
-                threwInterrupt = true;
-            }
-            XX_TEST_EXPECT_TRUE(threwInterrupt);
-
-            const auto& stored = env->interruptArgs();
-            XX_TEST_EXPECT_EQ(stored.size(), size_t{1});
-            const auto& tasks = stored[0].arg["tasks"];
-            XX_TEST_EXPECT_EQ(tasks.size(), size_t{2});
-            // 两个任务都只有固定的那一项 (保留系统提示词), 另两个开关不写
-            for (size_t i = 0; i < tasks.size(); ++i) {
-                XX_TEST_EXPECT_TRUE(tasks[i].value("keep_provided_system", false));
-                XX_TEST_EXPECT_FALSE(tasks[i].contains("inherit_request_tools"));
-                XX_TEST_EXPECT_FALSE(tasks[i].contains("disable_tool_execution"));
-            }
-            // 读取端 (AgentRunner 派发前) 解析出的开关与中断参数一致
-            agentxx::middleware::InterruptHandleArg handleArg;
-            handleArg.name = "subagent";
-            handleArg.arg  = stored[0].arg;
-            auto batch     = agentxx::tools::parseSubagentBatchFromInterrupt(
-                handleArg,
-                "parent-agent",
-                env->sessionId,
-                nullptr
-            );
-            XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{2});
-            XX_TEST_EXPECT_TRUE(batch.tasks[0].keepProvidedSystemMessage);
-            XX_TEST_EXPECT_FALSE(batch.tasks[0].inheritRequestTools);
-            XX_TEST_EXPECT_FALSE(batch.tasks[0].toolExecutionDisabled);
-        }
-
-        // --- D. 代码调用入口 (executeInternalAsync): 三项与三个开关都按参数取值 ---
+        // --- D. 内部调用入口 (executeInternalAsync): 三项与三个开关都按参数取值 ---
         // 上下文压缩经总线服务 service.subagent.execute 走这条路: tools=[] /
         // 压缩关 / 保留 system / 继承请求工具定义 / 不执行工具
         {
@@ -677,7 +419,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tool_call_id", "call_A"      },
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             // 写入侧按 key 规则写回结果
@@ -688,7 +430,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                     {"call_A_rid-A", "single result text"}
             }
             );
-            auto r = (co_await env->tool->execute_async(args)).text;
+            auto r = (co_await env->tool->executeInternalAsync(args)).text;
             XX_TEST_EXPECT_EQ(r, std::string{"single result text"});
         }
 
@@ -713,7 +455,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tool_call_id", "call_B"      },
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
@@ -725,7 +467,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                     {"call_B_r1", "first result" },
             }
             );
-            auto r      = (co_await env->tool->execute_async(args)).text;
+            auto r      = (co_await env->tool->executeInternalAsync(args)).text;
             auto parsed = utilxx_base::Json::parse(r);
             XX_TEST_EXPECT_TRUE(parsed.is_array());
             XX_TEST_EXPECT_EQ(parsed.size(), size_t{2});
@@ -747,7 +489,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 // 注意: 无 tool_call_id (压缩中间件直接调用)
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
@@ -757,7 +499,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                     {"1", "summary text"}
             }
             );
-            auto r = (co_await env->tool->execute_async(args)).text;
+            auto r = (co_await env->tool->executeInternalAsync(args)).text;
             XX_TEST_EXPECT_EQ(r, std::string{"summary text"});
         }
 
@@ -771,7 +513,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tool_call_id", "call_D"      },
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
@@ -781,7 +523,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                     {"call_D_1", utilxx_base::Json{{"error", "subagent failed"}}},
             }
             );
-            auto r = (co_await env->tool->execute_async(args)).text;
+            auto r = (co_await env->tool->executeInternalAsync(args)).text;
             XX_TEST_EXPECT_EQ(r, std::string{R"({"error":"subagent failed"})"});
         }
 
@@ -806,7 +548,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tool_call_id", "call_E"      },
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             // 仅写入 r2 的结果 (r1 缺失, 如主程序超时未应答)
@@ -817,7 +559,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                     {"call_E_r2", "only second"}
             }
             );
-            auto r = (co_await env->tool->execute_async(args)).text;
+            auto r = (co_await env->tool->executeInternalAsync(args)).text;
             // outputs 只剩 1 个 → 返回纯文本
             XX_TEST_EXPECT_EQ(r, std::string{"only second"});
         }
@@ -832,7 +574,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 // 无 tool_call_id
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
@@ -843,7 +585,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                     {"legacy_key", "fallback string"}
             }
             );
-            auto r = (co_await env->tool->execute_async(args)).text;
+            auto r = (co_await env->tool->executeInternalAsync(args)).text;
             XX_TEST_EXPECT_EQ(r, std::string{"fallback string"});
         }
     }
@@ -981,7 +723,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
     // ===== 写入-读取两侧的 key 规则往返一致 (build ↔ extract) =====
 
     {
-        // 写入侧 (agent_runner 中断循环) 与读取侧 (execute_async) 共用
+        // 写入侧 (agent_runner 中断循环) 与读取侧 (executeImpl 结果提取) 共用
         // makeSubagentResumeKey; 此处模拟完整 resume 往返验证规则一致
 
         // --- A. 正常任务: content 以 json string 写入 → 读取还原纯文本 ---
@@ -1018,7 +760,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tool_call_id", "tc_closed_loop"},
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
@@ -1026,7 +768,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 agentxx::middleware::MiddlewareContext::graphDataKey_interruptResult,
                 resumeValues
             );
-            auto r      = (co_await env->tool->execute_async(args)).text;
+            auto r      = (co_await env->tool->executeInternalAsync(args)).text;
             auto parsed = utilxx_base::Json::parse(r);
             XX_TEST_EXPECT_TRUE(parsed.is_array());
             XX_TEST_EXPECT_EQ(parsed.size(), size_t{2});
@@ -1063,7 +805,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tool_call_id", "tc_err"      },
             };
             try {
-                (void)co_await env->tool->execute_async(args);
+                (void)co_await env->tool->executeInternalAsync(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
@@ -1071,7 +813,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 agentxx::middleware::MiddlewareContext::graphDataKey_interruptResult,
                 resumeValues
             );
-            auto r = (co_await env->tool->execute_async(args)).text;
+            auto r = (co_await env->tool->executeInternalAsync(args)).text;
             XX_TEST_EXPECT_EQ(r, std::string{R"({"error":"depth budget exhausted"})"});
         }
 
