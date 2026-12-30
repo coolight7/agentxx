@@ -608,7 +608,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 
 ### 远程通信
 
-- **WebSocket 服务**: `AgentServer` 提供 WS 服务，支持 token 鉴权；鉴权通过后把连接交给
+- **WebSocket 服务**: 控制面的 HTTP 服务提供 `/agent` WS 路由（`control/agent_ws.*`，所有开
+  HTTP 的形态都有）；鉴权通过后把连接交给
   `host->endpoint()->serveTransport(transport)`；进程内连接也走同一入口
 - **连接属于进程 (`HostEndpoint`)**: 每个 `AgentHost` 一个 `HostEndpoint`，跑在 host io 线程，
   单线程无锁；连接不绑定会话；每个根在端点里有一个 `AgentEndpoint`，在根挂载/卸载时创建/移除；
@@ -700,7 +701,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - **历史分页 (viewMessages 尾窗同步)**: 长会话恢复时服务端仅同步末尾窗口, 条数取自
   `session_focus.historyTail` (远程 TUI 声明 100 = 本地 TUI 的 `kTuiInitialSyncTailCount`,
   远程 CLI 声明 0 = 完整同步; 未声明 (-1) 时用 `EndpointConfig::initialSyncTailCount`,
-  由 `AgentServer::Config` / `LocalHostRuntime::Config` 传给 host 端点配置);
+  由 `LocalHostRuntime::Config` 传给 host 端点配置);
   `sync.fromIndex` 携带窗口起始绝对下标、`sync.totalMessages` 携带会话总消息数。
   客户端 (TUI) 向上滚动接近窗口顶部时发送 `get_view_messages(beforeIndex, count)` 分页拉取更早历史,
   服务端以 `reply` 回应，`data: {startIndex, totalCount, messages[]}`; 分页只由上滚
@@ -725,8 +726,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   上滚到窗口顶部时仍按页拉回。历史分页前插与整体同步不触发清理; 分页请求进行中
   推迟清理, 请求结束后 (页未应用 / 失败 / 超时) 补做; 只限条数不按字节
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
-  `EndpointConfig::stopWhenAllClientsDisconnected` 后，它由 `AgentServer::Config` /
-  `LocalHostRuntime::Config` 的同名项传入，全部界面连接 (角色 `Ui`; 控制面不建连接,
+  `EndpointConfig::stopWhenAllClientsDisconnected` 后，它由 `LocalHostRuntime::Config`
+  的同名项传入，全部界面连接 (角色 `Ui`; 控制面不建连接,
   不参与这个判断) 断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无界面连接则取消轮次并
   结束挂起的中断
 - **多个 client-io 接入同一 host 端点 (1:N)**: `HostEndpoint` 可以同时接入多个 client-io
@@ -1641,7 +1642,7 @@ agent.ioCtx->run();
 ├─────────────────────────────────────────────────────────────────┤
 │                        Agent 层                                 │
 │  ┌─────────────────────────────────────────────────────────┐    │
-│  │  AgentServer (WS 服务) / HostEndpoint (host 级连接端点)    │    │
+│  │  控制面 /agent WS 路由 / HostEndpoint (host 级连接端点)    │    │
 │  │  HostEndpoint: 连接表/关注集合/路由 ─ AgentEndpoint (每根)  │    │
 │  │  SessionRuntime (每会话): 队列/delta 缓冲/重放/grace period │    │
 │  └──────────────────────┬──────────────────────────────────┘    │
@@ -1733,7 +1734,7 @@ User Input → TUIClientAgentIO/StdIOClientAgentIO
     → AgentIOBase.sendUserInput()
     → WsAgentIOTransport::send() (client, JSON 序列化)
     → WebSocket 网络传输
-    → AgentServer.handleWs() → serveTransport (鉴权后交给 host 端点)
+    → 控制面 /agent WS 路由 → 鉴权 → serveTransport (交给 host 端点)
     → HostEndpoint::serveTransport (WsAgentIOTransport, JSON 反序列化)
     → dispatchMessage → AgentEndpoint → SessionRuntime (同上)
     → HostEndpoint::publishSession (新 delta 写入重放缓冲后转发)
@@ -2252,7 +2253,7 @@ LLM 请求路径上没有总时长上限, 只有三个期限 (都在 `utilxx::Re
 
 - 写/读队列均为有界 concurrent_channel: `send` 返回 `TransportSendStatus` (`Sent` / `QueueFull` / `Closed`)，队列满或已关闭时记计数并限频告警，同时把未受理结果交给上层 (`AgentIOBase::sendToPeer` / 端点发布函数返回 false)；队列关闭使挂起的 async_receive 抛异常, 循环自然退出
 - hello_ack 在 connect() 握手阶段被处理, 不进入 runTransportLoop 的消息流; 内部自动重连后的 hello_ack 会进入接收流, 客户端端点据此重新关注会话
-- 服务端模式 (AgentServer 注入已建立的 WsClient): 不发送 hello, 不重连,
+- 服务端模式 (控制面 `/agent` WS 路由注入已建立的 WsClient): 不发送 hello, 不重连,
   握手由 host 端点 (`HostEndpoint::serveTransport` 读到 hello) 完成
 
 握手与地址: `hello` / `hello_ack` 是连接级 (不带地址); 会话地址 `(agentId, sessionId)`
@@ -2488,7 +2489,6 @@ agent/
 │   │   │   │   ├── event_bridge_tps.h  # tps 统计 (流级窗口 + 轮级平均)
 │   │   │   │   └── event_bridge_publisher.h  # 总线事件发布器
 │   │   │   └── io/               # 远程通信
-│   │   │       ├── agent_server.h    # AgentServer (WS 服务, token 鉴权; serveTransport 交 host 端点)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (连接表/关注集合/路由) + AgentEndpoint (每根) +
 │   │   │       │                     #   SessionRuntime (每会话: 轮次驱动/发布/关注状态, 部件见下) +
 │   │   │       │                     #   SessionIOAdapter (交给 BaseAgent 的轮次 io 口)
@@ -2991,7 +2991,7 @@ HostEndpoint (每个 AgentHost 一个; host io 线程单线程无锁)
   │     │           └── 发布 / 展示历史同步 / 后台任务快照
   │     ├── modelPermissions_ (AgentModelPermissions: 模型清单/增删、权限状态)
   │     └── hostTools_ (AgentHostToolBridge: host tool 调用与应答)
-  ├── AgentServer → serveTransport (WS 连接或进程内 channel)
+  ├── 控制面 /agent WS 路由 → serveTransport (WS 连接或进程内 channel)
   └── ControlPlane (命令实现直连 AgentEndpoint / SessionRuntime; 会话事件经观察者回调)
 
 Client (agentxx)

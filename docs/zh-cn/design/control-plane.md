@@ -392,33 +392,43 @@ Windows 写 `HKCU\Software\Classes\agentxx`，只占当前用户；Linux 写
 
 | 形态 | HTTP 监听 | 身份 | 控制面来源 |
 |---|---|---|---|
-| `tui` | 自建，端口 0 = 随机 | 有 | 建 host 后 `ControlPlane::create(host, cfg)`；运行壳启动它 |
-| `stdio` | 自建，端口随机 | 有 | 同上 |
-| `server` | 与 `/agent` 共用端口（默认 7007） | 有 | 同一个 host 的 `controlPlane()`；`attachHttpServer` 挂到 `/agent` 的 HTTP 服务上 |
+| `tui` | 控制面 HTTP 服务，端口 0 = 随机 | 有 | 建 host 后 `ControlPlane::create(host, cfg)`；主运行壳启动它 |
+| `stdio` | 同上 | 有 | 同上 |
+| `server` | 同一个控制面 HTTP 服务（默认 7007） | 有 | 同一个 host 的 `controlPlane()`；启动时调用 `start()` |
 | `jsonl` / `acp` / `train` | 不开 | 无 | 不开：这些形态本身就是别人驱动的协议端 |
 | `cli` | 不开 | 无 | 客户端，连别人的控制面 |
+
+开了 HTTP 的形态（`tui` / `stdio` / `server`）都由控制面的 HTTP 服务对外提供命令路由与
+`/agent` 的 WebSocket 路由；`/agent` 与本地连接落在同一个 host 端点。`ffi` 与测试里的无 HTTP
+控制面不监听（`enableHttp=false`）。
 
 监听地址取配置 `server.host`（默认 `0.0.0.0`）或 `--host`；绑定回环地址时不广播 mDNS
 ，广播出去也没人连得上。
 
 ## 9. 与 `/agent` 的关系
 
-`/agent` 是原来就有的远程客户端入口，走 WebSocket，给 TUI 与 FFI 用；控制面是新增的命令入口。
-两者共用：
+`/agent` 是远程客户端入口，走 WebSocket；控制面是对外的命令入口。两者共用：
 
-- 同一个 HTTP 服务，在 `server` 形态下共用；
+- 同一个控制面 HTTP 服务与端口（所有开 HTTP 的形态一致）；
 - 同一套本机地址判定，代码在 `control/net_peer.h`；
 - 同一个 host 端点与会话运行时：`/agent` 的连接在 `HostEndpoint` 上，控制面直接调用同一个
   `HostEndpoint` / `AgentEndpoint` / `SessionRuntime`，不建连接，两边按 `(agentId, sessionId)`
   落到同一个会话运行时。
+
+`/agent` 的 WS 路由装在控制面的 HTTP 服务上（`control/agent_ws.*`，由 `installControlRoutes`
+一起安装）：读首帧 `WireHello`，做来源与密码检查，之后交给 `HostEndpoint::serveTransport`，
+握手与协议版本由端点处理。一条连接只是端点上的连接，可以和本地 TUI 进程内连接同时关注
+同一个会话。
 
 区别：
 
 - `/agent` 走 Wire 协议、给界面用，连接期间是一个客户端端点；
 - 控制面走命令，一次请求一个结果，不持有长连接，事件流除外。
 
-`/agent` 的凭据规则：本机来源不校验；非本机来源先看 `server.agentServer.public`，再比密码。
-控制面不受 `agentServer.public` 影响：远程调用控制命令只看凭据。
+所有开 HTTP 的形态的 `/info` 与 `/active` 都在 `endpoints` 里列出 `/agent`。
+`/agent` 的凭据规则：本机来源不校验；非本机来源先看 `server.agentServer.public`，再比控制面
+密码（密码为空时非本机连接同样被拒）。控制面命令不受 `agentServer.public` 影响：远程调用
+控制命令只看凭据。
 
 ## 10. 线程与生命周期
 
@@ -436,8 +446,8 @@ Windows 写 `HKCU\Software\Classes\agentxx`，只占当前用户；Linux 写
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `server.host` | `0.0.0.0` | 监听地址；绑定回环时自动关闭 mDNS 广播 |
-| `server.agentServer.public` | `false` | `/agent` 是否允许非本机连接，控制面不受它影响 |
-| `server.agentServer.password` | 空 | 长期凭据；空时启动随机生成一枚并写日志 |
+| `server.agentServer.public` | `false` | `/agent` 是否允许非本机连接（所有开 HTTP 的形态都读它），控制面命令不受它影响 |
+| `server.agentServer.password` | 空 | 控制面命令与 `/agent` 的长期凭据，两者共用；空时启动随机生成一枚并写日志 |
 
 固定参数写在 `agentxx/control/constants.h`，包括协议版本、mDNS 服务类型、路由、限流、超时。
 它们不做成配置：可调空间很小，配错时表现像"功能坏了"。
