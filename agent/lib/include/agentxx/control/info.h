@@ -58,7 +58,7 @@ std::string executableName(std::string_view path);
 
 /// 从本进程身份组装 `/info` 的输入
 /// - `exePath` 由调用方传 `currentExecutablePath()` (本文件不碰平台接口)
-/// - `endpoints` 按运行形态给出: `server` 额外有 `/agent`
+/// - `endpoints` 一律包含 `/agent` (`/info` 只由开了 HTTP 的控制面提供, 它一定装了该路由)
 InfoInputs makeInfoInputs(
     const RuntimeIdentity& identity,
     int                    port,

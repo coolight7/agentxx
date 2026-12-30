@@ -1,7 +1,7 @@
 ///
 /// 覆盖点:
 /// - `/info`: 固定字段、`process.name` 由路径末段得出、空 commit 仍在、repo/docs 是绝对地址
-/// - `makeInfoInputs`: 版本与端口来自身份, `server` 形态多一个 `/agent`
+/// - `makeInfoInputs`: 版本与端口来自身份, 各形态的 endpoints 都含 `/agent`
 /// - `/help`: 主题目录、每个主题都能生成文本、未知主题返回空、`all` 含全部小节
 /// - `commands` 主题的行数与命令表一致; `mcp` 主题只列能经 MCP 调用的命令
 /// - `/cli` 自描述: 固定字段、命令条数、`endpoints` 与 `errorCodes` 非空
@@ -157,7 +157,7 @@ TestResult testControlInfo() {
         );
     }
 
-    // ---- 从身份组装: 形态决定 /agent ----
+    // ---- 从身份组装: 各形态的 endpoints 都含 /agent ----
     {
         control::RuntimeIdentity identity;
         identity.runtimeId       = "ax-1";
@@ -186,7 +186,7 @@ TestResult testControlInfo() {
         for (const auto& path : tui.endpoints) {
             tuiHasAgent = tuiHasAgent || path == "/agent";
         }
-        XX_TEST_EXPECT_TRUE(!tuiHasAgent);
+        XX_TEST_EXPECT_TRUE(tuiHasAgent);
     }
 
     // ---- /help 主题 ----

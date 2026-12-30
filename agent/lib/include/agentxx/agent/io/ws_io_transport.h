@@ -25,7 +25,7 @@ namespace agent {
 ///
 /// 两种使用模式:
 /// - 客户端: 提供 url, 内部管理连接生命周期 (wsConnect + 重连)
-/// - 服务端: 由 AgentServer 接受连接后注入已建立的 WsClient
+/// - 服务端: 由控制面的 `/agent` WS 路由接受连接后注入已建立的 WsClient
 class WsAgentIOTransport : public AgentIOTransportBase,
                            public std::enable_shared_from_this<WsAgentIOTransport> {
 public:
@@ -47,7 +47,7 @@ public:
         utilxx::WsClientConfig wsConfig = {}
     );
 
-    /// 服务端模式: 注入已建立的 WsClient (由 AgentServer accept 后传入)
+    /// 服务端模式: 注入已建立的 WsClient (由控制面 `/agent` 路由 accept 后传入)
     WsAgentIOTransport(
         asio::any_io_executor             ex,
         std::unique_ptr<utilxx::WsClient> client,

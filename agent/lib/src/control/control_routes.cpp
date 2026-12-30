@@ -6,6 +6,7 @@
 #include "agentxx/control/control_plane.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/control/agent_ws.h"
 #include "agentxx/control/cli_description.h"
 #include "agentxx/control/discovery.h"
 #include "agentxx/control/help_text.h"
@@ -93,6 +94,8 @@ asio::awaitable<void> handleFallback(
 
 void installControlRoutes(ControlPlane& plane, utilxx::HttpServer& server) {
     auto self = plane.weak_from_this();
+    // `/agent`: 远程客户端连到同一个 host 端点
+    installAgentWsRoute(plane, server);
     // 事件流: GET + SSE
     server.addSseRoute(
         std::string{kRouteCliStream},

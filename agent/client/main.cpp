@@ -12,7 +12,6 @@
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/config_validation.h"
-#include "agentxx/agent/io/agent_server.h"
 #include "agentxx/control/constants.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/identity.h"
@@ -230,16 +229,18 @@ static std::shared_ptr<agentxx::control::ControlPlane> setupControlPlane(
     std::string_view                                  mode,
     std::string_view                                  listenHost,
     uint16_t                                          listenPort,
-    std::string                                       password
+    std::string                                       password,
+    bool                                              agentServerPublic
 ) {
     if (!agent || !agent->getContext() || !host) {
         return nullptr;
     }
     agentxx::control::ControlPlane::Config cfg;
-    cfg.host     = std::string{listenHost};
-    cfg.port     = listenPort;
-    cfg.mode     = std::string{mode};
-    cfg.password = std::move(password);
+    cfg.host              = std::string{listenHost};
+    cfg.port              = listenPort;
+    cfg.mode              = std::string{mode};
+    cfg.password          = std::move(password);
+    cfg.agentServerPublic = agentServerPublic;
     if (agent->getContext()->agentConfig) {
         cfg.dataDir = agent->getContext()->agentConfig->dataDir;
     }
@@ -605,7 +606,8 @@ static LocalRuntimeShell setupLocalRuntimeShell(
         mode,
         srvHostExplicit ? std::string_view{srvHost} : std::string_view{yamlCfg.server.host},
         srvPortExplicit ? srvPort : 0,
-        resolveServerPassword(agentPassword, yamlCfg)
+        resolveServerPassword(agentPassword, yamlCfg),
+        yamlCfg.server.agentPublic
     );
     return shell;
 }
@@ -1080,17 +1082,10 @@ static int runServerMode(
     const uint16_t listenPort
         = in.srvPortExplicit ? in.srvPort : agentxx::control::kServerDefaultPort;
 
-    agentxx::agent::io::AgentServer::Config srvCfg;
-    srvCfg.http.address = listenHost;
-    srvCfg.http.port    = listenPort;
-    // 空密码时由 AgentServer 自己生成一枚并写日志 (与旧行为一致)
-    srvCfg.password         = in.agentPassword;
-    srvCfg.agentServerPublic = in.yaml().server.agentPublic;
-    // 主程序 (agent 节点容器): WS 服务与控制面都挂在它上面
-    auto host   = createAgentHost(agent);
-    auto server = std::make_shared<agentxx::agent::io::AgentServer>(host, srvCfg);
+    // 主程序 (agent 节点容器): 控制面 HTTP 服务 (含 `/agent` WS 路由) 挂在它上面
+    auto host = createAgentHost(agent);
 
-    // 本进程 identity: 端口在 `server->start()` 后才确定, 那里再回写
+    // 本进程 identity: 端口在控制面启动后才有, 那里再回写
     auto registry                        = startRuntimeIdentity(config, "server");
     agent->getContext()->runtimeRegistry = registry;
     auto controlPlane                    = setupControlPlane(
@@ -1099,12 +1094,13 @@ static int runServerMode(
         "server",
         listenHost,
         listenPort,
-        resolveServerPassword(in.agentPassword, in.yaml())
+        resolveServerPassword(in.agentPassword, in.yaml()),
+        in.yaml().server.agentPublic
     );
 
     asio::co_spawn(
         *agent->ioCtx,
-        [agent, server, host, controlPlane, listenHost]() -> asio::awaitable<void> {
+        [agent, host, controlPlane]() -> asio::awaitable<void> {
             // 插件管理器 (进程一份): 先加载插件再 init (init 内各 agent 自己挂载)
             co_await host->loadPluginsAsync();
             if (auto pluginHost = host->pluginHost()) {
@@ -1113,10 +1109,8 @@ static int runServerMode(
             }
             co_await agent->init();
             host->attachRoot(agent);
-            server->start(co_await asio::this_coro::executor);
-            // 控制面与 `/agent` 共用一个 HTTP 服务 (不额外监听)
-            if (controlPlane && server->httpServer() != nullptr) {
-                controlPlane->attachHttpServer(*server->httpServer(), listenHost, server->port());
+            // 控制面启动监听: 控制面路由与 `/agent` 共用这一个 HTTP 服务
+            if (controlPlane) {
                 controlPlane->start();
             }
             co_return;
@@ -1125,12 +1119,14 @@ static int runServerMode(
     );
     asio::co_spawn(
         *agent->ioCtx,
-        [agent, server, host]() -> asio::awaitable<void> {
+        [agent, host, controlPlane]() -> asio::awaitable<void> {
             asio::signal_set           signals(*agent->ioCtx, SIGINT, SIGTERM);
             utilxx_base::AsioErrorCode ec;
             co_await signals.async_wait(asio::redirect_error(asio::use_awaitable, ec));
-            XX_LOGI("[agent_server] signal received, shutting down ({})...", ec.message());
-            server->stop();
+            XX_LOGI("[server] signal received, shutting down ({})...", ec.message());
+            if (controlPlane) {
+                controlPlane->stop();
+            }
             // 插件实例的 stop 事务派发在插件执行线程上: 等完再放容器,
             // 否则实例按 CloseFailed 收尾并保留动态库/上下文
             if (auto pluginHost = host->pluginHost()) {

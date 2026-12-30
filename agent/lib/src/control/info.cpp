@@ -49,10 +49,8 @@ InfoInputs makeInfoInputs(
         std::string{kRouteCliStream},
         std::string{kRouteAuthToken},
         std::string{kRouteMcp},
+        std::string{kRouteAgent},
     };
-    if (inputs.mode == "server") {
-        inputs.endpoints.push_back(std::string{kRouteAgent});
-    }
     return inputs;
 }
 

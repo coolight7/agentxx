@@ -14,20 +14,11 @@ ControlHttp::ControlHttp(ControlPlane& plane) : plane_(plane) {}
 
 ControlHttp::~ControlHttp() = default;
 
-void ControlHttp::attach(utilxx::HttpServer& server) {
-    // 由外部服务提供: 只注册路由, 不接管生命周期
-    externalHttp_ = &server;
-    installControlRoutes(plane_, server);
-}
-
 void ControlHttp::start(
     const std::string&     address,
     uint16_t               port,
     asio::any_io_executor executor
 ) {
-    if (externalHttp_ != nullptr) {
-        return; // 路由已经挂在外部服务上 (server 形态)
-    }
     utilxx::HttpServer::Config httpConfig;
     httpConfig.address          = address;
     httpConfig.port             = port;
@@ -47,10 +38,6 @@ void ControlHttp::stop() {
 uint16_t ControlHttp::port() const {
     if (http_) {
         return http_->port();
-    }
-    // 挂在外部服务上 (`server` 形态) 时没有自己的 HttpServer, 端口要向它要
-    if (externalHttp_ != nullptr) {
-        return externalHttp_->port();
     }
     return 0;
 }

@@ -6,7 +6,6 @@
 #include "agentxx-client/io/tui/tui_plugin_adapter.h"
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/config_static.h"
-#include "agentxx/agent/io/agent_server.h"
 #include "agentxx/agent/io/channel_io_transport.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/ws_io_transport.h"

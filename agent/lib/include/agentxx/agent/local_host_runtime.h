@@ -74,6 +74,13 @@ public:
         /// - 非空 = 复用它 (插件通道: 复用建根时所在的那一个)
         std::shared_ptr<AgentHost> host;
 
+        /// 是否主运行壳
+        /// - true (默认): 设置 host 端点配置、设置控制面默认会话并启动控制面,
+        ///   关闭时也停控制面
+        /// - false: 插件通道这类附在已有宿主上的运行壳, 不改宿主已有的端点配置与
+        ///   默认会话, 也不启停控制面
+        bool primaryRuntime = true;
+
         /// agent 是否已经初始化
         bool skipInit = false;
 

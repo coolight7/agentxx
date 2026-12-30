@@ -4,8 +4,8 @@
 /// - 命令实现 (`ControlCommands`): 五个出口共用一份业务实现, 直接调用 host 端点与
 ///   会话运行时的服务方法
 /// - 命令表与执行 (`CommandRouter`, command_router.*): 参数检查、安全级别、令牌范围、审计
-/// - HTTP 出口 (`ControlHttp`, control_http.*): 服务器、路由 (control_routes.*)、事件流
-///   (control_stream.*)
+/// - HTTP 出口 (`ControlHttp`, control_http.*): 服务器、路由 (control_routes.*, 含 `/agent`
+///   的 WebSocket 路由, 见 agent_ws.*)、事件流 (control_stream.*)
 /// - 鉴权与令牌 (control_auth.*)、发现 (discovery.*)、设备存储 (peer_store.*)、
 ///   深链接 (deeplink.*)、链接注册 (uri_scheme.*)、MCP 桥 (mcp_bridge.*)
 ///
@@ -16,7 +16,8 @@
 /// HTTP 一律用异步接口或投递到别的线程。
 ///
 /// 命令不经过连接: 会话运行时由 host 端点按需创建, 命令直接读写端点与运行时; 远程
-/// 客户端仍走 Wire 协议 (`/agent`)。会话事件经 host 端点上的观察回调转给事件流订阅者。
+/// 客户端仍走 Wire 协议 (`/agent`, 与控制面共用同一个 HTTP 服务与端口)。会话事件
+/// 经 host 端点上的观察回调转给事件流订阅者。
 #pragma once
 
 #include "agentxx/control/command.h"
@@ -62,7 +63,12 @@ public:
         std::string mode = "tui";
         /// 长期密码 (配置 `server.agentServer.password` / `--password`)
         /// - 空 = 启动时随机生成一枚, 只在日志里出现一次
+        /// - 控制命令与 `/agent` 的远程连接共用这一枚
         std::string password;
+        /// `/agent` 是否允许非本机连接 (配置 `server.agentServer.public`)
+        /// - `false` (默认): 非本机连接直接拒绝, 与密码对不对无关
+        /// - 控制面命令 (`/cli` / `/mcp` / `/active`) 不受它影响
+        bool agentServerPublic = false;
         /// 是否开 HTTP 监听 (FFI 运行时传 false: 只要命令表与端点)
         bool enableHttp = true;
         /// 是否开始局域网广播与浏览 (绑定回环地址时自动关闭)
@@ -82,12 +88,8 @@ public:
     ControlPlane(const ControlPlane&)            = delete;
     ControlPlane& operator=(const ControlPlane&) = delete;
 
-    /// 把路由挂到一个已有的 HTTP 服务上 (server 形态与 `/agent` 共用一个端口)
-    /// - 须在服务开始接受请求之前调用 (同一 io 线程上同步完成)
-    /// - 调用之后 [start] 不再自己建服务, 只同步端口与启动其他入口
-    void attachHttpServer(utilxx::HttpServer& server, std::string address, uint16_t port);
-
-    /// 启动: 监听 HTTP → 写注册文件的端口 → 注册链接处理器 → 开始发现 → 订会话事件
+    /// 启动: 监听 HTTP (含控制面路由与 `/agent` WS 路由) → 写注册文件的端口 →
+    /// 注册链接处理器 → 开始发现 → 订会话事件
     /// - 须在 agent io 线程调用 (或 callers 自己 post 过去)
     void start();
 

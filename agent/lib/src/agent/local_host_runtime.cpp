@@ -201,15 +201,18 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
     }
 
     if (host_) {
-        // 端点配置: 本运行壳给的连接与会话默认值
-        EndpointConfig ep;
-        ep.interruptTimeout               = cfg_.interruptTimeout;
-        ep.stopWhenAllClientsDisconnected = cfg_.stopWhenAllClientsDisconnected;
-        ep.deltaBufferCap                 = (cfg_.deltaBufferCap > 0) ? cfg_.deltaBufferCap
-                                                                     : EndpointConfig{}.deltaBufferCap;
-        ep.initialSyncTailCount           = cfg_.initialSyncTailCount;
-        ep.collectWindow                  = cfg_.collectWindow;
-        host_->setEndpointConfig(ep);
+        // 端点配置: 本运行壳给的连接与会话默认值; 附加运行壳不改宿主的配置
+        if (cfg_.primaryRuntime) {
+            EndpointConfig ep;
+            ep.interruptTimeout               = cfg_.interruptTimeout;
+            ep.stopWhenAllClientsDisconnected = cfg_.stopWhenAllClientsDisconnected;
+            ep.deltaBufferCap                 = (cfg_.deltaBufferCap > 0)
+                                                    ? cfg_.deltaBufferCap
+                                                    : EndpointConfig{}.deltaBufferCap;
+            ep.initialSyncTailCount           = cfg_.initialSyncTailCount;
+            ep.collectWindow                  = cfg_.collectWindow;
+            host_->setEndpointConfig(ep);
+        }
         endpoint_ = host_->endpoint();
     }
 
@@ -233,8 +236,8 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
     if (cfg_.onServerReady) {
         cfg_.onServerReady();
     }
-    // 控制面: host 级 (命令直接调用 host 端点, 不建连接)
-    if (host_) {
+    // 控制面: host 级 (命令直接调用 host 端点, 不建连接); 只有主运行壳才设默认会话并启动
+    if (host_ && cfg_.primaryRuntime) {
         if (auto plane = host_->controlPlane()) {
             plane->setDefaultSessionId(cfg_.sessionId);
             plane->start();
@@ -254,7 +257,8 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
     // ---- 等关闭 ----
     co_await stopChannel_->async_receive(asio::use_awaitable);
 
-    if (host_) {
+    // 关闭附加运行壳 (插件通道) 不能停掉宿主的控制面
+    if (host_ && cfg_.primaryRuntime) {
         if (auto plane = host_->controlPlane()) {
             plane->stop();
         }

@@ -112,7 +112,7 @@ asio::awaitable<bool> WsAgentIOTransport::connect(const WireHello& hello) {
     spawnLoops();
 
     if (!clientMode_) {
-        // 服务端模式: WS 已建立, 不发送 hello; 由 AgentServer 处理握手
+        // 服务端模式: WS 已建立, 不发送 hello; 由控制面的 `/agent` 入口处理握手与鉴权
         connected_.store(true, std::memory_order_release);
         co_return true;
     }

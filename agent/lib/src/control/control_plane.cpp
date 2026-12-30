@@ -153,15 +153,6 @@ uint16_t ControlPlane::port() const {
     return config_.port;
 }
 
-void ControlPlane::attachHttpServer(utilxx::HttpServer& server, std::string address, uint16_t port) {
-    if (!config_.enableHttp) {
-        return;
-    }
-    config_.host = std::move(address);
-    config_.port = port;
-    http_.attach(server);
-}
-
 void ControlPlane::start() {
     if (started_.exchange(true, std::memory_order_acq_rel)) {
         return;

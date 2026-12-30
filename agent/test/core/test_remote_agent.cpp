@@ -6,7 +6,6 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/io/agent_io.h"
-#include "agentxx/agent/io/agent_server.h"
 #include "agentxx/agent/io/channel_io_transport.h"
 #include "agentxx/agent/io/delta_replay_buffer.h"
 #include "agentxx/agent/io/host_endpoint.h"
@@ -1382,8 +1381,8 @@ static asio::awaitable<void> test_channel_transport_send_status() {
 
 // ---------------------------------------------------------------------------
 // 9b. runTransportLoop 绑定局部 transport (连接替换安全):
-// 服务端同一 sessionId 新连接替换旧连接 (AgentServer::serveTransport 中
-// setTransport + close 旧 transport) 时, 旧接收循环应随旧 transport 关闭而退出,
+// 服务端同一 sessionId 新连接替换旧连接 (端点升级连接时 setTransport + close 旧
+// transport) 时, 旧接收循环应随旧 transport 关闭而退出,
 // 而不是跟随成员 transport_ 切换到新 transport 上继续 recv (消息被两个循环
 // 瓜分 / 旧协程泄漏 / onDisconnect 重复触发)
 // ---------------------------------------------------------------------------
@@ -1564,7 +1563,7 @@ static asio::awaitable<void> test_remote_client_context_stats() {
 }
 
 // ---------------------------------------------------------------------------
-// 11. 进程内集成: ChannelAgentIOTransport + AgentServer::serveTransport
+// 11. 进程内集成: ChannelAgentIOTransport + 控制面 `/agent` 入口
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_channel_client_integration() {
@@ -2247,7 +2246,7 @@ static asio::awaitable<void> test_remote_auth_timeout() {
 }
 
 // ---------------------------------------------------------------------------
-// 18. 鉴权失败(服务端): 错误 token -> AgentServer 回 hello_ack(ok=false)
+// 18. 鉴权失败(服务端): 错误 token -> 服务端回 hello_ack(ok=false)
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_remote_auth_rejected() {
@@ -2257,7 +2256,7 @@ static asio::awaitable<void> test_remote_auth_rejected() {
     auto clientT = std::move(tp.first);
     auto serverT = std::move(tp.second);
 
-    // 模拟 AgentServer 鉴权逻辑
+    // 模拟 `/agent` 入口的鉴权逻辑
     asio::co_spawn(
         ex,
         keepAliveRun([st = std::move(serverT)]() mutable -> asio::awaitable<void> {
@@ -2782,7 +2781,7 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
 }
 
 // ---------------------------------------------------------------------------
-// AgentServer 多连接接入: 两条连接可以并存 (互不踢掉), 握手应答带协议版本与
+// host 端点多连接接入: 两条连接可以并存 (互不踢掉), 握手应答带协议版本与
 // 能力清单; 协议版本高于服务端时明确拒绝, 且不影响其它连接
 // ---------------------------------------------------------------------------
 
@@ -2812,7 +2811,7 @@ static asio::awaitable<std::optional<agentxx::agent::WireMessage>> recvPumping(
     }
     co_return state->msg;
 }
-static asio::awaitable<void> test_agent_server_multi_client() {
+static asio::awaitable<void> test_endpoint_multi_client() {
     auto ex    = co_await asio::this_coro::executor;
     auto agent = makeBareAgent();
 
@@ -2822,11 +2821,8 @@ static asio::awaitable<void> test_agent_server_multi_client() {
     host->attachRoot(agent);
     // 服务端跑在 agent 的 io_context 上: 登记进夹具的推进清单
     agentxx::test::registerEndpointIo(agent->ioCtx);
-
-    agentxx::agent::io::AgentServer::Config srvCfg;
-    srvCfg.password          = "secret-123";
-    srvCfg.autoGenerateToken = false;
-    auto server              = std::make_shared<agentxx::agent::io::AgentServer>(host, srvCfg);
+    // 进程内通道没有对端地址: 端点按本机连接处理, hello 的 token 不参与校验
+    auto endpoint = host->endpoint();
 
     // 客户端一侧在用例线程上收发, 服务端一侧跑在 agent 的 io 线程上
     const auto agentEx = agent->ioCtx->get_executor();
@@ -2846,15 +2842,15 @@ static asio::awaitable<void> test_agent_server_multi_client() {
     // 服务端分别服务两条连接
     asio::co_spawn(
         agentEx,
-        keepAliveRun([server, server1]() -> asio::awaitable<void> {
-            co_await server->serveTransport(server1);
+        keepAliveRun([endpoint, server1]() -> asio::awaitable<void> {
+            co_await endpoint->serveTransport(server1, {});
         }),
         asio::detached
     );
     asio::co_spawn(
         agentEx,
-        keepAliveRun([server, server2]() -> asio::awaitable<void> {
-            co_await server->serveTransport(server2);
+        keepAliveRun([endpoint, server2]() -> asio::awaitable<void> {
+            co_await endpoint->serveTransport(server2, {});
         }),
         asio::detached
     );
@@ -2902,8 +2898,8 @@ static asio::awaitable<void> test_agent_server_multi_client() {
             = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair3.second));
         asio::co_spawn(
             agentEx,
-            keepAliveRun([server, server3]() -> asio::awaitable<void> {
-                co_await server->serveTransport(server3);
+            keepAliveRun([endpoint, server3]() -> asio::awaitable<void> {
+                co_await endpoint->serveTransport(server3, {});
             }),
             asio::detached
         );
@@ -4421,8 +4417,8 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
     TEST_INFO << "  [remote] session controller one to many..." << std::endl;
     co_await test_session_controller_one_to_many();
 
-    TEST_INFO << "  [remote] agent server multi client..." << std::endl;
-    co_await test_agent_server_multi_client();
+    TEST_INFO << "  [remote] endpoint multi client..." << std::endl;
+    co_await test_endpoint_multi_client();
 
     TEST_INFO << "  [remote] view messages pagination..." << std::endl;
     co_await test_view_messages_pagination();
