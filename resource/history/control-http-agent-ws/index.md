@@ -7,10 +7,11 @@
 - `tui` / `stdio` 模式下 `/agent` WS 默认随控制面 HTTP 打开；与本地 Channel 连接共用同一个
   `HostEndpoint` 与 `SessionRuntime`
 - 同时修掉三处现有问题：密码两处各自生成、`AgentServer` 构造改端点配置、插件通道的运行壳改
-  控制面默认会话并在关闭时停掉宿主的控制面
+  控制面默认会话并在关闭时停掉主程序的控制面
 
 ## 状态
-- 进行中（计划已写完，尚未开始改代码）
+- 已完成（计划内六步均已实施；构建通过；相关模块 2471 项与全量 56123 项断言全部通过，
+  进程退出与一处既有用例问题见 `work.md` 验证段）
 
 ## 范围
 - `agent/lib`：`control/control_http.*`、`control/control_plane.*`、`control/control_routes.cpp`、
@@ -36,4 +37,9 @@
   的完整同步
 
 ## 结论
-- 待实施
+- 控制面 HTTP 服务成为进程唯一的 HTTP 服务，`/agent` WS 路由随控制面路由一起安装，
+  `tui` / `stdio` / `server` 三种形态一致；`AgentServer` 已删除
+- `/agent` 连接与本地连接共用同一个 host 端点与会话运行时，一条连接可并存，应答只回发起连接
+- `LocalHostRuntime::primaryRuntime` 区分主运行壳与插件通道，插件通道不再改端点配置、
+  默认会话，也不停控制面
+- 密码统一由 `resolveServerPassword` 解析一次，控制面命令与 `/agent` 共用
