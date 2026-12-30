@@ -105,6 +105,49 @@
 
 ## 4. 方案：其余项
 
+### 4.1 `agent_type` 注册扩展点（项 2）
+
+1. 新增 `agentxx/agent/agent_type.h` / `src/agent/agent_type.cpp`：
+   - `AgentTypeSpec { name, depict, systemPrompt, owner }`：`owner` 空 = 内置/代码注册，
+     非空 = 插件名。
+   - `AgentTypeRegistry`（每个 agent 一份）：`registerType` / `unregisterType` /
+     `find` / `names` / `depicts` / `removeByOwner`；构造时登记内置 `agentxx.agent_task`
+     （depict 改为说明“独立上下文的 agent 会话”，不再写 `(need system prompt)`）。
+   - 命名校验：内置/代码注册必须 `agentxx.<名字>`；插件注册必须
+     `plugin.<插件名>.<名字>`（与事件名同一套语法与族规则，框架不补前缀）。
+2. `AgentContext` 加 `std::shared_ptr<AgentTypeRegistry> agentTypes`（默认构造即有一份）。
+3. `SubAgentManagerTool` 去掉 `subAgentList` / `SubAgentNormalTask`，改读 `agentTypes`：
+   - `get_definition` 的 enum 与描述、`executeImpl` 校验、`AgentSessionToolBase` 的
+     `agentTypeNames` / `agentTypeDepicts` 都从注册表取；
+   - `AgentSessionToolBase` 去掉 `manager_` 参数（工具不再需要 subagent 管理器）；
+   - `SubagentManagerMiddlewareHandle` 不再手工插入默认模板；
+   - `SummariationMiddlewareHandle` 的内部压缩子代理 `subagent` 改 `agentxx.agent_task`。
+4. `AgentHost`：
+   - `runAgentSession`：`agentType` 空默认 `agentxx.agent_task`；在调用者注册表里校验，
+     不存在时报 `Arg \`agent_type\` is not one of [...]`；
+   - `createAgentSession`：模板 `systemPrompt` 非空时作新会话的系统提示词，否则沿用调用会话的；
+     模板从调用者 `agentTypes` 取。
+5. 插件接口表 `agentxx.agent.agent_type`（新表，agent 业务表从 10 张变 11 张）：
+   - `AgentxxPluginAgentTypeSpec { struct_size, _reserved, name, depict, system_prompt }`；
+   - 成员 `register_agent_type` / `unregister_agent_type`（异步操作约定，与其它注册表一致）；
+   - `PluginMount::registerAgentType / unregisterAgentType` 写本 agent 注册表，
+     `Entry::AgentTypeRecords` 记账，`revokeEntry` 时按名字撒销；`registrationInventory` 计数；
+   - `kInterfaceTableCount` 9 + 10 → 9 + 11，同步 `plugin_iface_meta.h`、
+     `plugin_manager_vtable.cpp`、`agent_plugin_kit.h`（`AgentIfaces` 加字段与 kit 入口）、
+     `docs`（zh/en）、`AGENTS.md`、`test_boundaries.cpp` 计数与 `test_plugin_host_mount.cpp` 的 IID 清单。
+6. `prompt.cpp`：`agentxx_agent_run` 的 `agent_type` 说明改默认 `agentxx.agent_task` 并说明名字族。
+7. 测试：
+   - 注册表单元：内置项、命名校验（内置/插件/非法）、重名拒绝、按 owner 撒销；
+   - `agentxx_agent_run`：默认模板、非法 `agent_type` 报错、插件模板的 `systemPrompt` 生效；
+   - 插件表：用 `tableOpWait` 走真挂载登记一个 `plugin.test.host_mount` 类型（注册 / 重名 /
+     非法名字 / 注销），拆挂载后注册表回到基线；
+   - 既有用例：`agent_task` 改 `agentxx.agent_task`（`test_agent_session` / `test_agent_host` /
+     `test_summarization` / `test_subagent_tool` / `test_async_tools` / `test_event_subagent`）。
+
+### 4.2 agent 运行进度通知（项 5）
+
+- 实施时补。
+
 ### 4.3 `agentxx_agent_run` 附件（项 3）
 
 1. `ReqAgentRun` 加 `attachments` 字段（`std::vector<agent::MediaAttachment>`）。
@@ -115,7 +158,9 @@
    进队列作为下一轮（不解除暂停）；不带附件仍走 next-step 待注入输入。
 4. `prompt.cpp` 的 depict 与中英文设计文档同步。
 
-- 项 2、4、5、7 的方案在现状调查补充后填写。
+### 4.4 agent 会话存储重构（项 4）
+
+- 实施时补充：全局会话表 + 平级目录 + 客户目录迁移。
 
 ## 5. 验证
 

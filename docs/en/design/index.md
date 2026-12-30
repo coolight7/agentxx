@@ -94,7 +94,7 @@ Rich suite of tools organized by functional categories. Core programming utiliti
 | | `agentxx_codegraph_path` | Finds call-chain paths connecting two symbols. |
 | | | 5 tools actually registered (search/context/callers/callees/path; the 6th count in the `loaded (6 tools)` log covers the client-side Info section, not an agent tool); registered only when configured in the YAML `plugins` section and compiled with `AGENTXX_ENABLE_PLUGIN_CODEGRAPH`. |
 | **Planning** | `agentxx_planning` | Two-layer task planning (Mermaid state diagrams + Todo lists + Memo notes; dual-sided plugin: plans persisted to `{dataDir}/plans/{thread}.json`, publishes `plugin.agentxx_planning.planning` events, renders on the client via a type-level tool renderer (live + replayed history) plus runtime decor and an Info section, resubscribes to `agentxx.agent.host.client_attached` for re-attach self-healing). |
-| **Agent Session** | `agentxx_agent_run` | Runs one user message on a new or existing agent session (empty `agentSessionId` = new; non-empty = continue on that session, loading it from the session store when it is not in memory); `agent_type` picks the template (default registered `agent_task`); `attachments` sends media files (paths or URLs, at most 5) with the message; waits for the turn containing the message to end and returns its result ending with `[agent session: <id>]`; sessions are held by the host session registry, idle ones are reclaimed after 5 minutes and at most 5 are kept |
+| **Agent Session** | `agentxx_agent_run` | Runs one user message on a new or existing agent session (empty `agentSessionId` = new; non-empty = continue on that session, loading it from the session store when it is not in memory); `agent_type` picks the template (built-in default `agentxx.agent_task`; templates come from the `AgentTypeRegistry`, built-in / code names are `agentxx.<name>`, plugin names are `plugin.<plugin name>.<name>`); `attachments` sends media files (paths or URLs, at most 5) with the message; waits for the turn containing the message to end and returns its result ending with `[agent session: <id>]`; sessions are held by the host session registry, idle ones are reclaimed after 5 minutes and at most 5 are kept |
 | | `agentxx_agent_cancel` | Cancels the turn currently running on the agent session (only the current turn; the queue is set to paused and not cleared; the next `run` clears the pause) |
 | | `agentxx_agent_query` | Queries an agent session (`opt` = info / interrupt / result): state, pending interrupt list, last turn result |
 | | `tool_skill_search` logic | Lazy tool/skill search: `ToolSkillSearchSubAgentTask` is only a system-prompt template (currently not registered as a standalone tool; retrieval logic is inlined by subagents on demand). |
@@ -295,6 +295,12 @@ service (`agentxx.agent.service.agent.run` / `.cancel` / `.query`); `SubAgentMan
 (`agentxx_subagent`) and `service.subagent.execute` stay for internal paths (context
 compaction, background `kind=agent` tasks) and are no longer injected into models.
 
+`agent_type` comes from the caller context's `AgentTypeRegistry`
+(`agentxx/agent/agent_type.h`, one per agent): the built-in `agentxx.agent_task` is registered at
+construction, and plugins register `plugin.<plugin name>.<name>` in their own mount through the
+`agentxx.agent_type` interface table. The registering side writes the full name; the host only
+validates it and never adds a prefix. An unknown type fails and lists the available names.
+
 ```
 Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message, attachments?}
   → AgentRunTool::execute_async → bus request agentxx.agent.service.agent.run
@@ -345,6 +351,8 @@ Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message,
   `graph_checkpoint` / `graph_pending_writes`) are written into the session store: after a restart or
   reload the interrupts are restored with their original `deadlineMs`, and answering one continues
   execution from the interrupted node.
+- A template's non-empty `system_prompt` becomes the system prompt of a new session (kept as is);
+  empty keeps the caller session's system prompt (the built-in `agentxx.agent_task` leaves it empty).
 
 #### Internal Delegation Pipeline (NodeInterrupt → Bus Dispatch → Host Spawns Independent Agent)
 
@@ -2227,7 +2235,7 @@ EventBus (Event Bus)
 ## Appendix B: Plugin System v1 Key Concepts (See plugins.md)
 
 - COM-style interface table query: Frozen core vtable (`alloc`/`free` + `query_interface`; the former `strdup` slot was removed from the vtable in favor of the header-inline `pluginxx_strdup` built on `alloc`), querying dedicated interface tables via string `IID`s (with independent table version fields, all currently 1); loading performs `>=` version compatibility checks.
-- Agent side: 19 interface tables: 9 common tables (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel; `agentxx_plugin_net` is provided on both sides and not counted) + 10 business tables (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime); session messages (five members each for view history and the LLM context) live in the `session` table, the old `context` table was merged into it and removed; the `control` table lets plugins register and call control-plane commands.
+- Agent side: 20 interface tables: 9 common tables (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel; `agentxx_plugin_net` is provided on both sides and not counted) + 11 business tables (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); session messages (five members each for view history and the LLM context) live in the `session` table, the old `context` table was merged into it and removed; the `control` table lets plugins register and call control-plane commands; the `agent_type` table lets plugins register agent templates named `plugin.<plugin name>.<name>` (built-in / code registrations use `agentxx.<name>`).
 - Client side: 17 interface tables: 9 common tables (the same set as the agent side) + 1 network table `agentxx_plugin_net` + 7 business tables (the shared declarative UI table `agentxx.ui` plus six `agentxx.client.*`: ui / session / wire / self / timer / keybind; see `client_plugin_api.h`). Client events use broadcast channels; the `events` / `json` / `log` tables are gone.
 - Modern SDK (`plugin_kit.h`):
   - `AGENTXX_AGENT_PLUGIN_EXPORT` / `AGENTXX_CLIENT_PLUGIN_EXPORT` declarative macros wrapping C ABI exception boundaries and context management.

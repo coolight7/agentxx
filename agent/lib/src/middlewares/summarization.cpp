@@ -3,6 +3,7 @@
 #include "agentxx/util/neograph_json_bridge.h"
 
 #include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/agent_type.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/context_stats_wire.h"
@@ -622,7 +623,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
                 = agentCtxPtr->agentConfig ? agentCtxPtr->agentConfig->agentName : std::string{};
             batchReq.parentSessionId = std::string{sessionId};
             batchReq.tasks.push_back(events::SubagentBatchItem{
-                .name = "agent_task",
+                .name = std::string{agentxx::agent::kDefaultAgentType},
                 .messages = reqMsgsJson, // 结构化原样转发 (含压缩指令), 无文本转录
                 .sessionId           = std::string{sessionId},
                 .tools               = utilxx_base::Json::array(), // []: 无工具
@@ -674,7 +675,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
     }
 
     auto args = utilxx_base::Json{
-        {"subagent",               "agent_task"        },
+        {"subagent",               std::string{agentxx::agent::kDefaultAgentType}},
         {"messages",               std::move(reqMsgsJson)},
         {"sessionId",              std::string{sessionId}},
         {"enable_summarization",   false                 },

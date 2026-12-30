@@ -18,7 +18,6 @@ namespace tools {
 /// subagent 注册项基类：只保存名称/描述/系统提示等静态元数据
 /// - 实际执行由 AgentHost 派生独立 agent 完成 (中断委派, 不再使用图内
 ///   嵌套 subgraph; 旧的 getSubgraph/onSubagentEnd 已移除)
-/// - 注册项的名字就是 agent 类型名 (`agent_type` 参数取值; 默认项 `agent_task`)
 class SubAgentTaskBase {
 public:
 
@@ -35,17 +34,8 @@ public:
     virtual ~SubAgentTaskBase();
 };
 
-/// 默认 subagent 任务 (普通委派: 隔离上下文独立运行)
-class SubAgentNormalTask : public SubAgentTaskBase {
-public:
-
-    SubAgentNormalTask(std::string_view in_subAgentName, std::string_view in_subAgentDepict);
-};
-
 class SubAgentManagerTool : public XXToolBase {
 public:
-
-    std::map<std::string, std::shared_ptr<SubAgentTaskBase>, std::less<>> subAgentList{};
 
     SubAgentManagerTool(
         std::string_view                            in_nodeName,
@@ -92,14 +82,13 @@ private:
 };
 
 /// agent 会话工具的共同部分: 经 `Topic::AgentService` 请求 AgentHost 驱动 agent 会话
-/// - agent 模板清单取自 [SubAgentManagerTool::subAgentList] (enum 与参数校验用)
+/// - agent 类型清单取自 AgentContext 的 `agentTypes` 注册表 (enum 与参数校验用)
 class AgentSessionToolBase : public XXToolBase {
 public:
 
     AgentSessionToolBase(
         std::string_view                            in_nodeName,
-        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
-        std::shared_ptr<SubAgentManagerTool>        in_manager
+        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
     );
 
 protected:
@@ -109,13 +98,11 @@ protected:
 
     /// 注册表的显示文本: 每行 `` `名字`: 说明 ``
     std::string agentTypeDepicts() const;
-
-    std::shared_ptr<SubAgentManagerTool> manager_;
 };
 
 /// `agentxx_agent_run`: 在 agent 会话上跑一条 user 消息
 /// - `agentSessionId` 空 = 新建会话; 非空 = 在该会话上继续 (内存没有则从会话库加载)
-/// - `agent_type` 选 agent 模板 (缺省 `agent_task`)
+/// - `agent_type` 选 agent 模板 (缺省 `agentxx.agent_task`)
 /// - 工具等这条消息所属的轮次跑完才返回; 结果末尾附 `[agent session: <id>]`
 class AgentRunTool : public AgentSessionToolBase {
 public:

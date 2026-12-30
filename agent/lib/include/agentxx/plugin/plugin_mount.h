@@ -177,6 +177,11 @@ public:
             bool ownsDefinition = false;
         };
 
+        /// 本挂载注册的 agent 类型模板（`agentxx_agent_run` 的 `agent_type` 取值）
+        struct AgentTypeRecords {
+            std::vector<std::string> names;
+        };
+
         std::shared_ptr<PluginInstance> inst;
         /// 挂载状态 (回调进度 / per-agent 状态 / 配置)
         MountState mount;
@@ -188,6 +193,8 @@ public:
         PromptRecords prompt;
         /// 图节点类型与图定义占用记录
         GraphRecords graph;
+        /// agent 类型模板注册记录
+        AgentTypeRecords agentTypes;
     };
 
     PluginMount(
@@ -495,6 +502,20 @@ public:
         return setGraphJson(inst, strToSv(graph_json));
     }
 
+    // =====================================================================
+    // agent 类型模板 (agentxx.agent.agent_type)
+    // =====================================================================
+
+    /// 登记 agent 类型模板 (名字必须 `plugin.<插件名>.<名字>`, 同名已存在回冲突)
+    int registerAgentType(PluginInstance* inst, const AgentxxPluginAgentTypeSpec* spec);
+
+    /// 注销本实例登记的 agent 类型模板
+    int unregisterAgentType(PluginInstance* inst, PluginxxStringView name);
+
+    int unregisterAgentType(PluginInstance* inst, std::string_view name) {
+        return unregisterAgentType(inst, strToSv(name));
+    }
+
     /// 执行图定义的占用者 (空 = 无插件占用, 使用内置/主程序定义)
     const std::string& graphDefinitionOwner() const {
         return graphDefinitionOwner_;
@@ -547,6 +568,7 @@ public:
         size_t tools               = 0; ///< 工具注册表内的工具
         size_t permissionTools     = 0; ///< 已声明的工具权限限制
         size_t graphNodeTypes      = 0; ///< 自定义图节点类型 (激活中)
+        size_t agentTypes          = 0; ///< agent 类型模板 (生效中)
         size_t eventSubscriptions  = 0; ///< 事件订阅
         size_t capabilities        = 0; ///< 能力声明
         size_t promptKeys          = 0; ///< 占用中的提示词键 (prompt 贡献)
@@ -557,7 +579,7 @@ public:
 
         /// 主程序可撤销注册的总数 (不含 [graphNodeTypes] 的注册表残留)
         size_t total() const {
-            return tools + permissionTools + graphNodeTypes + eventSubscriptions
+            return tools + permissionTools + graphNodeTypes + agentTypes + eventSubscriptions
                    + capabilities + promptKeys + skillDirs + memoryFiles + mcpNamespaces
                    + (ownsGraphDefinition ? 1 : 0);
         }

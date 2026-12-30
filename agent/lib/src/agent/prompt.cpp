@@ -318,7 +318,7 @@ The agent session keeps its own message context, so it cannot see this conversat
 - A session that is already idle starts a new turn for this message. While the target is running or waiting for an interrupt, the message is delivered as next-step input: it joins the context at the next model call instead of starting a new turn.
 - A session that has its own session storage returns a result ending with `[agent session: <id>]`; pass that id as `agentSessionId` to continue it. Without session storage the id still works while the session is alive in memory.
 - The agent session always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
-- `agent_type` selects the agent template (default `agent_task`; see the enum values in the parameter description).
+- `agent_type` selects the agent template (default `agentxx.agent_task`; see the enum values in the parameter description). Built-in templates are named `agentxx.<name>`; plugin-provided templates are named `plugin.<plugin name>.<name>`.
 - `attachments` sends media files (images, audio, video) with the message: local absolute paths or http(s) URLs, at most 5. A file is delivered only when the target session's model declares that input type.
 - To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_agent_run"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done`.
 - Use `agentxx_agent_query` to inspect a session and `agentxx_agent_cancel` to stop its running turn.)_",
@@ -327,7 +327,7 @@ The agent session keeps its own message context, so it cannot see this conversat
                       {"agentSessionId",
                        R"_(Optional. Agent session id to continue, taken from a previous result's `[agent session: <id>]` line. Empty (default): starts a new agent session. A session that is no longer in memory is loaded from session storage when possible; when it cannot be found the call fails.)_"},
                       {"agent_type",
-                       "Optional. Agent template to use for a new session (see the enum values). Default `agent_task`."},
+                       "Optional. Agent template to use for a new session (see the enum values). Default `agentxx.agent_task`."},
                       {"message", "Message content as a user message for the agent session."},
                       {"attachments",
                        "Optional. Media files to send with the message: array of local absolute paths or http(s) URLs (images, audio, video; at most 5)."},

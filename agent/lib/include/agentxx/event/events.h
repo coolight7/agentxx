@@ -386,7 +386,7 @@ struct RespSubagentBatch {
 struct ReqAgentRun {
     /// 目标 agent 会话 id; 空 = 新建一个 agent 会话
     std::string agentSessionId;
-    /// agent 模板名 (空 = 默认 `agent_task`)
+    /// agent 模板名 (空 = 默认 `agentxx.agent_task`)
     std::string agentType;
     /// 作为 user 消息加入 agent 会话的正文
     std::string message;

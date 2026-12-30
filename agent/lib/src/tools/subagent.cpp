@@ -1,6 +1,7 @@
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
 
+#include "agentxx/agent/agent_type.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/util/exception.h"
@@ -169,12 +170,6 @@ SubAgentTaskBase::SubAgentTaskBase(
 
 SubAgentTaskBase::~SubAgentTaskBase() {}
 
-SubAgentNormalTask::SubAgentNormalTask(
-    std::string_view in_subAgentName,
-    std::string_view in_subAgentDepict
-) :
-    SubAgentTaskBase(in_subAgentName, in_subAgentDepict, "") {}
-
 SubAgentManagerTool::SubAgentManagerTool(
     std::string_view                            in_nodeName,
     std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
@@ -191,9 +186,9 @@ neograph::ChatTool SubAgentManagerTool::get_definition() const {
 
     auto               subagentNameList = std::vector<std::string>{};
     std::ostringstream subagentNameDepict;
-    for (const auto& item : subAgentList) {
-        subagentNameList.push_back(item.first);
-        subagentNameDepict << fmt::format("`{}`: {}\n", item.first, item.second->depict);
+    if (agentPtr && agentPtr->agentTypes) {
+        subagentNameList = agentPtr->agentTypes->names();
+        subagentNameDepict << agentPtr->agentTypes->depicts();
     }
 
     // 任务项结构 (tasks 数组元素, 与顶层单任务字段一致)
@@ -402,16 +397,23 @@ asio::awaitable<agentxx::util::ToolResult>
         tasks.push_back(parseTask(arguments));
     }
 
+    auto agentCtxPtr = agentContext.lock();
+    if (!agentCtxPtr) {
+        throw std::runtime_error{"AgentContext not available"};
+    }
+
     // 校验: 每个任务须有合法 subagent 名, 且 message / messages 至少其一
     {
         std::ostringstream subagentNames;
-        bool               isFirst = true;
-        for (const auto& item : subAgentList) {
-            if (false == isFirst) {
-                subagentNames << ",";
+        if (agentCtxPtr->agentTypes) {
+            bool isFirst = true;
+            for (const auto& name : agentCtxPtr->agentTypes->names()) {
+                if (!isFirst) {
+                    subagentNames << ",";
+                }
+                subagentNames << name;
+                isFirst = false;
             }
-            subagentNames << item.first;
-            isFirst = false;
         }
         for (const auto& task : tasks) {
             // 参数检查失败一律抛异常 (由 ToolcallWrapNode 统一转成工具错误结果),
@@ -436,8 +438,8 @@ asio::awaitable<agentxx::util::ToolResult>
                 throw std::invalid_argument{"Arg `message` is empty (need `message` or `messages`)"
                 };
             }
-            auto subIt = subAgentList.find(task.subagent);
-            if (subIt == subAgentList.end() || nullptr == subIt->second) {
+            if (!agentCtxPtr->agentTypes
+                || agentCtxPtr->agentTypes->find(task.subagent) == nullptr) {
                 throw std::invalid_argument{
                     fmt::format("Arg `subagent` is not one of [{}]", subagentNames.str())
                 };
@@ -445,10 +447,6 @@ asio::awaitable<agentxx::util::ToolResult>
         }
     }
 
-    auto agentCtxPtr = agentContext.lock();
-    if (!agentCtxPtr) {
-        throw std::runtime_error{"AgentContext not available"};
-    }
     // sessionId 由 toolcall 节点在执行前注入 arguments (见
     // [toolcall.cpp](/agent/lib/src/nodes/toolcall.cpp))
     auto sessionId = arguments.value("sessionId", std::string{});
@@ -700,36 +698,24 @@ void SubAgentManagerTool::unregisterFromBus() {
 
 AgentSessionToolBase::AgentSessionToolBase(
     std::string_view                            in_nodeName,
-    std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
-    std::shared_ptr<SubAgentManagerTool>        in_manager
+    std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
 ) :
-    XXToolBase(in_nodeName, in_agentContext, false, false),
-    manager_(std::move(in_manager)) {}
+    XXToolBase(in_nodeName, in_agentContext, false, false) {}
 
 std::vector<std::string> AgentSessionToolBase::agentTypeNames() const {
-    std::vector<std::string> names;
-    if (!manager_) {
-        return names;
+    auto ctx = agentContext.lock();
+    if (!ctx || !ctx->agentTypes) {
+        return {};
     }
-    for (const auto& item : manager_->subAgentList) {
-        names.push_back(item.first);
-    }
-    return names;
+    return ctx->agentTypes->names();
 }
 
 std::string AgentSessionToolBase::agentTypeDepicts() const {
-    std::ostringstream oss;
-    if (!manager_) {
+    auto ctx = agentContext.lock();
+    if (!ctx || !ctx->agentTypes) {
         return {};
     }
-    for (const auto& item : manager_->subAgentList) {
-        oss << fmt::format(
-            "`{}`: {}\n",
-            item.first,
-            item.second ? item.second->depict : std::string{}
-        );
-    }
-    return oss.str();
+    return ctx->agentTypes->depicts();
 }
 
 namespace {
@@ -866,9 +852,9 @@ asio::awaitable<agentxx::util::ToolResult>
     }
     auto agentType = arguments.value("agent_type", std::string{});
     if (agentType.empty()) {
-        agentType = "agent_task";
+        agentType = std::string{agentxx::agent::kDefaultAgentType};
     }
-    if (!manager_ || manager_->subAgentList.find(agentType) == manager_->subAgentList.end()) {
+    if (!agentCtxPtr->agentTypes || agentCtxPtr->agentTypes->find(agentType) == nullptr) {
         std::string names;
         for (const auto& name : agentTypeNames()) {
             if (!names.empty()) {

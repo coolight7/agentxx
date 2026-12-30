@@ -1,4 +1,5 @@
 #include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/agent_type.h"
 #include "agentxx/agent/io/host_endpoint.h"
 
 #include "agentxx/agent/async_work_service.h"
@@ -2292,8 +2293,13 @@ asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::createAgentSessi
     subCfg->toolWhitelist         = requestCtx->toolNames;
     subCfg->enableSummarization   = true;
 
-    const std::string callerPrompt = tools::callerSystemPrompt(requestCtx, callerSessionId);
-    subCfg->overrides.keepProvidedSystemMessage = !callerPrompt.empty();
+    // 会话模板: 模板自带系统提示词时新会话用它, 否则沿用调用会话的系统提示词
+    const AgentTypeSpec* typeSpec
+        = requestCtx->agentTypes ? requestCtx->agentTypes->find(agentType) : nullptr;
+    const std::string callerPrompt   = tools::callerSystemPrompt(requestCtx, callerSessionId);
+    const std::string templatePrompt = typeSpec ? typeSpec->systemPrompt : std::string{};
+    const std::string sessionPrompt  = !templatePrompt.empty() ? templatePrompt : callerPrompt;
+    subCfg->overrides.keepProvidedSystemMessage = !sessionPrompt.empty();
 
     // 工作目录与 worktree 继承
     const auto effectiveWorkDir = requestCtx->getSessionWorkDir(callerSessionId);
@@ -2429,11 +2435,11 @@ asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::createAgentSessi
     }
     registerAgentSessionInterruptResponders(session, agentId, agentSessionId, agentType);
 
-    // 新会话: 用调用方的系统提示词 (要求原样保留, 与旧模型派发子代理一致)
-    if (requestedSessionId.empty() && !callerPrompt.empty() && session->messages().empty()) {
+    // 新会话: 写入手头的系统提示词 (模板提供的优先, 否则用调用会话的), 要求原样保留
+    if (requestedSessionId.empty() && !sessionPrompt.empty() && session->messages().empty()) {
         neograph::ChatMessage sys;
         sys.role    = "system";
-        sys.content = callerPrompt;
+        sys.content = sessionPrompt;
         session->setSystemMessage(std::move(sys), false);
     }
 
@@ -2666,7 +2672,23 @@ asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
         resp.errorMessage = "AgentHost: no caller agent context";
         co_return resp;
     }
-    const std::string agentType = req.agentType.empty() ? std::string{"agent_task"} : req.agentType;
+    const std::string agentType
+        = req.agentType.empty() ? std::string{kDefaultAgentType} : req.agentType;
+    // 模板必须在调用者的注册表里: 名字与说明由注册表提供, 未知类型直接报错
+    if (!caller->agentTypes || caller->agentTypes->find(agentType) == nullptr) {
+        std::string names;
+        if (caller->agentTypes) {
+            for (const auto& name : caller->agentTypes->names()) {
+                if (!names.empty()) {
+                    names += ",";
+                }
+                names += name;
+            }
+        }
+        resp.hasError     = true;
+        resp.errorMessage = fmt::format("Arg `agent_type` is not one of [{}]", names);
+        co_return resp;
+    }
     std::string       error;
     std::shared_ptr<AgentSessionRecord> rec;
     if (req.agentSessionId.empty()) {

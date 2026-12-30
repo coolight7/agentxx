@@ -884,7 +884,7 @@ asio::awaitable<void> test_host_spawn_nested_delegation() {
                        utilxx_base::Json{
                            {"name", "agentxx_agent_run"},
                            {"arguments",
-                            R"({"agent_type":"agent_task","message":"leaf task"})"},
+                            R"({"agent_type":"agentxx.agent_task","message":"leaf task"})"},
              }},
                           },
     });
@@ -2244,7 +2244,7 @@ asio::awaitable<void> test_host_subagent_foreground_permission_result() {
     writeArgs["path"]           = target.string();
     writeArgs["content"]        = "hello";
     utilxx_base::Json subArgs   = utilxx_base::Json::object();
-    subArgs["agent_type"]      = "agent_task";
+    subArgs["agent_type"]      = "agentxx.agent_task";
     subArgs["message"]         = "write file";
     g_da_sim_response_script    = std::vector<utilxx_base::Json>{
         hostScriptCalls("ROOT_PRE", {{"call_sub", "agentxx_agent_run", subArgs}}),
@@ -2357,7 +2357,7 @@ asio::awaitable<void> test_host_subagent_inherit_permission_and_workdir() {
     };
     auto subagentArgs = [](const std::string& message) {
         utilxx_base::Json a = utilxx_base::Json::object();
-        a["agent_type"]    = "agent_task";
+        a["agent_type"]    = "agentxx.agent_task";
         a["message"]       = message;
         return a;
     };
@@ -2541,7 +2541,7 @@ asio::awaitable<void> test_host_subagent_async_task_view_not_leaked() {
     writeArgs["path"]           = target.string();
     writeArgs["content"]        = "hello";
     utilxx_base::Json subArgs   = utilxx_base::Json::object();
-    subArgs["agent_type"]      = "agent_task";
+    subArgs["agent_type"]      = "agentxx.agent_task";
     subArgs["message"]         = "async then write";
     g_da_sim_response_script    = std::vector<utilxx_base::Json>{
         hostScriptCalls("ROOT_PRE", {{"call_sub", "agentxx_agent_run", subArgs}}),
@@ -2650,7 +2650,7 @@ asio::awaitable<void> test_host_subagent_hil_bubble() {
     storeArgs["opt"]            = "new";
     storeArgs["text"]           = "hello";
     utilxx_base::Json subArgs   = utilxx_base::Json::object();
-    subArgs["agent_type"]      = "agent_task";
+    subArgs["agent_type"]      = "agentxx.agent_task";
     subArgs["message"]         = "save note";
     g_da_sim_response_script    = std::vector<utilxx_base::Json>{
         hostScriptCalls("ROOT_PRE", {{"call_sub", "agentxx_agent_run", subArgs}}),
@@ -3138,23 +3138,12 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
                 // 后台任务里执行 `agentxx_agent_run` 工具 (参数带 async_work_id):
                 // 工具只经总线请求容器驱动 agent 会话, 与直接调用同一条路径
                 g_da_sim_response_content = "background answer";
-                auto manager              = std::make_shared<agentxx::tools::SubAgentManagerTool>(
-                    "subagent_manager",
-                    ctx
-                );
-                manager->subAgentList.insert(std::make_pair(
-                    "agent_task",
-                    std::make_shared<agentxx::tools::SubAgentNormalTask>(
-                        "agent_task",
-                        "isolated worker"
-                    )
-                ));
-                agentxx::tools::AgentRunTool runTool{"agent_run", ctx, manager};
+                agentxx::tools::AgentRunTool runTool{"agent_run", ctx};
                 utilxx_base::Json        toolArgs{
-                    {"agent_type", "agent_task"        },
-                    {"message", "background question"  },
-                    {"sessionId", "parent-session"     },
-                    {"tool_call_id", "call_bg"         },
+                    {"agent_type", "agentxx.agent_task"  },
+                    {"message", "background question"    },
+                    {"sessionId", "parent-session"       },
+                    {"tool_call_id", "call_bg"           },
                 };
                 toolArgs[std::string{agentxx::tools::kAsyncWorkIdArg}] = "async-1";
                 auto toolResult = co_await runTool.execute_async(toolArgs);

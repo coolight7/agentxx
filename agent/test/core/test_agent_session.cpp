@@ -16,6 +16,8 @@
 ///    主会话从检查点续跑, 展示历史里的 Tip 更新为已处理
 /// 10. agentxx_agent_run 附件: 工具参数里的路径/对象随消息进入 agent 会话的展示历史
 ///     与 LLM 输入 (模型未声明该类型时正文里补未投递说明); 超过 5 个报参数错误
+/// 11. agent 类型模板: 代码登记的模板带系统提示词 (新会话用它); 未知 agent_type
+///     在工具参数校验与主程序两侧都被拒绝并列出可用名
 #include "agentxx-test/fixtures/bounded_wait.h"
 #include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx-test/fixtures/endpoint_fixture.h"
@@ -210,11 +212,11 @@ struct AgentTools {
 
 AgentTools toolsOf(const HostFixture& fx) {
     AgentTools tools;
-    tools.run = std::make_shared<agentxx::tools::AgentRunTool>("agent_run", fx.ctx, fx.manager);
+    tools.run = std::make_shared<agentxx::tools::AgentRunTool>("agent_run", fx.ctx);
     tools.cancel
-        = std::make_shared<agentxx::tools::AgentCancelTool>("agent_cancel", fx.ctx, fx.manager);
+        = std::make_shared<agentxx::tools::AgentCancelTool>("agent_cancel", fx.ctx);
     tools.query
-        = std::make_shared<agentxx::tools::AgentQueryTool>("agent_query", fx.ctx, fx.manager);
+        = std::make_shared<agentxx::tools::AgentQueryTool>("agent_query", fx.ctx);
     return tools;
 }
 
@@ -351,7 +353,7 @@ asio::awaitable<void> test_agent_session_interrupted_next_step() {
                     io,
                     tools.run,
                     Json{
-                        {"agent_type", "agent_task"},
+                        {"agent_type", "agentxx.agent_task"},
                         {"message", "first message"},
                         {"sessionId", "parent-session"},
                         {"tool_call_id", "call_1"},
@@ -384,7 +386,7 @@ asio::awaitable<void> test_agent_session_interrupted_next_step() {
                     );
                     XX_TEST_EXPECT_EQ(
                         info.value("agent_type", std::string{}),
-                        std::string{"agent_task"}
+                        std::string{"agentxx.agent_task"}
                     );
                     const auto ints = co_await queryData(tools.query, aId, "interrupt");
                     const auto& arr = ints["interrupts"];
@@ -562,7 +564,7 @@ asio::awaitable<void> test_agent_session_next_step_while_running() {
                     io,
                     tools.run,
                     Json{
-                        {"agent_type", "agent_task"},
+                        {"agent_type", "agentxx.agent_task"},
                         {"message", "first message"},
                         {"sessionId", "parent-session"},
                         {"tool_call_id", "call_1"},
@@ -685,7 +687,7 @@ asio::awaitable<void> test_agent_session_cancel_pauses_queue() {
                     io,
                     tools.run,
                     Json{
-                        {"agent_type", "agent_task"},
+                        {"agent_type", "agentxx.agent_task"},
                         {"message", "turn one"},
                         {"sessionId", "parent-session"},
                         {"tool_call_id", "call_1"},
@@ -842,7 +844,7 @@ asio::awaitable<void> test_agent_session_idle_sweep() {
                 auto tools = toolsOf(fx);
                 auto res   = co_await tools.run->execute_async(
                     Json{
-                        {"agent_type", "agent_task"},
+                        {"agent_type", "agentxx.agent_task"},
                         {"message", "one"},
                         {"sessionId", "parent-session"},
                         {"tool_call_id", "call_1"},
@@ -916,7 +918,7 @@ asio::awaitable<void> test_agent_session_lru_and_running() {
                     const auto runOnce = [&](const std::string& message) -> asio::awaitable<std::string> {
                         auto res = co_await tools.run->execute_async(
                             Json{
-                                {"agent_type", "agent_task"},
+                                {"agent_type", "agentxx.agent_task"},
                                 {"message", message},
                                 {"sessionId", "parent-session"},
                                 {"tool_call_id", "call"},
@@ -1009,7 +1011,7 @@ asio::awaitable<void> test_agent_session_lru_and_running() {
                         io,
                         tools.run,
                         Json{
-                            {"agent_type", "agent_task"},
+                            {"agent_type", "agentxx.agent_task"},
                             {"message", "hold"},
                             {"sessionId", "parent-session"},
                             {"tool_call_id", "call_a"},
@@ -1031,7 +1033,7 @@ asio::awaitable<void> test_agent_session_lru_and_running() {
                     // 第二个会话跑完就被淘汰 (a 还在等待中断, 不算空闲)
                     auto resB = co_await tools.run->execute_async(
                         Json{
-                            {"agent_type", "agent_task"},
+                            {"agent_type", "agentxx.agent_task"},
                             {"message", "short"},
                             {"sessionId", "parent-session"},
                             {"tool_call_id", "call_b"},
@@ -1113,7 +1115,7 @@ asio::awaitable<void> test_agent_session_parent_destroy_cascade() {
                 auto tools = toolsOf(fx);
                 auto res   = co_await tools.run->execute_async(
                     Json{
-                        {"agent_type", "agent_task"},
+                        {"agent_type", "agentxx.agent_task"},
                         {"message", "x"},
                         {"sessionId", "parent-session"},
                         {"tool_call_id", "call_1"},
@@ -1188,7 +1190,7 @@ asio::awaitable<void> test_agent_session_reload_from_store() {
                     auto tools = toolsOf(fx);
                     auto res   = co_await tools.run->execute_async(
                         Json{
-                            {"agent_type", "agent_task"},
+                            {"agent_type", "agentxx.agent_task"},
                             {"message", "first question"},
                             {"sessionId", "parent-session"},
                             {"tool_call_id", "call_1"},
@@ -1237,7 +1239,7 @@ asio::awaitable<void> test_agent_session_reload_from_store() {
                         );
                         XX_TEST_EXPECT_EQ(
                             info.value("agent_type", std::string{}),
-                            std::string{"agent_task"}
+                            std::string{"agentxx.agent_task"}
                         );
                         XX_TEST_EXPECT_FALSE(info.value("title", std::string{}).empty());
                         const auto result = co_await queryData(tools.query, *aId, "result");
@@ -1363,7 +1365,7 @@ asio::awaitable<void> test_agent_session_restart_restores_interrupt() {
                     io1,
                     tools.run,
                     Json{
-                        {"agent_type", "agent_task"},
+                        {"agent_type", "agentxx.agent_task"},
                         {"message", "do work"},
                         {"sessionId", "parent-session"},
                         {"tool_call_id", "call_1"},
@@ -1836,7 +1838,7 @@ asio::awaitable<void> test_agent_session_run_attachments() {
                     io,
                     tools.run,
                     Json{
-                        {"agent_type", "agent_task"                                    },
+                        {"agent_type", "agentxx.agent_task"                                    },
                         {"message", "look at this"                                      },
                         {"attachments",
                          Json::array({
@@ -1900,7 +1902,7 @@ asio::awaitable<void> test_agent_session_run_attachments() {
                     io,
                     tools.run,
                     Json{
-                        {"agent_type", "agent_task"                },
+                        {"agent_type", "agentxx.agent_task"                },
                         {"message", "too many"                    },
                         {"attachments",
                          Json::array({
@@ -1938,6 +1940,145 @@ asio::awaitable<void> test_agent_session_run_attachments() {
     co_return;
 }
 
+/// 11. agent 类型模板: 代码登记的模板带系统提示词; 未知 agent_type 报错
+asio::awaitable<void> test_agent_session_agent_type_templates() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<Json>{scriptText("TEMPLATE ANSWER")};
+
+    auto              io = std::make_shared<asio::io_context>();
+    std::atomic<bool> finished{false};
+    auto              runCall = std::make_shared<RunCall>();
+    auto              badCall = std::make_shared<RunCall>();
+    bool              enumHasReviewer     = false;
+    bool              enumDepictsReviewer = false;
+    bool              templatePromptUsed  = false;
+    bool              hostRejectsUnknown  = false;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun(
+            [&]() -> asio::awaitable<void> {
+                auto fx = co_await buildHost(io, baseUrl, nullptr, nullptr);
+                XX_TEST_EXPECT_TRUE(fx.host != nullptr && fx.ctx != nullptr);
+                if (!fx.host || !fx.ctx) {
+                    finished = true;
+                    co_return;
+                }
+
+                // 代码登记一个模板 (名字在 agentxx. 族下, 带系统提示词)
+                agentxx::agent::AgentTypeSpec spec;
+                spec.name         = "agentxx.reviewer";
+                spec.depict       = "Reviewer template";
+                spec.systemPrompt = "TEMPLATE_SYSTEM_PROMPT";
+                std::string err;
+                XX_TEST_EXPECT_TRUE(fx.ctx->agentTypes->registerType(spec, &err));
+
+                auto tools = toolsOf(fx);
+                // 工具定义: enum 与说明里带上新模板
+                {
+                    const auto  def = tools.run->get_definition();
+                    const auto& en  = def.parameters["properties"]["agent_type"]["enum"];
+                    for (const auto& e : en) {
+                        if (e.is_string() && e.get<std::string>() == "agentxx.reviewer") {
+                            enumHasReviewer = true;
+                        }
+                    }
+                    const auto desc
+                        = def.parameters["properties"]["agent_type"]["description"]
+                              .get<std::string>();
+                    enumDepictsReviewer = contains(desc, "Reviewer template");
+                }
+
+                spawnRun(
+                    io,
+                    tools.run,
+                    Json{
+                        {"agent_type", "agentxx.reviewer"},
+                        {"message", "review this"},
+                        {"sessionId", "parent-session"},
+                        {"tool_call_id", "call_review"},
+                    },
+                    runCall
+                );
+                const bool done = co_await asWaitUntil(
+                    [&] { return runCall->done->load(); },
+                    8000
+                );
+                XX_TEST_EXPECT_TRUE(done);
+                XX_TEST_EXPECT_TRUE(
+                    *runCall->status == static_cast<int>(agentxx::util::ToolStatus::Ok)
+                );
+                XX_TEST_EXPECT_TRUE(contains(*runCall->text, "TEMPLATE ANSWER"));
+                const auto aId = footerSessionId(*runCall->text);
+                XX_TEST_EXPECT_FALSE(aId.empty());
+
+                // 新会话的系统提示词来自模板
+                auto node = firstAgentSessionNode(fx.host);
+                auto sess = (node && node->agent)
+                                ? node->agent->getContext()->getSession(aId)
+                                : nullptr;
+                XX_TEST_EXPECT_TRUE(sess != nullptr);
+                if (sess) {
+                    for (const auto& msg : sess->messages()) {
+                        if (msg.role == "system" && msg.content == "TEMPLATE_SYSTEM_PROMPT") {
+                            templatePromptUsed = true;
+                            break;
+                        }
+                    }
+                }
+
+                // 未知 agent_type: 工具参数校验拒绝
+                spawnRun(
+                    io,
+                    tools.run,
+                    Json{
+                        {"agent_type", "agentxx.no_such_type"},
+                        {"message", "x"},
+                        {"sessionId", "parent-session"},
+                        {"tool_call_id", "call_bad"},
+                    },
+                    badCall
+                );
+                const bool badDone = co_await asWaitUntil(
+                    [&] { return badCall->done->load(); },
+                    8000
+                );
+                XX_TEST_EXPECT_TRUE(badDone);
+                XX_TEST_EXPECT_TRUE(*badCall->status == -2);
+                XX_TEST_EXPECT_TRUE(contains(*badCall->text, "`agent_type` is not one of"));
+
+                // 绕过工具直接请求主程序: 主程序同样拒绝并列出可用模板
+                {
+                    events::ReqAgentRun req;
+                    req.agentType       = "agentxx.no_such_type2";
+                    req.message         = "x";
+                    req.callerSessionId = "parent-session";
+                    auto resp           = co_await fx.host->runAgentSession(req, fx.ctx);
+                    hostRejectsUnknown
+                        = resp.hasError && contains(resp.errorMessage, "not one of");
+                }
+                finished = true;
+            }
+        ),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(enumHasReviewer);
+    XX_TEST_EXPECT_TRUE(enumDepictsReviewer);
+    XX_TEST_EXPECT_TRUE(templatePromptUsed);
+    XX_TEST_EXPECT_TRUE(hostRejectsUnknown);
+    g_da_sim_response_script = std::vector<Json>{};
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_session_tests() {
     g_as_passed = 0;
     g_as_failed = 0;
@@ -1952,6 +2093,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_agent_session_restart_restores_interrupt();
         co_await test_root_session_restart_restores_interrupt();
         co_await test_agent_session_run_attachments();
+        co_await test_agent_session_agent_type_templates();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_session suite exception: " << e.what() << std::endl;
         ++g_as_failed;

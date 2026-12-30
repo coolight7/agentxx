@@ -5,6 +5,7 @@
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/tool_result.h"
 
+#include "agentxx/agent/agent_type.h"
 #include "agentxx/agent/resource_applier.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
@@ -660,6 +661,81 @@ int PluginMount::unregisterGraphNodeType(PluginInstance* inst, PluginxxStringVie
     return AGENTXX_RESULT_OK;
 }
 
+// =====================================================================
+// agent 类型模板注册 (插件 agent_type 接口表)
+// =====================================================================
+
+int PluginMount::registerAgentType(PluginInstance* inst, const AgentxxPluginAgentTypeSpec* spec) {
+    if (!inst || !spec || agentxx::plugin::PluginStringView::empty(&spec->name)) {
+        return AGENTXX_RESULT_ERR_ARG;
+    }
+    if (!acceptsRegistration(inst)) {
+        XX_LOGW(
+            "Plugin `{}` registerAgentType rejected: instance is closing or disabled",
+            inst->name
+        );
+        return AGENTXX_RESULT_ERR_STATE;
+    }
+    auto ctx = agent_.lock();
+    if (!ctx || !ctx->agentTypes) {
+        XX_LOGW("Plugin `{}` register agent type: agent type registry not ready", inst->name);
+        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+    }
+    agentxx::agent::AgentTypeSpec type;
+    type.name = svToStr(&spec->name);
+    if (!agentxx::agent::validateAgentTypeName(type.name, true)) {
+        XX_LOGW(
+            "Plugin `{}` register agent type `{}` rejected: name must be "
+            "`plugin.<plugin name>.<name>`",
+            inst->name,
+            type.name
+        );
+        return AGENTXX_RESULT_ERR_ARG;
+    }
+    type.depict       = svToStr(&spec->depict);
+    type.systemPrompt = svToStr(&spec->system_prompt);
+    type.owner        = inst->name;
+    std::string err;
+    if (!ctx->agentTypes->registerType(std::move(type), &err)) {
+        XX_LOGW(
+            "Plugin `{}` register agent type `{}` rejected: {}",
+            inst->name,
+            svToStr(&spec->name),
+            err
+        );
+        return AGENTXX_RESULT_ERR_CONFLICT;
+    }
+    auto& names = entryOf(inst).agentTypes.names;
+    names.erase(std::remove(names.begin(), names.end(), svToStr(&spec->name)), names.end());
+    names.push_back(svToStr(&spec->name));
+    XX_LOGI("Plugin `{}` registered agent type `{}`", inst->name, names.back());
+    extensionNoteRegistration(inst);
+    return AGENTXX_RESULT_OK;
+}
+
+int PluginMount::unregisterAgentType(PluginInstance* inst, PluginxxStringView name) {
+    if (!inst || agentxx::plugin::PluginStringView::empty(name)) {
+        return AGENTXX_RESULT_ERR_ARG;
+    }
+    std::string nameStr = svToStr(&name);
+    auto&       names   = entryOf(inst).agentTypes.names;
+    auto        it      = std::find(names.begin(), names.end(), nameStr);
+    if (it == names.end()) {
+        XX_LOGW(
+            "Plugin `{}` unregister agent type `{}` not owned by this plugin",
+            inst->name,
+            nameStr
+        );
+        return AGENTXX_RESULT_ERR_NOT_OWNER;
+    }
+    if (auto ctx = agent_.lock(); ctx && ctx->agentTypes) {
+        ctx->agentTypes->unregisterType(nameStr, inst->name);
+    }
+    names.erase(it);
+    XX_LOGI("Plugin `{}` unregistered agent type `{}`", inst->name, nameStr);
+    return AGENTXX_RESULT_OK;
+}
+
 std::string PluginMount::getGraphJson() {
     auto ctx = agent_.lock();
     if (!ctx) {
@@ -762,6 +838,14 @@ PluginMount::RegistrationInventory PluginMount::registrationInventory(const Plug
     for (const auto& graph : entry->graph.nodes) {
         if (graph.slot && graph.slot->snapshot().active) {
             ++out.graphNodeTypes;
+        }
+    }
+    if (auto ctx = agent_.lock(); ctx && ctx->agentTypes) {
+        for (const auto& name : entry->agentTypes.names) {
+            const auto* typeSpec = ctx->agentTypes->find(name);
+            if (typeSpec != nullptr && typeSpec->owner == inst.name) {
+                ++out.agentTypes;
+            }
         }
     }
     for (const auto& cap : inst.capabilityRegistrations) {

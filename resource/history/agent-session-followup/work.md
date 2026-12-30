@@ -3,7 +3,7 @@
 ## 进度
 - [x] 项 1：主会话重启恢复中断
 - [x] 项 3：`agentxx_agent_run` 附件
-- [ ] 项 2：`agent_type` 扩展点
+- [x] 项 2：`agent_type` 扩展点
 - [ ] 项 5：agent 运行进度通知
 - [ ] 项 4：agent 会话存储重构（全局会话表、平级存储）
 - [ ] 项 6：文档与注释修正
@@ -68,5 +68,59 @@
 - `windows_debug_build.bat --quick test` 编译通过
 - `agentxx_test --log-level warn agent_session`：195 通过 0 失败
 - `boundaries` 26 项、`prompt_stability` 19 项、`test_modules` 3 项通过
+
+## 第三步：`agent_type` 注册扩展点
+
+改动的文件：
+- 新增 `agent/lib/include/agentxx/agent/agent_type.h`、`agent/lib/src/agent/agent_type.cpp`
+  - `AgentTypeSpec { name, depict, systemPrompt, owner }`、`AgentTypeRegistry`（每个 agent 一份）：
+    构造时登记内置 `agentxx.agent_task`（depict 改写为 `Independent agent session with its own
+    message context.`）；`validateAgentTypeName` 内置/代码须 `agentxx.<名字>`、插件须
+    `plugin.<插件名>.<名字>`（复用 `agentxx/event/naming.h` 的语法与 `isPluginTopic`）。
+  - `removeByOwner` 供插件挂载撒销；`unregisterType` 只允许同名 owner。
+- `agent/lib/include/agentxx/agent/context.h`：`AgentContext::agentTypes`（默认构造即有一份）。
+- `agent/lib/include/agentxx/tools/subagent.h`、`agent/lib/src/tools/subagent.cpp`：
+  - 去掉 `SubAgentManagerTool::subAgentList` 与 `SubAgentNormalTask`；类型枚举、描述、
+    `executeImpl` 校验改读 `ctx->agentTypes`；
+  - `AgentSessionToolBase` 去掉 `manager_` 参数，类型名/描述从 `agentTypes` 取。
+- `agent/lib/src/middlewares/subagent_manager.cpp`：不再手工插默认模板，三工具改用新构造签名。
+- `agent/lib/src/middlewares/summarization.cpp`：内部压缩子代理名改 `agentxx.agent_task`。
+- `agent/lib/src/agent/agent_host.cpp`：`runAgentSession` 默认 `agentxx.agent_task` 并在调用者注册表里
+  校验（未知类型报 `Arg \`agent_type\` is not one of [...]`）；`createAgentSession` 模板
+  `systemPrompt` 非空时作新会话系统提示词（仍要求原样保留），为空沿用调用会话的。
+- `agent/lib/src/agent/prompt.cpp`、`agent/lib/include/agentxx/event/events.h`：默认名与名字族说明。
+- 插件接口表 `agentxx.agent.agent_type`（新表）：
+  - `agent/lib/include/agentxx/plugin/api/plugin_api.h`（`AgentxxPluginAgentTypeSpec`、
+    `AgentxxPluginAgentTypeIface`）、`plugin_iface_meta.h` 特化；
+  - 新增 `agent/lib/src/plugin/plugin_vtable_agent_type.cpp`，`plugin_manager_vtable.cpp` 分发，
+    `plugin_vtable_common.h` 声明；
+  - `plugin_mount.h` / `plugin_manager_adapters.cpp` / `plugin_mount.cpp`：`registerAgentType` /
+    `unregisterAgentType`、`Entry::AgentTypeRecords`、`revokeEntry` / `clearInstanceRecords` 撤销、
+    `registrationInventory.agentTypes`；
+  - `plugin_manager.h`：`kInterfaceTableCount` 9+10 → 9+11；
+  - `agent_plugin_kit.h`：`AgentIfaces::agentType` + `registerAgentTypeAsync` / `unregisterAgentTypeAsync`。
+- 测试：
+  - `agent/test/core/test_subagent_tool.cpp`：测试内模板名改 `agentxx.*`、enum 含内置项、注册表
+    命名校验/重名/owner 撒销检查；
+  - `agent/test/core/test_agent_session.cpp`：新用例 11「agent 类型模板」（enum/描述、模板系统提示词、
+    未知类型在工具与主程序两侧报错）；
+  - `agent/test/plugin/test_plugin_host_mount.cpp`：表清单与计数 20，新用例 14b 走真挂载登记/注销/
+    拆挂载自动撒销；
+  - `test_agent_host.cpp` / `test_summarization.cpp` / `test_async_tools.cpp` / `test_event_subagent.cpp`：
+    值改 `agentxx.agent_task`，删掉旧的 `subAgentList` 手工登记；
+  - `test_boundaries.cpp`：计数 19→20、agent 业务表 10→11、合计 25→26，规则 10 成员顺序清单加新表。
+- 文档：`docs/zh-cn/design/plugins.md`（§8 计数与表清单、新增 §8.1.4）、`docs/zh-cn/design/index.md`
+  （工具表、agent 会话流程、接口表计数）、`AGENTS.md`；`docs/en/design/plugins.md` 与
+  `docs/en/design/index.md` 对应章节同步。
+
+验证：
+- `windows_debug_build.bat --quick test` 编译通过
+- `agent_session` 209、`subagent_tool` 199、`plugin_host_mount` 172、`boundaries` 26 全部通过
+- `summarization` 485、`agent_host` 350、`async_tools` 198、`event_subagent` 69、
+  `prompt_stability` 19、`test_modules` 3 通过
+- 其余受影响模块（plugin_runtime / plugin_sdk / plugins / plugin_cleanup / plugin_dispatch /
+  plugin_multi_mount / plugin_multi_instance / plugin_agent_runtime / client_plugins / remote_agent /
+  session_persistence / async_work / share_store / wire_roundtrip / wire_schema / control_commands /
+  input_delivery / session_sync / tui_interrupt / agent）：9014 通过 0 失败
 
 ## 遗留事项

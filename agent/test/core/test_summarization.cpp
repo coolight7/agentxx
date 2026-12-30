@@ -567,7 +567,10 @@ asio::awaitable<TestResult> run_summarization_tests() {
             XX_TEST_EXPECT_EQ(env->subagent->receivedArguments.size(), size_t{1});
             const auto& args = env->subagent->receivedArguments[0];
             // 子代理名
-            XX_TEST_EXPECT_EQ(args.value("subagent", std::string{}), std::string{"agent_task"});
+            XX_TEST_EXPECT_EQ(
+                args.value("subagent", std::string{}),
+                std::string{"agentxx.agent_task"}
+            );
             // 同上下文: 指定父线程
             XX_TEST_EXPECT_EQ(args.value("sessionId", std::string{}), env->sessionId);
             // 工具策略: 不传入任何工具 (subagent 仅对当前上下文原样压缩,
@@ -1657,14 +1660,10 @@ asio::awaitable<TestResult> run_summarization_tests() {
         ctx->modelRegistry->registerModel("m", mcfg);
         ctx->agentConfig->model.modelName = "m";
 
-        // 真实 SubAgentManagerTool + 注册 CodeAgent 默认的 agent_task
+        // 真实 SubAgentManagerTool (内置 `agentxx.agent_task` 已在上下文注册表里)
         auto realTool
             = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", ctx);
         realTool->registerOnBus(ctx->bus);
-        realTool->subAgentList.insert(std::make_pair(
-            "agent_task",
-            std::make_shared<agentxx::tools::SubAgentNormalTask>("agent_task", "isolation")
-        ));
 
         const std::string sid = "sum_real_tool_thread";
         ctx->sessions->getOrCreate(sid);
@@ -1701,7 +1700,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(tasksJson.size(), size_t{1});
         XX_TEST_EXPECT_EQ(
             tasksJson[0].value("subagent", std::string{}),
-            std::string{"agent_task"}
+            std::string{"agentxx.agent_task"}
         );
         XX_TEST_EXPECT_EQ(tasksJson[0].value("sessionId", std::string{}), sid);
         XX_TEST_EXPECT_TRUE(tasksJson[0]["enable_summarization"].is_boolean());
@@ -2162,10 +2161,6 @@ asio::awaitable<TestResult> run_summarization_tests() {
         auto realTool
             = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", ctx);
         realTool->registerOnBus(ctx->bus);
-        realTool->subAgentList.insert(std::make_pair(
-            "agent_task",
-            std::make_shared<agentxx::tools::SubAgentNormalTask>("agent_task", "isolation")
-        ));
 
         const std::string sid     = "sum_resume_tip_thread";
         auto              session = ctx->sessions->getOrCreate(sid);

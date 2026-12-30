@@ -8,7 +8,7 @@
 /// 1 一主程序两 agent / 2 工具隔离 / 3 提示词只影响本 agent / 4 功能埋点实现行只对本 agent 生效 /
 /// 5 卸载一个 agent / 6 主程序关闭 / 7 挂载失败只回滚该 agent / 8 事件订阅按挂载分开 /
 /// 9 无引用的注册被拒 / 10 重复挂载幂等 / 11 工具名冲突 / 12 第三个 agent /
-/// 13 版本门槛 / 14 引用校验 (空 / 未知 id / 过期序号) / 15 19 张表与挂载表查询
+/// 13 版本门槛 / 14 引用校验 (空 / 未知 id / 过期序号) / 15 20 张表与挂载表查询
 #include "agentxx-test/plugin/test_plugin_host_mount.h"
 #include "agentxx-test/fixtures/plugin_fixture.h"
 
@@ -546,9 +546,102 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
         );
     }
 
-    // ================= 15. 19 张表可查 + 挂载表内容 =================
+    // ================= 14b. agent 类型模板登记 (agentxx.agent.agent_type) =================
     {
-        XX_TEST_EXPECT_EQ(plugin::PluginManager::kInterfaceTableCount, size_t{19});
+        const PluginxxHost* hostView = inst->hostView();
+        const auto*         typeTbl  = static_cast<const AgentxxPluginAgentTypeIface*>(
+            queryTable(hostView, AGENTXX_PLUGIN_IFACE_AGENT_TYPE)
+        );
+        XX_TEST_EXPECT_TRUE(typeTbl != nullptr);
+        XX_TEST_EXPECT_TRUE(
+            typeTbl == nullptr || (typeTbl->register_agent_type != nullptr
+                                   && typeTbl->unregister_agent_type != nullptr)
+        );
+        XX_TEST_EXPECT_TRUE(agentA->agentTypes != nullptr);
+        if (typeTbl != nullptr && typeTbl->register_agent_type != nullptr
+            && typeTbl->unregister_agent_type != nullptr && agentA->agentTypes != nullptr
+            && agentA->pluginMount != nullptr) {
+            const auto* cancelTbl = static_cast<const PluginxxCancelIface*>(
+                queryTable(hostView, PLUGINXX_IFACE_CANCEL)
+            );
+            const auto* schedTbl = static_cast<const PluginxxSchedulerIface*>(
+                queryTable(hostView, PLUGINXX_IFACE_SCHEDULER)
+            );
+            const auto ref = scopeRefOf("agent_a", agentA->pluginMount->mountSeq());
+            auto       registerSync = [&](std::string_view name,
+                                    std::string_view depict = "template",
+                                    std::string_view prompt = {}) {
+                AgentxxPluginAgentTypeSpec spec{};
+                spec.struct_size   = sizeof(AgentxxPluginAgentTypeSpec);
+                spec.name          = agentxx::plugin::PluginStringView::from(name.data(), name.size());
+                spec.depict        = agentxx::plugin::PluginStringView::from(depict.data(), depict.size());
+                spec.system_prompt = agentxx::plugin::PluginStringView::from(prompt.data(), prompt.size());
+                return agentxx::test::tableOpWait(
+                    hostView,
+                    cancelTbl,
+                    schedTbl,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        return typeTbl->register_agent_type(hostView, &ref, &spec, cb, ud, err);
+                    }
+                );
+            };
+            auto unregisterSync = [&](std::string_view name) {
+                auto sv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
+                return agentxx::test::tableOpWait(
+                    hostView,
+                    cancelTbl,
+                    schedTbl,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        return typeTbl->unregister_agent_type(hostView, &ref, &sv, cb, ud, err);
+                    }
+                );
+            };
+
+            // 插件登记的名字必须是 `plugin.<插件名>.<名字>`
+            XX_TEST_EXPECT_FALSE(registerSync("agentxx.not_plugin").ok());
+            XX_TEST_EXPECT_FALSE(registerSync("plugin_only").ok());
+            XX_TEST_EXPECT_FALSE(registerSync("plugin.example_plugin").ok());
+            XX_TEST_EXPECT_TRUE(agentA->agentTypes->find("agentxx.not_plugin") == nullptr);
+
+            // 合法登记: 立刻在本 agent 的类型表里可见 (带 owner), 其他 agent 看不到
+            auto res = registerSync("plugin.example_plugin.worker", "worker template", "you are a worker");
+            XX_TEST_EXPECT_TRUE(res.accepted());
+            XX_TEST_EXPECT_TRUE(res.ok());
+            const auto* typeSpec = agentA->agentTypes->find("plugin.example_plugin.worker");
+            XX_TEST_EXPECT_TRUE(typeSpec != nullptr);
+            if (typeSpec != nullptr) {
+                XX_TEST_EXPECT_EQ(typeSpec->owner, std::string{"example_plugin"});
+                XX_TEST_EXPECT_EQ(typeSpec->depict, std::string{"worker template"});
+                XX_TEST_EXPECT_EQ(typeSpec->systemPrompt, std::string{"you are a worker"});
+            }
+            XX_TEST_EXPECT_TRUE(
+                agentB->agentTypes->find("plugin.example_plugin.worker") == nullptr
+            );
+            // 同名重复登记 → 冲突; 注销别人的 / 不存在的 → 失败
+            XX_TEST_EXPECT_TRUE(registerSync("plugin.example_plugin.worker").accepted());
+            XX_TEST_EXPECT_FALSE(registerSync("plugin.example_plugin.worker").ok());
+            XX_TEST_EXPECT_FALSE(unregisterSync("plugin.example_plugin.other").ok());
+            // 注销自己的 → 从类型表移除
+            XX_TEST_EXPECT_TRUE(unregisterSync("plugin.example_plugin.worker").ok());
+            XX_TEST_EXPECT_TRUE(
+                agentA->agentTypes->find("plugin.example_plugin.worker") == nullptr
+            );
+
+            // 拆挂载自动撒销: 重新登记, 拆掉这张挂载上的实例后类型消失
+            XX_TEST_EXPECT_TRUE(registerSync("plugin.example_plugin.worker").ok());
+            co_await host->unmountOneAsync(agentA->pluginMount, inst);
+            XX_TEST_EXPECT_TRUE(
+                agentA->agentTypes->find("plugin.example_plugin.worker") == nullptr
+            );
+            // 重新挂上 (后续用例还要用 agent_a 的挂载)
+            XX_TEST_EXPECT_TRUE(co_await host->mountOneAsync(agentA->pluginMount, inst));
+            XX_TEST_EXPECT_TRUE(agentA->toolRegistry->contains("example_echo"));
+        }
+    }
+
+    // ================= 15. 20 张表可查 + 挂载表内容 =================
+    {
+        XX_TEST_EXPECT_EQ(plugin::PluginManager::kInterfaceTableCount, size_t{20});
         const PluginxxHost* hostView = inst->hostView();
         const char*         iids[]   = {
             PLUGINXX_IFACE_LOG,
@@ -568,6 +661,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             AGENTXX_PLUGIN_IFACE_AGENT_PROMPT,
             AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES,
             AGENTXX_PLUGIN_IFACE_AGENT_GRAPH,
+            AGENTXX_PLUGIN_IFACE_AGENT_TYPE,
             AGENTXX_PLUGIN_IFACE_AGENT_MOUNT,
             AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME,
         };

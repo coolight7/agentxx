@@ -1,8 +1,8 @@
 /// 插件开发 SDK (C++ header-only) —— agent 侧业务部分
 ///
 /// 包含本头即可写 agent 侧插件: `PluginBase` (实例上下文基类, 接口表聚合为 `AgentIfaces`)、
-/// 工具注册与模式构建、图节点、工具权限声明、功能埋点实现行、会话运行时与后台任务
-/// 便捷调用, 以及 `AGENTXX_AGENT_PLUGIN_*_EXPORT` 导出宏。
+/// 工具注册与模式构建、图节点、agent 类型模板、工具权限声明、功能埋点实现行、
+/// 会话运行时与后台任务便捷调用, 以及 `AGENTXX_AGENT_PLUGIN_*_EXPORT` 导出宏。
 ///
 /// 通用设施 (广播 / 网络 / 生命周期入口公共实现) 在 `plugin_kit.h`, 本头已包含它。
 #pragma once
@@ -45,6 +45,8 @@ struct AgentIfaces {
     const AgentxxPluginModelIface*     model     = nullptr; ///< "agentxx.agent.model"
     const PluginxxCancelIface*         cancel    = nullptr; ///< "pluginxx.cancel"
     const AgentxxPluginGraphIface*     graph     = nullptr; ///< "agentxx.agent.graph"
+    /// "agentxx.agent.agent_type": agent 类型模板 (登记 / 注销 `plugin.<插件名>.<名字>`)
+    const AgentxxPluginAgentTypeIface* agentType = nullptr;
     const PluginxxTasksIface*          tasks     = nullptr; ///< "pluginxx.tasks"
     /// "agentxx.agent.mount": 挂载查询 (诊断与自查)
     const AgentxxPluginMountIface* mount = nullptr;
@@ -91,6 +93,8 @@ struct AgentIfaces {
         f.model  = queryInterface<AgentxxPluginModelIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_MODEL);
         f.cancel = queryInterface<PluginxxCancelIface>(host, PLUGINXX_IFACE_CANCEL);
         f.graph  = queryInterface<AgentxxPluginGraphIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_GRAPH);
+        f.agentType
+            = queryInterface<AgentxxPluginAgentTypeIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_TYPE);
         f.tasks = queryInterface<PluginxxTasksIface>(host, PLUGINXX_IFACE_TASKS);
         f.mount = queryInterface<AgentxxPluginMountIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_MOUNT);
         f.runtime
@@ -3954,6 +3958,79 @@ inline asio::awaitable<pluginxx::TableOpResult> graphNodeAsync(
             -> PluginxxOperatorHandle* {
             auto r = ref.raw();
             return ctxPtr->iface.graph->register_node_type(ctxPtr->host, &r, &spec, cb, ud, err);
+        }
+    );
+}
+
+/* ==================== agent 类型模板 (agentxx.agent.agent_type) ====================
+ *
+ * 插件登记的 agent 类型模板出现在 `agentxx_agent_run` 的 `agent_type` 参数枚举里,
+ * 可用于创建新的 agent 会话。名字必须 `plugin.<插件名>.<类型名>` (框架不补前缀);
+ * 登记项属于当前挂载, 卸载 / 禁用时由主程序自动撤销。
+ */
+
+/// 登记 agent 类型模板 (asio 形态)
+template<typename Ctx>
+inline asio::awaitable<pluginxx::TableOpResult> registerAgentTypeAsync(
+    Ctx&             ctx,
+    const ScopeRef&  agent,
+    std::string_view name,
+    std::string_view depict,
+    std::string_view systemPrompt = {}
+) {
+    if (!ctx.iface.agentType || !ctx.iface.agentType->register_agent_type) {
+        co_return detail::tableOpUnsupported();
+    }
+    AgentxxPluginAgentTypeSpec spec{};
+    spec.struct_size   = sizeof(AgentxxPluginAgentTypeSpec);
+    spec.name          = PluginStringView::from(name.data(), name.size());
+    spec.depict        = PluginStringView::from(depict.data(), depict.size());
+    spec.system_prompt = PluginStringView::from(systemPrompt.data(), systemPrompt.size());
+    auto ref = agent;
+    co_return co_await pluginxx::asyncTableOp(
+        ctx,
+        co_await asio::this_coro::executor,
+        [ctxPtr = &ctx, ref, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+            -> PluginxxOperatorHandle* {
+            auto raw = ref.raw();
+            return ctxPtr->iface.agentType->register_agent_type(
+                ctxPtr->host,
+                &raw,
+                &spec,
+                cb,
+                ud,
+                err
+            );
+        }
+    );
+}
+
+/// 注销 agent 类型模板 (asio 形态; 只能注销自己登记的)
+template<typename Ctx>
+inline asio::awaitable<pluginxx::TableOpResult> unregisterAgentTypeAsync(
+    Ctx&             ctx,
+    const ScopeRef&  agent,
+    std::string_view name
+) {
+    if (!ctx.iface.agentType || !ctx.iface.agentType->unregister_agent_type) {
+        co_return detail::tableOpUnsupported();
+    }
+    auto ref = agent;
+    co_return co_await pluginxx::asyncTableOp(
+        ctx,
+        co_await asio::this_coro::executor,
+        [ctxPtr = &ctx, ref, name](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+            -> PluginxxOperatorHandle* {
+            auto raw = ref.raw();
+            auto n   = PluginStringView::from(name.data(), name.size());
+            return ctxPtr->iface.agentType->unregister_agent_type(
+                ctxPtr->host,
+                &raw,
+                &n,
+                cb,
+                ud,
+                err
+            );
         }
     );
 }

@@ -19,6 +19,7 @@
 
 #include "agentxx-test/core/test_subagent_tool.h"
 
+#include "agentxx/agent/agent_type.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/event/events.h"
@@ -59,11 +60,15 @@ struct SubagentToolEnv {
         tool = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", ctx);
     }
 
-    /// 注册一个 subagent 任务项
+    /// 注册一个 agent 类型模板 (名字按 `agentxx.` 族给出)
     void registerTask(const std::string& name, const std::string& depict) {
-        tool->subAgentList.insert(
-            std::make_pair(name, std::make_shared<agentxx::tools::SubAgentNormalTask>(name, depict))
-        );
+        agentxx::agent::AgentTypeSpec spec;
+        spec.name   = name;
+        spec.depict = depict;
+        std::string err;
+        if (!ctx->agentTypes->registerType(std::move(spec), &err)) {
+            XX_LOGW("registerTask `{}` failed: {}", name, err);
+        }
     }
 
     /// 清空指定会话的中断参数/结果 (各用例隔离)
@@ -103,7 +108,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         // 工具名固定为 agentxx_subagent (LLM 侧调用名)
         XX_TEST_EXPECT_EQ(env->tool->get_name(), std::string{"agentxx_subagent"});
 
-        // 未注册任何 subagent 时定义即可生成 (enum 为空数组), 不崩溃
+        // 未额外登记时定义即可生成: enum 只有内置的 `agentxx.agent_task`
         {
             const auto def = env->tool->get_definition();
             XX_TEST_EXPECT_EQ(def.name, std::string{"agentxx_subagent"});
@@ -133,24 +138,28 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             for (const char* removed : {"system_prompt", "tools", "enable_summarization"}) {
                 XX_TEST_EXPECT_FALSE(props.contains(removed));
             }
-            // enum 为空数组 (无注册项)
+            // enum 只有内置模板
             XX_TEST_EXPECT_TRUE(props["subagent"]["enum"].is_array());
-            XX_TEST_EXPECT_EQ(props["subagent"]["enum"].size(), size_t{0});
+            XX_TEST_EXPECT_EQ(props["subagent"]["enum"].size(), size_t{1});
+            XX_TEST_EXPECT_EQ(
+                props["subagent"]["enum"][0].get<std::string>(),
+                std::string{agentxx::agent::kDefaultAgentType}
+            );
         }
 
         // 注册后 enum 同步更新且描述携带注册表内容
-        env->registerTask("researcher", "Do research");
-        env->registerTask("coder", "Write code");
+        env->registerTask("agentxx.researcher", "Do research");
+        env->registerTask("agentxx.coder", "Write code");
         {
             const auto  def     = env->tool->get_definition();
             const auto& topEnum = def.parameters["properties"]["subagent"]["enum"];
-            XX_TEST_EXPECT_EQ(topEnum.size(), size_t{2});
+            XX_TEST_EXPECT_EQ(topEnum.size(), size_t{3});
             bool hasResearcher = false, hasCoder = false;
             for (const auto& e : topEnum) {
-                if (e == "researcher") {
+                if (e == "agentxx.researcher") {
                     hasResearcher = true;
                 }
-                if (e == "coder") {
+                if (e == "agentxx.coder") {
                     hasCoder = true;
                 }
             }
@@ -165,7 +174,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             const auto& taskItems = def.parameters["properties"]["tasks"]["items"];
             XX_TEST_EXPECT_TRUE(taskItems.is_object());
             const auto& taskEnum = taskItems["properties"]["subagent"]["enum"];
-            XX_TEST_EXPECT_EQ(taskEnum.size(), size_t{2});
+            XX_TEST_EXPECT_EQ(taskEnum.size(), size_t{3});
             // 任务项 required: subagent + message
             const auto& taskRequired = taskItems["required"];
             bool        tHasSubagent = false, tHasMessage = false;
@@ -185,13 +194,46 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             }
         }
 
-        // SubAgentTaskBase 元数据登记
+        // 注册表: 内置项 + 命名规则 + 重名拒绝
         {
-            const agentxx::tools::SubAgentNormalTask normal("n1", "depict-1");
-            XX_TEST_EXPECT_EQ(normal.name, std::string{"n1"});
-            XX_TEST_EXPECT_EQ(normal.depict, std::string{"depict-1"});
-            // Normal 任务默认系统提示为空串 (由主程序派生时回退默认)
-            XX_TEST_EXPECT_EQ(normal.systemPrompt, std::string{""});
+            const auto* builtin = env->ctx->agentTypes->find(agentxx::agent::kDefaultAgentType);
+            XX_TEST_EXPECT_TRUE(builtin != nullptr);
+            if (builtin != nullptr) {
+                XX_TEST_EXPECT_TRUE(builtin->owner.empty());
+                XX_TEST_EXPECT_TRUE(builtin->systemPrompt.empty());
+            }
+            std::string err;
+            XX_TEST_EXPECT_FALSE(agentxx::agent::validateAgentTypeName("bare_name", false, &err));
+            XX_TEST_EXPECT_TRUE(
+                agentxx::agent::validateAgentTypeName("agentxx.custom", false, nullptr)
+            );
+            XX_TEST_EXPECT_TRUE(
+                agentxx::agent::validateAgentTypeName("plugin.demo.custom", true, nullptr)
+            );
+            XX_TEST_EXPECT_FALSE(
+                agentxx::agent::validateAgentTypeName("agentxx.custom", true, nullptr)
+            );
+            XX_TEST_EXPECT_FALSE(
+                agentxx::agent::validateAgentTypeName("plugin.demo", true, nullptr)
+            );
+            agentxx::agent::AgentTypeSpec bad;
+            bad.name = "bad_name";
+            XX_TEST_EXPECT_FALSE(env->ctx->agentTypes->registerType(std::move(bad), &err));
+            agentxx::agent::AgentTypeSpec dup;
+            dup.name = std::string{agentxx::agent::kDefaultAgentType};
+            XX_TEST_EXPECT_FALSE(env->ctx->agentTypes->registerType(std::move(dup), &err));
+            // 只能按同名 owner 注销: 内置项不能被插件名注销
+            XX_TEST_EXPECT_FALSE(
+                env->ctx->agentTypes->unregisterType(agentxx::agent::kDefaultAgentType, "p")
+            );
+            // 插件登记项可按 owner 整批撒销, 不影响内置项
+            agentxx::agent::AgentTypeSpec plug;
+            plug.name   = "plugin.demo.worker";
+            plug.owner  = "demo";
+            XX_TEST_EXPECT_TRUE(env->ctx->agentTypes->registerType(std::move(plug), &err));
+            XX_TEST_EXPECT_EQ(env->ctx->agentTypes->removeByOwner("demo"), size_t{1});
+            XX_TEST_EXPECT_TRUE(env->ctx->agentTypes->find("plugin.demo.worker") == nullptr);
+            XX_TEST_EXPECT_TRUE(env->ctx->agentTypes->find(agentxx::agent::kDefaultAgentType) != nullptr);
         }
     }
 
@@ -201,7 +243,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
-        env->registerTask("alpha", "A");
+        env->registerTask("agentxx.alpha", "A");
 
         // --- A. 空 subagent 名 ---
         {
@@ -224,7 +266,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             bool threw = false;
             try {
                 (void)co_await env->tool->execute_async(utilxx_base::Json{
-                    {"subagent", "alpha"}
+                    {"subagent", "agentxx.alpha"}
                 });
             } catch (const std::invalid_argument& e) {
                 threw = true;
@@ -241,7 +283,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",     "alpha"       },
+                {"subagent",     "agentxx.alpha"       },
                 {"messages",
                  utilxx_base::Json::array({utilxx_base::Json{
                      {"role", "user"},
@@ -262,7 +304,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         // --- D. 未知 subagent 名: 错误信息列出可用名 ---
         {
             env->resetInterruptState();
-            env->registerTask("beta", "B");
+            env->registerTask("agentxx.beta", "B");
             bool threw = false;
             try {
                 (void)co_await env->tool->execute_async(utilxx_base::Json{
@@ -272,7 +314,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             } catch (const std::invalid_argument& e) {
                 threw = true;
                 XX_TEST_EXPECT_TRUE(
-                    std::string_view{e.what()}.find("not one of [alpha,beta]") != std::string::npos
+                    std::string_view{e.what()}.find("not one of [agentxx.agent_task,agentxx.alpha,agentxx.beta]") != std::string::npos
                 );
             }
             XX_TEST_EXPECT_TRUE(threw);
@@ -286,8 +328,8 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 (void)co_await env->tool->execute_async(utilxx_base::Json{
                     {"tasks",
                      utilxx_base::Json::array(
-                         {utilxx_base::Json{{"subagent", "alpha"}, {"message", "ok"}},
-                          utilxx_base::Json{{"subagent", "ghost"}, {"message", "bad"}}}
+                         {utilxx_base::Json{{"subagent", "agentxx.alpha"}, {"message", "ok"}},
+                          utilxx_base::Json{{"subagent", "agentxx.ghost"}, {"message", "bad"}}}
                      )},
                 });
             } catch (const std::invalid_argument& e) {
@@ -307,7 +349,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             bool threw = false;
             try {
                 (void)co_await env->tool->execute_async(utilxx_base::Json{
-                    {"subagent",   "alpha"},
+                    {"subagent",   "agentxx.alpha"},
                     {"session_id", "sub-1"},
                     {"messages",
                      utilxx_base::Json::array({utilxx_base::Json{
@@ -330,7 +372,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             bool threw = false;
             try {
                 (void)co_await env->tool->execute_async(utilxx_base::Json{
-                    {"subagent",   "alpha"},
+                    {"subagent",   "agentxx.alpha"},
                     {"session_id", "sub-1"},
                 });
             } catch (const std::invalid_argument& e) {
@@ -350,14 +392,10 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 "orphan",
                 std::weak_ptr<agentxx::agent::AgentContext>{}
             );
-            orphanTool->subAgentList.insert(std::make_pair(
-                "alpha",
-                std::make_shared<agentxx::tools::SubAgentNormalTask>("alpha", "A")
-            ));
             bool threw = false;
             try {
                 (void)co_await orphanTool->execute_async(utilxx_base::Json{
-                    {"subagent", "alpha"},
+                    {"subagent", "agentxx.alpha"},
                     {"message",  "m"    },
                 });
             } catch (const std::runtime_error& e) {
@@ -374,11 +412,11 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             auto envNoMctx = std::make_shared<SubagentToolEnv>();
             envNoMctx->ctx->middlewareHandleContext.reset();
-            envNoMctx->registerTask("alpha", "A");
+            envNoMctx->registerTask("agentxx.alpha", "A");
             bool threw = false;
             try {
                 (void)co_await envNoMctx->tool->execute_async(utilxx_base::Json{
-                    {"subagent", "alpha"},
+                    {"subagent", "agentxx.alpha"},
                     {"message",  "m"    },
                 });
             } catch (const std::runtime_error& e) {
@@ -396,7 +434,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
-        env->registerTask("worker", "W");
+        env->registerTask("agentxx.worker", "W");
 
         // 模型侧固定值: 调用会话的 system 提示词 + 继承调用会话的工具 + 开着压缩
         const auto callerPrompt = env->ctx->buildSystemPromptStable(env->sessionId);
@@ -408,7 +446,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tasks",
                  utilxx_base::Json::array(
                      {utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           // 模型传了也忽略: 工具定义里已经没有这三个参数
                           {"system_prompt", "sp-1"},
                           {"message", "task one"},
@@ -419,7 +457,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                           {"result_id", "rid-1"},
                       },
                       utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "task two"},
                       }}
                  )                             },
@@ -443,7 +481,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_TRUE(tasks.is_array());
             XX_TEST_EXPECT_EQ(tasks.size(), size_t{2});
             // 任务 1: 系统提示词 / 工具 / 压缩三项按固定值写入, 不看模型传的参数
-            XX_TEST_EXPECT_EQ(tasks[0].value("subagent", std::string{}), std::string{"worker"});
+            XX_TEST_EXPECT_EQ(tasks[0].value("subagent", std::string{}), std::string{"agentxx.worker"});
             XX_TEST_EXPECT_TRUE(!callerPrompt.empty());
             XX_TEST_EXPECT_EQ(tasks[0].value("system_prompt", std::string{}), callerPrompt);
             XX_TEST_EXPECT_EQ(tasks[0].value("message", std::string{}), std::string{"task one"});
@@ -476,7 +514,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",      "worker"      },
+                {"subagent",      "agentxx.worker"      },
                 {"system_prompt", "solo-sp"     },
                 {"message",       "solo task"   },
                 {"session_id",    "resume-solo" },
@@ -514,7 +552,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tasks",
                  utilxx_base::Json::array(
                      {utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "compress"},
                           {"sessionId", env->sessionId},
                           {"keep_provided_system", true},
@@ -522,7 +560,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                           {"disable_tool_execution", true},
                       },
                       utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "plain"},
                           {"sessionId", env->sessionId},
                       }}
@@ -570,7 +608,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",               "worker"                      },
+                {"subagent",               "agentxx.worker"                      },
                 {"message",                "compress"                    },
                 {"sessionId",              env->sessionId                },
                 {"system_prompt",          "code-sp"                     },
@@ -626,13 +664,13 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
 
     {
         auto env = std::make_shared<SubagentToolEnv>();
-        env->registerTask("worker", "W");
+        env->registerTask("agentxx.worker", "W");
 
         // --- A. 单任务 + 自定义 resultId → 返回纯文本 ---
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",     "worker"      },
+                {"subagent",     "agentxx.worker"      },
                 {"message",      "m"           },
                 {"result_id",    "rid-A"       },
                 {"sessionId",    env->sessionId},
@@ -661,12 +699,12 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tasks",
                  utilxx_base::Json::array(
                      {utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "t1"},
                           {"result_id", "r1"}
                       },
                       utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "t2"},
                           {"result_id", "r2"}
                       }}
@@ -699,7 +737,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",  "worker"      },
+                {"subagent",  "agentxx.worker"      },
                 {"messages",
                  utilxx_base::Json::array({utilxx_base::Json{
                      {"role", "user"},
@@ -727,7 +765,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",     "worker"      },
+                {"subagent",     "agentxx.worker"      },
                 {"message",      "m"           },
                 {"sessionId",    env->sessionId},
                 {"tool_call_id", "call_D"      },
@@ -754,12 +792,12 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"tasks",
                  utilxx_base::Json::array(
                      {utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "t1"},
                           {"result_id", "r1"}
                       },
                       utilxx_base::Json{
-                          {"subagent", "worker"},
+                          {"subagent", "agentxx.worker"},
                           {"message", "t2"},
                           {"result_id", "r2"}
                       }}
@@ -788,7 +826,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
         {
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",  "worker"      },
+                {"subagent",  "agentxx.worker"      },
                 {"message",   "m"           },
                 {"sessionId", env->sessionId},
                 // 无 tool_call_id
@@ -822,7 +860,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             auto passthroughMsgs      = utilxx_base::Json::array({passthroughMsg});
 
             utilxx_base::Json taskItem{
-                {"subagent",             "researcher"                                     },
+                {"subagent",             "agentxx.researcher"                                     },
                 {"system_prompt",        "be brief"                                       },
                 {"message",              "find foo"                                       },
                 {"messages",             std::move(passthroughMsgs)                       },
@@ -849,7 +887,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_EQ(batch.parentSessionId, std::string{"parent-thread"});
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
             const auto& t = batch.tasks[0];
-            XX_TEST_EXPECT_EQ(t.name, std::string{"researcher"});
+            XX_TEST_EXPECT_EQ(t.name, std::string{"agentxx.researcher"});
             XX_TEST_EXPECT_EQ(t.systemPrompt, std::string{"be brief"});
             XX_TEST_EXPECT_EQ(t.message, std::string{"find foo"});
             XX_TEST_EXPECT_TRUE(t.messages.has_value());
@@ -964,17 +1002,17 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
 
             // 读取侧: 相同 toolCallId + 任务 resultId 组合
             auto env = std::make_shared<SubagentToolEnv>();
-            env->registerTask("w", "w");
+            env->registerTask("agentxx.w", "w");
             env->resetInterruptState();
             utilxx_base::Json args{
                 {"tasks",
                  utilxx_base::Json::array(
                      {utilxx_base::Json{
-                          {"subagent", "w"},
+                          {"subagent", "agentxx.w"},
                           {"message", "m1"},
                           {"result_id", "res-1"}
                       },
-                      utilxx_base::Json{{"subagent", "w"}, {"message", "m2"}}}
+                      utilxx_base::Json{{"subagent", "agentxx.w"}, {"message", "m2"}}}
                  )                               },
                 {"sessionId",    env->sessionId  },
                 {"tool_call_id", "tc_closed_loop"},
@@ -1015,10 +1053,10 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
 
             // 读取端把 error 对象 dump 为文本 (交由父 LLM 自行处理错误信息)
             auto env = std::make_shared<SubagentToolEnv>();
-            env->registerTask("w", "w");
+            env->registerTask("agentxx.w", "w");
             env->resetInterruptState();
             utilxx_base::Json args{
-                {"subagent",     "w"           },
+                {"subagent",     "agentxx.w"           },
                 {"message",      "m"           },
                 {"result_id",    "err-task"    },
                 {"sessionId",    env->sessionId},

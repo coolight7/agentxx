@@ -426,7 +426,7 @@ asio::awaitable<void> test_async_tool_result_text() {
                        Json{
                            {"name", "agentxx_async_run"},
                            {"arguments",
-                            R"({"tool":"agentxx_agent_run","args":{"agent_type":"agent_task","message":"work"}})"
+                            R"({"tool":"agentxx_agent_run","args":{"agent_type":"agentxx.agent_task","message":"work"}})"
                  },
              }},
              },

@@ -697,6 +697,14 @@ void PluginMount::revokeEntry(Entry& entry) {
     }
     entry.graph.nodes.clear();
 
+    // ④' agent 类型模板: 从本 agent 的注册表移除本实例登记的项
+    if (ctx && ctx->agentTypes) {
+        for (const auto& name : entry.agentTypes.names) {
+            ctx->agentTypes->unregisterType(name, inst->name);
+        }
+    }
+    entry.agentTypes.names.clear();
+
     // ⑤ 提示词: 删除本实例的贡献并重新合成 (不写回旧值, 不顶掉别的实例)
     removePromptContributions(inst->name);
     entry.prompt.keys.clear();
@@ -744,10 +752,16 @@ void PluginMount::clearInstanceRecords(PluginInstance* inst) {
         return;
     }
     if (auto* entry = findEntry(inst); entry != nullptr) {
+        if (auto ctx = agent_.lock(); ctx && ctx->agentTypes) {
+            for (const auto& name : entry->agentTypes.names) {
+                ctx->agentTypes->unregisterType(name, inst->name);
+            }
+        }
         entry->tools.names.clear();
         entry->tools.objects.clear();
         entry->permissions.tools.clear();
         entry->graph.nodes.clear();
+        entry->agentTypes.names.clear();
         entry->prompt.keys.clear();
     }
 }

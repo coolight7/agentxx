@@ -586,7 +586,7 @@ asio::awaitable<void> test_start_subagent_target() {
             tool,
             Json{
                 {"tool",      "agentxx_agent_run"                                           },
-                {"args",      Json{{"agent_type", "agent_task"}, {"message", "do it"}}},
+                {"args",      Json{{"agent_type", "agentxx.agent_task"}, {"message", "do it"}}},
                 {"label",     "my worker"                                                 },
                 {"sessionId", fx->sessionId                                                 },
         }
@@ -628,7 +628,7 @@ asio::awaitable<void> test_start_subagent_invalid_args() {
             tool,
             Json{
                 {"tool",      "agentxx_agent_run"                                           },
-                {"args",      Json{{"agent_type", "agent_task"}}                          },
+                {"args",      Json{{"agent_type", "agentxx.agent_task"}}                          },
                 {"sessionId", fx->sessionId                                                 }
         }
         );

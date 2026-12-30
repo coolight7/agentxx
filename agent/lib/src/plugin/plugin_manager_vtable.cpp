@@ -71,6 +71,9 @@ const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const Pluginxx
     if (n == AGENTXX_PLUGIN_IFACE_AGENT_GRAPH) {
         return vtableGraphIface();
     }
+    if (n == AGENTXX_PLUGIN_IFACE_AGENT_TYPE) {
+        return vtableAgentTypeIface();
+    }
     if (n == AGENTXX_PLUGIN_IFACE_AGENT_MOUNT) {
         return vtableMountIface();
     }

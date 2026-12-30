@@ -25,8 +25,8 @@
 ///   (agentxx.agent.permission)、会话访问
 ///   (agentxx.agent.session)、主模型配置 (agentxx.agent.model)、主程序提示词读写
 ///   (agentxx.agent.prompt)、会话资源贡献 (agentxx.agent.resources)、执行图
-///   (agentxx.agent.graph)、挂载查询 (agentxx.agent.mount)、
-///   会话运行时 (agentxx.agent.runtime)
+///   (agentxx.agent.graph)、agent 类型模板 (agentxx.agent.agent_type)、挂载查询
+///   (agentxx.agent.mount)、会话运行时 (agentxx.agent.runtime)、命令表 (agentxx.agent.control)
 /// - client 侧业务表见 `agentxx/plugin/api/client_plugin_api.h`
 ///
 /// ════════════════════════════════════════════════════════════════════
@@ -1651,6 +1651,62 @@ typedef struct AgentxxPluginRuntimeIface {
         PluginxxString*           error_out
     );
 } AgentxxPluginRuntimeIface;
+
+/* ==================== 接口表: agent 类型模板 (agentxx.agent.agent_type) ==================== */
+
+/// agent 类型模板登记: `agentxx_agent_run` 的 `agent_type` 取值
+///
+/// 名字分两族，由插件写全，主程序只校验不补前缀：
+/// - 内置/代码注册: `agentxx.<名字>`
+/// - 插件注册:     `plugin.<插件名>.<名字>`（插件名段不限定等于本实例名，与事件名同规则）
+///
+/// 登记项属于收到 `agent` 引用的那个挂载: 只在该 agent 上可见, 拆挂载 / 禁用 /
+/// 卸载时自动撤销。
+#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE             AGENTXX_TABLE_ID("agent_type")
+#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE_VERSION     1
+#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE_MIN_VERSION 1
+/* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
+#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE_BASELINE_SIZE sizeof(AgentxxPluginAgentTypeIface)
+
+/// agent 类型模板登记规格
+typedef struct AgentxxPluginAgentTypeSpec {
+    /// 本结构体字节数 (`sizeof(AgentxxPluginAgentTypeSpec)`); `0` = 基线布局
+    uint32_t           struct_size;
+    uint32_t           _reserved;     ///< 8 字节补齐
+    PluginxxStringView name;          ///< 全名, 必须 `plugin.<插件名>.<名字>`
+    PluginxxStringView depict;        ///< 一行说明 (写在工具参数的 enum 描述里)
+    PluginxxStringView system_prompt; ///< 新会话的系统提示词 (空 = 沿用调用会话的)
+} AgentxxPluginAgentTypeSpec;
+
+/* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
+#define AGENTXX_PLUGIN_AGENT_TYPE_SPEC_BASELINE_SIZE sizeof(AgentxxPluginAgentTypeSpec)
+
+typedef struct AgentxxPluginAgentTypeIface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_TYPE_VERSION
+    uint32_t struct_size;
+
+    /// 登记 agent 类型模板 (**异步**; 完成时已生效)
+    /// - 名字不是 `plugin.<插件名>.<名字>` → 完成回调给 `ERR_ARG`
+    /// - 同名已存在 (含本插件重复登记) → 完成回调给 `ERR_CONFLICT`
+    PluginxxOperatorHandle*(PLUGINXX_CALL* register_agent_type)(
+        const PluginxxHost*               host,
+        const PluginxxScopeRef*           agent,
+        const AgentxxPluginAgentTypeSpec* spec,
+        PluginxxOperatorCallback          cb,
+        void*                             ud,
+        PluginxxString*                   error_out
+    );
+    /// 注销 agent 类型模板 (**异步**; 只能注销自己登记的)
+    /// - 不是本实例登记的 → 完成回调给 `ERR_NOT_OWNER`
+    PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_agent_type)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* name,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+} AgentxxPluginAgentTypeIface;
 
 #pragma pack(pop)
 

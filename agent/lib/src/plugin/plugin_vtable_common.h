@@ -269,6 +269,7 @@ const AgentxxPluginResourcesIface*  vtableResourcesIface();
 const AgentxxPluginModelIface*      vtableModelIface();
 const AgentxxPluginGraphIface*      vtableGraphIface();
 const AgentxxPluginRuntimeIface*    vtableRuntimeIface();
+const AgentxxPluginAgentTypeIface*  vtableAgentTypeIface();
 const PluginxxNetIface*             vtableNetIface();
 const AgentxxPluginControlIface*    vtableControlIface();
 

@@ -118,6 +118,17 @@ struct IfaceMeta<AgentxxPluginRuntimeIface> {
 static_assert(AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE >= 8u);
 static_assert(AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE <= sizeof(AgentxxPluginRuntimeIface));
 
+template<>
+struct IfaceMeta<AgentxxPluginAgentTypeIface> {
+    static constexpr int32_t  min_version   = AGENTXX_PLUGIN_IFACE_AGENT_TYPE_MIN_VERSION;
+    static constexpr uint32_t baseline_size = AGENTXX_PLUGIN_IFACE_AGENT_TYPE_BASELINE_SIZE;
+};
+
+static_assert(AGENTXX_PLUGIN_IFACE_AGENT_TYPE_BASELINE_SIZE >= 8u);
+static_assert(
+    AGENTXX_PLUGIN_IFACE_AGENT_TYPE_BASELINE_SIZE <= sizeof(AgentxxPluginAgentTypeIface)
+);
+
 /* ==================== 共享表 (agentxx.ui) ==================== */
 
 // 声明式界面表 (`agentxx.ui`) 用的是共享库的 `PluginxxUiIface`: 它的 `IfaceMeta` 特化

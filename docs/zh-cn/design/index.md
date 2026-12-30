@@ -100,7 +100,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `agentxx_codegraph_path` | 查找两符号间的调用流程径 |
 | | 实际注册 5 工具 (search/context/callers/callees/path; 日志 `loaded (6 tools)` 中的第 6 个是 client 侧 Info 段, 非 agent 工具); 仅当该插件经 yaml `plugin.list` 段配置加载且编译启用 `AGENTXX_ENABLE_PLUGIN_CODEGRAPH` 时注册 |
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
-| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (默认注册 `agent_task`); `attachments` 随消息带媒体附件 (文件路径或 URL, 最多 5 个); 等包含这条消息的轮次跑完后返回结果, 末尾附 `[agent session: <id>]`; 会话由主程序的会话登记表持有, 空闲 5 分钟回收、最多保留 5 个 |
+| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (内置默认 `agentxx.agent_task`; 模板来自 `AgentTypeRegistry`, 内置/代码注册名 `agentxx.<名字>`, 插件注册名 `plugin.<插件名>.<名字>`); `attachments` 随消息带媒体附件 (文件路径或 URL, 最多 5 个); 等包含这条消息的轮次跑完后返回结果, 末尾附 `[agent session: <id>]`; 会话由主程序的会话登记表持有, 空闲 5 分钟回收、最多保留 5 个 |
 | | `agentxx_agent_cancel` | 取消 agent 会话当前正在跑的轮次 (只取消当前轮, 队列置为暂停不清空, 下一次 `run` 解除暂停) |
 | | `agentxx_agent_query` | 查询 agent 会话 (`opt` = info / interrupt / result): 状态、待处理中断列表、最近一轮结果 |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
@@ -470,6 +470,10 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 `SubAgentManagerTool` (`agentxx_subagent`) 与 `service.subagent.execute` 保留给内部路径
 (上下文压缩、后台 `kind=agent` 任务等), 不再注入给模型。
 
+`agent_type` 取自调用者上下文里的 `AgentTypeRegistry` (`agentxx/agent/agent_type.h`, 每个 agent 一份):
+构造时登记内置 `agentxx.agent_task`, 插件经 `agentxx.agent_type` 接口表在自己的挂载里登记
+`plugin.<插件名>.<名字>`。名字由注册方写全, 框架只校验不补前缀; 未知类型报错并列出可用名。
+
 ```
 父 agent LLM 发起 agentxx_agent_run {agent_type?, agentSessionId?, message, attachments?}
   → AgentRunTool::execute_async → 总线请求 agentxx.agent.service.agent.run
@@ -511,6 +515,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - 待处理中断记录 (meta `pending_interrupts`) 与图 checkpoint (meta `graph_checkpoint` /
   `graph_pending_writes`) 随会话写入会话库: 重启或重新加载会话后按原 `deadlineMs` 恢复等待,
   回答后从中断处继续执行
+- agent 模板的 `system_prompt` 非空时作新建会话的系统提示词 (并要求原样保留); 为空则沿用
+  调用会话的系统提示词 (内置 `agentxx.agent_task` 就是空)
 
 #### 内部委派流程 (NodeInterrupt → 总线派发 → 主程序派生独立 agent)
 
@@ -2506,7 +2512,7 @@ agent/
 │   │   │   ├── modelcall.h       # ModelCallWrapNode (LLM 调用, 动态模型切换)
 │   │   │   ├── toolcall.h        # ToolcallWrapNode (工具分发, 自动压缩)
 │   │   │   └── agentcall.h       # AgentStart/EndCallWrapNode (会话生命周期)
-│   │   ├── plugin/               # 插件系统 (热插拔原生 C++ 插件, 纯 C ABI, API v1 —— 冻结核心 vtable + 19 张 agent 接口表 + 17 张 client 接口表)
+│   │   ├── plugin/               # 插件系统 (热插拔原生 C++ 插件, 纯 C ABI, API v1 —— 冻结核心 vtable + 20 张 agent 接口表 + 17 张 client 接口表)
 │   │   │   │                     #   插件框架 (C ABI 约定 / SDK 核心 / 主程序运行时 / 加载 / 清单解析) 已拆为
 │   │   │   │                     #   agent/third_party/cxx_pluginxx (命名空间 pluginxx); 本目录只保留主程序业务实现
 │   │   │   │                     #   接口表实现按表拆在 src/plugin/plugin_vtable_<表>.cpp, plugin_manager_vtable.cpp 只做分发;
@@ -3083,7 +3089,7 @@ EventBus (事件总线)
 ## 附录 B: 插件系统 v1 要点 (详见 plugins.md)
 
 - COM 风格接口表查询: 核心 vtable 冻结 (alloc/free + query_interface; 原先放 strdup 的位置已移出 vtable, 改为基于 alloc 的头文件内联 `pluginxx_strdup`), 能力按 IID 字符串查询独立接口表 (每张表四件套: IID + `struct_size` + `version`/`_VERSION` + `_MIN_VERSION` + `_BASELINE_SIZE`; 判定 = `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE`); 插件级要求 `api_version >= PLUGINXX_MIN_API_VERSION`
-- Agent 侧 19 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx_plugin_net`) + 10 张业务表 (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除; 命令表 (`control`) 让插件注册与调用控制面命令
+- Agent 侧 20 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx_plugin_net`) + 11 张业务表 (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除; 命令表 (`control`) 让插件注册与调用控制面命令; agent 类型模板表 (`agent_type`) 让插件登记 `plugin.<插件名>.<名字>` 形式的 `agent_type` (内置/代码注册走 `agentxx.<名字>`)
 - Client 侧 17 张接口表: 9 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel) + 1 张网络表 `agentxx_plugin_net` (两侧都提供) + 7 张业务表 (共享的声明式界面表 `agentxx.ui` 加 `agentxx.client.*` 六张: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
 - 附加成员与结构体规则: 表成员只能追加在表尾 (基线不变 + `ifaceHas` 判定), 重排/改签名/删成员要换 IID; 跨边界结构体 (spec/input) 统一带 `struct_size` (填充方填长度, 读取方 `specSizeOk`/`specHas` 判定) —— 见 plugins.md §17
 - 现代 SDK (plugin_kit.h): 
