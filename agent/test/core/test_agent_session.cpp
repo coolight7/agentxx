@@ -14,6 +14,8 @@
 /// 9. 主会话重启恢复中断: 主会话的轮次停在中断处后, 把会话库拷到另一目录模拟重启;
 ///    新容器的会话运行时加载会话时恢复待处理列表 (原中断 id / 时间), 应答后
 ///    主会话从检查点续跑, 展示历史里的 Tip 更新为已处理
+/// 10. agentxx_agent_run 附件: 工具参数里的路径/对象随消息进入 agent 会话的展示历史
+///     与 LLM 输入 (模型未声明该类型时正文里补未投递说明); 超过 5 个报参数错误
 #include "agentxx-test/fixtures/bounded_wait.h"
 #include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx-test/fixtures/endpoint_fixture.h"
@@ -21,6 +23,7 @@
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/pending_interrupt.h"
 #include "agentxx/agent/session_queue.h"
@@ -1796,6 +1799,145 @@ asio::awaitable<void> test_root_session_restart_restores_interrupt() {
     co_return;
 }
 
+/// 10. agentxx_agent_run 附件: 工具参数里的路径/对象随消息进入 agent 会话的展示历史
+///     与 LLM 输入 (模型未声明该类型时正文里补未投递说明); 超过 5 个报参数错误
+asio::awaitable<void> test_agent_session_run_attachments() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<Json>{scriptText("WITH ATTACHMENT")};
+
+    auto              io = std::make_shared<asio::io_context>();
+    std::atomic<bool> finished{false};
+    auto              runCall     = std::make_shared<RunCall>();
+    auto              tooManyCall = std::make_shared<RunCall>();
+    bool              sawUserRow  = false;
+    bool              sawImageAtt = false;
+    bool              sawAudioAtt = false;
+    bool              sawSkipNote = false;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun(
+            [&]() -> asio::awaitable<void> {
+                auto fx = co_await buildHost(io, baseUrl, nullptr, nullptr);
+                XX_TEST_EXPECT_TRUE(fx.host != nullptr && fx.ctx != nullptr && fx.manager != nullptr);
+                if (!fx.host || !fx.ctx || !fx.manager) {
+                    finished = true;
+                    co_return;
+                }
+                auto tools = toolsOf(fx);
+                spawnRun(
+                    io,
+                    tools.run,
+                    Json{
+                        {"agent_type", "agent_task"                                    },
+                        {"message", "look at this"                                      },
+                        {"attachments",
+                         Json::array({
+                             "/tmp/agentxx-pic.png",
+                             Json{
+                                 {"type", "audio"},
+                                 {"path_or_url", "/tmp/agentxx-voice.wav"},
+                             },
+                         })                                                           },
+                        {"sessionId", "parent-session"                                 },
+                        {"tool_call_id", "call_att"                                    },
+                    },
+                    runCall
+                );
+                const bool done = co_await asWaitUntil(
+                    [&] { return runCall->done->load(); },
+                    8000
+                );
+                XX_TEST_EXPECT_TRUE(done);
+                XX_TEST_EXPECT_TRUE(
+                    *runCall->status == static_cast<int>(agentxx::util::ToolStatus::Ok)
+                );
+                XX_TEST_EXPECT_TRUE(contains(*runCall->text, "WITH ATTACHMENT"));
+                const auto aId = footerSessionId(*runCall->text);
+                XX_TEST_EXPECT_FALSE(aId.empty());
+
+                // 目标会话的展示历史: 用户行带两个附件
+                auto node = firstAgentSessionNode(fx.host);
+                auto sess = (node && node->agent) ? node->agent->getContext()->getSession(aId)
+                                                  : nullptr;
+                XX_TEST_EXPECT_TRUE(sess != nullptr);
+                if (sess) {
+                    for (const auto& vm : sess->viewWindow()) {
+                        if (vm.role != agentxx::agent::ViewMessage::Role::User || vm.attachments.empty()) {
+                            continue;
+                        }
+                        sawUserRow = true;
+                        for (const auto& att : vm.attachments) {
+                            if (att.pathOrUrl == "/tmp/agentxx-pic.png"
+                                && att.type == agentxx::agent::MediaType::Image
+                                && att.mimeType == "image/png"
+                                && att.displayName == "agentxx-pic.png") {
+                                sawImageAtt = true;
+                            }
+                            if (att.pathOrUrl == "/tmp/agentxx-voice.wav"
+                                && att.type == agentxx::agent::MediaType::Audio) {
+                                sawAudioAtt = true;
+                            }
+                        }
+                    }
+                    // 模型未声明图片/音频输入: 正文里补未投递说明
+                    for (const auto& msg : sess->messages()) {
+                        if (msg.role == "user" && contains(msg.content, "Unsupport media")) {
+                            sawSkipNote = true;
+                        }
+                    }
+                }
+
+                // 超过单条上限: 工具参数校验拒绝
+                spawnRun(
+                    io,
+                    tools.run,
+                    Json{
+                        {"agent_type", "agent_task"                },
+                        {"message", "too many"                    },
+                        {"attachments",
+                         Json::array({
+                             "/tmp/a1.png",
+                             "/tmp/a2.png",
+                             "/tmp/a3.png",
+                             "/tmp/a4.png",
+                             "/tmp/a5.png",
+                             "/tmp/a6.png",
+                         })                                  },
+                        {"sessionId", "parent-session"           },
+                        {"tool_call_id", "call_att_many"        },
+                    },
+                    tooManyCall
+                );
+                const bool rejected = co_await asWaitUntil(
+                    [&] { return tooManyCall->done->load(); },
+                    8000
+                );
+                XX_TEST_EXPECT_TRUE(rejected);
+                XX_TEST_EXPECT_TRUE(*tooManyCall->status == -2);
+                XX_TEST_EXPECT_TRUE(contains(*tooManyCall->text, "too many items"));
+                finished = true;
+            }
+        ),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(sawUserRow);
+    XX_TEST_EXPECT_TRUE(sawImageAtt);
+    XX_TEST_EXPECT_TRUE(sawAudioAtt);
+    XX_TEST_EXPECT_TRUE(sawSkipNote);
+    g_da_sim_response_script = std::vector<Json>{};
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_session_tests() {
     g_as_passed = 0;
     g_as_failed = 0;
@@ -1809,6 +1951,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_agent_session_reload_from_store();
         co_await test_agent_session_restart_restores_interrupt();
         co_await test_root_session_restart_restores_interrupt();
+        co_await test_agent_session_run_attachments();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_session suite exception: " << e.what() << std::endl;
         ++g_as_failed;

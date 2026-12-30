@@ -4,5 +4,20 @@
     "editor.defaultFormatter": "ms-vscode.cpptools",
     "editor.formatOnSave": true,
     "git.detectSubmodulesLimit": 1000,
-    "cmake.autoDetectSourceDirectory": false
+    "cmake.autoDetectSourceDirectory": false,
+    "files.watcherExclude": {
+        "**/agent/build/**": true,
+        "**/agent/third_party/**": true
+    },
+    "search.exclude": {
+        "**/agent/build/**": true,
+        "**/agent/third_party/**": true
+    },
+    "C_Cpp.files.exclude": {
+        "**/.vscode": true,
+        "**/.vs": true,
+        "**/agent/build/**": true,
+        "**/agent/third_party/**": true
+    },
+    "C_Cpp.workspaceParsingPriority": "lowest"
 }

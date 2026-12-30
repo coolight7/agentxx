@@ -1,4 +1,5 @@
 #include "agentxx/tools/subagent.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/util/neograph_json_bridge.h"
 
 #include "agentxx/event/event_bus.h"
@@ -6,6 +7,8 @@
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <expected>
 #include <map>
@@ -737,6 +740,58 @@ std::string callerSessionIdOf(const utilxx_base::Json& arguments) {
     return arguments.value("sessionId", std::string{});
 }
 
+/// 解析工具参数里的附件列表 (`attachments`: 路径/URL 字符串或附件对象)
+/// - 字符串按文件路径或 http(s) 地址处理, 类型与 MIME 按文件后缀推断
+/// - 对象走 MediaAttachment::fromJson (字段同控制面 input.send 的附件)
+/// - 超过单条消息附件上限时报参数错误
+std::vector<agentxx::agent::MediaAttachment> parseAttachmentsArg(const utilxx_base::Json& arguments) {
+    using agentxx::agent::MediaAttachment;
+    std::vector<MediaAttachment> out;
+    const auto                   it = arguments.is_object()
+                                          ? arguments.find(std::string{"attachments"})
+                                          : arguments.end();
+    if (it == arguments.end()) {
+        return out;
+    }
+    if (!it->is_array()) {
+        throw std::invalid_argument{"Arg `attachments` must be an array"};
+    }
+    for (const auto& item : *it) {
+        if (item.is_string()) {
+            MediaAttachment att;
+            att.pathOrUrl  = item.get<std::string>();
+            const auto slash = att.pathOrUrl.find_last_of("/\\");
+            att.displayName  = slash == std::string::npos ? att.pathOrUrl
+                                                          : att.pathOrUrl.substr(slash + 1);
+            const auto dot   = att.displayName.rfind('.');
+            std::string ext  = dot == std::string::npos ? std::string{} : att.displayName.substr(dot);
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            att.type = agentxx::agent::mediaTypeFromExtension(ext)
+                           .value_or(agentxx::agent::MediaType::Image);
+            att.mimeType = std::string{agentxx::agent::mimeTypeFromExtension(ext)};
+            out.push_back(std::move(att));
+            continue;
+        }
+        if (item.is_object()) {
+            out.push_back(MediaAttachment::fromJson(item));
+            continue;
+        }
+        throw std::invalid_argument{"Arg `attachments` items must be strings or objects"};
+    }
+    if (out.size() > agentxx::agent::kMaxAttachmentsPerMessage) {
+        throw std::invalid_argument{
+            fmt::format(
+                "Arg `attachments` has too many items: {} > {}",
+                out.size(),
+                agentxx::agent::kMaxAttachmentsPerMessage
+            )
+        };
+    }
+    return out;
+}
+
 } // namespace
 
 std::string AgentRunTool::get_name() const {
@@ -785,6 +840,14 @@ neograph::ChatTool AgentRunTool::get_definition() const {
                         {"description", prompt.getArg("message")},
                     },
                 },
+                {
+                    "attachments",
+                    {
+                        {"type", "array"},
+                        {"items", {{"type", "string"}}},
+                        {"description", prompt.getArg("attachments")},
+                    },
+                },
             },
          },
         {"required", utilxx_base::Json::array({"message"})},
@@ -825,6 +888,7 @@ asio::awaitable<agentxx::util::ToolResult>
     req.agentSessionId = arguments.value("agentSessionId", std::string{});
     req.agentType      = agentType;
     req.message        = message;
+    req.attachments    = parseAttachmentsArg(arguments);
     req.callerSessionId = callerSessionIdOf(arguments);
     // 请求不限制超时: agent 会话可能要跑很久 (还可能停下来等用户处理中断)
     auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentRun, events::RespAgentRun>(

@@ -83,7 +83,20 @@
             "windowsSdkVersion": "10.0.22000.0",
             "compilerPath": "cl.exe",
             "cStandard": "c17",
-            "cppStandard": "c++26"
+            "cppStandard": "c++26",
+            "browse": {
+                "path": [
+                    "${workspaceFolder}/agent/lib",
+                    "${workspaceFolder}/agent/client",
+                    "${workspaceFolder}/agent/test",
+                    "${workspaceFolder}/agent/benchmark",
+                    "${workspaceFolder}/agent/plugins",
+                    "${workspaceFolder}/agent/ffi",
+                    "${workspaceFolder}/agent/example",
+                    "${workspaceFolder}/agent/tool"
+                ],
+                "limitSymbolsToIncludedHeaders": true
+            }
         },
         {
             "name": "Android",

@@ -2712,6 +2712,7 @@ asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
         MessageQueueItem item;
         item.id          = session->queue().allocateItemId();
         item.text        = req.message;
+        item.attachments = std::move(req.attachments);
         item.source      = std::string{kAgentSessionInputSource};
         item.delivery    = std::string{InputDelivery::NextTurn};
         item.createdAtMs = systemNowMs();
@@ -2723,6 +2724,16 @@ asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
             session->queue().setState(SessionQueueState::Running);
         }
         ensureAgentSessionDriver(rec);
+    } else if (!req.attachments.empty()) {
+        // 带附件的输入按主会话规则进队列作为下一轮 (待注入输入不带附件)
+        MessageQueueItem item;
+        item.id          = session->queue().allocateItemId();
+        item.text        = req.message;
+        item.attachments = std::move(req.attachments);
+        item.source      = std::string{kAgentSessionInputSource};
+        item.delivery    = std::string{InputDelivery::NextTurn};
+        item.createdAtMs = systemNowMs();
+        session->queue().push(std::move(item));
     } else {
         // 正在运行或等待中断: 登记为 next-step 待注入输入, 不另开轮次
         MessageQueueItem item;

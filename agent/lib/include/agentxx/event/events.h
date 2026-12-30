@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/base/subagent_task.h"
 #include "agentxx/util/tool_result.h"
 #include "agentxx/verify/tool_module.h"
@@ -389,6 +390,8 @@ struct ReqAgentRun {
     std::string agentType;
     /// 作为 user 消息加入 agent 会话的正文
     std::string message;
+    /// 随这条消息发送的媒体附件 (图片 / 音频 / 视频; 最多 5 个)
+    std::vector<agent::MediaAttachment> attachments;
     /// 调用方 agent 的会话 id (执行层注入的 `sessionId`, 不是模型参数)
     std::string callerSessionId;
     /// 调用方 agent 的 agentId (由总线服务端登记处填写, 不是模型参数)

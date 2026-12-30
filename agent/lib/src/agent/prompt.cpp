@@ -319,6 +319,7 @@ The agent session keeps its own message context, so it cannot see this conversat
 - A session that has its own session storage returns a result ending with `[agent session: <id>]`; pass that id as `agentSessionId` to continue it. Without session storage the id still works while the session is alive in memory.
 - The agent session always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
 - `agent_type` selects the agent template (default `agent_task`; see the enum values in the parameter description).
+- `attachments` sends media files (images, audio, video) with the message: local absolute paths or http(s) URLs, at most 5. A file is delivered only when the target session's model declares that input type.
 - To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_agent_run"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done`.
 - Use `agentxx_agent_query` to inspect a session and `agentxx_agent_cancel` to stop its running turn.)_",
               .args =
@@ -328,6 +329,8 @@ The agent session keeps its own message context, so it cannot see this conversat
                       {"agent_type",
                        "Optional. Agent template to use for a new session (see the enum values). Default `agent_task`."},
                       {"message", "Message content as a user message for the agent session."},
+                      {"attachments",
+                       "Optional. Media files to send with the message: array of local absolute paths or http(s) URLs (images, audio, video; at most 5)."},
                   },
           },
       },
