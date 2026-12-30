@@ -64,12 +64,16 @@ bool SessionClaims::claimStoreRoot(
     const std::string scope{sessionId};
     std::lock_guard<std::mutex> lock(storeMutex_);
     auto&                       scopes = storeRoots_[root];
-    // 整根占用与任何会话占用都冲突 (根 agent 会陆续打开根下的任意会话)
+    // 冲突规则:
+    // - 新占整根: 与别人在这个根下的任何占用都冲突 (根 agent 会陆续打开根下任意会话)
+    // - 新占某个会话: 只与别人占用的同名会话冲突; 同一个存储根下
+    //   agent 会话与一次性子代理各占自己的会话 id (与主会话平级存放), 不与
+    //   创建者对整根的占用冲突
     for (const auto& [scopeKey, owner] : scopes) {
         if (owner == id) {
             continue;
         }
-        if (scopeKey.empty() || scope.empty() || scopeKey == scope) {
+        if (scope.empty() || scopeKey == scope) {
             XX_LOGE(
                 "session store root '{}' (session '{}') is already open by agent '{}', rejecting "
                 "agent '{}' opening the same store (one on-disk session can only be written by "

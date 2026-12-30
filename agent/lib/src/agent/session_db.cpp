@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/session_journal_db.h"
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/hash.h"
@@ -326,6 +327,9 @@ SessionDb::SessionConnection& SessionDb::dbs(std::string_view sessionId) {
         SessionJournalDb::recover(entry.conn->sessionDb, sessionId);
         // 每次打开写连接领取一个新的写入方代次
         entry.conn->writerEpoch = SessionJournalDb::claimWriterEpoch(entry.conn->sessionDb);
+        // 列表索引按会话库 meta 对齐: 恢复/重放改过标题或最近活动时间时也能跟上
+        SessionListDb listDb{rootDir_};
+        syncSessionListRow(listDb, sessionId, entry.conn->sessionDb);
     } catch (...) {
         // 迁移失败/库版本不支持/日志损坏: 释放已获取的连接与租约, 记录原因
         noteWriteError(sessionId, fmt::format("open session db {} failed (see log)", dbFile));

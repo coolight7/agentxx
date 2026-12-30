@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/session_db.h"
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/agent/session_store.h"
 #include <cstdint>
 #include <string>
@@ -10,15 +11,17 @@
 namespace agentxx {
 namespace agent {
 
-/// 会话目录的列举、检索与标题 (session.db 的 meta 表读取与写入)
+/// 会话目录的列举、检索与标题 (会话列表索引 list.db 与会话库 meta 的读写)
 ///
-/// - 列举与检索按目录扫描: 先取一份目录快照, 再逐个目录用临时只读连接读取,
-///   扫描期间不加锁, 也不影响写连接的缓存
+/// - 列举与检索读会话存储根下的会话列表索引 `list.db` (SessionListDb), 不逐个打开
+///   session.db; 索引缺失或读不了时扫描会话目录重建, 并尽量写回索引
 /// - 标题读写只经 meta 表的 title / titleSource 两个键
 class SessionCatalog {
 public:
 
-    explicit SessionCatalog(SessionDb& db) : db_(db) {}
+    explicit SessionCatalog(SessionDb& db) :
+        db_(db),
+        listDb_(db.rootDir()) {}
 
     /// 列举全部持久化会话的摘要, 按最近活动时间降序
     std::vector<SessionInfo> listSessions();
@@ -55,10 +58,20 @@ public:
 
 private:
 
+    /// 列表索引的全部行; 索引缺失或读不了时扫描会话目录重建并尽量写回
+    std::vector<SessionListDb::Row> listRows();
+
+    /// 扫描会话目录读出列表行 (重建索引用; 不写文件)
+    std::vector<SessionListDb::Row> scanListRows() const;
+
+    /// 把一行的会话目录占用字节数填进 SessionInfo
+    void fillStoreBytes(const SessionListDb::Row& row, SessionInfo& info) const;
+
     /// 读取 meta 表里的单个键 (只读临时连接)
     std::string readMetaValue(std::string_view sessionId, std::string_view key);
 
-    SessionDb& db_;
+    SessionDb&    db_;
+    SessionListDb listDb_;
 };
 
 } // namespace agent

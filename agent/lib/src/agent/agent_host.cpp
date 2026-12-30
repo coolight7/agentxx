@@ -8,7 +8,9 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/host_messaging.h"
 #include "agentxx/agent/session_claims.h"
+#include "agentxx/agent/session_db.h"
 #include "agentxx/agent/session_input_sink.h"
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/base/input_types.h"
 #include "agentxx/event/event_bus.h"
@@ -138,27 +140,21 @@ void applyAsyncWorkOverrides(
     }
 }
 
-/// 子代理会话存储根 (跟随创建者主会话的会话存储开关)
-/// - 创建者没开 `enableSessionStore`、没有父会话 id 或算不出存储根时返回空串 (会话只在内存)
-/// - 目录 = `{创建者存储根}/{父会话 id}/agent`, 与后台任务同一套约定;
-///   会话目录在父会话目录下, 删除父会话目录时一并清理
-std::string
-    subagentStoreRoot(const agentxx::agent::AgentConfig& parentConfig,
-                      std::string_view                    parentSessionId) {
-    if (!parentConfig.enableSessionStore || parentSessionId.empty()) {
+/// 会话存储根 (所有会话的 session.db 都放在这一层的各自子目录里)
+/// - 创建者没开 `enableSessionStore` 或算不出存储根时返回空串 (会话只在内存)
+/// - 主会话、agent 会话与一次性子代理共用同一个根, 互不嵌套:
+///   `{会话存储根}/{会话 id}/session.db`; agent 会话的 agent 再建立会话也落同一层
+std::string sessionStoreRootOf(const agentxx::agent::AgentConfig& config) {
+    if (!config.enableSessionStore) {
         return {};
     }
-    std::string creatorRoot = parentConfig.sessionStoreDirectory;
-    if (creatorRoot.empty() && !parentConfig.dataDir.empty()) {
-        creatorRoot = agentxx::agent::AgentConfigStatic::getSessionsDir(parentConfig.dataDir);
+    if (!config.sessionStoreDirectory.empty()) {
+        return config.sessionStoreDirectory;
     }
-    if (creatorRoot.empty()) {
-        return {};
+    if (!config.dataDir.empty()) {
+        return agentxx::agent::AgentConfigStatic::getSessionsDir(config.dataDir);
     }
-    // 父会话目录名沿用会话库同一套清洗规则, 保证就在父会话自己的目录下
-    return (std::filesystem::path{creatorRoot}
-            / SessionStore::sanitizeSessionId(parentSessionId) / "agent")
-        .generic_string();
+    return {};
 }
 
 /// 把子代理的模型固定到它的会话上
@@ -1190,10 +1186,11 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
 
     // ---- 子代理会话存储: 跟随创建者主会话的会话存储开关 ----
     // - 同上下文模式与父会话共用会话 id (压缩), 不建子代理自己的库
-    // - 其余: 创建者开启会话存储时写到 {创建者存储根}/{父会话 id}/agent,
+    // - 其余: 创建者开启会话存储时与主会话同层 (`{会话存储根}/{会话 id}/session.db`),
     //   会话 id 不变 (新建用生成 id, 后台任务用 asyncId, 续跑用传入的会话 id)
     const std::string subStoreRoot
-        = sameContext ? std::string{} : subagentStoreRoot(*parentConfig, parentSessionId);
+        = (sameContext || parentSessionId.empty()) ? std::string{}
+                                                   : sessionStoreRootOf(*parentConfig);
     if (!subStoreRoot.empty()) {
         subCfg->enableSessionStore    = true;
         subCfg->sessionStoreDirectory = subStoreRoot;
@@ -1489,6 +1486,13 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             // - 同上下文模式例外, 下面按父会话模型覆盖 (前缀缓存要求)
             if (!sameContext) {
                 pinSubagentModelName(subCtx, subSession, subagentName, subagentModelName);
+                // 列表索引按这个标记把一次性子代理会话与普通会话分开 (不进会话列表)
+                if (subHasStore) {
+                    subSession->setMetaText(
+                        session_store_detail::kMetaSessionKind,
+                        SessionListDb::kKindSubagent
+                    );
+                }
             }
             // ---- HIL / 权限策略 (async work §3.7) ----
             // - `bubble` (默认): 子会话共享父会话的总线, 询问冒泡到创建者会话
@@ -2007,8 +2011,9 @@ asio::awaitable<bool>
 
 namespace {
 
-/// 会话库 meta 键: agent 类型名 (冷会话查询用)
-constexpr std::string_view kMetaAgentType = "agent_type";
+/// 会话库 meta 键: agent 类型名 / 会话种类 (与存储写路径共用同一套键名)
+using session_store_detail::kMetaAgentType;
+using session_store_detail::kMetaSessionKind;
 
 /// 当前系统时间 (毫秒时间戳)
 int64_t systemNowMs() {
@@ -2320,8 +2325,8 @@ asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::createAgentSessi
         subCfg->overrides.inheritedWorktreePath = parentSession->getWorktreeBinding().path;
     }
 
-    // 会话存储: 跟随创建者主会话的开关 (子目录放父会话的 agent/ 下)
-    const std::string subStoreRoot = subagentStoreRoot(*requestCtx->agentConfig, callerSessionId);
+    // 会话存储: 跟随创建者主会话的存储开关; agent 会话与主会话同层 (共用一个存储根)
+    const std::string subStoreRoot = sessionStoreRootOf(*requestCtx->agentConfig);
     subCfg->enableSessionStore     = !subStoreRoot.empty();
     if (!subStoreRoot.empty()) {
         subCfg->sessionStoreDirectory = subStoreRoot;
@@ -2499,7 +2504,7 @@ asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::loadAgentSession
         error = "AgentHost: caller agent context is unavailable";
         co_return nullptr;
     }
-    const std::string subStoreRoot = subagentStoreRoot(*requestCtx->agentConfig, callerSessionId);
+    const std::string subStoreRoot = sessionStoreRootOf(*requestCtx->agentConfig);
     bool              exists       = false;
     if (!subStoreRoot.empty()) {
         std::error_code ec;
@@ -2951,8 +2956,7 @@ events::RespAgentQuery AgentHost::queryAgentSession(
     if (!rec) {
         auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
         if (requestCtx && requestCtx->agentConfig) {
-            const std::string storeRoot
-                = subagentStoreRoot(*requestCtx->agentConfig, req.callerSessionId);
+            const std::string storeRoot = sessionStoreRootOf(*requestCtx->agentConfig);
             if (!storeRoot.empty()) {
                 SessionStore store(storeRoot, /*enableWriterLease=*/false);
                 if (store.sessionDataDirExists(req.agentSessionId)) {

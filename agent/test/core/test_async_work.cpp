@@ -979,8 +979,8 @@ asio::awaitable<void> test_session_store_follows_creator() {
         });
     }));
 
-    const auto sessionDb = std::filesystem::path{root} / fx->sessionId / "agent" / asyncId
-                           / "session.db";
+    const auto sessionDb
+        = std::filesystem::path{root} / asyncId / "session.db";
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
             std::error_code existsEc;
@@ -1214,11 +1214,11 @@ asio::awaitable<void> test_session_store_concurrent_subagents() {
     // 两个任务各写各的会话目录
     std::error_code existsEc;
     XX_TEST_EXPECT_TRUE(std::filesystem::exists(
-        std::filesystem::path{root} / fx->sessionId / "agent" / idA / "session.db",
+        std::filesystem::path{root} / idA / "session.db",
         existsEc
     ));
     XX_TEST_EXPECT_TRUE(std::filesystem::exists(
-        std::filesystem::path{root} / fx->sessionId / "agent" / idB / "session.db",
+        std::filesystem::path{root} / idB / "session.db",
         existsEc
     ));
     // 都结束后不再有子代理会话的占用 (根 agent 自己占的整根保留到关闭)

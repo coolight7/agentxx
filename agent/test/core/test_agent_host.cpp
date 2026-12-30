@@ -3003,8 +3003,8 @@ asio::awaitable<void> test_host_subagent_long_tool_loop() {
 }
 
 /// 验证: 子代理会话存储跟随创建者主会话的会话存储开关, 并支持续跑
-/// - 创建者开启会话存储: 响应带回子代理会话 id, 会话文件落在
-///   `{创建者存储根}/{父会话 id}/agent/{子代理会话 id}/session.db`
+/// - 创建者开启会话存储: 响应带回子代理会话 id, 会话文件与会话同层落在
+///   `{会话存储根}/{子代理会话 id}/session.db`
 /// - 续跑 (`resumeSessionId`): 恢复该会话的历史, 只追加本次 message
 /// - 续跑不存在的会话 / 未开存储 / 与同上下文模式同时给: 都返回错误
 /// - 后台任务里执行 `agentxx_agent_run` 工具 (参数带 async_work_id): 直接经总线
@@ -3038,6 +3038,7 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
     };
     Outcome first, resumed, missingErr, sameCtxErr, sameCtxRun, bgTool, bgResumed;
     Outcome noStoreFirst, noStoreResume;
+    bool    sameCtxNoNewStoreDir = false;
 
     // ---- 1) 创建者开启会话存储 ----
     {
@@ -3125,7 +3126,21 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
                     .resultId        = "call_4",
                 });
 
-                // 同上下文模式不建子代理自己的库 (与父会话共用会话 id, 不写盘)
+                // 同上下文模式不建子代理自己的库 (与父会话共用会话 id, 不写盘):
+                // 存储根下的会话目录数量不变
+                const auto listSessionDirs = [&storeRoot]() {
+                    std::vector<std::string> names;
+                    std::error_code          listEc;
+                    for (const auto& entry :
+                         std::filesystem::directory_iterator(storeRoot, listEc)) {
+                        if (entry.is_directory(listEc)) {
+                            names.push_back(entry.path().filename().string());
+                        }
+                    }
+                    std::sort(names.begin(), names.end());
+                    return names;
+                };
+                const auto dirsBeforeSameCtx = listSessionDirs();
                 g_da_sim_response_content = "same context answer";
                 sameCtxRun                = co_await request(events::SubagentBatchItem{
                     .name         = "subagent_task",
@@ -3134,6 +3149,7 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
                     .sessionId    = "parent-session",
                     .resultId     = "call_5",
                 });
+                sameCtxNoNewStoreDir = dirsBeforeSameCtx == listSessionDirs();
 
                 // 后台任务里执行 `agentxx_agent_run` 工具 (参数带 async_work_id):
                 // 工具只经总线请求容器驱动 agent 会话, 与直接调用同一条路径
@@ -3183,11 +3199,10 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
     XX_TEST_EXPECT_FALSE(first.hasError);
     XX_TEST_EXPECT_EQ(first.content, std::string{"first answer"});
     XX_TEST_EXPECT_FALSE(first.sessionId.empty());
-    // 会话文件在创建者会话目录下的 agent/ 里
+    // 会话文件在会话存储根下, 与主会话同层
     std::error_code existsEc;
     XX_TEST_EXPECT_TRUE(std::filesystem::exists(
-        std::filesystem::path{storeRoot} / "parent-session" / "agent" / first.sessionId
-            / "session.db",
+        std::filesystem::path{storeRoot} / first.sessionId / "session.db",
         existsEc
     ));
 
@@ -3221,19 +3236,13 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
         != std::string::npos
     );
 
-    // 同上下文模式不建子代理自己的会话库: 响应不带会话 id, 也没有会话目录
+    // 同上下文模式不建子代理自己的会话库: 响应不带会话 id, 存储根下不新增会话目录
     XX_TEST_EXPECT_FALSE(sameCtxRun.hasError);
     XX_TEST_EXPECT_EQ(sameCtxRun.content, std::string{"same context answer"});
     XX_TEST_EXPECT_TRUE(sameCtxRun.sessionId.empty());
-    {
-        std::error_code ctxEc;
-        XX_TEST_EXPECT_FALSE(std::filesystem::exists(
-            std::filesystem::path{storeRoot} / "parent-session" / "agent" / "parent-session",
-            ctxEc
-        ));
-    }
+    XX_TEST_EXPECT_TRUE(sameCtxNoNewStoreDir);
 
-    // 后台任务路径: 结果文本带会话标识行, 会话文件在创建者会话目录下
+    // 后台任务路径: 结果文本带会话标识行, 会话文件与会话同层落在会话存储根下
     XX_TEST_EXPECT_FALSE(bgTool.hasError);
     XX_TEST_EXPECT_TRUE(bgTool.content.find("background answer") != std::string::npos);
     XX_TEST_EXPECT_FALSE(bgTool.sessionId.empty());
@@ -3241,8 +3250,7 @@ asio::awaitable<void> test_host_subagent_session_store_and_resume() {
         bgTool.content.find("[agent session: " + bgTool.sessionId + "]") != std::string::npos
     );
     XX_TEST_EXPECT_TRUE(std::filesystem::exists(
-        std::filesystem::path{storeRoot} / "parent-session" / "agent" / bgTool.sessionId
-            / "session.db",
+        std::filesystem::path{storeRoot} / bgTool.sessionId / "session.db",
         existsEc
     ));
     // 返回的会话 id 也能续跑: 同一个 agent 会话再跑一轮

@@ -174,7 +174,46 @@
 
 ### 4.4 agent 会话存储重构（项 4）
 
-- 实施时补充：全局会话表 + 平级目录 + 客户目录迁移。
+用户确认的方向：全局会话表 = 在会话存储根下增加 `list.db` 简单存会话列表基本信息；
+`kind=agent` 后台任务不改。
+
+1. 平级存储：
+   - `subagentStoreRoot(parentConfig, parentSessionId)` 换成 `sessionStoreRootOf(config)`：
+     只看创建者的 `enableSessionStore` 与存储根（`sessionStoreDirectory`，为空时
+     `getSessionsDir(dataDir)`），不再拼父会话 id 与 `agent/` 子目录。
+   - agent 会话、一次性子代理的 `sessionStoreDirectory` 都设成这个共享根，
+     各自 `session.db` 落在 `{会话存储根}/{清洗后的会话 id}/session.db`，与主会话同层；
+     agent 会话里的 agent 再创建会话也写在同一层，不再逐层嵌套。
+   - 调用点：`createAgentSession`、`loadAgentSession`、`queryAgentSession` 冷会话分支、
+     `spawnOneTask`。
+2. 全局会话表 `{会话存储根}/list.db`（新 `session_list_db.h/.cpp` 的 `SessionListDb`）：
+   - 一张 `sessions` 表：`session_id` 主键、`title`、`title_source`、`last_active_ms`、
+     `kind`、`agent_type`；索引 `(last_active_ms DESC, session_id ASC)`。
+   - `kind` 空 = 普通会话（进会话列表）；`agent` = agent 会话；`subagent` = 一次性子代理。
+     后两种只登记不显示：列表、分页、检索都只看 `kind` 为空的行（可见性不变）。
+   - 写入：`SessionStore` 改列表字段的写路径同步更新该行（`appendViewMessage`、
+     `rewriteViewMessages`、`setSessionTitle`、`setMetaText` 写 `agent_type` /
+     `session_kind` 时）。同步时从会话库 meta 读回四个字段，与 meta 一致；失败只记日志。
+   - 会话种类来自会话库 meta：新键 `session_kind`（一次性子代理在 `spawnOneTask` 里写
+     `subagent`，只在有自己的会话库、非同一上下文模式时写）；agent 会话沿用已有的
+     `agent_type`（非空即 `agent`）。
+   - 读取：`SessionCatalog::listSessions` / `listSessionsPage` / `searchSessions` 改查
+     `list.db`（分页与排序在内存里做，逻辑与旧实现一致）；`list.db` 不存在（旧数据）或
+     读不了时，按旧的目录扫描重建行并尽量写回 `list.db`（重建失败仍按扫描结果回答）。
+     根目录不存在时不建文件、返回空。`title` / `titleSource` 仍直接读会话库 meta。
+   - `storeBytes` 仍在组装结果时按会话目录统计。
+3. 任意 agent 创建会话：平级存储后不再依赖创建者会话目录；补用例覆盖 agent 会话里的
+   agent 再创建 agent 会话（同层写入）。
+4. 测试：
+   - 改嵌套目录断言：`test_agent_host.cpp`、`test_agent_session.cpp`、`test_async_work.cpp`；
+   - 新用例：agent 会话落 `{根}/{会话 id}/session.db`、不进 `listSessions`、`list.db` 有
+     `kind=agent` 行；删除 `list.db` 后 `listSessions` 能重建；agent 会话里的 agent 再创建
+     agent 会话。
+5. 文档：zh/en `design/index.md` 的 agent 会话存储路径、会话 SQLite 持久化一节的
+   `list.db` 与列表实现说明。
+
+旧数据：旧嵌套目录（`{根}/{父会话 id}/agent/...`）不再读取，也不迁移（与会话库旧版本
+直接丢弃的约定一致）。
 
 ### 4.5 文档与注释修正（项 6）
 
@@ -185,7 +224,7 @@
 - 旧名字 `subagent_task` 改 `agentxx.agent_task`：`middlewares/summarization.h` 的
   `doSummarizeWithLLM` 参数说明，`test_summarization.cpp` 的 T17 注释。
 - hostBus 主题表补上表头缺的"方向"列（中英文）。
-- `docs/zh-cn/design/events.md` 里 `kind=agent` 后台任务的描述等项 7 的结论再改。
+- `docs/zh-cn/design/events.md` 里 `kind=agent` 后台任务的描述：用户确认该项不改，描述保持原样。
 
 ## 5. 验证
 

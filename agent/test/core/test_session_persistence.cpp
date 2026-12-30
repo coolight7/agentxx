@@ -7,6 +7,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/store/value_store.h"
 #include "agentxx/util/sqlite.h"
 #include "agentxx/util/tool_args_fix.h"
@@ -1098,6 +1099,101 @@ static TestResult testSessionListPagination() {
 }
 
 // ---------------------------------------------------------------------------
+// 全局会话表 (list.db): 列表行同步、隐藏种类、索引缺失时重建
+// ---------------------------------------------------------------------------
+
+static TestResult testSessionListIndex() {
+    using agentxx::agent::SessionListDb;
+    using agentxx::agent::SessionStore;
+    using V = agentxx::agent::ViewMessage;
+
+    auto root   = makeTempRoot();
+    auto listDb = fs::path{root} / "list.db";
+    {
+        SessionStore store(root);
+        auto         addMsg = [&store](std::string_view sid, std::string_view text, int64_t tsMs) {
+            auto msg        = V::makeText(V::Role::User, std::string{text});
+            msg.startTimeMs = tsMs;
+            store.appendViewMessage(sid, msg, 1);
+        };
+        addMsg("main-1", "第一条 普通会话", 500);
+        // 写会话库的列表字段时同步建索引
+        XX_TEST_EXPECT_TRUE(fs::exists(listDb));
+
+        // 改名: 索引行跟着变
+        XX_TEST_EXPECT_TRUE(store.setSessionTitle("main-1", "改过的标题"));
+
+        // 一次性子代理会话 (meta session_kind=subagent) 与 agent 会话 (meta agent_type 非空):
+        // 只登记在索引里, 不进会话列表
+        addMsg("sub-1", "子代理消息 needle-hidden", 600);
+        XX_TEST_EXPECT_TRUE(store.setMetaText("sub-1", "session_kind", "subagent"));
+        addMsg("agent-1", "agent 会话消息 needle-hidden", 700);
+        XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "agent_type", "agentxx.agent_task"));
+
+        auto all = store.listSessions();
+        XX_TEST_EXPECT_EQ(all.size(), size_t{1});
+        if (all.size() == 1) {
+            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"main-1"});
+            XX_TEST_EXPECT_EQ(all[0].title, std::string{"改过的标题"});
+            XX_TEST_EXPECT_EQ(all[0].lastActiveMs, int64_t{500});
+        }
+        auto page = store.listSessionsPage(0, "", 10);
+        XX_TEST_EXPECT_EQ(page.totalCount, uint64_t{1});
+        XX_TEST_EXPECT_EQ(page.sessions.size(), size_t{1});
+        XX_TEST_EXPECT_FALSE(page.hasMore);
+        XX_TEST_EXPECT_EQ(store.searchSessions("needle-hidden").size(), size_t{0});
+        {
+            auto hits = store.searchSessions("改过的标题");
+            XX_TEST_EXPECT_EQ(hits.size(), size_t{1});
+            if (hits.size() == 1) {
+                XX_TEST_EXPECT_TRUE(hits[0].titleMatch);
+            }
+        }
+
+        // 索引里三种会话各一行, 种类与 agent 类型对得上
+        auto rows = SessionListDb{root}.loadAll();
+        XX_TEST_EXPECT_TRUE(rows.has_value());
+        if (rows) {
+            XX_TEST_EXPECT_EQ(rows->size(), size_t{3});
+            bool sawSub   = false;
+            bool sawAgent = false;
+            for (const auto& row : *rows) {
+                if (row.sessionId == "sub-1") {
+                    sawSub = row.kind == "subagent";
+                } else if (row.sessionId == "agent-1") {
+                    sawAgent = row.kind == "agent" && row.agentType == "agentxx.agent_task";
+                }
+            }
+            XX_TEST_EXPECT_TRUE(sawSub);
+            XX_TEST_EXPECT_TRUE(sawAgent);
+        }
+    }
+    // 删掉索引 (模拟旧数据): 扫描会话目录重建, 并把索引写回来
+    {
+        std::error_code ec;
+        fs::remove(listDb, ec);
+        XX_TEST_EXPECT_FALSE(fs::exists(listDb));
+        SessionStore store(root);
+        auto         all = store.listSessions();
+        XX_TEST_EXPECT_EQ(all.size(), size_t{1});
+        if (all.size() == 1) {
+            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"main-1"});
+            XX_TEST_EXPECT_EQ(all[0].title, std::string{"改过的标题"});
+            XX_TEST_EXPECT_EQ(all[0].lastActiveMs, int64_t{500});
+        }
+        XX_TEST_EXPECT_TRUE(fs::exists(listDb));
+        // 重建后行数不变 (隐藏会话仍在索引里)
+        auto rows = SessionListDb{root}.loadAll();
+        XX_TEST_EXPECT_TRUE(rows.has_value());
+        if (rows) {
+            XX_TEST_EXPECT_EQ(rows->size(), size_t{3});
+        }
+    }
+    removeTempRoot(root);
+    return TestResult{};
+}
+
+// ---------------------------------------------------------------------------
 // 全流程: 真实 BaseAgent (模拟 LLM Server) + 持久化, 重启后恢复会话
 // ---------------------------------------------------------------------------
 
@@ -2119,6 +2215,7 @@ asio::awaitable<TestResult> run_session_persistence_tests() {
     testValueStorePersistence();
     testSanitizeThreadId();
     testSessionListPagination();
+    testSessionListIndex();
     testSessionDestructorThreadSafety();
     testPersistenceResilience();
     testStoreConnectionLruEviction();

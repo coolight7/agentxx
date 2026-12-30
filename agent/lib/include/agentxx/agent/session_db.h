@@ -42,12 +42,16 @@ inline constexpr std::string_view kMetaProjectionSeq  = "projection_seq";
 inline constexpr std::string_view kMetaGeneration     = "generation";
 /// 写入方代次（每次打开写连接加一）
 inline constexpr std::string_view kMetaWriterEpoch    = "writer_epoch";
+/// agent 会话的模板名（非空 = 该会话是 agent 会话；列表索引按它记种类）
+inline constexpr std::string_view kMetaAgentType      = "agent_type";
+/// 会话种类（一次性子代理会话写 `subagent`；空 = 普通会话）
+inline constexpr std::string_view kMetaSessionKind    = "session_kind";
 
 } // namespace session_store_detail
 
 /// 会话数据库的连接缓存、写租约与 schema 迁移 (SessionStore 的持久化部分)
 ///
-/// 目录结构: {root}/{sanitizedSessionId}/session.db
+/// 目录结构: {root}/{sanitizedSessionId}/session.db (所有会话同层; {root}/list.db 是列表索引)
 ///   - 写路径取写连接并持有跨进程写租约 (同一目录同时只允许一个进程写入)
 ///   - 读路径每次打开临时连接, 不取写租约, 也不创建目录/空库
 ///   - 写连接按最近使用顺序缓存, 超过上限时关闭最久未用的连接

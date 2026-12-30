@@ -30,7 +30,8 @@ std::string sessionTitlePreview(std::string_view text, size_t max = 60);
 
 /// 会话数据 SQLite 持久化 (按 sessionId 分目录)
 ///
-/// 目录结构: {root}/{sanitizedSessionId}/
+/// 目录结构: {root}/{sanitizedSessionId}/ (主会话 / agent 会话 / 一次性子代理同层)
+///           {root}/list.db  会话列表索引 (见 SessionListDb)
 ///   - session.db  会话完整状态 (单库):
 ///                   view_message 表  展示历史 (append-only, 每消息一行 JSON)
 ///                   llm_context 表  LLM 上下文消息 (单行整体替换, 每轮结束保存)
@@ -153,9 +154,10 @@ public:
         loadViewMessagesAfter(std::string_view sessionId, uint64_t afterSeq, size_t limit = 0);
 
     /// 列举全部持久化会话的摘要 (供会话选择弹窗), 按最近活动时间降序
-    /// - 扫描根目录下各 session 目录, 以独立临时连接读取 session.db meta 表
-    ///   (sessionId/title/lastActiveMs); 老数据无 meta 时回退目录名作 sessionId
-    /// - 打开/读取失败仅记日志并跳过该目录
+    /// - 读会话列表索引 `{存储根}/list.db` (SessionListDb), 不逐个打开会话库;
+    ///   索引缺失 (旧数据) 或读不了时扫描根目录下各会话目录重建并尽量写回
+    /// - 索引里种类非空的会话 (agent 会话 / 一次性子代理) 不进列表
+    /// - storeBytes 按会话目录现算
     std::vector<SessionInfo> listSessions();
 
     /// 分页列举持久化会话摘要 (keyset 游标分页, 按最近活动时间降序, 最新在前)
@@ -167,12 +169,7 @@ public:
     ///   即把游标视为"上一页最后一条", 天然规避服务端活跃会话位移导致的
     ///   offset 分页重复/遗漏问题
     /// - beforeMs <= 0 表示从最新开始 (首页); limit == 0 等价 listSessions 全部
-    /// - 实现: 两阶段扫描 —— 阶段 1 仅 stat 各目录 session.db/-wal 的修改时间
-    ///   (不打开数据库) 获得近似活动顺序与总数; 阶段 2 按该顺序逐个打开 DB 读
-    ///   精确 meta 收集。mtime 与 lastActiveMs 强相关 (提交时刻恒 ≥ 消息开始
-    ///   时间戳) 但不完全一致 (tool 结果写回等只更新文件不改 meta), 故 mtime 仅
-    ///   作读取顺序启发、绝不据此跳过目录; 已收满一页且剩余目录的有效 mtime
-    ///   严格早于页边界时可安全早停 (更早 mtime 的会话必然排在边界之后)
+    /// - totalCount 是普通会话总数; hasMore 表示本页之后还有会话
     struct SessionListPage {
         std::vector<SessionInfo> sessions;       ///< 本页条目 (已按序排列)
         uint64_t                 totalCount = 0; ///< 当前持久化会话总数 (供 x/y 展示)

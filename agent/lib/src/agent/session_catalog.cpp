@@ -1,5 +1,6 @@
 #include "agentxx/agent/session_catalog.h"
 
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
@@ -14,9 +15,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
+using session_store_detail::kMetaAgentType;
 using session_store_detail::kMetaLastActiveMs;
 using session_store_detail::kMetaMsgIdCounter;
 using session_store_detail::kMetaSessionId;
+using session_store_detail::kMetaSessionKind;
 using session_store_detail::kMetaTitle;
 using session_store_detail::kMetaTitleSource;
 using session_store_detail::kMetaViewSeqCounter;
@@ -28,6 +31,25 @@ bool sessionNewerFirst(const SessionInfo& a, const SessionInfo& b) {
         return a.lastActiveMs > b.lastActiveMs;
     }
     return a.sessionId < b.sessionId;
+}
+
+/// 列表行排序 (与 sessionNewerFirst 同一规则: 最近活动时间降序, 同时间按会话 id 升序)
+bool rowNewerFirst(const SessionListDb::Row& a, const SessionListDb::Row& b) {
+    if (a.lastActiveMs != b.lastActiveMs) {
+        return a.lastActiveMs > b.lastActiveMs;
+    }
+    return a.sessionId < b.sessionId;
+}
+
+/// ASCII 转小写 (关键词检索的大小写不敏感规则: 与 SQLite LIKE 一致, 只处理 ASCII)
+std::string asciiLower(std::string_view text) {
+    std::string out{text};
+    for (auto& c : out) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c + ('a' - 'A'));
+        }
+    }
+    return out;
 }
 
 /// file_clock 时间戳 → unix 毫秒
@@ -88,11 +110,13 @@ uint64_t sessionDirBytes(const fs::path& dir) {
     return total;
 }
 
-/// 读取单个会话目录的 meta 摘要 (只读; 独立临时连接, 不复用写连接缓存, 也不创建目录):
+/// 读单个会话目录的 meta 成列表行 (只读; 独立临时连接, 不复用写连接缓存, 也不创建目录):
 /// sessionId 优先取 meta 中的原始值 (目录名经 sanitize 后可能失真),
-/// 老数据无 meta.sessionId 时回退目录名
-/// - info.sessionId 须已预填目录名作回退值; 打开/读取失败返回 false (info 保持回退值)
-bool readSessionDirMeta(const fs::path& dir, SessionInfo& info) {
+/// 老数据无 meta.sessionId 时保留预填的目录名
+/// - lastActiveMs 缺失时: 取最新一条展示消息的开始时间戳, 仍为 0 时取目录文件修改时间
+/// - 种类: session_kind 优先; 空的再看 agent_type (非空 = agent 会话)
+/// - 打开/读取失败返回 false (row 保持回退值)
+bool readSessionDirRow(const fs::path& dir, SessionListDb::Row& row) {
     return agentxx::util::catchError<bool>(
         [&]() -> bool {
             agentxx::util::SqliteDb db;
@@ -103,33 +127,40 @@ bool readSessionDirMeta(const fs::path& dir, SessionInfo& info) {
                 if (key == kMetaSessionId) {
                     const auto tid = stmt.columnText(1);
                     if (!tid.empty()) {
-                        info.sessionId = tid;
+                        row.sessionId = tid;
                     }
                 } else if (key == kMetaTitle) {
-                    info.title = stmt.columnText(1);
+                    row.title = stmt.columnText(1);
+                } else if (key == kMetaTitleSource) {
+                    row.titleSource = stmt.columnText(1);
                 } else if (key == kMetaLastActiveMs) {
-                    info.lastActiveMs = stmt.columnInt64(1);
+                    row.lastActiveMs = stmt.columnInt64(1);
+                } else if (key == kMetaAgentType) {
+                    row.agentType = stmt.columnText(1);
+                } else if (key == kMetaSessionKind) {
+                    row.kind = stmt.columnText(1);
                 }
             }
             // 回退: 老数据无 lastActiveMs meta 时, 取最新一条
             // view_message 的开始时间戳 (json1 json_extract); 仍为 0
             // (历史消息均无时间戳) 时回退 session.db 文件修改时间,
             // 保证会话列表时间列不为空 (展示端对 0 显示 "-")
-            if (info.lastActiveMs <= 0) {
+            if (row.lastActiveMs <= 0) {
                 auto lastStmt = db.prepare(
                     "SELECT COALESCE(json_extract(json, '$.startTimeMs'), "
                     "json_extract(json, '$.start_time_ms')) FROM view_message "
                     "ORDER BY seq DESC LIMIT 1"
                 );
                 if (lastStmt.step() && !lastStmt.columnIsNull(0)) {
-                    info.lastActiveMs = lastStmt.columnInt64(0);
+                    row.lastActiveMs = lastStmt.columnInt64(0);
                 }
             }
-            if (info.lastActiveMs <= 0) {
-                info.lastActiveMs = sessionDirActivityHintMs(dir);
+            if (row.lastActiveMs <= 0) {
+                row.lastActiveMs = sessionDirActivityHintMs(dir);
             }
-            // 存储占用: 紧跟在 meta 读取后统计, 与列表其他字段同一次访问得到
-            info.storeBytes = sessionDirBytes(dir);
+            if (row.kind.empty() && !row.agentType.empty()) {
+                row.kind = std::string{SessionListDb::kKindAgent};
+            }
             return true;
         },
         [&](std::string errmsg) -> bool {
@@ -190,17 +221,8 @@ std::string makeSearchSnippet(std::string_view text, std::string_view keyword) {
     if (text.empty()) {
         return {};
     }
-    auto lower = [](std::string_view s) {
-        std::string out{s};
-        for (auto& c : out) {
-            if (c >= 'A' && c <= 'Z') {
-                c = static_cast<char>(c + ('a' - 'A'));
-            }
-        }
-        return out;
-    };
-    const auto loweredText = lower(text);
-    const auto loweredKey  = lower(keyword);
+    const auto loweredText = asciiLower(text);
+    const auto loweredKey  = asciiLower(keyword);
     size_t     pos         = loweredText.find(loweredKey);
     if (pos == std::string::npos) {
         pos = 0;
@@ -225,12 +247,50 @@ std::string makeSearchSnippet(std::string_view text, std::string_view keyword) {
 
 } // namespace
 
+std::vector<SessionListDb::Row> SessionCatalog::listRows() {
+    if (listDb_.exists()) {
+        if (auto rows = listDb_.loadAll()) {
+            return *rows;
+        }
+    }
+    // 索引不存在 (旧数据) 或读不了: 扫描会话目录重建, 并尽量写回索引
+    // (写不进去也没关系, 下次仍走扫描; 根目录不存在时不建文件)
+    auto rows = scanListRows();
+    if (!rows.empty()) {
+        (void)listDb_.replaceAll(rows);
+    }
+    return rows;
+}
+
+std::vector<SessionListDb::Row> SessionCatalog::scanListRows() const {
+    std::vector<SessionListDb::Row> out;
+    for (const auto& dir : snapshotSessionDirs(db_)) {
+        SessionListDb::Row row;
+        row.sessionId = dir.filename().string();
+        readSessionDirRow(dir, row);
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+void SessionCatalog::fillStoreBytes(const SessionListDb::Row& row, SessionInfo& info) const {
+    info.storeBytes = sessionDirBytes(
+        fs::path{db_.rootDir()} / SessionDb::sanitizeSessionId(row.sessionId)
+    );
+}
+
 std::vector<SessionInfo> SessionCatalog::listSessions() {
     std::vector<SessionInfo> out;
-    for (const auto& dir : snapshotSessionDirs(db_)) {
+    for (const auto& row : listRows()) {
+        if (!row.kind.empty()) {
+            // agent 会话与一次性子代理会话只登记, 不进会话列表
+            continue;
+        }
         SessionInfo info;
-        info.sessionId = dir.filename().string();
-        readSessionDirMeta(dir, info);
+        info.sessionId    = row.sessionId;
+        info.title        = row.title;
+        info.lastActiveMs = row.lastActiveMs;
+        fillStoreBytes(row, info);
         out.push_back(std::move(info));
     }
     std::sort(out.begin(), out.end(), sessionNewerFirst);
@@ -249,32 +309,18 @@ SessionStore::SessionListPage
     }
 
     SessionStore::SessionListPage page;
-    const auto                    dirPaths = snapshotSessionDirs(db_);
-
-    // ---- 阶段 1: 仅 stat 各目录的有效修改时间 (不打开数据库) ----
-    // 得到近似活动顺序与总会话数; mtime 与 lastActiveMs 强相关但不完全
-    // 一致 (tool 结果写回等只更新文件不改 meta), 故仅作读取顺序启发,
-    // 绝不据此跳过目录 (保证结果精确)
-    struct DirHint {
-        fs::path dir;
-        int64_t  hintMs = 0;
-    };
-    std::vector<DirHint> dirs;
-    dirs.reserve(dirPaths.size());
-    for (const auto& dir : dirPaths) {
-        dirs.push_back({dir, sessionDirActivityHintMs(dir)});
-    }
-    page.totalCount = dirs.size();
-    std::sort(dirs.begin(), dirs.end(), [](const DirHint& a, const DirHint& b) {
-        if (a.hintMs != b.hintMs) {
-            return a.hintMs > b.hintMs;
+    std::vector<SessionListDb::Row> rows;
+    for (auto& row : listRows()) {
+        if (row.kind.empty()) {
+            rows.push_back(std::move(row));
         }
-        return a.dir.filename().string() < b.dir.filename().string();
-    });
+    }
+    std::sort(rows.begin(), rows.end(), rowNewerFirst);
+    page.totalCount = rows.size();
 
     // 游标过滤: 排序位置严格位于游标之后 (与 sessionNewerFirst 的降序全序
     // 一致: lastActiveMs 更小, 或同毫秒时 sessionId 更大)
-    auto qualifies = [beforeMs, &beforeId](int64_t la, std::string_view sid) {
+    const auto qualifies = [beforeMs, &beforeId](int64_t la, std::string_view sid) {
         if (beforeMs <= 0) {
             return true;
         }
@@ -283,45 +329,22 @@ SessionStore::SessionListPage
         }
         return sid > beforeId;
     };
-
-    // ---- 阶段 2: 按 hint 顺序逐个读取精确 meta 并收集 ----
-    bool stoppedEarly = false;
-    // 是否有符合游标的条目因页满被挤出本页 (排名低于边界, 属于后续页)
-    bool overflowed = false;
-    for (const auto& d : dirs) {
-        // 安全早停: 本页已收满且当前目录的有效 mtime 严格早于页边界。
-        // 正确性: lastActiveMs 为消息开始时间戳, 写入提交时刻恒 ≥ 它, 即
-        // 有效 mtime ≥ lastActiveMs; 故 mtime 更早的目录其会话必然排在
-        // 边界之后, 不可能进入本页。相等时不早停: 同毫秒会话按 id 升序
-        // 排序, id 更小者仍可能排进本页
-        if (page.sessions.size() >= static_cast<size_t>(limit)
-            && d.hintMs < page.sessions.back().lastActiveMs) {
-            stoppedEarly = true;
+    for (const auto& row : rows) {
+        if (!qualifies(row.lastActiveMs, row.sessionId)) {
+            continue;
+        }
+        if (page.sessions.size() >= static_cast<size_t>(limit)) {
+            // 还有排在后面的会话没放进本页
+            page.hasMore = true;
             break;
         }
         SessionInfo info;
-        info.sessionId = d.dir.filename().string();
-        readSessionDirMeta(d.dir, info);
-        if (!qualifies(info.lastActiveMs, info.sessionId)) {
-            continue;
-        }
+        info.sessionId    = row.sessionId;
+        info.title        = row.title;
+        info.lastActiveMs = row.lastActiveMs;
+        fillStoreBytes(row, info);
         page.sessions.push_back(std::move(info));
-        // 达到/超出页大小时排序维持边界不变量 (早停判断依赖 back() 为
-        // 当前页最末名); 超出部分排名低于边界不会进本页, 但确实存在,
-        // 置 overflowed 保证 hasMore 语义正确。少量 mtime 乱序由排序纠正
-        const auto want = static_cast<size_t>(limit);
-        if (page.sessions.size() >= want) {
-            std::sort(page.sessions.begin(), page.sessions.end(), sessionNewerFirst);
-            if (page.sessions.size() > want) {
-                overflowed = true;
-                page.sessions.resize(want);
-            }
-        }
     }
-    std::sort(page.sessions.begin(), page.sessions.end(), sessionNewerFirst);
-    // hasMore: 早停 = 边界之后还有未检查的目录; 溢出 = 检查过但有条目
-    // 被挤出本页 (两者都意味着后续页非空)
-    page.hasMore = stoppedEarly || overflowed;
     return page;
 }
 
@@ -335,29 +358,33 @@ std::vector<SessionStore::SessionSearchHit>
     if (limit == 0) {
         limit = SessionStore::kSearchDefaultLimit;
     }
+    const auto loweredKey = asciiLower(keyword);
 
-    const auto dirs = snapshotSessionDirs(db_);
-    for (const auto& dir : dirs) {
+    for (const auto& row : listRows()) {
+        if (!row.kind.empty()) {
+            // 只在普通会话里检索 (agent 会话与子代理会话不进会话列表)
+            continue;
+        }
         SessionStore::SessionSearchHit hit;
-        hit.info.sessionId = dir.filename().string();
-        readSessionDirMeta(dir, hit.info);
+        hit.info.sessionId    = row.sessionId;
+        hit.info.title        = row.title;
+        hit.info.lastActiveMs = row.lastActiveMs;
 
-        const auto dbFile = dir / "session.db";
+        // 标题命中: ASCII 大小写不敏感子串 (与 SQLite LIKE 一致)
+        if (!row.title.empty() && asciiLower(row.title).find(loweredKey) != std::string::npos) {
+            hit.titleMatch = true;
+            fillStoreBytes(row, hit.info);
+            out.push_back(std::move(hit));
+            continue;
+        }
+
+        // 正文命中: 在该会话的会话库里找最后一条命中的展示消息
+        const auto dbFile
+            = fs::path{db_.rootDir()} / SessionDb::sanitizeSessionId(row.sessionId) / "session.db";
         agentxx::util::catchError<bool>(
             [&]() -> bool {
                 agentxx::util::SqliteDb db;
                 db.open(dbFile.string());
-                // 标题命中
-                auto titleStmt = db.prepare(
-                    "SELECT 1 FROM meta WHERE key = 'title' AND value LIKE ? ESCAPE '\\'"
-                );
-                titleStmt.bindText(1, pattern);
-                if (titleStmt.step()) {
-                    hit.titleMatch = true;
-                    out.push_back(std::move(hit));
-                    return true;
-                }
-                // 正文命中: 取最后一条命中的消息文本作为片段
                 auto textStmt
                     = db.prepare("SELECT json_extract(json, '$.text') FROM view_message "
                                  "WHERE json_extract(json, '$.text') LIKE ? ESCAPE '\\' "
@@ -365,16 +392,13 @@ std::vector<SessionStore::SessionSearchHit>
                 textStmt.bindText(1, pattern);
                 if (textStmt.step() && !textStmt.columnIsNull(0)) {
                     hit.snippet = makeSearchSnippet(textStmt.columnText(0), keyword);
+                    fillStoreBytes(row, hit.info);
                     out.push_back(std::move(hit));
                 }
                 return true;
             },
             [&](std::string errmsg) -> bool {
-                XX_LOGD(
-                    "SessionStore: searchSessions skip {} ({})",
-                    dir.filename().string(),
-                    errmsg
-                );
+                XX_LOGD("SessionStore: searchSessions skip {} ({})", row.sessionId, errmsg);
                 return false;
             }
         );

@@ -5,9 +5,9 @@
 - [x] 项 3：`agentxx_agent_run` 附件
 - [x] 项 2：`agent_type` 扩展点
 - [x] 项 5：agent 运行进度通知
-- [ ] 项 4：agent 会话存储重构（全局会话表、平级存储）
-- [x] 项 6：文档与注释修正（`events.md` 的 `kind=agent` 段落等项 7 结论再改）
-- [ ] 项 7：`kind=agent` 后台任务（待用户确认）
+- [x] 项 4：agent 会话存储重构（全局会话表、平级存储）
+- [x] 项 6：文档与注释修正
+- [x] 项 7：`kind=agent` 后台任务（用户确认不改，代码与 `events.md` 现状保留）
 
 ## 第一步：主会话重启恢复中断
 
@@ -163,11 +163,73 @@
 - 旧名字 `subagent_task` 改 `agentxx.agent_task`：`agent/lib/include/agentxx/middlewares/summarization.h`
   的 `doSummarizeWithLLM` 参数说明、`agent/test/core/test_summarization.cpp` 的 T17 注释。
 - hostBus 主题表补上表头缺的“方向”列（中英文）。
-- 待项 7 结论：`docs/zh-cn/design/events.md` 的 `kind=agent` 后台任务描述。
+- 项 7：用户确认 `kind=agent` 后台任务不用改，`docs/zh-cn/design/events.md` 的对应描述保持原样。
 
 验证：
 - `windows_debug_build.bat --quick test` 编译通过
 - `boundaries` 26、`prompt_stability` 19、`test_modules` 3、`subagent_tool` 199、`agent_host` 350、
   `agent_session` 224、`summarization` 485 全部通过
 
+## 第六步：agent 会话存储重构（项 4）
+
+改动的文件：
+- 新增 `agent/lib/include/agentxx/agent/session_list_db.h`、`agent/lib/src/agent/session_list_db.cpp`
+  - `SessionListDb`：`{会话存储根}/list.db`，一张
+    `sessions(session_id PK, title, title_source, last_active_ms, kind, agent_type)` 表，
+    索引 `(last_active_ms DESC, session_id ASC)`；`exists` / `loadAll` / `upsert` / `replaceAll`，
+    每次操作开临时连接，失败只记日志（内容可由会话目录扫描重建）。
+  - 自由函数 `syncSessionListRow(listDb, sessionId, sessionDb)`：从会话库 meta 读回标题、标题来源、
+    最近活动时间、种类、agent 类型写进索引行；`kind` 为空且 `agent_type` 非空判为 `agent`。
+- `agent/lib/include/agentxx/agent/session_db.h`：`session_store_detail` 加 `kMetaAgentType`
+  (`agent_type`) 与 `kMetaSessionKind` (`session_kind`)，注释补上 list.db。
+- `agent/lib/src/agent/session_db.cpp`：写连接打开并领取写入方代次后调一次 `syncSessionListRow`，
+  日志恢复或重放改过标题、最近活动时间时索引也跟上。
+- `agent/lib/src/agent/session_store.cpp`
+  - `Impl` 加 `SessionListDb listDb`（构造用 `db.rootDir()`）；
+    `appendViewMessage`、`rewriteViewMessages`、`setSessionTitle` 写入后同步索引行；
+    `setMetaText` 写 `agent_type` 或 `session_kind` 时同步索引行（分支改成 if/else）。
+- `agent/lib/include/agentxx/agent/session_catalog.h`、`agent/lib/src/agent/session_catalog.cpp`
+  - `SessionCatalog` 持有 `SessionListDb listDb_`；`listSessions`、`listSessionsPage`、
+    `searchSessions` 先读 `list.db`（不存在或读不了时按目录扫描重建并尽量写回），只看 `kind` 为空的行；
+    标题命中用 C++ 子串匹配，正文命中仍查 `view_message`；`listSessionsPage` 在内存里过滤、排序、切片；
+    `storeBytes` 仍按会话目录统计。
+- `agent/lib/include/agentxx/agent/session_store.h`：列表入口注释更新。
+- `agent/lib/include/agentxx/agent/agent_host.h`、`agent/lib/src/agent/agent_host.cpp`
+  - `subagentStoreRoot(parentConfig, parentSessionId)` 换成 `sessionStoreRootOf(config)`：
+    只看创建者的 `enableSessionStore` 与存储根（`sessionStoreDirectory`，为空时 `getSessionsDir(dataDir)`），
+    不再拼父会话 id 与 `agent/`；`spawnOneTask`、`createAgentSession`、`loadAgentSession`、
+    `queryAgentSession` 冷会话分支都用这个根；一次性子代理（非同一上下文、有自己的会话库）在 meta 写
+    `session_kind = subagent`。
+- `agent/lib/src/agent/session_claims.cpp`、`agent/lib/include/agentxx/agent/session_claims.h`
+  - 平级后 agent 会话与根会话共用同一个存储根：`claimStoreRoot` 冲突判定改为“新占整根与任何占用冲突，
+    新占某个会话只与同名会话冲突”。
+- 测试：
+  - `agent/test/core/test_agent_host.cpp`：嵌套目录断言改平级，sameContext 改为对比存储根下的子目录集合；
+  - `agent/test/core/test_agent_session.cpp`：路径断言改平级（含 id 清洗），新用例 13
+    「agent 会话平级存储与全局列表」：agent 会话落 `{根}/{id}/session.db`、不在 `listSessions`、
+    `list.db` 有 `kind=agent` 行，agent 会话里的 `AgentRunTool` 再建 agent 会话也落同一层、
+    没有 `<id>/agent` 子目录；
+  - `agent/test/core/test_async_work.cpp`：路径改平级；
+  - `agent/test/core/test_session_persistence.cpp`：新用例 `testSessionListIndex`（索引写入、改名同步、
+    `agent` 与 `subagent` 行不显示、分页与检索、删 `list.db` 后重建）。
+- 文档：zh/en `design/index.md`（agent 会话流程图、存储路径、会话列表数据源、SQLite 持久化一节、
+  数据目录示例）；`docs/zh-cn/design/events.md` async 子代理会话目录段改平级并补 list.db。
+
+说明：
+- 旧嵌套目录（`{根}/{父会话 id}/agent/...`）不读取、不迁移，与会话库旧版本直接丢弃的约定一致。
+- agent 会话与根会话共用存储根，`SessionClaims` 的冲突规则随平级一起调整。
+
+验证：
+- `windows_debug_build.bat --quick test` 编译通过
+- `boundaries` 26、`agent_session` 243、`agent_host` 350、`session_persistence` 777、
+  `session_schema` 225、`session_admin` 55、`async_work` 158：1834 通过 0 失败
+- 全量回归（event_subagent / session_sync / control_commands / input_delivery / summarization /
+  subagent_tool / remote_agent / prompt_stability / test_modules / share_store / plugin_agent_runtime /
+  plugin_runtime / plugin_host_mount / agent / wire_roundtrip / wire_schema）：4874 通过 0 失败
+- 加前面的 1834 项，本次收尾合计 6708 通过 0 失败
+- `git diff --check` 无输出
+
 ## 遗留事项
+
+- 旧嵌套目录（`{根}/{父会话 id}/agent/...`）不读取、不迁移。
+- 项 7 按用户意见不改。

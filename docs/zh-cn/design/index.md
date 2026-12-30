@@ -283,6 +283,13 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   非法字符替换/超长截断/Windows 保留名规避, 发生改写时附加 FNV hash 尾缀防碰撞;
   dataDir 由 yaml `data_dir` 指定, **未配置 dataDir 且未指定 sessionStoreDirectory 时不持久化**:
   设置/会话/codegraph 数据仅存内存, BaseAgent 初始化时输出警告)
+- 全局会话表 `{会话存储根}/list.db`: 一张 `sessions` 表记每个会话的列表信息 (会话 id / 标题 /
+  标题来源 / 最近活动时间 / 种类 / agent 类型); 会话列表、分页与检索只查这张表, 不逐个打开
+  `session.db`。种类为空是普通会话; `agent` (agent 会话) 与 `subagent` (一次性子代理会话)
+  只登记、不进会话列表与检索结果。写会话库的列表字段 (标题 / 自动标题 / 最近活动时间等) 时
+  顺带更新索引行 (失败只记日志); 索引缺失或读不了时扫描会话目录重建并尽量写回
+- 所有会话的库都在会话存储根下同层: `{会话存储根}/{清洗后的会话 id}/session.db`
+  (主会话、agent 会话与一次性子代理共用这个根, 不再按父会话目录嵌套)
 - 分库设计 (单库 `session.db`, 启用 WAL + busy_timeout), schema 版本 `kSchemaVersion=5`:
   - `journal` 表: 会话日志 (权威记录), 每行一帧事件 (`seq` 主键 / `kind` 种类 /
     `payload` 载荷文本 / `length` 帧长 / `crc32` 校验); 每次写入在同一事务里追加一帧、
@@ -358,15 +365,16 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   schema 版本校验与恢复入口、事务与读写操作的公共流程)、会话日志与投影 (`session_journal.h/.cpp`:
   日志帧与 CRC32; `session_journal_db.h/.cpp`: 日志验证/重放/恢复、投影应用、事件载荷)、
   各表读写对象 (`session_tables.h/.cpp`: `ViewMessageTable` / `LlmContextTable` /
-  `SessionInputTable` / `UsageTable` / `ShareStoreTable`) 与会话目录检索
+  `SessionInputTable` / `UsageTable` / `ShareStoreTable`)、会话列表索引
+  (`session_list_db.h/.cpp`: `SessionListDb`, `{存储根}/list.db`) 与会话目录检索
   (`session_catalog.h/.cpp`: `SessionCatalog`, 列举/检索/标题) 组成
 - 连接缓存 (LRU): 写路径按 sessionId 缓存已打开的 `session.db` 连接 (由 `SessionDb` 管理),
   同时保持打开的连接数上限 `kMaxOpenSessionDbs` (32), 超出时关闭最久未使用的连接 ——
   每个连接占用 fd + WAL + page cache, 长期运行 (会话很多) 时不淘汰会持续占用文件描述符
   (Linux 默认 `ulimit -n` 常为 1024) 直至无法打开新库; 淘汰只关连接不丢数据 (WAL 自动
   checkpoint, 下次写入重开)
-- 只读路径: 每次打开临时只读连接 (不取写租约、不建目录/空库); 列举、分页与检索先取一份
-  目录快照, 再逐个目录读 meta, 扫描期间不加锁
+- 只读路径: 每次打开临时只读连接 (不取写租约、不建目录/空库); 列举、分页与检索读
+  `list.db`, 不再逐个打开会话库; 重建索引时扫描会话目录, 扫描期间不加锁
 - 写失败记录: `SessionDb` 记录最近一次写失败原因与每个会话最近一次写失败原因
 - 线程安全: 写路径由 `SessionDb` 的内部互斥锁保护; 常规使用下调用发生在 agent io
   线程 (Session 绑定线程/工具执行), 锁仅在多线程并发访问时生效
@@ -422,8 +430,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - 不再有“一端切换会话、其它端跟着切”: 各连接各自决定关注哪些会话, 服务端不广播会话切换后的
   同步, 也没有会话绑定可跟随 (旧 `WireSyncPayload.sessionId`、`followServerSession` 已删除)
 - 新会话历史由 SessionStore 从持久化恢复 (不存在时创建空会话)
-- 会话列表数据源: `{dataDir}/sqlite/sessions/` 目录扫描 + meta 表 (sessionId/title/lastActiveMs)
-  + 目录文件大小 (`storeBytes`, 列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些
+- 会话列表数据源: 会话存储根下的列表索引 `list.db` (普通会话记 sessionId / title /
+  lastActiveMs; agent 会话与一次性子代理只登记不进列表) + 会话目录文件大小 (`storeBytes`,
+  列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些; 索引缺失时扫描会话目录重建
 - 模型清单一律由服务端按根推送 `model_list` (含各模型多模态能力 `capabilities`), 会话当前模型
   由 `model_info` 推送: 客户端据此判断输入框右侧 [ @︎ ] 按钮是否展示; 客户端侧模型能力表
   与会话无关 (来自 agent 配置), 跨 Sync 保留不清空
@@ -494,7 +503,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         next-step 输入经它提升为下一轮队列条目 (与主会话同一路径)
   → 派生配置 makeSubagentConfig(full()): 继承创建者插件 / 工具 / MCP / Skill / Memory,
       toolWhitelist = 创建者工具, 开上下文压缩, 会话存储跟随创建者会话存储开关
-      ({创建者存储根}/{创建者会话 id}/agent), 工作目录与 worktree 跟随创建者会话,
+      (共用同一个会话存储根, 会话文件与主会话同层), 工作目录与 worktree 跟随创建者会话,
       继承权限运行时状态 (记住的规则 / 完全授权 / 会话隔离), 模型按 model.use.subagent 固定
   → 中断与权限: 会话自己的总线上注册应答器, 询问进 AgentHost 的待处理中断表
       (与主会话同一张表: 写源会话 Tip、推全量待处理列表, 客户端按
@@ -510,9 +519,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - agent 会话的会话 id 新建时为 `agent_<agent_type>_<agentId>_<seq>`; 结果末尾附
   `[agent session: <id>]`, 把它作为 `agentSessionId` 传给 `agentxx_agent_run` 可续跑同一个会话
   (内存没有时先从会话库加载; 会话库里也没有则返回会话不存在)
-- 会话存储跟随创建者主会话的 `enableSessionStore`: 开启时写到
-  `{创建者存储根}/{创建者会话 id}/agent/{agent 会话 id}` (删除父会话目录时一并清理);
-  没开存储时只在内存, 回收即消失
+- 会话存储跟随创建者主会话的 `enableSessionStore`: 开启时与主会话同层写到
+  `{会话存储根}/{agent 会话 id}` (同一存储根下每个会话一个目录; 删掉主会话目录不影响
+  agent 会话的目录); 没开存储时只在内存, 回收即消失
 - 从磁盘加载时只恢复会话库里有的内容 (LLM 上下文、展示历史、标题、待处理中断记录与
   图 checkpoint); 事件记录、后台任务表、权限记住的规则、图执行的内存状态不恢复
 - 待处理中断记录 (meta `pending_interrupts`) 与图 checkpoint (meta `graph_checkpoint` /
@@ -563,9 +572,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         路由到待处理中断表), HIL 超时用父 IO 端点的配置
       → 子代理整轮经统一轮次核心 `runSessionTurnAsync` 运行; 没有 IO 端点,
         展示历史只写入自己的会话; 同上下文模式与父会话共用 sessionId 与整段前缀
-      → 会话存储: 创建者开了会话存储时写到
-        `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}`,
-        运行期间按存储根与会话 id 独占登记, 回收时释放
+      → 会话存储: 创建者开了会话存储时与主会话同层写到
+        `{会话存储根}/{子代理会话 id}`, 运行期间按存储根与会话 id 独占登记, 回收时释放
       → 续跑 (resumeSessionId 非空): 先校验目标会话存在, 从会话库恢复历史后只把
         本次 message 追加成 user 消息; 新建或续跑都在响应里带回子代理会话 id
       → 取消令牌传递: 父取消级联中止子代理
@@ -577,10 +585,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (单任务返回纯文本, 多任务返回 json 数组)
 ```
 
-- 子代理会话存储跟随创建者主会话的 `enableSessionStore`: 开启时写到
-  `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}` (目录在父会话目录下,
-  删除父会话目录时一并清理); 目录名沿用会话库的清洗规则; 没开存储时不写盘、响应里
-  不带会话 id
+- 子代理会话存储跟随创建者主会话的 `enableSessionStore`: 开启时与主会话同层写到
+  `{会话存储根}/{子代理会话 id}` (agent 会话与一次性子代理共用这个存储根, 不再按父会话
+  逐层嵌套); 目录名沿用会话库的清洗规则; 没开存储时不写盘、响应里不带会话 id
 - 续跑: 任务字段 `resumeSessionId` 指定已有子代理会话, 恢复历史后只追加本次 message;
   带 `session_id` 时必须有 message 且不能同时给 `messages`
 - 子代理是独立 agent: 与根 agent 同构 (AgentNode), 消息上下文完全隔离
@@ -1218,6 +1225,7 @@ mcp:
 # 配置后数据子路径:
 #   - {data_dir}/sqlite/global.db                     全局设置 (TUI 设置等)
 #   - {data_dir}/sqlite/sessions/{sessionId}/          会话数据 (session.db, 含共享存储的 store 表)
+#   - {data_dir}/sqlite/sessions/list.db               全局会话表 (会话列表基本信息)
 #   - {data_dir}/plugins/data/{插件 id}/               插件自己的数据 (规划/索引/截图/媒体/下载)
 #   - {data_dir}/plugins/installed/                    安装式插件落点 (预留)
 # data_dir: ~/.agentxx

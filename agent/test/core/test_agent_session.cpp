@@ -20,6 +20,8 @@
 ///     在工具参数校验与主程序两侧都被拒绝并列出可用名
 /// 12. 运行进度事件: agent 会话的流式片段经主程序总线作为 token 进度发布,
 ///     每轮结束发 turn_end, 驱动循环退出后发一条 agent.done
+/// 13. 平级存储与全局会话表: agent 会话落在 {会话存储根}/{会话 id}, 只登记在 list.db
+///     (kind=agent) 不进会话列表; 从这个 agent 会话的 agent 再建立会话也落同一层
 #include "agentxx-test/fixtures/bounded_wait.h"
 #include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx-test/fixtures/endpoint_fixture.h"
@@ -31,6 +33,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/pending_interrupt.h"
 #include "agentxx/agent/session_queue.h"
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/event_host.h"
@@ -1213,9 +1216,9 @@ asio::awaitable<void> test_agent_session_reload_from_store() {
     }
     XX_TEST_EXPECT_TRUE(contains(*first, "first answer"));
     XX_TEST_EXPECT_FALSE(aId->empty());
-    // 会话文件落在创建者会话目录下的 agent/ 里
-    const auto sessionDb = std::filesystem::path{storeRoot} / "parent-session" / "agent"
-                           / *aId / "session.db";
+    // 会话文件与会话同层, 落在会话存储根下
+    const auto sessionDb
+        = std::filesystem::path{storeRoot} / *aId / "session.db";
     XX_TEST_EXPECT_TRUE(std::filesystem::exists(sessionDb, ec));
 
     // ---- 阶段 2: 新容器 (模拟重启), 先查冷会话, 再带 agentSessionId 继续运行 ----
@@ -1406,10 +1409,10 @@ asio::awaitable<void> test_agent_session_restart_restores_interrupt() {
     }
 
     // 把会话库文件复制一份当作"重启后的磁盘状态" (原进程的轮次还挂着等应答)
-    const auto srcDir = std::filesystem::path{storeRoot1} / "parent-session" / "agent"
-                        / pending1->sessionId;
-    const auto dstDir = std::filesystem::path{storeRoot2} / "parent-session" / "agent"
-                        / pending1->sessionId;
+    const auto srcDir = std::filesystem::path{storeRoot1}
+                        / agentxx::agent::SessionStore::sanitizeSessionId(pending1->sessionId);
+    const auto dstDir = std::filesystem::path{storeRoot2}
+                        / agentxx::agent::SessionStore::sanitizeSessionId(pending1->sessionId);
     std::filesystem::create_directories(dstDir, ec);
     XX_TEST_EXPECT_TRUE(std::filesystem::exists(srcDir / "session.db", ec));
     for (const auto& entry : std::filesystem::directory_iterator(srcDir, ec)) {
@@ -2196,6 +2199,174 @@ asio::awaitable<void> test_agent_session_progress_events() {
     co_return;
 }
 
+/// 13. 平级存储与全局会话表: agent 会话与主会话同层, 只登记在 list.db 不进会话列表;
+///     从 agent 会话的 agent 再建立 agent 会话也落同一层
+asio::awaitable<void> test_agent_session_flat_store_and_list() {
+#if XX_IS_WIN_D
+    const long pid = static_cast<long>(::GetCurrentProcessId());
+#else
+    const long pid = static_cast<long>(::getpid());
+#endif
+    const auto baseDir = std::filesystem::temp_directory_path()
+                         / fmt::format("agentxx_as_flat_{}", static_cast<uint64_t>(pid));
+    std::error_code ec;
+    std::filesystem::remove_all(baseDir, ec);
+    const std::string storeRoot = (baseDir / "sessions").string();
+    std::filesystem::create_directories(storeRoot, ec);
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<Json>{
+        scriptText("FIRST ANSWER"),
+        scriptText("NESTED ANSWER"),
+    };
+
+    std::shared_ptr<std::string> firstId  = std::make_shared<std::string>();
+    std::shared_ptr<std::string> nestedId = std::make_shared<std::string>();
+    bool                         firstListed  = false;
+    bool                         nestedListed = false;
+    bool                         indexHasAgentRow = false;
+    bool                         nestedIndexHasRow = false;
+    bool                         nestedColdExists  = false;
+
+    auto io = std::make_shared<asio::io_context>();
+    std::atomic<bool> finished{false};
+    asio::co_spawn(
+        *io,
+        keepAliveRun(
+            [&]() -> asio::awaitable<void> {
+                auto fx = co_await buildHost(
+                    io,
+                    baseUrl,
+                    [&](agentxx::agent::AgentConfig& cfg) {
+                        cfg.enableSessionStore    = true;
+                        cfg.sessionStoreDirectory = storeRoot;
+                    },
+                    nullptr
+                );
+                XX_TEST_EXPECT_TRUE(fx.host != nullptr && fx.ctx != nullptr);
+                if (!fx.host || !fx.ctx) {
+                    finished = true;
+                    co_return;
+                }
+                auto tools = toolsOf(fx);
+                auto res   = co_await tools.run->execute_async(
+                    Json{
+                        {"agent_type", "agentxx.agent_task"},
+                        {"message", "first question"},
+                        {"sessionId", "parent-session"},
+                        {"tool_call_id", "call_flat_1"},
+                    }
+                );
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                *firstId = footerSessionId(res.text);
+                XX_TEST_EXPECT_FALSE(firstId->empty());
+
+                // 会话文件与会话同层: {存储根}/{清洗后的会话 id}/session.db
+                const auto dbFile = std::filesystem::path{storeRoot}
+                                    / agentxx::agent::SessionStore::sanitizeSessionId(*firstId)
+                                    / "session.db";
+                XX_TEST_EXPECT_TRUE(std::filesystem::exists(dbFile, ec));
+
+                // 普通会话列表不包含 agent 会话; list.db 里有一条 kind=agent 的行
+                {
+                    agentxx::agent::SessionStore store{storeRoot, /*enableWriterLease=*/false};
+                    for (const auto& item : store.listSessions()) {
+                        if (item.sessionId == *firstId) {
+                            firstListed = true;
+                        }
+                    }
+                    auto rows = agentxx::agent::SessionListDb{storeRoot}.loadAll();
+                    if (rows) {
+                        for (const auto& row : *rows) {
+                            if (row.sessionId == *firstId && row.kind == "agent"
+                                && row.agentType == "agentxx.agent_task") {
+                                indexHasAgentRow = true;
+                            }
+                        }
+                    }
+                }
+
+                // 从这个 agent 会话的 agent 再建立一个新的 agent 会话 (任意 agent 都能建会话):
+                // 经它自己总线上的工具请求, 也落同一层
+                auto node = firstAgentSessionNode(fx.host);
+                XX_TEST_EXPECT_TRUE(node != nullptr && node->agent != nullptr);
+                if (node && node->agent) {
+                    auto subCtx = node->agent->getContext();
+                    XX_TEST_EXPECT_TRUE(subCtx != nullptr);
+                    if (subCtx) {
+                        auto         nestedTool
+                            = std::make_shared<agentxx::tools::AgentRunTool>("agent_run", subCtx);
+                        auto nestedRes = co_await nestedTool->execute_async(
+                            Json{
+                                {"agent_type", "agentxx.agent_task"},
+                                {"message", "nested question"},
+                                {"sessionId", *firstId},
+                                {"tool_call_id", "call_flat_2"},
+                            }
+                        );
+                        XX_TEST_EXPECT_TRUE(
+                            nestedRes.status == agentxx::util::ToolStatus::Ok
+                        );
+                        XX_TEST_EXPECT_TRUE(contains(nestedRes.text, "NESTED ANSWER"));
+                        *nestedId = footerSessionId(nestedRes.text);
+                        XX_TEST_EXPECT_FALSE(nestedId->empty());
+                    }
+                }
+                XX_TEST_EXPECT_FALSE(nestedId->empty());
+                if (!nestedId->empty()) {
+                    const auto nestedDb = std::filesystem::path{storeRoot}
+                                          / agentxx::agent::SessionStore::sanitizeSessionId(*nestedId)
+                                          / "session.db";
+                    nestedColdExists = std::filesystem::exists(nestedDb, ec);
+                    // 不再嵌套在父会话目录下
+                    XX_TEST_EXPECT_FALSE(std::filesystem::exists(
+                        std::filesystem::path{storeRoot}
+                            / agentxx::agent::SessionStore::sanitizeSessionId(*firstId) / "agent",
+                        ec
+                    ));
+                    agentxx::agent::SessionStore store{storeRoot, /*enableWriterLease=*/false};
+                    for (const auto& item : store.listSessions()) {
+                        if (item.sessionId == *nestedId) {
+                            nestedListed = true;
+                        }
+                    }
+                    auto rows = agentxx::agent::SessionListDb{storeRoot}.loadAll();
+                    if (rows) {
+                        for (const auto& row : *rows) {
+                            if (row.sessionId == *nestedId && row.kind == "agent") {
+                                nestedIndexHasRow = true;
+                            }
+                        }
+                    }
+                }
+                XX_TEST_EXPECT_EQ(fx.host->agentSessionCount(), size_t{2});
+                finished = true;
+            }
+        ),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(firstId->empty());
+    XX_TEST_EXPECT_FALSE(nestedId->empty());
+    XX_TEST_EXPECT_FALSE(firstListed);
+    XX_TEST_EXPECT_FALSE(nestedListed);
+    XX_TEST_EXPECT_TRUE(indexHasAgentRow);
+    XX_TEST_EXPECT_TRUE(nestedIndexHasRow);
+    XX_TEST_EXPECT_TRUE(nestedColdExists);
+
+    g_da_sim_response_script = std::vector<Json>{};
+    std::filesystem::remove_all(baseDir, ec);
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_session_tests() {
     g_as_passed = 0;
     g_as_failed = 0;
@@ -2212,6 +2383,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_agent_session_run_attachments();
         co_await test_agent_session_agent_type_templates();
         co_await test_agent_session_progress_events();
+        co_await test_agent_session_flat_store_and_list();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_session suite exception: " << e.what() << std::endl;
         ++g_as_failed;

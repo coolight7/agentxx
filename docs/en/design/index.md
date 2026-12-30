@@ -173,6 +173,8 @@ Stacked middleware architecture intercepting execution before and after Graph no
   - Recovers and persists session message state (attached via `SessionsManager` when creating a Session).
   - Holds the session-scoped shared store entries (the `store` table, see below).
 - Data Directory: `{dataDir}/sqlite/sessions/{sessionId}/` (`sessionId` is sanitized via `sanitizeSessionId` to replace illegal characters, truncate length, and avoid Windows reserved names, appending an FNV hash suffix on collision; `dataDir` configured by YAML `data_dir`; **if neither dataDir nor sessionStoreDirectory is set, persistence is disabled** and settings, sessions, and codegraph indices remain in-memory only).
+- Global session list table `{sessions root}/list.db`: one `sessions` table holds the list info of every session (session id / title / title source / last active time / kind / agent type); the session list, paging and search read only this table instead of opening each `session.db`. An empty kind is a normal session; `agent` (agent sessions) and `subagent` (one-shot subagent sessions) are recorded but stay out of the session list and search results. Writing list fields of a session (title / auto title / last active time etc.) also updates its row (failures only log a warning); when the table is missing or unreadable it is rebuilt by scanning the session directories and written back when possible.
+- All session databases sit at the same level under the sessions root: `{sessions root}/{sanitized session id}/session.db` (main sessions, agent sessions and one-shot subagents share the root; nothing nests under the parent session directory).
 - Single-Database Design (single `session.db`, WAL + `busy_timeout`), schema version `kSchemaVersion=5`:
   - `journal` table: the session log (the authoritative record), one frame per event (`seq` primary key / `kind` / `payload` text / `length` / `crc32`). Each write appends a frame, applies the projection and advances the progress counters (`meta.committed_seq` / `meta.projection_seq`) in one transaction.
   - Projection tables (derived from log events): `view_message` (`viewMessages`, one JSON line per message; loading parses only the tail window, earlier rows are read by `seq` range; window eviction only frees memory and never deletes rows), `llm_context` (`llmMessages`, single-row whole-table replacement), `session_input` (input inbox), `usage` (usage records), plus the counters and title in `meta` (viewSeqCounter / msgIdCounter / title / titleSource / lastActiveMs / sessionId).
@@ -188,8 +190,8 @@ Stacked middleware architecture intercepting execution before and after Graph no
   - `BaseAgent::runSessionTurnAsync`: writes the authoritative final `llmMessages` at turn end (`Session::persistNow("turn-end")`) and flushes unwritten `viewMessages`; the main turn, internal paths and subagents share this step.
   - `AgentContext::store` (`ValueStore`): the single read/write entry for the shared store, see "Shared Store and Handles" below.
 - Fault Tolerance: Database write failures log errors without interrupting conversational flow (best-effort persistence). Reads against non-existent directories return empty results without creating empty directories or files.
-- Composition: `SessionStore` is the public entry; it is built from `SessionDb` (`session_db.h/.cpp`: connection cache, write lease, schema version check and recovery entry, transactions and the shared read/write flow), the session log and projection (`session_journal.h/.cpp`: log frames and CRC32; `session_journal_db.h/.cpp`: validation, replay, recovery, projection application, event payloads), table read/projection objects (`session_tables.h/.cpp`: `ViewMessageTable` / `LlmContextTable` / `SessionInputTable` / `UsageTable` / `ShareStoreTable`) and session catalogue queries (`session_catalog.h/.cpp`: `SessionCatalog` for listing / search / title).
-- Read paths open a temporary read-only connection each time (no write lease, no empty directory or database). Listing, paging and search take a directory snapshot first and then read each directory's meta without holding a lock during the scan.
+- Composition: `SessionStore` is the public entry; it is built from `SessionDb` (`session_db.h/.cpp`: connection cache, write lease, schema version check and recovery entry, transactions and the shared read/write flow), the session log and projection (`session_journal.h/.cpp`: log frames and CRC32; `session_journal_db.h/.cpp`: validation, replay, recovery, projection application, event payloads), table read/projection objects (`session_tables.h/.cpp`: `ViewMessageTable` / `LlmContextTable` / `SessionInputTable` / `UsageTable` / `ShareStoreTable`), the session list index (`session_list_db.h/.cpp`: `SessionListDb`, `{sessions root}/list.db`) and session catalogue queries (`session_catalog.h/.cpp`: `SessionCatalog` for listing / search / title).
+- Read paths open a temporary read-only connection each time (no write lease, no empty directory or database). Listing, paging and search read `list.db` instead of opening each session database; rebuilding the index scans the session directories without holding a lock.
 - Write failure marks: `SessionDb` keeps the latest write failure and the latest failure per session.
 - Thread Safety: write paths are protected by `SessionDb`'s internal mutex; under standard usage, invocations occur on the agent IO thread.
 
@@ -250,8 +252,10 @@ TUI [F3] opens the session selector modal → list_sessions request (blocking I/
   focuses; the server does not broadcast a post-switch sync and there is no session binding to
   follow (`WireSyncPayload.sessionId` and `followServerSession` are gone).
 - New session history is restored from `SessionStore` by id (created empty if non-existent).
-- Data source: directory scan of `{dataDir}/sqlite/sessions/` + `meta` table (`sessionId`, `title`, `lastActiveMs`)
-  plus per-file size (`storeBytes`; the list total is `totalBytes`).
+- Data source: the session list index `list.db` under the sessions root (normal sessions carry
+  sessionId / title / lastActiveMs; agent sessions and one-shot subagents are recorded but stay out
+  of the list) plus the session directory size (`storeBytes`; the list total is `totalBytes`); the
+  index is rebuilt by scanning the session directories when missing.
 - The model list is pushed per root via `model_list` (each model carries its multimodal
   `capabilities`), the session's current model via `model_info`; the client uses them to decide
   whether to show the attach button. The client's model capability table is per agent configuration
@@ -279,8 +283,8 @@ statistics (`Session::emitViewDelta` returns directly). Internal paths and subag
 (error, cancel, interrupt, turn statistics) and the `message_tip` channel into view history as well;
 the headless main call `runTurnAsync(io=nullptr)` keeps its old behavior and writes no tip rows
 (user, assistant and tool rows are still written). A subagent's view history stays in its own
-session (written to disk when the creator's session storage is on, under the `agent/` directory
-inside the creator session directory; an existing subagent session can be continued by passing
+session (written to disk when the creator's session storage is on, in the shared sessions root
+next to main sessions; an existing subagent session can be continued by passing
 its id as `agentSessionId`). Reading it later for a viewer can therefore use the session view history
 directly without a second record. After the core returns, `runInternalAsync` still throws
 cancellation or errors as before; `AgentHost::spawnOneTask` runs subagents through the same core and
@@ -325,7 +329,7 @@ Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message,
         leftover next-step inputs at turn end are promoted into queue items (same path as the main session)
   → derived config makeSubagentConfig(full()): inherits creator plugins / tools / MCP / Skill / Memory,
       toolWhitelist = creator tools, summarization on, session storage follows the creator session's
-      store switch ({creator store root}/{creator session id}/agent), work dir and worktree follow the
+      store switch (shared sessions root, session files sit next to main sessions), work dir and worktree follow the
       creator session, permission runtime state (remembered rules / full auth / session isolation) is
       copied from the creator, model pinned per model.use.subagent
   → interrupts and permissions: responders are registered on the session's own bus; asks go to the
@@ -345,8 +349,8 @@ Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message,
   `[agent session: <id>]`; passing that id as `agentSessionId` to `agentxx_agent_run` continues the
   same session (loaded from the session store when not in memory; an unknown session returns not found).
 - Session storage follows the creator session's `enableSessionStore`: when on it writes to
-  `{creator store root}/{creator session id}/agent/{agent session id}` (removed together with the
-  parent session directory); with storage off the session stays in memory and disappears on reclaim.
+  `{sessions root}/{agent session id}`, next to main sessions (removing the parent session does not
+  touch it); with storage off the session stays in memory and disappears on reclaim.
 - Loading from disk restores only what the session store holds (LLM context, view history, title,
   pending interrupt records and graph checkpoint); event records, the background task table,
   remembered permission rules and in-memory graph state are not restored.
@@ -401,8 +405,8 @@ Internal caller (context compaction, ...) sends ReqSubagentBatch / service.subag
       → the whole subagent turn runs through the unified turn core `runSessionTurnAsync`; without
         an IO endpoint view history goes to its own session only; same-context mode shares the
         parent sessionId and full prompt prefix
-      → session storage: written to `{creator store root}/{creator session id}/agent/{subagent
-        session id}` when the creator has session storage on, claimed per (store root, session id)
+      → session storage: written to `{sessions root}/{subagent session id}` next to main sessions
+        when the creator has session storage on, claimed per (store root, session id)
         while running and released on reclaim
       → resume (`resumeSessionId` set): validates the target session exists, restores its history
         and appends only this message; new and resumed runs both return the subagent session id
@@ -415,9 +419,9 @@ Internal caller (context compaction, ...) sends ReqSubagentBatch / service.subag
 ```
 
 - Subagent session storage follows the creator session's `enableSessionStore`: when on, sessions
-  are written to `{creator store root}/{creator session id}/agent/{subagent session id}` (the
-  directory lives inside the parent session directory and goes away with it); with storage off
-  nothing is written and no session id is returned.
+  are written to `{sessions root}/{subagent session id}` (the same level as main sessions, in the
+  shared sessions root that agent sessions and subagents use); with storage off nothing is
+  written and no session id is returned.
 - Continuation: the task field `resumeSessionId` names an existing subagent session, restores its
   history and appends only this message; `session_id` requires `message` and cannot be combined
   with `messages`.
@@ -761,6 +765,7 @@ mcp:
   # Sub-paths created under data_dir:
   #   - {data_dir}/sqlite/global.db                     Global settings (TUI settings, themes, etc.)
   #   - {data_dir}/sqlite/sessions/{sessionId}/          Session data (session.db, including store table)
+  #   - {data_dir}/sqlite/sessions/list.db               Global session table (session list basic info)
   #   - {data_dir}/plugins/data/{plugin id}/              Plugin-owned data (plans/index/captures/media/downloads)
   #   - {data_dir}/plugins/installed/                     Installed plugins (reserved)
   # data_dir: ~/.agentxx

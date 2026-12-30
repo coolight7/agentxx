@@ -3,6 +3,7 @@
 #include "agentxx/agent/session_catalog.h"
 #include "agentxx/agent/session_db.h"
 #include "agentxx/agent/session_journal_db.h"
+#include "agentxx/agent/session_list_db.h"
 #include "agentxx/agent/session_tables.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/log.h"
@@ -61,6 +62,7 @@ std::string previewOfTitle(std::string_view s, size_t max) {
 /// 各表对象只保留读取与投影应用方法。
 struct SessionStore::Impl {
     SessionDb         db;
+    SessionListDb     listDb;
     ViewMessageTable  viewMessages;
     SessionInputTable sessionInputs;
     UsageTable        usage;
@@ -69,6 +71,7 @@ struct SessionStore::Impl {
 
     Impl(std::string rootDir, bool enableWriterLease) :
         db(std::move(rootDir), enableWriterLease),
+        listDb(db.rootDir()),
         viewMessages(db),
         sessionInputs(db),
         usage(db),
@@ -331,6 +334,7 @@ bool SessionStore::appendViewMessage(
             sessionId,
             SessionJournalDb::makeViewAppendEvent(msg, msgIdCounter, viewSeq)
         );
+        syncSessionListRow(impl_->listDb, sessionId, db);
     });
 }
 
@@ -364,6 +368,7 @@ bool SessionStore::rewriteViewMessages(
             sessionId,
             SessionJournalDb::makeViewRewriteEvent(msgs, msgIdCounter, viewSeqCounter)
         );
+        syncSessionListRow(impl_->listDb, sessionId, db);
     });
 }
 
@@ -492,15 +497,20 @@ bool SessionStore::setMetaText(
             stmt.bindText(1, key);
             while (stmt.step()) {
             }
-            return;
+        } else {
+            auto stmt = db.prepare(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            );
+            stmt.bindText(1, key);
+            stmt.bindText(2, value);
+            while (stmt.step()) {
+            }
         }
-        auto stmt = db.prepare(
-            "INSERT INTO meta(key, value) VALUES(?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        );
-        stmt.bindText(1, key);
-        stmt.bindText(2, value);
-        while (stmt.step()) {
+        // 种类与 agent 类型决定会话列表的分类, 写后同步索引行
+        if (key == session_store_detail::kMetaAgentType
+            || key == session_store_detail::kMetaSessionKind) {
+            syncSessionListRow(impl_->listDb, sessionId, db);
         }
     });
 }
@@ -515,6 +525,7 @@ bool SessionStore::setSessionTitle(std::string_view sessionId, std::string_view 
             sessionId,
             SessionJournalDb::makeTitleSetEvent(title, "user")
         );
+        syncSessionListRow(impl_->listDb, sessionId, db);
     });
 }
 
