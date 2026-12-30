@@ -146,7 +146,21 @@
 
 ### 4.2 agent 运行进度通知（项 5）
 
-- 实施时补。
+1. `AgentHost::publishDone(agentId, parentAgentId, hasError, errorMessage)`：仿 `publishProgress`，
+   经 `hostBus_` 的 executor 投一个协程发布 `HostTopic::AgentDone`（`EventHostDone`）。
+2. `spawnOneTask` 里内联的 `EventHostDone` co_spawn 块改调 `publishDone`（行为不变）。
+3. `driveAgentSession`：
+   - `progressCb` 除累加 `turnText` 外，把流式片段按 `kind = "token"` / `"thinking"` 经
+     `publishProgress` 发到主程序总线（捕获 `weak_from_this()`，容器已销毁时不发）；
+   - 每轮结束后发 `publishProgress(rec->agentId, rec->creatorAgentId, "turn_end", "")`；
+   - 记 `ranAnyTurn`，驱动循环退出后发 `publishDone(..., lastOutcome == Failed, lastError)`，
+     空驱动（没跑过轮次）不发。
+4. `event/event_host.h` 注释：`AgentProgress` / `AgentDone` 说明派生子代理与 agent 会话都发布，
+   `parentAgentId` 为创建者 agent。
+5. 测试 `test_agent_session.cpp` 新用例 12「运行进度事件」：订阅容器总线的 `agent.progress` 与
+   `agent.done`，断言 token 片段拼起来是正文、`turn_end` 1 条、`agent.done` 1 条且
+   `agentId` 为会话节点、`parentAgentId` 为 `root`、`hasError` 为 false。
+6. 文档：zh/en `design/index.md` 的 agent 会话流程图加进度发布行，hostBus 主题表两行补说明。
 
 ### 4.3 `agentxx_agent_run` 附件（项 3）
 

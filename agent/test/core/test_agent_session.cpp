@@ -18,6 +18,8 @@
 ///     与 LLM 输入 (模型未声明该类型时正文里补未投递说明); 超过 5 个报参数错误
 /// 11. agent 类型模板: 代码登记的模板带系统提示词 (新会话用它); 未知 agent_type
 ///     在工具参数校验与主程序两侧都被拒绝并列出可用名
+/// 12. 运行进度事件: agent 会话的流式片段经主程序总线作为 token 进度发布,
+///     每轮结束发 turn_end, 驱动循环退出后发一条 agent.done
 #include "agentxx-test/fixtures/bounded_wait.h"
 #include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx-test/fixtures/endpoint_fixture.h"
@@ -30,6 +32,8 @@
 #include "agentxx/agent/pending_interrupt.h"
 #include "agentxx/agent/session_queue.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/event/event_bus.h"
+#include "agentxx/event/event_host.h"
 #include "agentxx/middlewares/subagent_manager.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/tool_result.h"
@@ -2079,6 +2083,119 @@ asio::awaitable<void> test_agent_session_agent_type_templates() {
     co_return;
 }
 
+/// 12. 运行进度事件: agent 会话的流式片段作为 token 进度发布, 每轮结束发 turn_end,
+///     驱动循环退出后发一条 agent.done (agentId 为会话节点, parentAgentId 为创建者)
+asio::awaitable<void> test_agent_session_progress_events() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<Json>{scriptText("PROGRESS ANSWER")};
+
+    auto              io = std::make_shared<asio::io_context>();
+    std::atomic<bool> finished{false};
+    auto              call = std::make_shared<RunCall>();
+
+    // 进度 / 结束事件都在容器总线的 io 线程上收, 与用例协程同一条线程
+    std::string tokenText;
+    std::string progressAgentId;
+    std::string progressParentId;
+    std::string doneAgentId;
+    std::string doneParentAgentId;
+    std::string nodeAgentId;
+    int         tokenCount    = 0;
+    int         turnEndCount  = 0;
+    int         doneCount     = 0;
+    bool        doneHasError  = true;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun(
+            [&]() -> asio::awaitable<void> {
+                auto fx = co_await buildHost(io, baseUrl, nullptr, nullptr);
+                XX_TEST_EXPECT_TRUE(fx.host != nullptr && fx.ctx != nullptr);
+                if (!fx.host || !fx.ctx) {
+                    finished = true;
+                    co_return;
+                }
+                fx.host->hostBus()
+                    ->get<agentxx::events::EventHostProgress>(
+                        agentxx::events::HostTopic::AgentProgress
+                    )
+                    .subscribe(
+                        [&](const agentxx::events::EventHostProgress& e)
+                            -> asio::awaitable<void> {
+                            progressAgentId  = e.agentId;
+                            progressParentId = e.parentAgentId;
+                            if (e.kind == "token") {
+                                ++tokenCount;
+                                tokenText += e.data;
+                            } else if (e.kind == "turn_end") {
+                                ++turnEndCount;
+                            }
+                            co_return;
+                        }
+                    );
+                fx.host->hostBus()
+                    ->get<agentxx::events::EventHostDone>(agentxx::events::HostTopic::AgentDone)
+                    .subscribe([&](const agentxx::events::EventHostDone& e)
+                                   -> asio::awaitable<void> {
+                        ++doneCount;
+                        doneAgentId       = e.agentId;
+                        doneParentAgentId = e.parentAgentId;
+                        doneHasError      = e.hasError;
+                        co_return;
+                    });
+
+                auto tools = toolsOf(fx);
+                spawnRun(
+                    io,
+                    tools.run,
+                    Json{
+                        {"message", "progress please"},
+                        {"sessionId", "parent-session"},
+                        {"tool_call_id", "call_progress"},
+                    },
+                    call
+                );
+                const bool ran = co_await asWaitUntil([&] { return call->done->load(); }, 8000);
+                XX_TEST_EXPECT_TRUE(ran);
+                // 结束事件在驱动循环退出之后才投到容器总线: 等它送到
+                const bool gotDone = co_await asWaitUntil([&] { return doneCount >= 1; }, 3000);
+                XX_TEST_EXPECT_TRUE(gotDone);
+                auto node = firstAgentSessionNode(fx.host);
+                if (node) {
+                    nodeAgentId = node->agentId;
+                }
+                finished = true;
+            }
+        ),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(*call->status == static_cast<int>(agentxx::util::ToolStatus::Ok));
+    XX_TEST_EXPECT_TRUE(contains(*call->text, "PROGRESS ANSWER"));
+    XX_TEST_EXPECT_FALSE(nodeAgentId.empty());
+    // 流式片段: 逐片 token 进度拼起来就是本轮正文
+    XX_TEST_EXPECT_TRUE(tokenCount > 0);
+    XX_TEST_EXPECT_TRUE(contains(tokenText, "PROGRESS ANSWER"));
+    XX_TEST_EXPECT_EQ(turnEndCount, 1);
+    XX_TEST_EXPECT_EQ(doneCount, 1);
+    XX_TEST_EXPECT_FALSE(doneHasError);
+    XX_TEST_EXPECT_EQ(progressAgentId, nodeAgentId);
+    XX_TEST_EXPECT_EQ(progressParentId, std::string{"root"});
+    XX_TEST_EXPECT_EQ(doneAgentId, nodeAgentId);
+    XX_TEST_EXPECT_EQ(doneParentAgentId, std::string{"root"});
+
+    g_da_sim_response_script = std::vector<Json>{};
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_session_tests() {
     g_as_passed = 0;
     g_as_failed = 0;
@@ -2094,6 +2211,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_root_session_restart_restores_interrupt();
         co_await test_agent_session_run_attachments();
         co_await test_agent_session_agent_type_templates();
+        co_await test_agent_session_progress_events();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_session suite exception: " << e.what() << std::endl;
         ++g_as_failed;

@@ -577,6 +577,13 @@ private:
                std::string_view kind,
                std::string_view data
            );
+    /// 向主程序总线发布 agent 运行结束事件 (`agent.done`)
+    void        publishDone(
+               std::string_view agentId,
+               std::string_view parentAgentId,
+               bool             hasError,
+               std::string_view errorMessage
+           );
 
     /// 按 agentId 找已挂载的根 (内部使用; 不加锁)
     MountedRoot* findMountedRoot(std::string_view agentId);

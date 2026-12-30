@@ -486,8 +486,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
       → 等包含这条消息的轮次跑完 (驱动循环退出) 后返回; 正常结果末尾附 [agent session: <id>]
   → driveAgentSession (每个会话一个驱动循环)
       → 反复从 Session 队列取消息, 经统一轮次核心 runSessionTurnAsync 跑一轮
+      → 进度经 hostBus agent.progress 发布: 流式片段 kind 为 "token" / "thinking",
+        每轮结束发 "turn_end"
       → 干净结束: 队列空则 Idle, 非空继续; 失败 / 取消 / 中断未处理 置 Paused
-      → 退出时唤醒等待者; Session::inputSink 指向容器入口, 事件投递与轮末残留
+      → 退出时唤醒等待者, 并发布一条 agent.done (parentAgentId 为创建者 agent);
+        Session::inputSink 指向容器入口, 事件投递与轮末残留
         next-step 输入经它提升为下一轮队列条目 (与主会话同一路径)
   → 派生配置 makeSubagentConfig(full()): 继承创建者插件 / 工具 / MCP / Skill / Memory,
       toolWhitelist = 创建者工具, 开上下文压缩, 会话存储跟随创建者会话存储开关
@@ -2046,8 +2049,8 @@ auto resp = co_await rr.request(ReqPermission{.category = "filesystem_write"});
 |---|---|---|
 | `agent.spawn` | ReqHostSpawn / RespHostSpawn | RR | 派生子代理 (主程序强制深度/并发预算) |
 | `agent.message` | ReqHostMessage / RespHostMessage | RR | 任意→任意 agent 消息 (mailbox / A2A 桥接) |
-| `agent.progress` | EventHostProgress | 单向 | 任意 agent 进度事件 |
-| `agent.done` | EventHostDone | 单向 | agent 运行结束 (主程序据此回收 AgentNode) |
+| `agent.progress` | EventHostProgress | 单向 | 任意 agent 进度事件 (派生子代理与 agent 会话都发布) |
+| `agent.done` | EventHostDone | 单向 | agent 运行结束 (派生子代理结束由主程序据此回收 AgentNode; agent 会话的驱动循环退出时也发布) |
 
 #### 5. 会话隔离与无锁设计
 

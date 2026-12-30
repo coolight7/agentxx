@@ -4,7 +4,7 @@
 - [x] 项 1：主会话重启恢复中断
 - [x] 项 3：`agentxx_agent_run` 附件
 - [x] 项 2：`agent_type` 扩展点
-- [ ] 项 5：agent 运行进度通知
+- [x] 项 5：agent 运行进度通知
 - [ ] 项 4：agent 会话存储重构（全局会话表、平级存储）
 - [ ] 项 6：文档与注释修正
 - [ ] 项 7：`kind=agent` 后台任务（待用户确认）
@@ -122,5 +122,33 @@
   plugin_multi_mount / plugin_multi_instance / plugin_agent_runtime / client_plugins / remote_agent /
   session_persistence / async_work / share_store / wire_roundtrip / wire_schema / control_commands /
   input_delivery / session_sync / tui_interrupt / agent）：9014 通过 0 失败
+
+## 第四步：agent 运行进度通知
+
+改动的文件：
+- `agent/lib/include/agentxx/agent/agent_host.h`、`agent/lib/src/agent/agent_host.cpp`
+  - 新增 `AgentHost::publishDone(agentId, parentAgentId, hasError, errorMessage)`：经 `hostBus_`
+    的 executor 发布 `HostTopic::AgentDone`（`EventHostDone`）。`spawnOneTask` 里内联的发布块改调它。
+  - `driveAgentSession`：
+    - `progressCb` 除累加 `turnText` 外，把流式片段按 `kind` "token" / "thinking" 经
+      `publishProgress` 发到主程序总线（用 `weak_from_this()` 保活判断，容器销毁后不发）；
+    - 每轮结束发 `turn_end`；
+    - 记 `ranAnyTurn`，驱动循环退出后发一条 `agent.done`（`parentAgentId` 为创建者 agent，
+      `hasError` 取 `lastOutcome == Failed`，`errorMessage` 取 `lastError`）；空驱动不发。
+- `agent/lib/include/agentxx/event/event_host.h`：`AgentProgress` / `AgentDone` / `EventHostProgress` /
+  `EventHostDone` 注释补上 agent 会话也会发布、kind 取值与 `parentAgentId` 含义。
+- `agent/test/core/test_agent_session.cpp`：新用例 12「运行进度事件」：订阅容器总线的
+  `agent.progress` 与 `agent.done`，断言 token 片段拼起来含本轮正文、`turn_end` 1 条、
+  `agent.done` 1 条且 `agentId` 为会话节点、`parentAgentId` 为 `root`、`hasError` false。
+- `docs/zh-cn/design/index.md`、`docs/en/design/index.md`：agent 会话流程图加进度发布行，
+  hostBus 主题表 `agent.progress` / `agent.done` 两行补说明。
+
+验证：
+- `windows_debug_build.bat --quick test` 编译通过（`event_host.h` 改动重编了很多文件，首次耗时较长）
+- `agent_session` 224、`agent_host` 350、`boundaries` 26、`prompt_stability` 19、`subagent_tool` 199、
+  `remote_agent` 425 通过
+- `test_modules` 3、`summarization` 485、`session_persistence` 751、`async_work` 158、
+  `event_subagent` 69、`input_delivery` 152、`session_sync` 61、`control_commands` 446、
+  `async_tools` 198 通过
 
 ## 遗留事项

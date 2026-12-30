@@ -316,9 +316,12 @@ Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message,
         [agent session: <id>]
   → driveAgentSession (one driver loop per session)
       → pops messages from the Session queue and runs each turn through runSessionTurnAsync
+      → progress is published on hostBus agent.progress: streaming chunks use kind "token" /
+        "thinking", each turn end uses "turn_end"
       → clean end: Idle when the queue is empty, otherwise keep running; error / cancel / unresolved
         interrupt set the queue to Paused
-      → wakes waiters on exit; Session::inputSink points at the host entry so event deliveries and
+      → on exit it wakes waiters and publishes one agent.done (parentAgentId is the creator agent);
+        Session::inputSink points at the host entry so event deliveries and
         leftover next-step inputs at turn end are promoted into queue items (same path as the main session)
   → derived config makeSubagentConfig(full()): inherits creator plugins / tools / MCP / Skill / Memory,
       toolWhitelist = creator tools, summarization on, session storage follows the creator session's
@@ -1431,8 +1434,8 @@ Host Bus (`HostBus`, owned by `AgentHost` for inter-agent routing):
 |---|---|---|
 | `agent.spawn` | ReqHostSpawn / RespHostSpawn | Req/Resp | Spawns subagents (concurrency is limited per queue by `async_work.max_concurrent`; nesting depth is display-only) |
 | `agent.message` | ReqHostMessage / RespHostMessage | Req/Resp | Inter-agent messaging (mailbox / A2A bridge) |
-| `agent.progress` | EventHostProgress | Unidirectional | Progress events from any agent |
-| `agent.done` | EventHostDone | Unidirectional | Agent completion (signals host to reclaim AgentNode) |
+| `agent.progress` | EventHostProgress | Unidirectional | Progress events from any agent (published by spawned subagents and by agent sessions) |
+| `agent.done` | EventHostDone | Unidirectional | Agent completion (the host reclaims the AgentNode for spawned subagents; an agent session publishes it when its driver loop exits) |
 
 #### 5. Session Isolation & Lock-Free Design
 

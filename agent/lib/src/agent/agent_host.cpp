@@ -1009,6 +1009,33 @@ void AgentHost::publishProgress(
     asio::co_spawn(hostBus_->executor(), std::move(task), asio::detached);
 }
 
+void AgentHost::publishDone(
+    std::string_view agentId,
+    std::string_view parentAgentId,
+    bool             hasError,
+    std::string_view errorMessage
+) {
+    if (!hostBus_) {
+        return;
+    }
+    auto task = [bus           = hostBus_,
+                 agentId       = std::string{agentId},
+                 parentAgentId = std::string{parentAgentId},
+                 hasError,
+                 errorMessage  = std::string{errorMessage}]() -> asio::awaitable<void> {
+        co_await bus->publish<events::EventHostDone>(
+            events::HostTopic::AgentDone,
+            events::EventHostDone{
+                .agentId       = agentId,
+                .parentAgentId = parentAgentId,
+                .hasError      = hasError,
+                .errorMessage  = errorMessage,
+            }
+        );
+    };
+    asio::co_spawn(hostBus_->executor(), std::move(task), asio::detached);
+}
+
 asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     const SubagentTask&                           task,
     std::string_view                              parentSessionId,
@@ -1700,26 +1727,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             publishProgress(agentId, node->parentAgentId, "turn_end", "");
 
             // 结束事件 + 节点回收 (cleanup guard)
-            if (hostBus_) {
-                asio::co_spawn(
-                    hostBus_->executor(),
-                    [bus = hostBus_,
-                     agentId,
-                     hasError = respItem.hasError,
-                     err      = respItem.errorMessage]() -> asio::awaitable<void> {
-                        co_await bus->publish<events::EventHostDone>(
-                            events::HostTopic::AgentDone,
-                            events::EventHostDone{
-                                .agentId       = agentId,
-                                .parentAgentId = "",
-                                .hasError      = hasError,
-                                .errorMessage  = err,
-                            }
-                        );
-                    },
-                    asio::detached
-                );
-            }
+            publishDone(agentId, {}, respItem.hasError, respItem.errorMessage);
             co_return respItem;
         },
         [&](std::string errmsg) -> asio::awaitable<events::RespSubagentBatchItem> {
@@ -2546,7 +2554,8 @@ asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionR
         }
         co_return;
     }
-    auto& queue = session->queue();
+    auto& queue       = session->queue();
+    bool  ranAnyTurn  = false;
     for (;;) {
         bool              resumeTurn = false;
         MessageQueueItem  item;
@@ -2571,27 +2580,40 @@ asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionR
         rec->cancelRequested   = false;
 
         // 收集本轮输出的正文 (与旧派生路径一样按流式片段累加: 中断恢复前后的正文都在)
-        auto turnText = std::make_shared<std::string>();
+        // 同时把流式片段作为进度事件发到主程序总线 (kind: "token" | "thinking")
+        auto turnText       = std::make_shared<std::string>();
+        auto progressHost   = weak_from_this();
+        auto progressAgent  = rec->agentId;
+        auto progressParent = rec->creatorAgentId;
         auto progressCb
-            = [turnText](const neograph::graph::GraphEvent& event) {
+            = [turnText, progressHost, progressAgent, progressParent](
+                  const neograph::graph::GraphEvent& event) {
                   if (event.type != neograph::graph::GraphEvent::Type::LLM_TOKEN) {
                       return;
                   }
+                  std::string token;
+                  std::string kind = "token";
                   if (event.data.is_string()) {
-                      turnText->append(event.data.get<std::string>());
+                      token = event.data.get<std::string>();
+                      turnText->append(token);
+                  } else if (event.data.is_object()) {
+                      neograph::ChatStreamChunk chunk;
+                      neograph::from_json(event.data, chunk);
+                      // 状态标记不是模型输出正文, 跳过
+                      if (agentxx::protocol::chunk_type::isStatusChunk(chunk.type)) {
+                          return;
+                      }
+                      token = chunk.data;
+                      if (chunk.type == neograph::ChatStreamChunk::TYPE_THINKING) {
+                          kind = "thinking";
+                      } else {
+                          turnText->append(token);
+                      }
+                  } else {
                       return;
                   }
-                  if (!event.data.is_object()) {
-                      return;
-                  }
-                  neograph::ChatStreamChunk chunk;
-                  neograph::from_json(event.data, chunk);
-                  // 状态标记不是模型输出正文, 跳过
-                  if (agentxx::protocol::chunk_type::isStatusChunk(chunk.type)) {
-                      return;
-                  }
-                  if (chunk.type != neograph::ChatStreamChunk::TYPE_THINKING) {
-                      turnText->append(chunk.data);
+                  if (auto host = progressHost.lock()) {
+                      host->publishProgress(progressAgent, progressParent, kind, token);
                   }
               };
 
@@ -2640,6 +2662,8 @@ asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionR
         rec->lastOutcome = session->lastOutcome();
         rec->lastError   = hasError ? error : std::string{};
         rec->lastReplyText = !turnText->empty() ? *turnText : lastAssistantTextIn(session);
+        ranAnyTurn         = true;
+        publishProgress(rec->agentId, rec->creatorAgentId, "turn_end", "");
 
         // 队列状态: 正常结束继续; 失败 / 取消 / 中断后暂停 (与主会话一致)
         const bool clean = !hasError && !outcome.result.canceled;
@@ -2654,6 +2678,14 @@ asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionR
     rec->running     = false;
     rec->lastActive  = std::chrono::steady_clock::now();
     wakeAgentSessionWaiters(rec, 0);
+    if (ranAnyTurn) {
+        publishDone(
+            rec->agentId,
+            rec->creatorAgentId,
+            rec->lastOutcome == SessionTurnOutcome::Failed,
+            rec->lastError
+        );
+    }
 
     // 本轮结束后按 LRU / 空闲规则回收 (自己不在被回收范围: 刚刷新了活动时间)
     (void)sweepAgentSessions();
