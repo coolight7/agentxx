@@ -6,7 +6,7 @@
 - [x] 项 2：`agent_type` 扩展点
 - [x] 项 5：agent 运行进度通知
 - [ ] 项 4：agent 会话存储重构（全局会话表、平级存储）
-- [ ] 项 6：文档与注释修正
+- [x] 项 6：文档与注释修正（`events.md` 的 `kind=agent` 段落等项 7 结论再改）
 - [ ] 项 7：`kind=agent` 后台任务（待用户确认）
 
 ## 第一步：主会话重启恢复中断
@@ -150,5 +150,24 @@
 - `test_modules` 3、`summarization` 485、`session_persistence` 751、`async_work` 158、
   `event_subagent` 69、`input_delivery` 152、`session_sync` 61、`control_commands` 446、
   `async_tools` 198 通过
+
+## 第五步：文档与注释修正
+
+改动的文件：
+- 删掉“子代理嵌套深度/并发预算”的旧说法：
+  - `agent/lib/include/agentxx/event/event_host.h`（`AgentSpawn` 注释）、
+    `agent/lib/include/agentxx/tools/subagent.h`（`parseSubagentBatchFromInterrupt` 参数说明）、
+    `agent/lib/src/agent/agent_host.cpp`（子代理委派总线注释）；
+  - `docs/zh-cn/design/index.md`（AgentHost 表行、hostBus `agent.spawn` 行、测试文件清单注释）；
+  - `docs/en/design/index.md` 对应两处。
+- 旧名字 `subagent_task` 改 `agentxx.agent_task`：`agent/lib/include/agentxx/middlewares/summarization.h`
+  的 `doSummarizeWithLLM` 参数说明、`agent/test/core/test_summarization.cpp` 的 T17 注释。
+- hostBus 主题表补上表头缺的“方向”列（中英文）。
+- 待项 7 结论：`docs/zh-cn/design/events.md` 的 `kind=agent` 后台任务描述。
+
+验证：
+- `windows_debug_build.bat --quick test` 编译通过
+- `boundaries` 26、`prompt_stability` 19、`test_modules` 3、`subagent_tool` 199、`agent_host` 350、
+  `agent_session` 224、`summarization` 485 全部通过
 
 ## 遗留事项

@@ -1643,7 +1643,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
 
     // --- T17. 集成: 真实 SubAgentManagerTool (非 Fake) 的中断往返 ---
     // - doSummarizeWithLLM → 真实工具 execute_async → NodeInterrupt 放行传播
-    //   到调用方 (由 Session 派生 subagent); 中断参数完整 (subagent_task /
+    //   到调用方 (由 Session 派生 subagent); 中断参数完整 (agentxx.agent_task /
     //   父线程 sessionId / 不传入任何工具 / 禁二次压缩)
     // - 预置 interruptResult 后再次调用 → 返回摘要文本
     {

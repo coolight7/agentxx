@@ -1430,9 +1430,9 @@ Topic Naming Convention: `<scope>.<subject>[.<detail>]`
 
 Host Bus (`HostBus`, owned by `AgentHost` for inter-agent routing):
 
-| Topic | Type | Description |
-|---|---|---|
-| `agent.spawn` | ReqHostSpawn / RespHostSpawn | Req/Resp | Spawns subagents (concurrency is limited per queue by `async_work.max_concurrent`; nesting depth is display-only) |
+| Topic | Type | Direction | Description |
+|---|---|---|---|
+| `agent.spawn` | ReqHostSpawn / RespHostSpawn | Req/Resp | Spawns subagents (nesting depth is not limited) |
 | `agent.message` | ReqHostMessage / RespHostMessage | Req/Resp | Inter-agent messaging (mailbox / A2A bridge) |
 | `agent.progress` | EventHostProgress | Unidirectional | Progress events from any agent (published by spawned subagents and by agent sessions) |
 | `agent.done` | EventHostDone | Unidirectional | Agent completion (the host reclaims the AgentNode for spawned subagents; an agent session publishes it when its driver loop exits) |
@@ -1961,7 +1961,7 @@ agent/
 │       │   └── ui_snapshot.h                  # UI snapshot comparison fixture
 │       ├── core/                              # Core library test headers (module names match core/*.cpp)
 │       │   ├── test_agent.h                   # CodeAgent integration tests (tool calls / multi-turn / permissions / retry exhaustion / exception handling)
-│       │   ├── test_agent_host.h              # AgentHost host tests (subagent derivation / depth concurrency budget / reclamation)
+│       │   ├── test_agent_host.h              # AgentHost host tests (subagent derivation / reclamation / agent sessions)
 │       │   ├── test_training.h                # Evolutionary training tests (mutation / evaluation / optimization / convergence / persistence)
 │       │   ├── test_events.h                  # Event type tests
 │       │   ├── test_event_stream.h            # EventBus / EventStream / RequestResponseStream tests

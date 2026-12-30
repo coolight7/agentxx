@@ -161,7 +161,7 @@ std::string callerSystemPrompt(
 /// 从中断参数构建批量委派请求 (统一批量语义)
 /// - agentName: 发起方 agent 名 (ReqSubagentBatch.parentAgentName)
 /// - sessionId:  发起方会话 thread (ReqSubagentBatch.parentSessionId,
-///   主程序据此查 sessionDepth_ 嵌套深度预算)
+///   主程序据此定位发起方的会话与存储目录)
 /// - cancelToken: 级联取消令牌 (父取消 → 中止全部在跑子代理; 可空)
 events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
     const middleware::InterruptHandleArg&         interruptArg,

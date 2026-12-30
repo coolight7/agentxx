@@ -176,6 +176,17 @@
 
 - 实施时补充：全局会话表 + 平级目录 + 客户目录迁移。
 
+### 4.5 文档与注释修正（项 6）
+
+- 删掉"子代理嵌套深度/并发预算"的旧说法：`docs/zh-cn/design/index.md` 的 AgentHost 表行、
+  hostBus `agent.spawn` 行、测试文件清单注释，`docs/en/design/index.md` 对应两处，
+  `event/event_host.h` 的 `AgentSpawn` 注释，`agent_host.cpp` 子代理委派总线注释，
+  `tools/subagent.h` 的 `parseSubagentBatchFromInterrupt` 参数说明。
+- 旧名字 `subagent_task` 改 `agentxx.agent_task`：`middlewares/summarization.h` 的
+  `doSummarizeWithLLM` 参数说明，`test_summarization.cpp` 的 T17 注释。
+- hostBus 主题表补上表头缺的"方向"列（中英文）。
+- `docs/zh-cn/design/events.md` 里 `kind=agent` 后台任务的描述等项 7 的结论再改。
+
 ## 5. 验证
 
 - `agent/script/windows_debug_build.bat --quick test`

@@ -185,7 +185,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
 | **SubagentManagerMiddleware** | agent 会话管理: 持有 `SubAgentManagerTool` 单实例 (`agentxx_subagent` 执行服务, `service.subagent.execute` 始终注册供上下文压缩等内部路径调用), 按 yaml `subagent.enable` 决定是否向模型注入 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 三个工具 |
-| **AgentHost** | 进程级 agent 主程序: 主 agent 与子代理平等注册 (AgentNode), 派生独立 agent 运行子代理, 在根与每个子代理的全局总线上 serve service.subagent (委派扁平化: 嵌套委派与根委派同路径), 强制深度/并发预算, HostBus 跨 agent 消息路由, 生命周期回收 |
+| **AgentHost** | 进程级 agent 主程序: 主 agent 与子代理平等注册 (AgentNode), 派生独立 agent 运行子代理, 在根与每个子代理的全局总线上 serve service.subagent (委派扁平化: 嵌套委派与根委派同路径), HostBus 跨 agent 消息路由, 生命周期回收 |
 | **EventBridge** | 将 GraphEngine 事件翻译为 EventBus 强类型事件 |
 | **LogPrint** | 调试日志输出中间件 (条件编译，按配置控制日志级别) |
 
@@ -2045,9 +2045,9 @@ auto resp = co_await rr.request(ReqPermission{.category = "filesystem_write"});
 
 主程序总线 (HostBus, AgentHost 持有, 跨 agent 路由):
 
-| Topic | 类型 | 说明 |
-|---|---|---|
-| `agent.spawn` | ReqHostSpawn / RespHostSpawn | RR | 派生子代理 (主程序强制深度/并发预算) |
+| Topic | 类型 | 方向 | 说明 |
+|---|---|---|---|
+| `agent.spawn` | ReqHostSpawn / RespHostSpawn | RR | 派生子代理 (不限制嵌套深度) |
 | `agent.message` | ReqHostMessage / RespHostMessage | RR | 任意→任意 agent 消息 (mailbox / A2A 桥接) |
 | `agent.progress` | EventHostProgress | 单向 | 任意 agent 进度事件 (派生子代理与 agent 会话都发布) |
 | `agent.done` | EventHostDone | 单向 | agent 运行结束 (派生子代理结束由主程序据此回收 AgentNode; agent 会话的驱动循环退出时也发布) |
@@ -2742,7 +2742,7 @@ agent/
 │       │   └── ui_snapshot.h                  # UI 快照比较夹具
 │       ├── core/                              # lib (agentxx 核心) 测试头 (与 core/*.cpp 同名模块)
 │       │   ├── test_agent.h                   # CodeAgent 集成测试 (工具调用/多轮/权限模式/重试耗尽/异常拦截)
-│       │   ├── test_agent_host.h              # AgentHost 主程序测试 (子代理派生/深度并发预算/回收)
+│       │   ├── test_agent_host.h              # AgentHost 主程序测试 (子代理派生/回收/agent 会话)
 │       │   ├── test_training.h                # 进化训练测试 (变异/评估/优化/收敛判定/持久化)
 │       │   ├── test_events.h                  # 事件类型测试
 │       │   ├── test_event_stream.h            # EventBus / EventStream / RequestResponseStream 测试

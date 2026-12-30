@@ -1549,8 +1549,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
 
             // ---- 子代理委派总线 registerServer (扁平化核心) ----
             // 子代理作用域内的 "subagent" 中断 (嵌套委派) 经本总线请求,
-            // 与根委派完全同路径; agent 节点容器是唯一 spawn 服务者, 深度/并发预算
-            // 与取消级联在此统一执行
+            // 与根委派完全同路径; agent 节点容器是唯一 spawn 服务者, 取消级联
+            // 在此统一执行
             // - handler 捕获弱引用 (parentCtx weak): 避免 ctx->bus -> registerServer
             //   handler -> ctx 的 shared_ptr 循环引用 (子代理回收时总线随 ctx
             //   析构, 无悬空)

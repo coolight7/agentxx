@@ -150,7 +150,7 @@ public:
     /// 只产出摘要文本: 不替换会话消息、不发提示消息、不写 share store ——
     /// 写回由调度方 (本中间件) 做。内部派生"用完即弃"的压缩子代理属于实现细节。
     ///
-    /// - 请求参数: subagent="subagent_task", messages=当前完整上下文(含 system)
+    /// - 请求参数: subagent="agentxx.agent_task", messages=当前完整上下文(含 system)
     ///   + 末尾追加 user 压缩指令 (结构化原样转发, 无文本转录),
     ///   sessionId=父线程 (与父会话相同 threadid + 相同模型 → 命中 KV cache),
     ///   tools=[] (子代理无任何工具, 仅对当前上下文原样做压缩, 不经过

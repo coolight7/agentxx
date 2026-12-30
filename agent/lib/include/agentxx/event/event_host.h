@@ -15,7 +15,7 @@ namespace events {
 ///   本组固定为 `agentxx.agent.host.*`
 struct HostTopic {
     /// 派生子代理 (RR): ReqHostSpawn / RespHostSpawn
-    /// - 任意 agent 可发起; 事件总线持有者强制嵌套深度与并发预算
+    /// - 任意 agent 可发起; 不限制嵌套深度与并发数, 父节点的取消令牌级联中止子代理
     inline static constexpr std::string_view AgentSpawn{"agentxx.agent.host.spawn"};
     /// 任意→任意 agent 消息 (RR): ReqHostMessage / RespHostMessage
     /// - 目标 agent 需注册 mailbox; 未注册时返回明确的 not-implemented 错误
