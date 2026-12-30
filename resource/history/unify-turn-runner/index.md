@@ -27,4 +27,4 @@
 ## 结论
 - 三条轮次入口现在都经 `runSessionTurnAsync`：会话总线、取消令牌与快照、指标、轮次事件、`EventBridge` 展示历史、`AgentRunner` 中断处理与恢复、轮末持久化统一在一处。
 - 验证通过：`windows_debug_build.bat --quick lib test` ExitCode 0；`agent`、`agent_host`、`session_persistence`、`boundaries`、`state_machine`、`event_bridge`、`event_hub`、`event_stream`、`event_subagent`、`async_work`、`subagent_tool`、`acp`、`a2a`、`training`、`summarization`、`prompt_stability`、`prompt_stability_io`、`prompt_cache_prefix`、`plugin_agent_runtime`、`memgrowth`、`persist_semantics`、`view_replica`、`interrupt_bus`、`local_host_runtime`、`permission`、`input_delivery`、`session_admin`、`session_sync`、`shutdown_stages`、`cancel` 均为 0 失败。
-- 说明：子代理没有 IO 端点时没有实时增量与 tps 推送，但展示历史（viewMessage）与持久化已由 `EventBridge` 写入；后续做查看可直接读会话展示历史（开启会话存储时已写入磁盘）。改动未提交。
+- 说明：子代理没有 IO 端点时没有实时增量与 tps 推送，但展示历史（viewMessage）与持久化已由 `EventBridge` 写入；后续做查看可直接读会话展示历史（开启会话存储时已写入磁盘）。改动已提交（a7383382）。

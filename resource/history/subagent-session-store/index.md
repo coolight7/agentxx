@@ -7,7 +7,7 @@
 - 去掉 `agentxx_async_run` 对 `agentxx_subagent` 的特化分支，按普通工具名与参数调用同一个工具，使直接调用与后台调用行为一致。
 
 ## 状态
-- 已完成（2026-02-23）；改动在工作区，未提交
+- 已完成（2026-12-29）；已提交（10b3d35a）
 
 ## 范围
 - 配置与后台任务：`agent/lib/include/agentxx/agent/config.h`、`config_map.h`、`agent/lib/src/agent/async_work.cpp`、`agent/lib/include/agentxx/agent/async_work.h`、`agent/lib/src/agent/assembly_snapshot.cpp`、`agent/client/include/agentxx-client/config_loader.h`、`agent/client/src/config_loader_sections.cpp`、`agent/client/main.cpp`、`agent/lib/src/plugin/plugin_manager_runtime_config.cpp`、`agent/lib/include/agentxx/plugin/api/plugin_api.h`（字段保留，运行时忽略）、`agent/lib/include/agentxx/plugin/api/agent_plugin_kit.h`、`agent/lib/src/plugin/plugin_vtable_runtime.cpp`、`agent/plugins/agentxx_javascript_engine/js_engine_agent_bridge.cpp`。
