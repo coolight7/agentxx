@@ -629,7 +629,7 @@ asio::awaitable<void> testRuntimePrimaryFlag() {
     auto host = agentxx::agent::AgentHost::create({.ioCtx = agent->ioCtx});
     host->attachRoot(agent);
 
-    // 宿主已有的端点配置: 附加运行壳不能把它改掉
+    // 主程序已有的端点配置: 附加运行壳不能把它改掉
     agentxx::agent::EndpointConfig hostEp;
     hostEp.initialSyncTailCount = 42;
     hostEp.deltaBufferCap       = 777;
@@ -747,7 +747,7 @@ asio::awaitable<void> testRuntimePrimaryFlag() {
         XX_TEST_EXPECT_TRUE(state->planeStarted);
     }
 
-    // 4) 主运行壳在跑时再开一个附加运行壳: 不改宿主的端点配置; 关掉它后控制面仍挂着
+    // 4) 主运行壳在跑时再开一个附加运行壳: 不改主程序的端点配置; 关掉它后控制面仍挂着
     auto channelB = makeChannelRuntime("channel-session-2");
     XX_TEST_EXPECT_TRUE(channelB != nullptr);
     if (channelB) {

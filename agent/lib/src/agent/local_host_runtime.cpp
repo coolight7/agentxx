@@ -201,7 +201,7 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
     }
 
     if (host_) {
-        // 端点配置: 本运行壳给的连接与会话默认值; 附加运行壳不改宿主的配置
+        // 端点配置: 本运行壳给的连接与会话默认值; 附加运行壳不改主程序的配置
         if (cfg_.primaryRuntime) {
             EndpointConfig ep;
             ep.interruptTimeout               = cfg_.interruptTimeout;
@@ -257,7 +257,7 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
     // ---- 等关闭 ----
     co_await stopChannel_->async_receive(asio::use_awaitable);
 
-    // 关闭附加运行壳 (插件通道) 不能停掉宿主的控制面
+    // 关闭附加运行壳 (插件通道) 不能停掉主程序的控制面
     if (host_ && cfg_.primaryRuntime) {
         if (auto plane = host_->controlPlane()) {
             plane->stop();

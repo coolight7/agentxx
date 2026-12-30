@@ -3421,9 +3421,30 @@ static asio::awaitable<void> test_control_http_agent_ws() {
     // ---- 收尾 ----
     ws->close();
     channelClient->close();
+    // 等两条连接从端点上摘掉 (服务端收包循环退出并撤掉日志转发)
+    auto drained = std::make_shared<std::atomic<bool>>(false);
+    asio::co_spawn(
+        agentIoCtx->get_executor(),
+        keepAliveRun([host, drained]() -> asio::awaitable<void> {
+            const auto agentEx  = co_await asio::this_coro::executor;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+            while (host->endpoint()->connectionCount() != 0
+                   && std::chrono::steady_clock::now() < deadline) {
+                asio::steady_timer         t(agentEx);
+                t.expires_after(std::chrono::milliseconds{10});
+                utilxx_base::AsioErrorCode ec;
+                co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            }
+            drained->store(true, std::memory_order_release);
+        }),
+        asio::detached
+    );
+    XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
+        return drained->load(std::memory_order_acquire);
+    }));
     {
         asio::steady_timer         t(ex);
-        t.expires_after(std::chrono::milliseconds{150});
+        t.expires_after(std::chrono::milliseconds{50});
         utilxx_base::AsioErrorCode ec;
         co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
     }

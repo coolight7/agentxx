@@ -634,13 +634,13 @@ int32_t PluginManager::runtimeStartChannel(
     cfg.interruptTimeout       = channel.interruptTimeout;
     cfg.deltaBufferCap         = 0; ///< 通道不重连重放: 不占缓冲
     cfg.initialSyncTailCount   = 0;
-    cfg.historyTail            = 0; ///< 通道要完整同步 (不改宿主端点配置, 自己声明 0)
+    cfg.historyTail            = 0; ///< 通道要完整同步 (不改主程序端点配置, 自己声明 0)
     cfg.autoRequestComponents  = false; ///< 通道不要启动清单 (插件不看那一段)
     cfg.forwardInitProgress    = false; ///< 根已经 init 过 (skipInit)
     cfg.loadPluginsInHost      = false;
     cfg.host                   = host;
     cfg.skipInit               = true; ///< 根在 mount_root 时已 init 并登记
-    cfg.primaryRuntime         = false; ///< 附在宿主上: 不改端点配置、默认会话与控制面
+    cfg.primaryRuntime         = false; ///< 附在主程序上: 不改端点配置、默认会话与控制面
     cfg.onServerReady = [clientIO, channelId, rootId = root.rootId, weakSelf]() {
         auto self = weakSelf.lock();
         if (!self) {
