@@ -845,8 +845,17 @@ asio::awaitable<void> BaseAgent::init() {
                 // - engine 恢复 (resume / update_state) 只依赖最新 checkpoint 与其 pending writes
                 // - 历史 checkpoint 仅用于 fork / 时间旅行, agentxx 未使用
                 // - 避免每轮会话累积 O(super-steps) 的 checkpoint 内存, 无需轮末手动裁剪
-                engineConfig.checkpoint_store
-                    = std::make_shared<agentxx::agent::InMemorySingleCheckpointStore>();
+                // 会话存储开启时 checkpoint 写进会话库: 重启 / 重新加载后还能接着处理中断;
+                // 内存模式仍用内存实现 (进程退出即丢)
+                if (agentContext->sessions && agentContext->sessions->sessionStore) {
+                    engineConfig.checkpoint_store
+                        = std::make_shared<agentxx::agent::SessionCheckpointStore>(
+                            agentContext->sessions->sessionStore
+                        );
+                } else {
+                    engineConfig.checkpoint_store
+                        = std::make_shared<agentxx::agent::InMemorySingleCheckpointStore>();
+                }
 
                 neograph::graph::EngineResources resources;
                 resources.registry = graphRegistry;
@@ -1390,7 +1399,7 @@ asio::awaitable<void> BaseAgent::initMiddleware() {
     {
         // subagent 委派管理中间件: 独立中间件持有 SubAgentManagerTool,
         // 注册事件总线服务 (service.subagent.execute), 并按配置决定是否
-        // 把 `agentxx_subagent` 工具注入给模型
+        // 把 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 工具注入给模型
         auto subagentMiddleware
             = std::make_shared<agentxx::middleware::SubagentManagerMiddlewareHandle>(agentContext);
         agentContext->middlewareHandleContext->handles.push_back(subagentMiddleware);
@@ -1494,9 +1503,9 @@ asio::awaitable<std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>> BaseAg
     }
     // agentxx_get_current_datetime 已迁移至 agentxx_system 插件 (同名同行为,
     // 经 PluginManager 注册)
-    // subagent tool (`agentxx_subagent`) 由 SubagentManagerMiddlewareHandle
-    // 注入 (initMiddlewareTools 自动收集), 按 AgentConfig::enableSubagent
-    // 决定是否注入; 不再在此处添加
+    // agent 会话工具 (`agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query`)
+    // 由 SubagentManagerMiddlewareHandle 注入 (initMiddlewareTools 自动收集), 按
+    // AgentConfig::enableSubagent 决定是否注入; 不再在此处添加
     co_return tools;
 }
 

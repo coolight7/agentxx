@@ -10,13 +10,15 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace agentxx {
 namespace tools {
 
-/// subagent 注册项基类: 只保存名称/描述/系统提示等静态元数据
+/// subagent 注册项基类：只保存名称/描述/系统提示等静态元数据
 /// - 实际执行由 AgentHost 派生独立 agent 完成 (中断委派, 不再使用图内
 ///   嵌套 subgraph; 旧的 getSubgraph/onSubagentEnd 已移除)
+/// - 注册项的名字就是 agent 类型名 (`agent_type` 参数取值; 默认项 `agent_task`)
 class SubAgentTaskBase {
 public:
 
@@ -89,6 +91,68 @@ private:
     size_t                                   executeServerId_ = 0;
 };
 
+/// agent 会话工具的共同部分: 经 `Topic::AgentService` 请求 AgentHost 驱动 agent 会话
+/// - agent 模板清单取自 [SubAgentManagerTool::subAgentList] (enum 与参数校验用)
+class AgentSessionToolBase : public XXToolBase {
+public:
+
+    AgentSessionToolBase(
+        std::string_view                            in_nodeName,
+        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
+        std::shared_ptr<SubAgentManagerTool>        in_manager
+    );
+
+protected:
+
+    /// 已注册的 agent 类型名列表 (按名字排序)
+    std::vector<std::string> agentTypeNames() const;
+
+    /// 注册表的显示文本: 每行 `` `名字`: 说明 ``
+    std::string agentTypeDepicts() const;
+
+    std::shared_ptr<SubAgentManagerTool> manager_;
+};
+
+/// `agentxx_agent_run`: 在 agent 会话上跑一条 user 消息
+/// - `agentSessionId` 空 = 新建会话; 非空 = 在该会话上继续 (内存没有则从会话库加载)
+/// - `agent_type` 选 agent 模板 (缺省 `agent_task`)
+/// - 工具等这条消息所属的轮次跑完才返回; 结果末尾附 `[agent session: <id>]`
+class AgentRunTool : public AgentSessionToolBase {
+public:
+
+    using AgentSessionToolBase::AgentSessionToolBase;
+
+    std::string get_name() const override;
+    neograph::ChatTool get_definition() const override;
+    asio::awaitable<agentxx::util::ToolResult>
+        execute_async(const utilxx_base::Json& arguments) override;
+};
+
+/// `agentxx_agent_cancel`: 取消 agent 会话当前正在跑的轮次
+/// - 只取消当前轮, 不清空队列; 队列置为暂停, 下次 `agentxx_agent_run` 解除
+class AgentCancelTool : public AgentSessionToolBase {
+public:
+
+    using AgentSessionToolBase::AgentSessionToolBase;
+
+    std::string get_name() const override;
+    neograph::ChatTool get_definition() const override;
+    asio::awaitable<agentxx::util::ToolResult>
+        execute_async(const utilxx_base::Json& arguments) override;
+};
+
+/// `agentxx_agent_query`: 查询 agent 会话状态、待处理中断或最近一轮结果
+class AgentQueryTool : public AgentSessionToolBase {
+public:
+
+    using AgentSessionToolBase::AgentSessionToolBase;
+
+    std::string get_name() const override;
+    neograph::ChatTool get_definition() const override;
+    asio::awaitable<agentxx::util::ToolResult>
+        execute_async(const utilxx_base::Json& arguments) override;
+};
+
 /// 调用会话当前的 system 提示词
 /// - 取会话首条 system 消息; 会话里还没有 (没跑过模型调用) 时按 agent 配置重建一份
 /// - 模型派发子代理时用它作子代理的系统提示词
@@ -152,15 +216,15 @@ inline std::string renderSubagentStartedText(const events::RespSubagentBatchItem
 }
 
 /// 子代理结果末尾的会话标识行
-/// - 子代理有自己的会话库时附在结果末尾; 调用方把 id 作为 `session_id` 传回
-///   `agentxx_subagent` 即可续跑同一个子代理会话
-inline std::string renderSubagentSessionFooter(std::string_view sessionId) {
-    return fmt::format("[subagent session: {}]", sessionId);
+/// - agent 会话有自己的会话库时附在结果末尾; 调用方把 id 作为 `agentSessionId` 传回
+///   `agentxx_agent_run` 即可续跑同一个会话
+inline std::string renderAgentSessionFooter(std::string_view sessionId) {
+    return fmt::format("[agent session: {}]", sessionId);
 }
 
 /// 将批量委派响应写入中断结果 map (key 规则见 makeSubagentResumeKey)
 /// - 单任务返回纯文本, 多任务按任务顺序编号; 错误任务写入 {"error": ...}
-/// - 子代理会话 id 非空时: 正常结果末尾附 [renderSubagentSessionFooter] 一行,
+/// - 子代理会话 id 非空时: 正常结果末尾附 [renderAgentSessionFooter] 一行,
 ///   错误对象多一个 `sessionId` 字段 (调用方据此续跑)
 /// - 异步受理的任务写入 [renderSubagentStartedText] 的文本
 inline void buildSubagentResumeValues(
@@ -186,7 +250,7 @@ inline void buildSubagentResumeValues(
             resumeValues[key] = std::move(err);
         } else if (!r.sessionId.empty()) {
             resumeValues[key] = utilxx_base::Json(
-                fmt::format("{}\n\n{}", r.content, renderSubagentSessionFooter(r.sessionId))
+                fmt::format("{}\n\n{}", r.content, renderAgentSessionFooter(r.sessionId))
             );
         } else {
             resumeValues[key] = utilxx_base::Json(r.content);

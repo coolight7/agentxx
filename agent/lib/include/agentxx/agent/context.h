@@ -397,6 +397,13 @@ public:
     /// - 展示历史回调交给 [ViewHistory], 上下文保存回调交给 [LlmContext]
     void setStoreHooks(SessionStoreHooks hooks);
 
+    /// 写一条会话库 meta 键值 (值为空时删掉该键)
+    /// - 无会话库 (内存模式 / 测试未绑定) 时为空操作, 返回 false
+    bool setMetaText(std::string_view key, std::string_view value);
+
+    /// 读一条会话库 meta 键值 (不存在 / 未绑定回调时返回空串)
+    std::string metaText(std::string_view key) const;
+
     /// 从持久化状态恢复: 加载尾部窗口 + 总数 + msgIdCounter
     void restore(
         std::vector<ViewMessage> messages,
@@ -635,6 +642,10 @@ private:
 
     /// 最近一次已提示的持久化失败原因 (去重)
     std::string lastPersistWarning_;
+
+    /// 会话库 meta 键值读写回调 (由 SessionStoreHooks 注入; 未绑定为空)
+    std::function<bool(std::string_view, std::string_view)> saveMetaText_;
+    std::function<std::string(std::string_view)>           loadMetaText_;
 
     /// 会话消息队列 (排队等下一轮的消息与队列状态)
     std::shared_ptr<SessionQueue> queue_ = std::make_shared<SessionQueue>();

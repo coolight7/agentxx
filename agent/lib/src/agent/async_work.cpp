@@ -1219,7 +1219,7 @@ asio::awaitable<void>
         if (!content.empty()) {
             content += "\n\n";
         }
-        content += agentxx::tools::renderSubagentSessionFooter(result.sessionId);
+        content += agentxx::tools::renderAgentSessionFooter(result.sessionId);
     }
 
     finishEntry(

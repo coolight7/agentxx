@@ -23,8 +23,7 @@ namespace tools {
 ///   未到之前一直算排队中）
 /// - `queueTimeoutMs`（排队超时，延时不计入）+ `runTimeoutMs`（运行超时，排队/延时不计入），
 ///   默认都是 0 = 不限制
-/// - `tool` 是 `agentxx_subagent` 时走 `kind=agent`（参数与直接调用完全一致），
-///   其余走 `kind=tool`
+/// - `tool` 是任意已注册的工具名 (`agentxx_agent_run` 也一样), 统一走 `kind=tool`
 /// - 提交前按目标工具问一次权限（与前台同一套权限中间件）。
 class AsyncRunTool : public XXToolBase {
 public:

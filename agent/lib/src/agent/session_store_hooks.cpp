@@ -222,6 +222,14 @@ SessionStoreHooks makeSessionStoreHooks(
                 });
                 reportPersistFailure(weakSession.lock(), store, sessionId);
             },
+        .onSaveMetaText =
+            [store, sessionId](std::string_view key, std::string_view value) -> bool {
+                return store->setMetaText(sessionId, key, value);
+            },
+        .onLoadMetaText =
+            [store, sessionId](std::string_view key) -> std::string {
+                return store->metaText(sessionId, key);
+            },
     };
 }
 

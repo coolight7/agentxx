@@ -570,7 +570,7 @@ asio::awaitable<void> test_start_notify_off() {
     co_return;
 }
 
-/// 3. 子代理目标 (普通工具): 后台跑的就是 `agentxx_subagent` 工具本身
+/// 3. agent 会话工具 (普通工具): 后台跑的就是 `agentxx_agent_run` 工具本身
 /// - 提交时按普通工具受理 (kind=tool), 参数原样交给工具
 /// - 结果与直接调用一致 (文本), 同样回到会话
 asio::awaitable<void> test_start_subagent_target() {
@@ -585,10 +585,10 @@ asio::awaitable<void> test_start_subagent_target() {
         text = co_await execTool(
             tool,
             Json{
-                {"tool",      "agentxx_subagent"                                       },
-                {"args",      Json{{"subagent", "subagent_task"}, {"message", "do it"}}},
-                {"label",     "my worker"                                              },
-                {"sessionId", fx->sessionId                                            },
+                {"tool",      "agentxx_agent_run"                                           },
+                {"args",      Json{{"agent_type", "agent_task"}, {"message", "do it"}}},
+                {"label",     "my worker"                                                 },
+                {"sessionId", fx->sessionId                                                 },
         }
         );
         asyncId = parseAsyncId(text);
@@ -604,7 +604,7 @@ asio::awaitable<void> test_start_subagent_target() {
 
     XX_TEST_EXPECT_TRUE(text.starts_with("Async started, id="));
     // 不再特化: 目标行是普通工具名
-    XX_TEST_EXPECT_TRUE(contains(text, "tool=agentxx_subagent"));
+    XX_TEST_EXPECT_TRUE(contains(text, "tool=agentxx_agent_run"));
     const auto entry = fx->host->asyncWork().entryJson(asyncId);
     XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"tool"});
     XX_TEST_EXPECT_EQ(entry.value("name", std::string{}), std::string{"my worker"});
@@ -613,7 +613,7 @@ asio::awaitable<void> test_start_subagent_target() {
     co_return;
 }
 
-/// 3b. 子代理目标缺参数: 提交时受理, 跑工具时按工具自己的参数校验报错
+/// 3b. agent 会话工具缺参数: 提交时受理, 跑工具时按工具自己的参数校验报错
 asio::awaitable<void> test_start_subagent_invalid_args() {
     auto fx = std::make_shared<AtFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
@@ -623,22 +623,22 @@ asio::awaitable<void> test_start_subagent_invalid_args() {
     std::string                  textB;
 
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        // 缺 subagent
+        // 缺 message
         textA = co_await execTool(
             tool,
             Json{
-                {"tool",      "agentxx_subagent"    },
-                {"args",      Json{{"message", "x"}}},
-                {"sessionId", fx->sessionId         }
+                {"tool",      "agentxx_agent_run"                                           },
+                {"args",      Json{{"agent_type", "agent_task"}}                          },
+                {"sessionId", fx->sessionId                                                 }
         }
         );
-        // 缺 message
+        // agent_type 不在已注册的名字里
         textB = co_await execTool(
             tool,
             Json{
-                {"tool",      "agentxx_subagent"                 },
-                {"args",      Json{{"subagent", "subagent_task"}}},
-                {"sessionId", fx->sessionId                      }
+                {"tool",      "agentxx_agent_run"                                           },
+                {"args",      Json{{"agent_type", "no_such_type"}, {"message", "x"}}     },
+                {"sessionId", fx->sessionId                                                 }
         }
         );
         const auto idA = parseAsyncId(textA);
@@ -664,9 +664,9 @@ asio::awaitable<void> test_start_subagent_invalid_args() {
     const auto entryA = fx->host->asyncWork().entryJson(parseAsyncId(textA));
     const auto entryB = fx->host->asyncWork().entryJson(parseAsyncId(textB));
     XX_TEST_EXPECT_EQ(entryA.value("state", std::string{}), std::string{"failed"});
-    XX_TEST_EXPECT_TRUE(contains(entryA.value("error", std::string{}), "`subagent` is empty"));
+    XX_TEST_EXPECT_TRUE(contains(entryA.value("error", std::string{}), "`message` is empty"));
     XX_TEST_EXPECT_EQ(entryB.value("state", std::string{}), std::string{"failed"});
-    XX_TEST_EXPECT_TRUE(contains(entryB.value("error", std::string{}), "`message` is empty"));
+    XX_TEST_EXPECT_TRUE(contains(entryB.value("error", std::string{}), "`agent_type` is not one of"));
     co_return;
 }
 

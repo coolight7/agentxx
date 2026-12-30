@@ -111,6 +111,11 @@ public:
     /// 修订号加一并把全量列表推给所有已连接客户端
     void publishList();
 
+    /// 从会话库读回该会话留下的待处理中断 (加载会话后调用)
+    /// - 条目按原 interruptId / deadlineMs 恢复, 等着对应轮次重新询问时接上
+    /// - Tip 消息已在展示历史里 (保持等待态)
+    void restoreSession(const std::shared_ptr<Session>& session);
+
 private:
     using ErrorCode = utilxx_base::AsioErrorCode;
     using Channel   = asio::experimental::concurrent_channel<void(ErrorCode, Answer)>;
@@ -151,6 +156,17 @@ private:
     std::deque<int64_t>          order_;
     int64_t                      nextId_   = 1;
     uint64_t                     revision_ = 0;
+
+    /// 恢复后还没人询问、但用户已经先答复了的中断结果
+    /// - 键 = 会话 + 节点 + handle; 下次询问同名中断时直接取用
+    struct StoredAnswer {
+        utilxx_base::Json values;
+        bool              canceled = false;
+    };
+    std::map<std::string, StoredAnswer, std::less<>> storedAnswers_;
+
+    /// 把某会话的待处理条目写回会话库 meta (空时删掉该键)
+    void persistSession(std::string_view sessionId, const std::shared_ptr<Session>& session);
 };
 
 } // namespace agent

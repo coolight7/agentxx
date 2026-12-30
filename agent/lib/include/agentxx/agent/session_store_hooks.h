@@ -45,6 +45,12 @@ struct SessionStoreHooks {
     std::function<
         void(const std::vector<ViewMessage>&, uint64_t msgIdCounter, uint64_t viewSeqCounter)>
         onRewriteViewMessages;
+
+    /// 写一条会话库 meta 键值 (值为空时删掉该键; 无会话库时为空)
+    std::function<bool(std::string_view key, std::string_view value)> onSaveMetaText;
+
+    /// 读一条会话库 meta 键值 (不存在 / 无会话库时为空串)
+    std::function<std::string(std::string_view key)> onLoadMetaText;
 };
 
 /// 按当前工具 schema 修正工具行里的参数文本 (更早的历史行是模型原文)

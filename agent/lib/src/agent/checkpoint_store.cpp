@@ -1,6 +1,11 @@
 #include "agentxx/agent/checkpoint_store.h"
 
+#include "agentxx/agent/session_store.h"
+
+#include <neograph/json.h>
+
 #include <algorithm>
+#include <set>
 
 namespace agentxx {
 namespace agent {
@@ -148,6 +153,287 @@ std::size_t InMemorySingleCheckpointStore::pending_writes_count(
         return 0;
     }
     return it->second.size();
+}
+
+// =========================================================================
+// SessionCheckpointStore — 会话库 meta 里的持久 checkpoint
+// =========================================================================
+
+namespace {
+
+/// 会话库 meta 键: 最新 checkpoint (JSON)
+constexpr std::string_view kMetaGraphCheckpoint = "graph_checkpoint";
+/// 会话库 meta 键: 挂在各 checkpoint 上的 pending writes (JSON 对象)
+constexpr std::string_view kMetaGraphPendingWrites = "graph_pending_writes";
+
+neograph::json checkpointToJson(const Checkpoint& cp) {
+    neograph::json j     = neograph::json::object();
+    j["id"]                = cp.id;
+    j["thread_id"]         = cp.thread_id;
+    j["channel_values"]    = cp.channel_values;
+    j["channel_versions"]  = cp.channel_versions;
+    j["parent_id"]         = cp.parent_id;
+    j["current_node"]      = cp.current_node;
+    neograph::json next   = neograph::json::array();
+    for (const auto& node : cp.next_nodes) {
+        next.push_back(node);
+    }
+    j["next_nodes"]    = next;
+    j["interrupt_phase"] = neograph::graph::to_string(cp.interrupt_phase);
+    neograph::json barrier = neograph::json::object();
+    for (const auto& [node, ups] : cp.barrier_state) {
+        neograph::json arr = neograph::json::array();
+        for (const auto& up : ups) {
+            arr.push_back(up);
+        }
+        barrier[node] = arr;
+    }
+    j["barrier_state"]  = barrier;
+    j["metadata"]       = cp.metadata;
+    j["step"]           = cp.step;
+    j["timestamp"]      = cp.timestamp;
+    j["schema_version"] = static_cast<uint64_t>(cp.schema_version);
+    return j;
+}
+
+Checkpoint checkpointFromJson(const neograph::json& j) {
+    Checkpoint cp;
+    cp.id           = j.value("id", std::string{});
+    cp.thread_id    = j.value("thread_id", std::string{});
+    cp.parent_id    = j.value("parent_id", std::string{});
+    cp.current_node = j.value("current_node", std::string{});
+    if (j.contains("channel_values")) {
+        cp.channel_values = j.at("channel_values");
+    }
+    if (j.contains("channel_versions")) {
+        cp.channel_versions = j.at("channel_versions");
+    }
+    if (j.contains("next_nodes") && j["next_nodes"].is_array()) {
+        for (const auto& item : j["next_nodes"]) {
+            if (item.is_string()) {
+                cp.next_nodes.push_back(item.get<std::string>());
+            }
+        }
+    }
+    if (j.contains("interrupt_phase") && j["interrupt_phase"].is_string()) {
+        try {
+            cp.interrupt_phase
+                = neograph::graph::parse_checkpoint_phase(j["interrupt_phase"].get<std::string>());
+        } catch (...) {
+            cp.interrupt_phase = neograph::graph::CheckpointPhase::Completed;
+        }
+    }
+    if (j.contains("barrier_state") && j["barrier_state"].is_object()) {
+        for (const auto& [node, ups] : j["barrier_state"].items()) {
+            if (!ups.is_array()) {
+                continue;
+            }
+            std::set<std::string> set;
+            for (const auto& up : ups) {
+                if (up.is_string()) {
+                    set.insert(up.get<std::string>());
+                }
+            }
+            cp.barrier_state[node] = std::move(set);
+        }
+    }
+    if (j.contains("metadata")) {
+        cp.metadata = j.at("metadata");
+    }
+    cp.step           = j.value("step", int64_t{0});
+    cp.timestamp      = j.value("timestamp", int64_t{0});
+    cp.schema_version = static_cast<uint32_t>(j.value("schema_version", uint64_t{0}));
+    return cp;
+}
+
+neograph::json pendingWriteToJson(const PendingWrite& w) {
+    neograph::json j = neograph::json::object();
+    j["task_id"]    = w.task_id;
+    j["task_path"]  = w.task_path;
+    j["node_name"]  = w.node_name;
+    j["writes"]     = w.writes;
+    j["command"]    = w.command;
+    j["sends"]      = w.sends;
+    j["step"]       = w.step;
+    j["timestamp"]  = w.timestamp;
+    return j;
+}
+
+PendingWrite pendingWriteFromJson(const neograph::json& j) {
+    PendingWrite w;
+    w.task_id   = j.value("task_id", std::string{});
+    w.task_path = j.value("task_path", std::string{});
+    w.node_name = j.value("node_name", std::string{});
+    if (j.contains("writes")) {
+        w.writes = j.at("writes");
+    }
+    if (j.contains("command")) {
+        w.command = j.at("command");
+    }
+    if (j.contains("sends")) {
+        w.sends = j.at("sends");
+    }
+    w.step      = j.value("step", int64_t{0});
+    w.timestamp = j.value("timestamp", int64_t{0});
+    return w;
+}
+
+neograph::json parseGraphJson(std::string_view text) {
+    if (text.empty()) {
+        return neograph::json{};
+    }
+    try {
+        return neograph::json::parse(text);
+    } catch (...) {
+        return neograph::json{};
+    }
+}
+
+} // namespace
+
+SessionCheckpointStore::SessionCheckpointStore(std::shared_ptr<SessionStore> store) :
+    store_(std::move(store)) {}
+
+void SessionCheckpointStore::saveImpl(const Checkpoint& cp) {
+    if (!store_ || cp.thread_id.empty()) {
+        return;
+    }
+    store_->setMetaText(cp.thread_id, kMetaGraphCheckpoint, checkpointToJson(cp).dump());
+}
+
+void SessionCheckpointStore::evictImpl(std::string_view sessionId, std::string_view keepId) {
+    if (!store_ || sessionId.empty()) {
+        return;
+    }
+    // 只留挂最新 checkpoint 的 pending writes, 其余一并清掉
+    const auto raw = store_->metaText(sessionId, kMetaGraphPendingWrites);
+    if (raw.empty()) {
+        return;
+    }
+    auto root = parseGraphJson(raw);
+    if (!root.is_object()) {
+        return;
+    }
+    neograph::json kept   = neograph::json::object();
+    bool           changed = false;
+    for (const auto& [cpId, writes] : root.items()) {
+        if (cpId == keepId) {
+            kept[cpId] = writes;
+        } else {
+            changed = true;
+        }
+    }
+    if (changed) {
+        store_->setMetaText(
+            sessionId,
+            kMetaGraphPendingWrites,
+            kept.empty() ? std::string{} : kept.dump()
+        );
+    }
+}
+
+std::optional<Checkpoint> SessionCheckpointStore::load_latest(const std::string& sessionId) {
+    if (!store_ || sessionId.empty()) {
+        return std::nullopt;
+    }
+    const auto raw = store_->metaText(sessionId, kMetaGraphCheckpoint);
+    if (raw.empty()) {
+        return std::nullopt;
+    }
+    auto j = parseGraphJson(raw);
+    if (!j.is_object()) {
+        return std::nullopt;
+    }
+    return checkpointFromJson(j);
+}
+
+std::optional<Checkpoint> SessionCheckpointStore::load_by_id(const std::string& /*id*/) {
+    return std::nullopt;
+}
+
+std::vector<Checkpoint> SessionCheckpointStore::list(const std::string& sessionId, int limit) {
+    std::vector<Checkpoint> out;
+    if (limit <= 0) {
+        return out;
+    }
+    if (auto cp = load_latest(sessionId); cp.has_value()) {
+        out.push_back(std::move(*cp));
+    }
+    return out;
+}
+
+void SessionCheckpointStore::delete_thread(const std::string& sessionId) {
+    if (!store_ || sessionId.empty()) {
+        return;
+    }
+    store_->setMetaText(sessionId, kMetaGraphCheckpoint, {});
+    store_->setMetaText(sessionId, kMetaGraphPendingWrites, {});
+}
+
+void SessionCheckpointStore::put_writes(
+    const std::string&  sessionId,
+    const std::string&  parentCheckpointId,
+    const PendingWrite& write
+) {
+    if (!store_ || sessionId.empty()) {
+        return;
+    }
+    auto root = parseGraphJson(store_->metaText(sessionId, kMetaGraphPendingWrites));
+    if (!root.is_object()) {
+        root = neograph::json::object();
+    }
+    neograph::json arr = neograph::json::array();
+    if (root.contains(parentCheckpointId) && root[parentCheckpointId].is_array()) {
+        arr = root[parentCheckpointId];
+    }
+    arr.push_back(pendingWriteToJson(write));
+    root[parentCheckpointId] = std::move(arr);
+    store_->setMetaText(sessionId, kMetaGraphPendingWrites, root.dump());
+}
+
+std::vector<PendingWrite> SessionCheckpointStore::get_writes(
+    const std::string& sessionId,
+    const std::string& parentCheckpointId
+) {
+    std::vector<PendingWrite> out;
+    if (!store_ || sessionId.empty()) {
+        return out;
+    }
+    auto root = parseGraphJson(store_->metaText(sessionId, kMetaGraphPendingWrites));
+    if (!root.is_object() || !root.contains(parentCheckpointId)
+        || !root[parentCheckpointId].is_array()) {
+        return out;
+    }
+    for (const auto& item : root[parentCheckpointId]) {
+        if (item.is_object()) {
+            out.push_back(pendingWriteFromJson(item));
+        }
+    }
+    return out;
+}
+
+void SessionCheckpointStore::clear_writes(
+    const std::string& sessionId,
+    const std::string& parentCheckpointId
+) {
+    if (!store_ || sessionId.empty()) {
+        return;
+    }
+    auto root = parseGraphJson(store_->metaText(sessionId, kMetaGraphPendingWrites));
+    if (!root.is_object() || !root.contains(parentCheckpointId)) {
+        return;
+    }
+    neograph::json kept = neograph::json::object();
+    for (const auto& [cpId, writes] : root.items()) {
+        if (cpId != parentCheckpointId) {
+            kept[cpId] = writes;
+        }
+    }
+    store_->setMetaText(
+        sessionId,
+        kMetaGraphPendingWrites,
+        kept.empty() ? std::string{} : kept.dump()
+    );
 }
 
 } // namespace agent

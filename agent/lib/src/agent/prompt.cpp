@@ -306,28 +306,63 @@ Useful for passing large content between tool calls without repeating it in mess
           },
       },
       {
-          "agentxx_subagent",
+          "agentxx_agent_run",
           ToolPrompt{
               .depict =
-                  R"_(Run a sub-agent on a task with an isolated message context.
-The sub-agent cannot see the parent conversation history; its final text output becomes this tool's result.
+                  R"_(Run a message on an agent session; the call returns when the turn that includes the message finishes.
+The agent session keeps its own message context, so it cannot see this conversation; its final text reply becomes this tool's result.
 
 ## Notes
-- This call waits for the sub-agent to finish: the parent turn pauses until the text result comes back.
-- To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_subagent"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done` (use `agentxx_async_query` / `agentxx_async_await` / `agentxx_async_manager` to inspect, wait for, or drop it).
-- Provide a clear, self-contained task description in `message`; the sub-agent has no access to the parent's conversation context.
-- A sub-agent that has its own session returns a result ending with `[subagent session: <id>]`. Pass that id as `session_id` to continue the same sub-agent session: it loads the earlier messages and appends `message` as the next user message. Omit `session_id` to start a new sub-agent session. Without session storage no session id is returned and `session_id` fails.
-- The sub-agent always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
-- `subagent` must be one of the registered sub-agent names (see the enum values in the parameter description).)_",
+- This call waits for the session to finish: the caller turn pauses until the reply comes back.
+- Pass `agentSessionId` (from a previous result's `[agent session: <id>]` line) to continue that agent session; omit it to start a new session.
+- A session that is already idle starts a new turn for this message. While the target is running or waiting for an interrupt, the message is delivered as next-step input: it joins the context at the next model call instead of starting a new turn.
+- A session that has its own session storage returns a result ending with `[agent session: <id>]`; pass that id as `agentSessionId` to continue it. Without session storage the id still works while the session is alive in memory.
+- The agent session always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
+- `agent_type` selects the agent template (default `agent_task`; see the enum values in the parameter description).
+- To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_agent_run"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done`.
+- Use `agentxx_agent_query` to inspect a session and `agentxx_agent_cancel` to stop its running turn.)_",
               .args =
                   {
-                      {"subagent",
-                       "Target sub-agent name. Choose from the registered sub-agent list (see enum values)."},
-                      {"message", "Task content as a user message for the sub-agent."},
-                      {"messages",
-                       R"_(Optional. Structured message list (array of {role, content, tool_calls, ...}) passed through verbatim as the sub-agent's initial context (may include a system message). Takes precedence over `message`. Use this for same-context delegation (e.g. context compression) that must preserve the exact message prefix.)_"},
-                      {"session_id",
-                       R"_(Optional. Existing sub-agent session id to continue, taken from a previous result's `[subagent session: <id>]` line. The sub-agent loads that session's messages and appends `message` as the next user message; `messages` cannot be combined with it. Empty (default): starts a new sub-agent session. Fails when the session does not exist or session storage is off.)_"},
+                      {"agentSessionId",
+                       R"_(Optional. Agent session id to continue, taken from a previous result's `[agent session: <id>]` line. Empty (default): starts a new agent session. A session that is no longer in memory is loaded from session storage when possible; when it cannot be found the call fails.)_"},
+                      {"agent_type",
+                       "Optional. Agent template to use for a new session (see the enum values). Default `agent_task`."},
+                      {"message", "Message content as a user message for the agent session."},
+                  },
+          },
+      },
+      {
+          "agentxx_agent_cancel",
+          ToolPrompt{
+              .depict =
+                  R"_(Cancel the running turn of an agent session.
+
+## Notes
+- Only the current turn is canceled: queued messages are kept and the queue is paused; it resumes at the next `agentxx_agent_run` on that session.
+- When the session is idle or not in memory the call reports that nothing was running.)_",
+              .args =
+                  {
+                      {"agentSessionId", "Agent session id to cancel."},
+                      {"reason", "Optional. Short reason written to the log."},
+                  },
+          },
+      },
+      {
+          "agentxx_agent_query",
+          ToolPrompt{
+              .depict =
+                  R"_(Query an agent session: its state, pending interrupts or latest result.
+
+## Notes
+- `info`: returns `{agentSessionId, agent_type, title, state, queueSize, lastOutcome, lastError}`; `state` is `not_found` / `idle` / `running` / `interrupted`.
+- `interrupt`: returns the pending interrupt list of the session (read only; the user answers interrupts).
+- `result`: returns `{agentSessionId, state, lastOutcome, resultText, lastError}` where `resultText` is the latest assistant reply.
+- The query never loads a session into memory: a session that only exists in session storage reports state `idle`. )_",
+              .args =
+                  {
+                      {"agentSessionId", "Agent session id to query."},
+                      {"opt",
+                       "Optional. What to query: `info` (default), `interrupt` or `result`."},
                   },
           },
       },
@@ -369,7 +404,7 @@ The sub-agent cannot see the parent conversation history; its final text output 
 
 ## When to use
 - The call takes long (a slow command, a big search, a long fetch) and you want to keep working instead of blocking the turn.
-- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_subagent`. `args` is exactly what you would pass to that tool.
+- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_agent_run`. `args` is exactly what you would pass to that tool.
 - The only tool you cannot start in the background is `agentxx_async_run` itself.
 - `args` is handed to that tool unchanged.
 
@@ -395,7 +430,7 @@ The sub-agent cannot see the parent conversation history; its final text output 
               .args =
                   {
                       {"tool",
-                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_subagent`). `agentxx_async_run` itself is rejected."},
+                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_agent_run`). `agentxx_async_run` itself is rejected."},
                       {"args",
                        "Argument object for that tool, passed through unchanged (same schema as calling it directly)."},
                       {"notify",

@@ -7,7 +7,9 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/host_messaging.h"
 #include "agentxx/agent/session_claims.h"
+#include "agentxx/agent/session_input_sink.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/base/input_types.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
@@ -15,6 +17,7 @@
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/protocol/provider_common.h"
 #include "agentxx/tools/subagent.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/task_scope.h"
 #include "asio/as_tuple.hpp"
@@ -193,6 +196,59 @@ void pinSubagentModelName(
     }
     session->setModelName(modelName);
     XX_LOGD("spawnOneTask `{}`: model pinned to `{}`", subagentName, modelName);
+}
+
+/// agent 会话的输入来源标记 (写进展示历史用户行的 `source`)
+constexpr std::string_view kAgentSessionInputSource = "agent";
+
+/// agent 会话的输入入口 (登记在 Session::inputSink 上)
+///
+/// 事件投递与轮末残留输入提升经它回到容器的驱动循环: 转成队列条目后由驱动
+/// 循环开下一轮 (与主会话经 SessionRuntime 的同一条路径)。
+class AgentSessionInputSink : public SessionInputSink {
+public:
+
+    AgentSessionInputSink(std::weak_ptr<AgentHost> host, std::string agentSessionId) :
+        host_(std::move(host)),
+        agentSessionId_(std::move(agentSessionId)) {}
+
+    bool turnActive() const override {
+        auto host = host_.lock();
+        return host && host->agentSessionTurnActive(agentSessionId_);
+    }
+
+    bool submitTurnInput(std::string_view text, std::string_view source, bool unpausePaused)
+        override {
+        auto host = host_.lock();
+        if (!host || text.empty()) {
+            return false;
+        }
+        return host->submitAgentSessionInput(agentSessionId_, text, source, unpausePaused);
+    }
+
+private:
+
+    std::weak_ptr<AgentHost> host_;
+    std::string              agentSessionId_;
+};
+
+/// 会话库里最近一条助手回复正文 (只看展示历史尾窗)
+std::string lastAssistantTextIn(const std::shared_ptr<Session>& session) {
+    if (!session) {
+        return {};
+    }
+    const uint64_t           total = session->viewMessageCount();
+    const uint64_t           count = std::min<uint64_t>(20, total);
+    std::vector<ViewMessage> messages;
+    if (count == 0 || !session->collectViewRange(total - count, total, messages)) {
+        return {};
+    }
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+        if (it->role == ViewMessage::Role::Assistant && !it->text.empty()) {
+            return it->text;
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -592,6 +648,13 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
     mounted.agent   = agent;
     if (spec.registerSubagentService) {
         mounted.subagentServerId = registerSubagentService(agent);
+        // agent 会话工具 (run / cancel / query) 的请求也落在每个根的全局总线上
+        registerAgentService(
+            ctx,
+            &mounted.agentServiceRunId,
+            &mounted.agentServiceCancelId,
+            &mounted.agentServiceQueryId
+        );
     }
     if (spec.primary) {
         rootAgent_ = agent;
@@ -667,6 +730,8 @@ bool AgentHost::unmountRoot(std::string_view agentId) {
         rootAgent_.reset();
     }
     auto pending = detachNodeForClose(id);
+    // 父销毁级联: 被摘节点创建的 agent 会话立即一并销毁 (不等空闲计时)
+    detachAgentSessionsOf(pending);
     sessionClaims_.releaseStoreRoot(id);
     // 真正的销毁要等该 agent 的插件 stop 与 session 写入磁盘 (agent->shutdownAsync), 只能是
     // 协程: 投递到容器 io 线程保活执行, 不在当前调用栈同步做 —— 插件在自己的 stop 里
@@ -763,16 +828,24 @@ size_t AgentHost::unmountRootsByOwner(std::string_view owner) {
 
 void AgentHost::unregisterSubagentService(std::string_view agentId) {
     auto* mounted = findMountedRoot(agentId);
-    if (!mounted || mounted->subagentServerId == 0) {
+    if (!mounted) {
         return;
     }
-    if (auto ctx = mounted->agent ? mounted->agent->getContext() : nullptr; ctx && ctx->bus) {
+    auto ctx = mounted->agent ? mounted->agent->getContext() : nullptr;
+    if (mounted->subagentServerId != 0 && ctx && ctx->bus) {
         ctx->bus->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
                       events::Topic::Subagent
         )
             .unregisterServer(mounted->subagentServerId);
+        mounted->subagentServerId = 0;
     }
-    mounted->subagentServerId = 0;
+    // 根卸载 / 销毁时一并注销 agent 会话服务
+    unregisterAgentService(
+        ctx,
+        mounted->agentServiceRunId,
+        mounted->agentServiceCancelId,
+        mounted->agentServiceQueryId
+    );
 }
 
 std::shared_ptr<BaseAgent> AgentHost::findRoot(std::string_view agentId) const {    for (const auto& item : roots_) {
@@ -964,7 +1037,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     }
     // ---- 环境继承 (插件 / MCP / Skill / Memory / RAG) ----
     // - 缺省全关 = 轻量子代理 (只有内置/中间件工具)
-    // - `agentxx_subagent` 派发的任务带 full(): 与主会话加载同一批插件与资源,
+    // - `agentxx_agent_run` 建的 agent 会话带 full(): 与主会话加同一批插件与资源,
     //   于是插件工具、MCP 工具、Skill/Memory 段落一并在子代理里出现
     // - 「无工具运行」(tools=[] / toolExecutionDisabled, 如上下文压缩) 不挂插件:
     //   挂了也用不上, 只是白白多一次 N 个插件的 mount
@@ -1471,6 +1544,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                             co_return co_await ptr->spawnBatch(r, parentCtxWeak.lock());
                         }
                     );
+                // 子代理的总线上也注册 agent 会话服务: 它在工具里也能建 / 查 agent 会话
+                registerAgentService(subCtx);
             }
 
             XX_LOGD("    ## AgentHost spawned subagent `{}` (agentId={})", subagentName, agentId);
@@ -1862,6 +1937,18 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
 
 asio::awaitable<bool>
     AgentHost::destroyAgentAsync(std::string_view agentId, std::chrono::milliseconds timeout) {
+    // 父销毁级联: 本 agent 创建的 agent 会话立即销毁 (不等空闲计时)
+    {
+        std::vector<std::string> childSessions;
+        for (const auto& [sid, rec] : agentSessions_) {
+            if (rec && rec->creatorAgentId == agentId) {
+                childSessions.push_back(sid);
+            }
+        }
+        for (const auto& sid : childSessions) {
+            co_await destroyAgentSession(sid);
+        }
+    }
     // 子节点必须先于父节点关闭, 这样依赖/会话回调不会看到已经销毁的父上下文
     for (auto& child : registry_.childrenOf(agentId)) {
         if (!co_await destroyAgentAsync(child->agentId, timeout)) {
@@ -1895,6 +1982,1203 @@ asio::awaitable<bool>
         return item.agentId == agentId;
     });
     co_return true;
+}
+
+// ===========================================================================
+// agent 会话服务 (agentxx_agent_run / agentxx_agent_cancel / agentxx_agent_query)
+// ===========================================================================
+
+namespace {
+
+/// 会话库 meta 键: agent 类型名 (冷会话查询用)
+constexpr std::string_view kMetaAgentType = "agent_type";
+
+/// 当前系统时间 (毫秒时间戳)
+int64_t systemNowMs() {
+    return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::system_clock::now().time_since_epoch()
+    )
+                                    .count());
+}
+
+/// 轮次结果的名字 (query 输出用)
+std::string_view turnOutcomeText(SessionTurnOutcome outcome) noexcept {
+    switch (outcome) {
+        case SessionTurnOutcome::None:
+            return "none";
+        case SessionTurnOutcome::Completed:
+            return "completed";
+        case SessionTurnOutcome::Canceled:
+            return "canceled";
+        case SessionTurnOutcome::Failed:
+            return "failed";
+    }
+    return "none";
+}
+
+/// 一个冷会话 (只在会话库里) 的只读查询结果
+struct ColdSessionInfo {
+    bool              exists = false;
+    std::string       title;
+    std::string       agentType;
+    std::string       resultText;
+    utilxx_base::Json interrupts = utilxx_base::Json::array();
+};
+
+} // namespace
+
+size_t AgentHost::registerAgentService(
+    const std::shared_ptr<AgentContext>& agentCtx,
+    size_t*                              runId,
+    size_t*                              cancelId,
+    size_t*                              queryId
+) {
+    if (!agentCtx || !agentCtx->bus) {
+        return 0;
+    }
+    std::weak_ptr<AgentHost>    self      = weak_from_this();
+    std::weak_ptr<AgentContext> callerCtx = agentCtx;
+    size_t                      count     = 0;
+
+    auto& runRR = agentCtx->bus->getRR<events::ReqAgentRun, events::RespAgentRun>(
+        events::Topic::AgentRun
+    );
+    const size_t runServerId = runRR.registerServer(
+        [self, callerCtx](const events::ReqAgentRun& req, size_t)
+            -> asio::awaitable<events::RespAgentRun> {
+            auto ptr = self.lock();
+            if (!ptr) {
+                events::RespAgentRun resp;
+                resp.hasError     = true;
+                resp.errorMessage = "AgentHost no longer available";
+                co_return resp;
+            }
+            events::ReqAgentRun forwarded = req;
+            auto                ctx       = callerCtx.lock();
+            if (ctx) {
+                forwarded.callerAgentId = ctx->agentId;
+            }
+            co_return co_await ptr->runAgentSession(std::move(forwarded), ctx);
+        }
+    );
+    if (runId) {
+        *runId = runServerId;
+    }
+    ++count;
+
+    auto& cancelRR = agentCtx->bus->getRR<events::ReqAgentCancel, events::RespAgentCancel>(
+        events::Topic::AgentCancel
+    );
+    const size_t cancelServerId = cancelRR.registerServer(
+        [self](const events::ReqAgentCancel& req, size_t) -> asio::awaitable<events::RespAgentCancel> {
+            auto ptr = self.lock();
+            if (!ptr) {
+                events::RespAgentCancel resp;
+                resp.ok      = false;
+                resp.message = "AgentHost no longer available";
+                co_return resp;
+            }
+            co_return ptr->cancelAgentSession(req);
+        }
+    );
+    if (cancelId) {
+        *cancelId = cancelServerId;
+    }
+    ++count;
+
+    auto& queryRR = agentCtx->bus->getRR<events::ReqAgentQuery, events::RespAgentQuery>(
+        events::Topic::AgentQuery
+    );
+    const size_t queryServerId = queryRR.registerServer(
+        [self, callerCtx](const events::ReqAgentQuery& req, size_t)
+            -> asio::awaitable<events::RespAgentQuery> {
+            auto ptr = self.lock();
+            if (!ptr) {
+                events::RespAgentQuery resp;
+                resp.ok           = false;
+                resp.errorMessage = "AgentHost no longer available";
+                co_return resp;
+            }
+            events::ReqAgentQuery forwarded = req;
+            auto                  ctx       = callerCtx.lock();
+            if (ctx) {
+                forwarded.callerAgentId = ctx->agentId;
+            }
+            co_return ptr->queryAgentSession(forwarded, ctx);
+        }
+    );
+    if (queryId) {
+        *queryId = queryServerId;
+    }
+    ++count;
+    return count;
+}
+
+void AgentHost::unregisterAgentService(
+    const std::shared_ptr<AgentContext>& agentCtx,
+    size_t&                              runId,
+    size_t&                              cancelId,
+    size_t&                              queryId
+) {
+    if (agentCtx && agentCtx->bus) {
+        if (runId != 0) {
+            agentCtx->bus->getRR<events::ReqAgentRun, events::RespAgentRun>(
+                              events::Topic::AgentRun
+            )
+                .unregisterServer(runId);
+        }
+        if (cancelId != 0) {
+            agentCtx->bus->getRR<events::ReqAgentCancel, events::RespAgentCancel>(
+                              events::Topic::AgentCancel
+            )
+                .unregisterServer(cancelId);
+        }
+        if (queryId != 0) {
+            agentCtx->bus->getRR<events::ReqAgentQuery, events::RespAgentQuery>(
+                              events::Topic::AgentQuery
+            )
+                .unregisterServer(queryId);
+        }
+    }
+    runId    = 0;
+    cancelId = 0;
+    queryId  = 0;
+}
+
+void AgentHost::registerAgentSessionInterruptResponders(
+    const std::shared_ptr<Session>& session,
+    const std::string&              agentId,
+    const std::string&              sessionId,
+    const std::string&              agentType
+) {
+    if (!session || !session->bus) {
+        return;
+    }
+    std::weak_ptr<AgentHost> hostWeak = weak_from_this();
+
+    // 中断应答: 与主会话经端点应答同一张待处理中断表
+    session->bus->getRR<events::ReqInterrupt, events::RespInterrupt>(events::Topic::Interrupt)
+        .registerServer(
+            [hostWeak, session, agentId, sessionId, agentType](
+                const events::ReqInterrupt& req,
+                size_t
+            ) -> asio::awaitable<events::RespInterrupt> {
+                events::RespInterrupt resp;
+                resp.reqId = req.reqId;
+                resp.epoch = req.epoch;
+                auto host  = hostWeak.lock();
+                if (!host) {
+                    co_return resp;
+                }
+                auto result = co_await host->interrupts().ask(
+                    PendingInterruptAsk{
+                        .agentId   = agentId,
+                        .sessionId = sessionId,
+                        .agentType = agentType,
+                        .node      = req.interruptNode,
+                        .handle    = req.handleName,
+                        .argJson   = req.interruptArgsJson,
+                        .timeout   = std::chrono::milliseconds{0},
+                    },
+                    session,
+                    session ? session->getCancelToken() : nullptr
+                );
+                if (result.is_object() && result.value("__Canceled__", false)) {
+                    resp.handled    = false;
+                    resp.resultJson = result.dump();
+                    co_return resp;
+                }
+                if (!result.is_object() || !result.contains("values")) {
+                    resp.handled = false;
+                    co_return resp;
+                }
+                resp.handled    = true;
+                resp.resultJson = result["values"].dump();
+                co_return resp;
+            }
+        );
+
+    // 权限应答: 生成权限卡片, 同样经待处理中断表等用户回答
+    session->bus->getRR<events::ReqPermission, events::RespPermission>(events::Topic::Permission)
+        .registerServer(
+            [hostWeak, session, agentId, sessionId, agentType](
+                const events::ReqPermission& req,
+                size_t
+            ) -> asio::awaitable<events::RespPermission> {
+                events::RespPermission resp;
+                auto                   host = hostWeak.lock();
+                if (!host) {
+                    resp.reason = "agent host gone";
+                    co_return resp;
+                }
+                auto arg     = middleware::InterruptHandleArg{};
+                arg.name     = "permission";
+                arg.resultId = "";
+                arg.arg      = utilxx_base::Json{
+                    {"category", req.category},
+                    {"target", req.target},
+                };
+                arg.ui = middleware::preset::permissionCard(req.toolName, req.category, req.target);
+                auto result = co_await host->interrupts().ask(
+                    PendingInterruptAsk{
+                        .agentId   = agentId,
+                        .sessionId = sessionId,
+                        .agentType = agentType,
+                        .node      = "permission",
+                        .handle    = "permission",
+                        .argJson   = arg.toJson().dump(),
+                        .timeout   = std::chrono::milliseconds{0},
+                    },
+                    session,
+                    session ? session->getCancelToken() : nullptr
+                );
+                if (result.is_object() && result.value("__Canceled__", false)) {
+                    throw neograph::graph::CancelledException("permission interrupted by cancel");
+                }
+                bool              allowed  = false;
+                bool              remember = false;
+                bool              fullAuth = false;
+                utilxx_base::Json values   = utilxx_base::Json::object();
+                if (result.is_object() && result.contains("values")
+                    && result["values"].is_object()) {
+                    values = result["values"];
+                }
+                allowed  = middleware::interruptValueBool(values, "decision", false);
+                remember = middleware::interruptValueBool(values, "remember", false);
+                fullAuth = middleware::interruptValueBool(values, "fullAuth", false);
+                const bool hasValues    = values.is_object() && !values.empty();
+                resp.reason             = allowed ? "" : "user denied";
+                resp.decision           = allowed ? events::RespPermission::Decision::Allow
+                                                  : events::RespPermission::Decision::Deny;
+                resp.remember           = remember && hasValues;
+                resp.fullAuth           = fullAuth && allowed && hasValues;
+                co_return resp;
+            }
+        );
+}
+
+std::shared_ptr<AgentSessionRecord>
+    AgentHost::findAgentSession(std::string_view agentSessionId) const {
+    auto it = agentSessions_.find(agentSessionId);
+    return it == agentSessions_.end() ? nullptr : it->second;
+}
+
+std::string AgentHost::lastAssistantTextOf(const std::shared_ptr<Session>& session) {
+    return lastAssistantTextIn(session);
+}
+
+asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::createAgentSession(
+    const std::string&                   agentType,
+    const std::string&                   requestedSessionId,
+    const std::shared_ptr<AgentContext>& callerCtx,
+    const std::string&                   callerSessionId,
+    std::string&                         error
+) {
+    auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
+    if (!requestCtx || !requestCtx->agentConfig) {
+        error = "AgentHost: caller agent context is unavailable";
+        co_return nullptr;
+    }
+    // ---- 派生配置: 与旧模型派发的子代理同一套 (继承全部资源 / 工具继承 / 开上下文压缩) ----
+    auto subCfg                   = makeSubagentConfig(requestCtx->agentConfig, SubagentInherit::full());
+    subCfg->toolWhitelist         = requestCtx->toolNames;
+    subCfg->enableSummarization   = true;
+
+    const std::string callerPrompt = tools::callerSystemPrompt(requestCtx, callerSessionId);
+    subCfg->overrides.keepProvidedSystemMessage = !callerPrompt.empty();
+
+    // 工作目录与 worktree 继承
+    const auto effectiveWorkDir = requestCtx->getSessionWorkDir(callerSessionId);
+    if (!effectiveWorkDir.empty()) {
+        subCfg->workDir = effectiveWorkDir;
+    }
+    if (auto parentSession
+        = requestCtx->sessions ? requestCtx->sessions->get(callerSessionId) : nullptr;
+        parentSession && !parentSession->getWorktreeBinding().path.empty()) {
+        subCfg->overrides.inheritedWorktreePath = parentSession->getWorktreeBinding().path;
+    }
+
+    // 会话存储: 跟随创建者主会话的开关 (子目录放父会话的 agent/ 下)
+    const std::string subStoreRoot = subagentStoreRoot(*requestCtx->agentConfig, callerSessionId);
+    subCfg->enableSessionStore     = !subStoreRoot.empty();
+    if (!subStoreRoot.empty()) {
+        subCfg->sessionStoreDirectory = subStoreRoot;
+    } else {
+        subCfg->sessionStoreDirectory.clear();
+    }
+    const std::string subagentModelName = subCfg->model.name;
+
+    auto agent = createAgentInstance(
+        std::move(subCfg),
+        ioCtx_,
+        std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor())
+    );
+    if (!agent) {
+        error = "AgentHost: failed to create agent session instance";
+        co_return nullptr;
+    }
+    auto subCtx = agent->getContext();
+    if (!subCtx) {
+        error = "AgentHost: agent session context is null";
+        co_return nullptr;
+    }
+    injectShared(subCtx);
+
+    // 事件中心与父 agent 共用一张表
+    if (!subCtx->eventHub && requestCtx->eventHub) {
+        subCtx->eventHub = requestCtx->eventHub;
+    }
+    // 用量记账与共享存储: 跟随创建者会话
+    if (requestCtx->usageAccountSessions) {
+        subCtx->usageAccountSessions  = requestCtx->usageAccountSessions;
+        subCtx->usageAccountSessionId = requestCtx->usageAccountSessionId;
+    } else if (requestCtx->sessions) {
+        subCtx->usageAccountSessions  = requestCtx->sessions;
+        subCtx->usageAccountSessionId = callerSessionId;
+    }
+    if (requestCtx->store) {
+        subCtx->store = requestCtx->store->forSessionTree(callerSessionId);
+    }
+
+    const auto agentId = nextAgentId();
+    subCtx->agentId    = agentId;
+    const std::string agentSessionId
+        = requestedSessionId.empty()
+              ? fmt::format("agent_{}_{}_{}", agentType, agentId, agentIdSeq_)
+              : requestedSessionId;
+
+    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId, agentSessionId)) {
+        error = requestedSessionId.empty()
+                    ? fmt::format(
+                          "AgentHost: session store root already opened by another agent, "
+                          "refusing to spawn `{}`",
+                          agentId
+                      )
+                    : fmt::format("Agent session `{}` is busy (already running)", agentSessionId);
+        co_return nullptr;
+    }
+
+    // 节点登记 (父为创建者节点)
+    std::string parentAgentId = requestCtx->agentId;
+    if (parentAgentId.empty() || !registry_.contains(parentAgentId)) {
+        parentAgentId = primaryRootAgentId();
+    }
+    auto node           = std::make_shared<AgentNode>();
+    node->agentId       = agentId;
+    node->name          = agentType;
+    node->parentAgentId = parentAgentId;
+    node->sessionId     = agentSessionId;
+    node->depth         = 0;
+    node->agent         = agent;
+    registry_.insert(node);
+
+    // 子 agent 的总线上也注册 agent 会话服务 (它在工具里也能建 / 查 agent 会话)
+    registerAgentService(subCtx);
+
+    bool initOk = co_await agentxx::util::catchErrorAsync<bool>(
+        [&]() -> asio::awaitable<bool> {
+            co_await agent->init();
+            co_return true;
+        },
+        [&](std::string errmsg) -> asio::awaitable<bool> {
+            error = fmt::format("AgentHost: agent session init failed: {}", errmsg);
+            co_return false;
+        }
+    );
+    if (!initOk) {
+        registry_.remove(agentId);
+        sessionClaims_.releaseStoreRoot(agentId);
+        co_return nullptr;
+    }
+
+    // 继承创建者的运行时权限状态: 记住的规则、完全授权、会话工作区隔离
+    {
+        auto* parentPermission = findPermissionMiddleware(requestCtx);
+        auto* childPermission  = findPermissionMiddleware(subCtx);
+        if (parentPermission != nullptr && childPermission != nullptr) {
+            childPermission->inheritRuntimeStateFrom(
+                *parentPermission,
+                callerSessionId,
+                agentSessionId
+            );
+        }
+    }
+
+    auto session = subCtx->getSession(agentSessionId);
+    if (!session) {
+        error = fmt::format("AgentHost: agent session `{}` is unavailable", agentSessionId);
+        registry_.remove(agentId);
+        sessionClaims_.releaseStoreRoot(agentId);
+        co_return nullptr;
+    }
+    session->bindIoThread();
+    pinSubagentModelName(subCtx, session, agentType, subagentModelName);
+
+    // 会话总线 (中断 / 权限应答和事件投递都走它)
+    if (!session->bus) {
+        session->bus
+            = std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor());
+    }
+    registerAgentSessionInterruptResponders(session, agentId, agentSessionId, agentType);
+
+    // 新会话: 用调用方的系统提示词 (要求原样保留, 与旧模型派发子代理一致)
+    if (requestedSessionId.empty() && !callerPrompt.empty() && session->messages().empty()) {
+        neograph::ChatMessage sys;
+        sys.role    = "system";
+        sys.content = callerPrompt;
+        session->setSystemMessage(std::move(sys), false);
+    }
+
+    auto rec               = std::make_shared<AgentSessionRecord>();
+    rec->agentSessionId    = agentSessionId;
+    rec->agentId           = agentId;
+    rec->agentType         = agentType;
+    rec->creatorAgentId    = requestCtx->agentId;
+    rec->creatorSessionId  = callerSessionId;
+    rec->agent             = agent;
+    rec->session           = session;
+    rec->storeRoot         = subStoreRoot;
+    rec->lastActive        = std::chrono::steady_clock::now();
+    rec->useSeq            = ++agentSessionUseSeq_;
+    rec->sink              = std::make_shared<AgentSessionInputSink>(weak_from_this(), agentSessionId);
+    session->inputSink     = rec->sink;
+    agentSessions_.emplace(agentSessionId, rec);
+
+    // 记下 agent 类型 (冷会话查询用)
+    if (!subStoreRoot.empty()) {
+        session->setMetaText(kMetaAgentType, agentType);
+    }
+
+    // 从会话库加载时: 把之前留下的待处理中断恢复回来 (按原截止时间计时)
+    if (!requestedSessionId.empty()) {
+        interrupts_->restoreSession(session);
+    }
+
+    ensureAgentSessionSweepTimer();
+    XX_LOGI(
+        "AgentHost: agent session `{}` created (agentId={} type={} store={})",
+        agentSessionId,
+        agentId,
+        agentType,
+        subStoreRoot.empty() ? "memory" : subStoreRoot
+    );
+    co_return rec;
+}
+
+asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::loadAgentSession(
+    const std::string&                   agentSessionId,
+    const std::string&                   agentType,
+    const std::shared_ptr<AgentContext>& callerCtx,
+    const std::string&                   callerSessionId,
+    std::string&                         error
+) {
+    auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
+    if (!requestCtx || !requestCtx->agentConfig) {
+        error = "AgentHost: caller agent context is unavailable";
+        co_return nullptr;
+    }
+    const std::string subStoreRoot = subagentStoreRoot(*requestCtx->agentConfig, callerSessionId);
+    bool              exists       = false;
+    if (!subStoreRoot.empty()) {
+        std::error_code ec;
+        const auto      dbFile = std::filesystem::path{subStoreRoot}
+                            / SessionStore::sanitizeSessionId(agentSessionId) / "session.db";
+        exists = std::filesystem::exists(dbFile, ec);
+    }
+    if (!exists) {
+        error = fmt::format("Agent session `{}` not found", agentSessionId);
+        co_return nullptr;
+    }
+    co_return co_await createAgentSession(agentType, agentSessionId, callerCtx, callerSessionId, error);
+}
+
+void AgentHost::wakeAgentSessionWaiters(const std::shared_ptr<AgentSessionRecord>& rec, int reason) {
+    if (!rec) {
+        return;
+    }
+    auto waiters = std::move(rec->waiters);
+    rec->waiters.clear();
+    for (auto& channel : waiters) {
+        if (channel) {
+            channel->try_send(utilxx_base::AsioErrorCode{}, reason);
+        }
+    }
+}
+
+void AgentHost::ensureAgentSessionDriver(const std::shared_ptr<AgentSessionRecord>& rec) {
+    if (!rec || rec->running) {
+        return;
+    }
+    auto self = weak_from_this().lock();
+    if (!self) {
+        return;
+    }
+    rec->running = true;
+    asio::co_spawn(
+        ioCtx_->get_executor(),
+        [self, rec]() -> asio::awaitable<void> {
+            co_await self->driveAgentSession(rec);
+        },
+        asio::detached
+    );
+}
+
+asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionRecord> rec) {
+    auto session = rec ? rec->session : nullptr;
+    if (!rec || !session) {
+        if (rec) {
+            rec->running = false;
+            wakeAgentSessionWaiters(rec, 0);
+        }
+        co_return;
+    }
+    auto& queue = session->queue();
+    while (!queue.isHalted() && !queue.empty()) {
+        auto item = queue.popFront();
+        queue.setState(SessionQueueState::Running);
+        session->setTurnActive(true);
+
+        auto token             = std::make_shared<neograph::graph::CancelToken>();
+        rec->cancelToken       = token;
+        rec->cancelRequested   = false;
+
+        // 收集本轮输出的正文 (与旧派生路径一样按流式片段累加: 中断恢复前后的正文都在)
+        auto turnText = std::make_shared<std::string>();
+        auto progressCb
+            = [turnText](const neograph::graph::GraphEvent& event) {
+                  if (event.type != neograph::graph::GraphEvent::Type::LLM_TOKEN) {
+                      return;
+                  }
+                  if (event.data.is_string()) {
+                      turnText->append(event.data.get<std::string>());
+                      return;
+                  }
+                  if (!event.data.is_object()) {
+                      return;
+                  }
+                  neograph::ChatStreamChunk chunk;
+                  neograph::from_json(event.data, chunk);
+                  // 状态标记不是模型输出正文, 跳过
+                  if (agentxx::protocol::chunk_type::isStatusChunk(chunk.type)) {
+                      return;
+                  }
+                  if (chunk.type != neograph::ChatStreamChunk::TYPE_THINKING) {
+                      turnText->append(chunk.data);
+                  }
+              };
+
+        BaseAgent::TurnRequest request;
+        request.sessionId    = rec->agentSessionId;
+        request.inputMode    = BaseAgent::TurnRequest::InputMode::UserText;
+        request.userInput    = item.text;
+        request.attachments  = item.attachments;
+        request.inputSource  = item.source;
+        request.cancelToken  = token;
+        request.io           = nullptr;
+        request.callback     = progressCb;
+
+        auto outcome = co_await agentxx::util::catchErrorAsync<BaseAgent::TurnOutcome>(
+            [&]() -> asio::awaitable<BaseAgent::TurnOutcome> {
+                co_return co_await rec->agent->runSessionTurnAsync(std::move(request));
+            },
+            [&](std::string errmsg) -> asio::awaitable<BaseAgent::TurnOutcome> {
+                BaseAgent::TurnOutcome out;
+                out.result.hasError     = true;
+                out.result.errorMessage = std::move(errmsg);
+                co_return out;
+            }
+        );
+        rec->cancelToken.reset();
+        session->setTurnActive(false);
+
+        bool        hasError = outcome.result.hasError || outcome.unresolvedInterrupt;
+        std::string error    = outcome.result.errorMessage;
+        if (outcome.unresolvedInterrupt) {
+            hasError = true;
+            error    = fmt::format(
+                "Agent session interrupted at node `{}` (interrupt not handled)",
+                outcome.interruptNode
+            );
+        }
+        session->noteTurnOutcome(hasError, outcome.result.canceled, error);
+        rec->lastOutcome = session->lastOutcome();
+        rec->lastError   = hasError ? error : std::string{};
+        rec->lastReplyText = !turnText->empty() ? *turnText : lastAssistantTextIn(session);
+
+        // 队列状态: 正常结束继续; 失败 / 取消 / 中断后暂停 (与主会话一致)
+        const bool clean = !hasError && !outcome.result.canceled;
+        if (clean) {
+            queue.setState(queue.empty() ? SessionQueueState::Idle : SessionQueueState::Running);
+        } else if (queue.hasResumeRequested()) {
+            queue.setState(queue.empty() ? SessionQueueState::Idle : SessionQueueState::Running);
+        } else {
+            queue.setState(SessionQueueState::Paused);
+        }
+    }
+    rec->running     = false;
+    rec->lastActive  = std::chrono::steady_clock::now();
+    wakeAgentSessionWaiters(rec, 0);
+
+    // 本轮结束后按 LRU / 空闲规则回收 (自己不在被回收范围: 刚刷新了活动时间)
+    (void)sweepAgentSessions();
+    ensureAgentSessionSweepTimer();
+    co_return;
+}
+
+asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
+    events::ReqAgentRun           req,
+    std::shared_ptr<AgentContext> callerCtx
+) {
+    events::RespAgentRun resp;
+    auto caller = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
+    if (!caller) {
+        resp.hasError     = true;
+        resp.errorMessage = "AgentHost: no caller agent context";
+        co_return resp;
+    }
+    const std::string agentType = req.agentType.empty() ? std::string{"agent_task"} : req.agentType;
+    std::string       error;
+    std::shared_ptr<AgentSessionRecord> rec;
+    if (req.agentSessionId.empty()) {
+        rec = co_await createAgentSession(agentType, {}, caller, req.callerSessionId, error);
+    } else {
+        rec = findAgentSession(req.agentSessionId);
+        if (!rec) {
+            rec = co_await loadAgentSession(
+                req.agentSessionId,
+                agentType,
+                caller,
+                req.callerSessionId,
+                error
+            );
+        }
+    }
+    if (!rec) {
+        resp.hasError     = true;
+        resp.errorMessage = error.empty() ? std::string{"failed to create agent session"} : error;
+        co_return resp;
+    }
+    rec->lastActive = std::chrono::steady_clock::now();
+    rec->useSeq     = ++agentSessionUseSeq_;
+
+    if (req.message.empty()) {
+        resp.hasError     = true;
+        resp.errorMessage = "Arg `message` is empty";
+        co_return resp;
+    }
+    auto session = rec->session;
+    if (!session) {
+        resp.hasError     = true;
+        resp.errorMessage = fmt::format("Agent session `{}` is unavailable", rec->agentSessionId);
+        co_return resp;
+    }
+
+    // 先登记等待者: 本轮结束 (驱动循环退出) 时被唤醒
+    auto waiter = std::make_shared<AgentSessionRecord::Waiter>(ioCtx_->get_executor(), 1);
+    rec->waiters.push_back(waiter);
+
+    if (!rec->running) {
+        // 空闲: 进队列并解除暂停, 驱动循环开一轮
+        MessageQueueItem item;
+        item.id          = session->queue().allocateItemId();
+        item.text        = req.message;
+        item.source      = std::string{kAgentSessionInputSource};
+        item.delivery    = std::string{InputDelivery::NextTurn};
+        item.createdAtMs = systemNowMs();
+        session->queue().push(std::move(item));
+        if (session->queue().state() == SessionQueueState::Paused) {
+            session->queue().setState(SessionQueueState::Idle);
+        }
+        if (session->queue().state() == SessionQueueState::Idle) {
+            session->queue().setState(SessionQueueState::Running);
+        }
+        ensureAgentSessionDriver(rec);
+    } else {
+        // 正在运行或等待中断: 登记为 next-step 待注入输入, 不另开轮次
+        MessageQueueItem item;
+        item.id          = session->queue().allocatePendingInputId();
+        item.text        = req.message;
+        item.source      = std::string{kAgentSessionInputSource};
+        item.delivery    = std::string{InputDelivery::NextStep};
+        item.createdAtMs = systemNowMs();
+        session->enqueuePendingInput(std::move(item));
+    }
+    // 新增会话后立刻按上限汰换最久未用的空闲会话
+    (void)sweepAgentSessions();
+
+    int  reason = 0;
+    auto [ec, value]
+        = co_await waiter->async_receive(asio::as_tuple(asio::use_awaitable));
+    if (!ec) {
+        reason = value;
+    }
+    auto& waiters = rec->waiters;
+    waiters.erase(std::remove(waiters.begin(), waiters.end(), waiter), waiters.end());
+
+    if (reason == 1) {
+        resp.hasError     = true;
+        resp.errorMessage
+            = fmt::format("Agent session `{}` was released before the turn finished", rec->agentSessionId);
+        co_return resp;
+    }
+    co_return agentRunResponseOf(rec);
+}
+
+events::RespAgentRun
+    AgentHost::agentRunResponseOf(const std::shared_ptr<AgentSessionRecord>& rec) const {
+    events::RespAgentRun resp;
+    if (!rec) {
+        return resp;
+    }
+    resp.agentSessionId = rec->agentSessionId;
+    if (rec->lastOutcome == SessionTurnOutcome::Failed) {
+        resp.hasError     = true;
+        resp.errorMessage = rec->lastError;
+    } else if (rec->lastOutcome == SessionTurnOutcome::Canceled) {
+        resp.canceled     = true;
+        resp.errorMessage = rec->lastError;
+    } else {
+        resp.content = rec->lastReplyText;
+    }
+    return resp;
+}
+
+events::RespAgentCancel AgentHost::cancelAgentSession(const events::ReqAgentCancel& req) {
+    events::RespAgentCancel resp;
+    auto                    rec = findAgentSession(req.agentSessionId);
+    if (!rec) {
+        resp.ok      = false;
+        resp.message = fmt::format(
+            "Agent session `{}` is not running (not in memory)",
+            req.agentSessionId
+        );
+        return resp;
+    }
+    rec->lastActive = std::chrono::steady_clock::now();
+    rec->useSeq     = ++agentSessionUseSeq_;
+    if (!rec->running || !rec->cancelToken || !rec->session) {
+        resp.ok      = false;
+        resp.message = fmt::format("Agent session `{}` is not running", req.agentSessionId);
+        return resp;
+    }
+    // 只取消当前轮: 令牌置取消, 队列置暂停 (不会自动开下一轮)
+    auto token = rec->cancelToken;
+    if (token && !token->is_cancelled()) {
+        token->cancel();
+    }
+    rec->cancelRequested          = true;
+    auto& queue                   = rec->session->queue();
+    queue.setState(SessionQueueState::Paused);
+    // 会话名下等待应答的中断跟着本轮结束
+    interrupts_->cancelSession(rec->agentSessionId);
+    resp.ok      = true;
+    resp.message = fmt::format("Cancel requested for agent session `{}`", req.agentSessionId);
+    XX_LOGI(
+        "AgentHost: cancel agent session `{}` (reason={})",
+        req.agentSessionId,
+        req.reason.empty() ? "unspecified" : req.reason
+    );
+    return resp;
+}
+
+bool AgentHost::agentSessionTurnActive(std::string_view agentSessionId) const {
+    auto rec = findAgentSession(agentSessionId);
+    if (!rec) {
+        return false;
+    }
+    if (rec->running) {
+        return true;
+    }
+    return rec->session && !rec->session->queue().empty();
+}
+
+bool AgentHost::submitAgentSessionInput(
+    std::string_view agentSessionId,
+    std::string_view text,
+    std::string_view source,
+    bool             unpausePaused
+) {
+    auto rec = findAgentSession(agentSessionId);
+    if (!rec || !rec->session || text.empty()) {
+        return false;
+    }
+    auto& queue = rec->session->queue();
+    if (queue.isHalted()) {
+        if (!unpausePaused) {
+            return false;
+        }
+        queue.setState(SessionQueueState::Idle);
+    }
+    MessageQueueItem item;
+    item.id          = queue.allocateItemId();
+    item.text        = std::string{text};
+    item.source      = std::string{source};
+    item.delivery    = std::string{InputDelivery::NextTurn};
+    item.createdAtMs = systemNowMs();
+    queue.push(std::move(item));
+    queue.setState(SessionQueueState::Running);
+    rec->lastActive = std::chrono::steady_clock::now();
+    ensureAgentSessionDriver(rec);
+    return true;
+}
+
+events::RespAgentQuery AgentHost::queryAgentSession(
+    const events::ReqAgentQuery&  req,
+    std::shared_ptr<AgentContext> callerCtx
+) {
+    events::RespAgentQuery resp;
+    const std::string      opt = req.opt.empty() ? std::string{"info"} : req.opt;
+    if (opt != "info" && opt != "interrupt" && opt != "result") {
+        resp.ok           = false;
+        resp.errorMessage = "Arg `opt` must be one of [info, interrupt, result]";
+        return resp;
+    }
+    auto rec = findAgentSession(req.agentSessionId);
+    if (rec) {
+        rec->lastActive = std::chrono::steady_clock::now();
+        rec->useSeq     = ++agentSessionUseSeq_;
+    }
+
+    // 冷会话 (只在会话库里): 只读会话库, 不为查询加载会话
+    ColdSessionInfo cold;
+    if (!rec) {
+        auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
+        if (requestCtx && requestCtx->agentConfig) {
+            const std::string storeRoot
+                = subagentStoreRoot(*requestCtx->agentConfig, req.callerSessionId);
+            if (!storeRoot.empty()) {
+                SessionStore store(storeRoot, /*enableWriterLease=*/false);
+                if (store.sessionDataDirExists(req.agentSessionId)) {
+                    cold.exists    = true;
+                    cold.title     = store.sessionTitle(req.agentSessionId);
+                    cold.agentType = store.metaText(req.agentSessionId, kMetaAgentType);
+                    if (opt == "result") {
+                        auto loaded = store.loadSession(req.agentSessionId, 20);
+                        for (auto it = loaded.viewMessages.rbegin();
+                             it != loaded.viewMessages.rend();
+                             ++it) {
+                            if (it->role == ViewMessage::Role::Assistant && !it->text.empty()) {
+                                cold.resultText = it->text;
+                                break;
+                            }
+                        }
+                    } else if (opt == "interrupt") {
+                        // 冷会话的待处理中断记录: 只读会话库, 不加载会话
+                        const std::string raw
+                            = store.metaText(req.agentSessionId, "pending_interrupts");
+                        if (!raw.empty()) {
+                            utilxx_base::catchError<bool>(
+                                [&]() -> bool {
+                                    auto arr = utilxx_base::Json::parse(raw);
+                                    if (arr.is_array()) {
+                                        for (const auto& item : arr) {
+                                            if (!item.is_object()) {
+                                                continue;
+                                            }
+                                            cold.interrupts.push_back(utilxx_base::Json{
+                                                {"interruptId", item.value("interruptId", int64_t{0})},
+                                                {"node", item.value("node", std::string{})},
+                                                {"handle", item.value("handle", std::string{})},
+                                                {"createdAtMs", item.value("createdAtMs", int64_t{0})},
+                                                {"deadlineMs", item.value("deadlineMs", int64_t{0})},
+                                            });
+                                        }
+                                    }
+                                    return true;
+                                },
+                                [&](std::string) -> bool {
+                                    return false;
+                                }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    auto stateText = [&]() -> std::string {
+        if (rec) {
+            if (!rec->running) {
+                return "idle";
+            }
+            return interrupts_->hasPendingForSession(rec->agentSessionId) ? "interrupted"
+                                                                          : "running";
+        }
+        return cold.exists ? std::string{"idle"} : std::string{"not_found"};
+    };
+
+    resp.ok = true;
+    if (opt == "info") {
+        utilxx_base::Json data = utilxx_base::Json::object();
+        data["agentSessionId"] = req.agentSessionId;
+        data["state"]          = stateText();
+        if (rec) {
+            data["agent_type"]  = rec->agentType;
+            data["title"]       = rec->session ? rec->session->title() : std::string{};
+            data["queueSize"]   = rec->session ? rec->session->queueSize() : size_t{0};
+            data["lastOutcome"] = std::string{turnOutcomeText(rec->lastOutcome)};
+            data["lastError"]   = rec->lastError;
+        } else if (cold.exists) {
+            data["agent_type"]  = cold.agentType;
+            data["title"]       = cold.title;
+            data["queueSize"]   = 0;
+            data["lastOutcome"] = "none";
+            data["lastError"]   = "";
+        } else {
+            data["agent_type"]  = "";
+            data["title"]       = "";
+            data["queueSize"]   = 0;
+            data["lastOutcome"] = "none";
+            data["lastError"]   = "";
+        }
+        resp.data = std::move(data);
+        return resp;
+    }
+    if (opt == "interrupt") {
+        utilxx_base::Json data = utilxx_base::Json::object();
+        data["agentSessionId"] = req.agentSessionId;
+        data["state"]          = stateText();
+        auto list              = utilxx_base::Json::array();
+        if (rec) {
+            for (const auto& item : interrupts_->pendingList()) {
+                if (item.sessionId != req.agentSessionId) {
+                    continue;
+                }
+                list.push_back(utilxx_base::Json{
+                    {"interruptId", item.interruptId},
+                    {"node", item.node               },
+                    {"handle", item.handle           },
+                    {"createdAtMs", item.createdAtMs },
+                    {"deadlineMs", item.deadlineMs   },
+                });
+            }
+        } else if (cold.exists) {
+            list = cold.interrupts;
+        }
+        data["interrupts"] = std::move(list);
+        resp.data          = std::move(data);
+        return resp;
+    }
+    // result
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["agentSessionId"] = req.agentSessionId;
+    data["state"]          = stateText();
+    if (rec) {
+        data["lastOutcome"] = std::string{turnOutcomeText(rec->lastOutcome)};
+        data["lastError"]   = rec->lastError;
+        // resultText 取最近一条 assistant 回复正文; 没有正文时退回到最近一轮的输出
+        std::string text = lastAssistantTextIn(rec->session);
+        if (text.empty()) {
+            text = rec->lastReplyText;
+        }
+        if (text.empty() && !rec->lastError.empty()) {
+            text = rec->lastError;
+        }
+        data["resultText"] = std::move(text);
+    } else if (cold.exists) {
+        data["lastOutcome"] = "none";
+        data["lastError"]   = "";
+        data["resultText"]  = cold.resultText;
+    } else {
+        data["lastOutcome"] = "none";
+        data["lastError"]   = "";
+        data["resultText"]  = "";
+    }
+    resp.data = std::move(data);
+    return resp;
+}
+
+std::shared_ptr<AgentSessionRecord>
+    AgentHost::detachAgentSessionRecord(std::string_view agentSessionId) {
+    auto it = agentSessions_.find(agentSessionId);
+    if (it == agentSessions_.end()) {
+        return nullptr;
+    }
+    auto rec = it->second;
+    agentSessions_.erase(it);
+    if (rec) {
+        if (rec->session) {
+            rec->session->inputSink.reset();
+        }
+        interrupts_->invalidateSession(rec->agentSessionId);
+        wakeAgentSessionWaiters(rec, 1);
+        rec->sink.reset();
+    }
+    return rec;
+}
+
+void AgentHost::scheduleAgentSessionCollapse(std::shared_ptr<AgentSessionRecord> rec) {
+    if (!rec) {
+        return;
+    }
+    auto self = weak_from_this().lock();
+    if (!self) {
+        return;
+    }
+    asio::co_spawn(
+        ioCtx_->get_executor(),
+        [self, rec]() -> asio::awaitable<void> {
+            const std::string agentId        = rec->agentId;
+            const std::string agentSessionId = rec->agentSessionId;
+            rec->agent.reset();
+            rec->session.reset();
+            if (!agentId.empty() && self->registry_.contains(agentId)) {
+                if (!co_await self->destroyAgentAsync(agentId)) {
+                    XX_LOGE("AgentHost: deferred shutdown failed for agent `{}`", agentId);
+                }
+            }
+            XX_LOGI(
+                "AgentHost: agent session `{}` released (agentId={})",
+                agentSessionId,
+                agentId
+            );
+        },
+        asio::detached
+    );
+}
+
+asio::awaitable<void> AgentHost::destroyAgentSession(std::string_view agentSessionId) {
+    auto rec = detachAgentSessionRecord(agentSessionId);
+    if (!rec) {
+        co_return;
+    }
+    const std::string agentId = rec->agentId;
+    rec->agent.reset();
+    rec->session.reset();
+    if (!agentId.empty() && registry_.contains(agentId)) {
+        if (!co_await destroyAgentAsync(agentId)) {
+            XX_LOGE("AgentHost: deferred shutdown failed for agent `{}`", agentId);
+        }
+    }
+    co_return;
+}
+
+void AgentHost::detachAgentSessionsOf(std::vector<PendingClose>& pending) {
+    for (;;) {
+        std::vector<std::shared_ptr<AgentSessionRecord>> hits;
+        for (const auto& item : pending) {
+            for (const auto& [sid, rec] : agentSessions_) {
+                if (rec && rec->creatorAgentId == item.agentId) {
+                    hits.push_back(rec);
+                }
+            }
+        }
+        if (hits.empty()) {
+            break;
+        }
+        std::vector<std::string> erased;
+        for (const auto& rec : hits) {
+            if (!rec) {
+                continue;
+            }
+            if (std::find(erased.begin(), erased.end(), rec->agentSessionId) != erased.end()) {
+                continue;
+            }
+            erased.push_back(rec->agentSessionId);
+            agentSessions_.erase(rec->agentSessionId);
+            if (rec->session) {
+                rec->session->inputSink.reset();
+            }
+            interrupts_->invalidateSession(rec->agentSessionId);
+            wakeAgentSessionWaiters(rec, 1);
+            rec->sink.reset();
+            bool alreadyListed = false;
+            for (const auto& item : pending) {
+                if (item.agentId == rec->agentId) {
+                    alreadyListed = true;
+                    break;
+                }
+            }
+            if (!alreadyListed && rec->agent) {
+                pending.push_back(PendingClose{rec->agent, rec->agentId});
+            }
+            rec->agent.reset();
+            rec->session.reset();
+        }
+    }
+}
+
+size_t AgentHost::sweepAgentSessions() {
+    size_t removed = 0;
+    const auto now = std::chrono::steady_clock::now();
+    // 1) 空闲超时的回收 (在跑的跳过)
+    if (cfg_.agentSessionIdleTimeout.count() > 0) {
+        std::vector<std::string> expired;
+        for (const auto& [sid, rec] : agentSessions_) {
+            if (!rec || rec->running) {
+                continue;
+            }
+            if (now - rec->lastActive >= cfg_.agentSessionIdleTimeout) {
+                expired.push_back(sid);
+            }
+        }
+        for (const auto& sid : expired) {
+            auto rec = detachAgentSessionRecord(sid);
+            if (!rec) {
+                continue;
+            }
+            scheduleAgentSessionCollapse(rec);
+            ++removed;
+        }
+    }
+    // 2) LRU 上限: 超出时汰换最久未用的空闲会话 (全都在跑时暂时超出)
+    if (cfg_.maxAgentSessions > 0) {
+        while (agentSessions_.size() > cfg_.maxAgentSessions) {
+            std::shared_ptr<AgentSessionRecord> victim;
+            for (const auto& [sid, rec] : agentSessions_) {
+                if (!rec || rec->running) {
+                    continue;
+                }
+                if (!victim || rec->useSeq < victim->useSeq) {
+                    victim = rec;
+                }
+            }
+            if (!victim) {
+                break;
+            }
+            const std::string sid = victim->agentSessionId;
+            auto              rec = detachAgentSessionRecord(sid);
+            if (!rec) {
+                break;
+            }
+            scheduleAgentSessionCollapse(rec);
+            ++removed;
+        }
+    }
+    return removed;
+}
+
+void AgentHost::ensureAgentSessionSweepTimer() {
+    if (agentSessionSweepTimer_ || agentSessions_.empty()) {
+        return;
+    }
+    if (cfg_.agentSessionIdleTimeout.count() <= 0) {
+        return;
+    }
+    agentSessionSweepTimer_ = std::make_shared<asio::steady_timer>(ioCtx_->get_executor());
+    auto timer              = agentSessionSweepTimer_;
+    auto interval           = cfg_.agentSessionIdleTimeout / 2;
+    if (interval < std::chrono::milliseconds{20}) {
+        interval = std::chrono::milliseconds{20};
+    }
+    if (interval > std::chrono::seconds{30}) {
+        interval = std::chrono::seconds{30};
+    }
+    timer->expires_after(interval);
+    std::weak_ptr<AgentHost> weakSelf = weak_from_this();
+    timer->async_wait([weakSelf](const utilxx_base::AsioErrorCode& ec) {
+        if (ec) {
+            return;
+        }
+        auto self = weakSelf.lock();
+        if (!self) {
+            return;
+        }
+        self->agentSessionSweepTimer_.reset();
+        (void)self->sweepAgentSessions();
+        self->ensureAgentSessionSweepTimer();
+    });
 }
 
 } // namespace agent

@@ -1065,7 +1065,8 @@ std::string taskToolsJsonOf(const ac::PersonaConfig& persona) {
         return tools.dump();
     }
     for (const auto& name : persona.tools) {
-        if (name == "agentxx_subagent") {
+        if (name == "agentxx_agent_run" || name == "agentxx_agent_cancel"
+            || name == "agentxx_agent_query") {
             continue;
         }
         tools.push_back(name);

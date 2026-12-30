@@ -23,6 +23,8 @@
 namespace agentxx {
 namespace agent {
 
+class SessionStore;
+
 /// 仅保留每个 session 最新一个 checkpoint 的 CheckpointStore 策略基类
 ///
 /// 以模板方法实现保留策略: save() 为 final, 先调用 saveImpl() 持久化最新
@@ -118,6 +120,53 @@ private:
     /// pending writes: (session_id, parent_checkpoint_id) → 按插入顺序的列表
     std::map<std::pair<std::string, std::string>, std::vector<neograph::graph::PendingWrite>>
         pending_;
+};
+
+/// 会话库持久化的单检查点存储
+///
+/// - 每个会话在会话库 meta 里保留最新一个 checkpoint 与它的 pending writes
+/// - 会话存储开启时由引擎使用: 进程重启 / 会话重新加载后能接着处理中断
+/// - 保留策略与 [InMemorySingleCheckpointStore] 相同 (只留最新一个 checkpoint)
+class SessionCheckpointStore : public SingleCheckpointStore {
+public:
+
+    explicit SessionCheckpointStore(std::shared_ptr<SessionStore> store);
+
+    // ── CheckpointStore 接口 ──────────────────────────────────────────
+
+    std::optional<neograph::graph::Checkpoint> load_latest(const std::string& session_id) override;
+
+    /// 会话库按会话存放 checkpoint, 没有按 id 的索引: 返回空
+    std::optional<neograph::graph::Checkpoint> load_by_id(const std::string& id) override;
+
+    /// 最多返回最新一条 (limit <= 0 时返回空, 与 neograph 语义一致)
+    std::vector<neograph::graph::Checkpoint>
+        list(const std::string& session_id, int limit = 100) override;
+
+    void delete_thread(const std::string& session_id) override;
+
+    // ── 待写入的记录 ──────────────────────────────────────────────────
+
+    void put_writes(
+        const std::string&                   session_id,
+        const std::string&                   parent_checkpoint_id,
+        const neograph::graph::PendingWrite& write
+    ) override;
+
+    std::vector<neograph::graph::PendingWrite>
+        get_writes(const std::string& session_id, const std::string& parent_checkpoint_id) override;
+
+    void clear_writes(const std::string& session_id, const std::string& parent_checkpoint_id)
+        override;
+
+protected:
+
+    void saveImpl(const neograph::graph::Checkpoint& cp) override;
+    void evictImpl(std::string_view sessionId, std::string_view keepId) override;
+
+private:
+
+    std::shared_ptr<SessionStore> store_;
 };
 
 } // namespace agent

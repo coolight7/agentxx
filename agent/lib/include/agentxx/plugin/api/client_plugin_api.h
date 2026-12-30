@@ -129,7 +129,8 @@ extern "C" {
 /// - 向 `agentxx.client.tool` 注册声明项，`data` 填 `{"tool":"<工具名>","displayName":"…"}`；
 /// - 再注册一份内容，生成函数拿 `agentxx.client.tool.*` 变量；主程序按
 ///   调用、折叠、展开各请求一份并缓存
-/// - 主程序内置工具行 `agentxx_share_store` / `agentxx_subagent` 由主程序内部注册，
+/// - 主程序内置工具行 `agentxx_share_store` / `agentxx_agent_run` /
+///   `agentxx_agent_cancel` / `agentxx_agent_query` 由主程序内部注册，
 ///   不经过这张表
 
 

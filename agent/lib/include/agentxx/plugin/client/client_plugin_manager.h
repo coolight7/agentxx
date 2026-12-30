@@ -188,7 +188,7 @@ struct ClientToolRenderReg {
 };
 
 /// 主程序内置渲染器的保留归属名 (写入 [ClientToolRenderReg::plugin] 与语义渲染
-/// 缓存条目, 非插件名): lib 内置工具 (如 agentxx_share_store/agentxx_subagent)
+/// 缓存条目, 非插件名): lib 内置工具 (如 agentxx_share_store / agentxx_agent_run)
 /// 没有对应插件, 其特化渲染由主程序自身注册
 inline constexpr std::string_view kBuiltinRendererOwner = "agentxx.core";
 

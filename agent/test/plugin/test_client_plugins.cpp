@@ -14,7 +14,7 @@
 /// 19. 通用 overlay: open/close 参数校验 + 适配器信号
 /// 20. planning 全流程: dispatch(open_graph) → open_overlay(MERMAID)
 /// 21. kit::ActionController 单测 (header-only, 无主程序)
-/// 28. 主程序内置工具特化渲染: agentxx_share_store / agentxx_subagent
+/// 28. 主程序内置工具特化渲染: agentxx_share_store / agentxx_agent_run / agentxx_agent_cancel / agentxx_agent_query
 ///     (lib 内置工具无对应插件, 由主程序注册内置渲染器)
 /// 34. JS 脚本作为 client 插件: 工具行 / 展示面 / 命令 / 动作
 /// 34b. 形态注册表: 第二个运行器接管预置 `js` (native 不可接管、代次沿用自带声明)
@@ -4851,7 +4851,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         TEST_FAIL << "[client_plugins] section 27b. threw an unknown exception" << std::endl;
     }
 
-    // ---- 28. 主程序内置工具特化渲染: agentxx_share_store / agentxx_subagent ----
+    // ---- 28. 主程序内置工具特化渲染: agentxx_share_store / agent 会话三工具 ----
     // lib 内置工具没有对应插件, 渲染器由主程序自身注册
     // (registerBuiltinToolRows → ClientPluginManager::registerBuiltinToolContent):
     // 登记成 `agentxx.client.tool` 上的声明项 + 内容, 渲染走与插件内容相同的路径
@@ -4878,7 +4878,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         }
 
         // 28.2 注册: 内置工具行登记成 `agentxx.client.tool` 上的声明项 + 内容;
-        // 重复注册幂等 (7 条 = share_store/subagent + 后台任务族 5 条)
+        // 重复注册幂等 (9 条 = share_store + agent run/cancel/query + 后台任务族 5 条)
         agentxx::plugin::registerBuiltinToolRows(*mgr2);
         {
             auto content = mgr2->uiContentSnapshot();
@@ -4886,7 +4886,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             if (content) {
                 XX_TEST_EXPECT_EQ(
                     content->contentsOn(agentxx::plugin::kClientUiSlotTool).size(),
-                    size_t{7}
+                    size_t{9}
                 );
                 const auto* store = content->contentOf(
                     agentxx::plugin::kClientUiSlotTool,
@@ -4900,7 +4900,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             auto reg = mgr2->uiRegistrySnapshot();
             XX_TEST_EXPECT_TRUE(reg != nullptr);
             if (reg) {
-                XX_TEST_EXPECT_EQ(reg->toolRenderers.size(), size_t{7});
+                XX_TEST_EXPECT_EQ(reg->toolRenderers.size(), size_t{9});
                 for (const auto& r : reg->toolRenderers) {
                     XX_TEST_EXPECT_TRUE(r.binding != nullptr);
                     XX_TEST_EXPECT_EQ(
@@ -4914,7 +4914,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
         }
         agentxx::plugin::registerBuiltinToolRows(*mgr2);
-        XX_TEST_EXPECT_EQ(mgr2->uiRegistrySnapshot()->toolRenderers.size(), size_t{7});
+        XX_TEST_EXPECT_EQ(mgr2->uiRegistrySnapshot()->toolRenderers.size(), size_t{9});
 
         // 28.3 share_store new: 操作 + 新增 id (取自结果 JSON; 区间只有 get 才有)
         {
@@ -5034,58 +5034,71 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(partialArgs.summary.empty());
         }
 
-        // 28.7 subagent 单发: 子代理名 + 任务首行 (多行只取首行)
+        // 28.7 agent 会话 run: agent 类型 + 消息首行 (多行只取首行)
         {
             auto res = co_await renderToolAsync(
                 mgr2,
-                "call_sa_single",
-                "agentxx_subagent",
-                R"({"subagent":"explorer","message":"fix login\ndetails"})",
+                "call_agent_run",
+                "agentxx_agent_run",
+                R"({"agent_type":"explorer","message":"fix login\ndetails"})",
                 "",
                 true,
                 false,
                 100
             );
             XX_TEST_EXPECT_TRUE(res.matched);
-            XX_TEST_EXPECT_EQ(res.displayName, "Subagent");
+            XX_TEST_EXPECT_EQ(res.displayName, "Agent/Run");
             XX_TEST_EXPECT_EQ(res.summary, "explorer · fix login");
         }
 
-        // 28.8 subagent 批量: 任务数 + 子代理名 (最多 3 个, 其余折叠为 ...)
+        // 28.8 agent 会话 cancel / query: 操作 + 会话 id
         {
-            auto batch = co_await renderToolAsync(
+            auto cancelRes = co_await renderToolAsync(
                 mgr2,
-                "call_sa_batch",
-                "agentxx_subagent",
-                R"({"tasks":[{"subagent":"explorer","message":"a"},{"subagent":"coder","message":"b"},{"subagent":"planner","message":"c"},{"subagent":"writer","message":"d"}]})",
+                "call_agent_cancel",
+                "agentxx_agent_cancel",
+                R"({"agentSessionId":"agent_task_1_2"})",
                 "",
                 true,
                 false,
                 100
             );
-            XX_TEST_EXPECT_EQ(batch.summary, "4 tasks: explorer, coder, planner, ...");
+            XX_TEST_EXPECT_EQ(cancelRes.displayName, "Agent/Cancel");
+            XX_TEST_EXPECT_EQ(cancelRes.summary, "cancel agent_task_1_2");
+
+            auto queryRes = co_await renderToolAsync(
+                mgr2,
+                "call_agent_query",
+                "agentxx_agent_query",
+                R"({"agentSessionId":"s1","opt":"interrupt"})",
+                "",
+                true,
+                false,
+                100
+            );
+            XX_TEST_EXPECT_EQ(queryRes.displayName, "Agent/Query");
+            XX_TEST_EXPECT_EQ(queryRes.summary, "interrupt s1");
+
+            // 不传 opt: 默认 info
+            auto queryDefault = co_await renderToolAsync(
+                mgr2,
+                "call_agent_query_default",
+                "agentxx_agent_query",
+                R"({"agentSessionId":"s2"})",
+                "",
+                true,
+                false,
+                100
+            );
+            XX_TEST_EXPECT_EQ(queryDefault.summary, "info s2");
         }
 
-        // 28.9 subagent 仅 messages 形态 (任务文本取最后一条 content) / 无名任务 /
-        //      长文本截断
+        // 28.9 agent 会话 run 无 agent_type (只有消息) / 长文本截断
         {
-            auto msgOnly = co_await renderToolAsync(
-                mgr2,
-                "call_sa_messages",
-                "agentxx_subagent",
-                R"({"subagent":"x","messages":[{"role":"user","content":"hi there"}]})",
-                "",
-                true,
-                false,
-                100
-            );
-            XX_TEST_EXPECT_EQ(msgOnly.summary, "x · hi there");
-
-            // 无子代理名 (仅任务文本): 摘要直接接在 " ·" 之后, 不留双分隔符
             auto noName = co_await renderToolAsync(
                 mgr2,
-                "call_sa_noname",
-                "agentxx_subagent",
+                "call_agent_noname",
+                "agentxx_agent_run",
                 R"({"message":"summarize the module"})",
                 "",
                 true,
@@ -5098,9 +5111,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             const std::string longTask(200, 't');
             auto              longRes = co_await renderToolAsync(
                 mgr2,
-                "call_sa_long",
-                "agentxx_subagent",
-                R"({"subagent":"x","message":")" + longTask + R"("})",
+                "call_agent_long",
+                "agentxx_agent_run",
+                R"({"agent_type":"x","message":")" + longTask + R"("})",
                 "",
                 true,
                 false,
@@ -5239,7 +5252,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_EQ(afterUnload.summary, "new #9");
             XX_TEST_EXPECT_EQ(
                 mgr2->uiRegistrySnapshot()->toolRenderers.size(),
-                size_t{7}
+                size_t{9}
             );
         }
     } catch (const std::exception& e) {

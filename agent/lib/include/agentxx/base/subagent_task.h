@@ -60,7 +60,7 @@ struct SubagentTask {
 
     /// 从父配置继承哪些重量级资源 (插件 / MCP / Skill / Memory / RAG)
     /// - 缺省全关 = 轻量子代理 (只带内置 / 中间件工具)
-    /// - `agentxx_subagent` 派发的任务写 full(): 与主会话同一套工具
+    /// - `agentxx_agent_run` 建的 agent 会话写 full(): 与主会话同一套工具
     SubagentInherit inherit{};
 
     /// 任务结果标识: 写回到父 toolcall 的 tool_call_id 或自定义 id;

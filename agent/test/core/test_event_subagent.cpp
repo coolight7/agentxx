@@ -426,7 +426,7 @@ asio::awaitable<void> test_async_tool_result_text() {
                        Json{
                            {"name", "agentxx_async_run"},
                            {"arguments",
-                            R"({"tool":"agentxx_subagent","args":{"subagent":"subagent_task","message":"work"}})"
+                            R"({"tool":"agentxx_agent_run","args":{"agent_type":"agent_task","message":"work"}})"
                  },
              }},
              },
@@ -448,7 +448,7 @@ asio::awaitable<void> test_async_tool_result_text() {
         }
     }
     XX_TEST_EXPECT_TRUE(sawStarted);
-    XX_TEST_EXPECT_TRUE(contains(g_da_sim_last_request.get().dump(), "agentxx_subagent"));
+    XX_TEST_EXPECT_TRUE(contains(g_da_sim_last_request.get().dump(), "agentxx_agent_run"));
 
     // 结果事件随后到达事件中心, 会话被叫醒
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
@@ -460,10 +460,10 @@ asio::awaitable<void> test_async_tool_result_text() {
     auto rec = hub->queryEvent(kAsyncDone);
     XX_TEST_EXPECT_TRUE(rec.has_value());
     if (rec.has_value() && !rec->history.empty()) {
-        XX_TEST_EXPECT_EQ(
-            rec->history.front().value.value("content", std::string{}),
-            std::string{"async child result"}
-        );
+        // 结果正文来自这条工具调用, 末尾附它的 agent 会话 id 行
+        const auto content = rec->history.front().value.value("content", std::string{});
+        XX_TEST_EXPECT_TRUE(contains(content, "async child result"));
+        XX_TEST_EXPECT_TRUE(contains(content, "[agent session: "));
     }
     // 事件把父会话叫醒: 结果要么已作为输入投给驱动端 (轮次已结束), 要么已排成
     // 待注入输入 (任务跑得快、父轮次还在跑 -> next-step 排队)

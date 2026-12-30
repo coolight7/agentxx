@@ -12,7 +12,8 @@ class ClientPluginManager;
 /// 注册 lib 内置工具 (没有对应插件的工具) 的工具行内容
 ///
 /// - 覆盖工具: `agentxx_share_store` (会话共享存储 get/new/update)、
-///   `agentxx_subagent` (子代理委派, 单发与批量)、后台任务族
+///   `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` (agent 会话)、
+///   后台任务族
 ///   `agentxx_async_run` / `agentxx_async_query` / `agentxx_async_await` /
 ///   `agentxx_async_manager` / `agentxx_async_emit`
 /// - 由 client 侧加载阶段调用一次 (见 client 的 setupClientPlugins): 与插件注册的
@@ -30,7 +31,9 @@ void registerBuiltinToolRows(ClientPluginManager& mgr);
 /// - 输出一行文本 (**不含**分隔符 `" · "`, 由界面统一补); 空串 = 本次没有内容
 ///   (参数还没到 / 解析失败, 界面走默认渲染)
 std::string builtinShareStoreSummary(const ClientToolRenderInput& input);
-std::string builtinSubagentSummary(const ClientToolRenderInput& input);
+std::string builtinAgentRunSummary(const ClientToolRenderInput& input);
+std::string builtinAgentCancelSummary(const ClientToolRenderInput& input);
+std::string builtinAgentQuerySummary(const ClientToolRenderInput& input);
 
 /// 后台任务族 (`agentxx_async_run` / `_query` / `_await` / `_manager` / `_emit`)
 /// 的折叠内容 (主程序内部形态, 不是插件接口)

@@ -183,7 +183,24 @@ void Session::emitViewDelta(const ViewMessage& msg, bool isAppend) {
 void Session::setStoreHooks(SessionStoreHooks hooks) {
     assertIoThread();
     llmContext_.setSaveHook(std::move(hooks.onSaveLlmMessages));
+    saveMetaText_ = std::move(hooks.onSaveMetaText);
+    loadMetaText_ = std::move(hooks.onLoadMetaText);
     viewHistory_.setStoreHooks(std::move(hooks));
+}
+
+bool Session::setMetaText(std::string_view key, std::string_view value) {
+    assertIoThread();
+    if (!saveMetaText_) {
+        return false;
+    }
+    return saveMetaText_(key, value);
+}
+
+std::string Session::metaText(std::string_view key) const {
+    if (!loadMetaText_) {
+        return {};
+    }
+    return loadMetaText_(key);
 }
 
 std::string Session::beginStreamingView(ViewMessage skeleton) {

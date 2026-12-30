@@ -512,7 +512,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     spec.name           = label;
 
     // 普通工具: 内置/中间件工具 (图引擎持有) 与插件/动态注册工具都可以
-    // - `agentxx_subagent` 不特殊处理: 后台执行时工具自己直接经总线请求子代理,
+    // - `agentxx_agent_run` 不特殊处理: 后台执行时工具自己直接经总线请求容器,
     //   参数与结果与直接调用一致
     if (!creatorHasTool(state.ctx, toolName)) {
         throw std::invalid_argument{fmt::format(

@@ -530,11 +530,11 @@ public:
     ///   避免对原样转发的上下文前缀二次压缩 (破坏 KV/prefix cache 一致性)
     bool enableSummarization = true;
 
-    /// 是否启用 subagent 委派 (默认 true)
-    /// - false 时 SubagentManagerMiddlewareHandle 不把 `agentxx_subagent`
-    ///   工具注入给模型 (模型无法发起子代理委派), 事件总线服务
-    ///   service.subagent.execute 仍注册 (程序内部路径如上下文压缩不受影响);
-    ///   中断路径 `subagent` 直接返回错误
+    /// 是否启用 agent 会话委派 (默认 true)
+    /// - false 时 SubagentManagerMiddlewareHandle 不把 `agentxx_agent_run` /
+    ///   `agentxx_agent_cancel` / `agentxx_agent_query` 工具注入给模型
+    ///   (模型无法发起委派), 事件总线服务 service.subagent.execute 仍注册
+    ///   (程序内部路径如上下文压缩不受影响)
     /// - 由 yaml `subagent.enable` 配置
     bool enableSubagent = true;
 
@@ -567,9 +567,9 @@ public:
     // -------------------------------------------------------------------
 
     /// 是否启用异步任务 (yaml `async_work.enable`, 默认 true)
-    /// - 开启时: 模型委派 (`agentxx_subagent`) 即提交后台任务, 结果经事件返回;
-    ///   插件可提交后台任务; 模型与界面能看到后台任务清单
-    /// - 关闭时: 委派同步执行 (阻塞本轮), 插件提交被拒 (`not_enabled`)
+    /// - 开启时: 插件可提交后台任务; 模型与界面能看到后台任务清单; 模型可用
+    ///   `agentxx_async_run` 把任意工具调用 (含 `agentxx_agent_run`) 放到后台跑
+    /// - 关闭时: 不注册后台任务工具, 插件提交被拒 (`not_enabled`)
     bool enableAsyncWork = true;
 
     /// 每个队列的并发额度 (yaml `async_work.max_concurrent`, 默认 3)

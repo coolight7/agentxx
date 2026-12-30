@@ -327,6 +327,14 @@ public:
     /// 会话标题来源: "user" (用户改名) / "auto" (首条用户消息预览) / 空 (未知)
     std::string sessionTitleSource(std::string_view sessionId);
 
+    /// 读一条会话库 meta 键值 (不存在 / 读取失败返回空串)
+    /// - 供 agent 会话类型、待处理中断记录、图 checkpoint 这类会话级小状态使用
+    std::string metaText(std::string_view sessionId, std::string_view key);
+
+    /// 写一条会话库 meta 键值 (覆盖写入; 值为空时删掉该键)
+    /// - 直接写 meta 表, 不产生日志事件 (只给不必重演的派生状态用)
+    bool setMetaText(std::string_view sessionId, std::string_view key, std::string_view value);
+
     /// 会话检索命中项
     struct SessionSearchHit {
         SessionInfo info;

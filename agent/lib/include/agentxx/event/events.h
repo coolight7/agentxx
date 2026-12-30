@@ -95,6 +95,12 @@ struct Topic {
         "agentxx.agent.service.subagent.execute"
     };
 
+    /// agent 会话服务: 三个工具各自一对请求-响应
+    /// - run / cancel / query 共用同一域, 但同一条总线上的主题只能对应一种类型
+    inline static constexpr std::string_view AgentRun{"agentxx.agent.service.agent.run"};
+    inline static constexpr std::string_view AgentCancel{"agentxx.agent.service.agent.cancel"};
+    inline static constexpr std::string_view AgentQuery{"agentxx.agent.service.agent.query"};
+
     /// 文本 Token 估算服务 (同步服务)
     inline static constexpr std::string_view TokenCount{"agentxx.agent.service.token.count"};
 
@@ -370,6 +376,62 @@ struct RespSubagentBatchItem {
 
 struct RespSubagentBatch {
     std::vector<RespSubagentBatchItem> results;
+};
+
+/// ===== agent 会话服务 (Topic::AgentService) =====
+/// - 三个模型工具经同一主题请求 AgentHost: `opt` 区分 run / cancel / query
+/// - 请求与响应都按 opt 取各自的字段 (未用字段留空)
+
+struct ReqAgentRun {
+    /// 目标 agent 会话 id; 空 = 新建一个 agent 会话
+    std::string agentSessionId;
+    /// agent 模板名 (空 = 默认 `agent_task`)
+    std::string agentType;
+    /// 作为 user 消息加入 agent 会话的正文
+    std::string message;
+    /// 调用方 agent 的会话 id (执行层注入的 `sessionId`, 不是模型参数)
+    std::string callerSessionId;
+    /// 调用方 agent 的 agentId (由总线服务端登记处填写, 不是模型参数)
+    std::string callerAgentId;
+};
+
+struct RespAgentRun {
+    /// agent 会话 id (新建时是生成的 id)
+    std::string agentSessionId;
+    /// 跑完后的回复正文 (最近一条 assistant 回复)
+    std::string content;
+    std::string errorMessage;
+    bool        hasError    = false;
+    bool        canceled    = false;
+    /// 会话停在待处理中断上 (还没跑完)
+    bool        interrupted = false;
+};
+
+struct ReqAgentCancel {
+    std::string agentSessionId;
+    /// 可选: 写进日志的取消原因
+    std::string reason;
+};
+
+struct RespAgentCancel {
+    bool        ok = false;
+    std::string message;
+};
+
+struct ReqAgentQuery {
+    std::string agentSessionId;
+    /// 查询项: `info` (默认) / `interrupt` / `result`
+    std::string opt;
+    /// 调用方 agent 的会话 id (查会话库时需要)
+    std::string callerSessionId;
+    /// 调用方 agent 的 agentId (由总线服务端登记处填写)
+    std::string callerAgentId;
+};
+
+struct RespAgentQuery {
+    bool              ok = false;
+    std::string       errorMessage;
+    utilxx_base::Json data = utilxx_base::Json::object();
 };
 
 /// ===== 权限检查与规则设置 =====

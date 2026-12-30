@@ -50,6 +50,10 @@ struct MountedRoot {
     bool primary = false;
     /// 本根全局总线上的子代理委派服务句柄 (卸载时注销)
     size_t subagentServerId = 0;
+    /// 本根全局总线上的 agent 会话服务句柄 (run / cancel / query; 卸载时注销)
+    size_t agentServiceRunId = 0;
+    size_t agentServiceCancelId = 0;
+    size_t agentServiceQueryId = 0;
     /// 根 agent
     std::shared_ptr<BaseAgent> agent;
 };
@@ -67,7 +71,7 @@ struct MountSpec {
     /// 是否内置根 (`attachRoot` 路径为 true)
     bool primary = false;
     /// 是否在本根总线上注册子代理委派服务
-    /// - true (默认): 本根可用 `agentxx_subagent` 委派, 用量记到本根会话
+    /// - true (默认): 本根可用 `agentxx_agent_run` 建立 agent 会话, 用量记到本根会话
     /// - false: 本根不参与子代理委派 (预算仍然共享)
     bool registerSubagentService = true;
 };
@@ -114,6 +118,50 @@ private:
     std::map<std::string, std::shared_ptr<AgentNode>, std::less<>> nodes_;
 };
 
+/// agent 会话记录 (容器内一个持久的 agent 会话, 由 agentxx_agent_run 等工具建立)
+///
+/// - 一轮跑完后 agent 留在登记里, 同一 `agentSessionId` 的调用直接复用它
+/// - 空闲超时或超过 LRU 上限时回收 (销毁 agent, 释放会话占用)
+/// - 仅容器 io 线程访问
+struct AgentSessionRecord {
+    /// 会话 id (agentxx_agent_run 的 agentSessionId)
+    std::string agentSessionId;
+    /// 派生 agent 的节点 id (AgentRegistry 里的那条)
+    std::string agentId;
+    /// agent 模板名 (agent_type)
+    std::string agentType;
+    /// 创建者 agent 节点 id (父销毁级联用)
+    std::string creatorAgentId;
+    /// 创建者会话 id (会话存储与用量记账用)
+    std::string creatorSessionId;
+    std::shared_ptr<BaseAgent> agent;
+    std::shared_ptr<Session>   session;
+    /// 是否有一轮在跑 (含等待中断应答)
+    bool running = false;
+    /// 当前轮的取消令牌 (空闲时为空)
+    std::shared_ptr<neograph::graph::CancelToken> cancelToken;
+    /// 子代理会话存储根 (空 = 只在内存)
+    std::string storeRoot;
+    /// 最近的取消请求是否已作用于当前轮 (避免重复取消)
+    bool cancelRequested = false;
+    /// 最近使用序号 (LRU 汰换看它)
+    uint64_t useSeq = 0;
+    /// 最近一次活动时刻 (空闲计时起点)
+    std::chrono::steady_clock::time_point lastActive{};
+    /// 最近一轮的结束原因 (与 Session::lastOutcome 一致)
+    SessionTurnOutcome lastOutcome = SessionTurnOutcome::None;
+    /// 最近一轮的错误说明 (成功时为空)
+    std::string lastError;
+    /// 最近一轮的助手回复正文 (没有时为空)
+    std::string lastReplyText;
+    /// 登记在 Session::inputSink 上的输入入口 (保持对象存活)
+    std::shared_ptr<SessionInputSink> sink;
+
+    /// 等轮次跑完的调用 (驱动循环退出时逐个唤醒)
+    using Waiter = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, int)>;
+    std::vector<std::shared_ptr<Waiter>> waiters;
+};
+
 /// AgentHost: 进程级 agent 节点容器
 /// - 所有 agent (主 agent、挂载根与子代理) 平等: 统一构造/注册/回收, 经 HostBus 交互
 /// - 支持**多个根**: 内置根 (`root`) + 外部挂载根 (如插件自建的"QQ 群助手")
@@ -152,6 +200,10 @@ public:
         /// - 加载阶段还没有挂载, 但插件 `start` 里的进程级注册 (订阅主程序总线等)
         ///   需要它能作答; 不传时这些注册会被拒 (记警告后继续)
         std::weak_ptr<agentxx::agent::AgentContext> primaryAgent{};
+        /// agent 会话空闲多久后回收 (过期且不在跑时销毁; <= 0 表示不按空闲回收)
+        std::chrono::milliseconds agentSessionIdleTimeout = std::chrono::minutes{5};
+        /// 进程内保留的 agent 会话上限 (LRU; 0 表示不限)
+        size_t maxAgentSessions = 5;
     };
 
     /// 创建 agent 节点容器 (须经 shared_ptr 持有: 总线 handler 以 weak_ptr 捕获)
@@ -185,6 +237,46 @@ public:
     /// 待处理中断表 (进程一份: 所有会话的中断询问都登记在这里)
     PendingInterruptCenter&       interrupts();
     const PendingInterruptCenter& interrupts() const;
+
+    // =====================================================================
+    // agent 会话服务 (agentxx_agent_run / agentxx_agent_cancel / agentxx_agent_query)
+    // =====================================================================
+
+    /// 驱动一个 agent 会话: 新建或在既有会话上跑一条 user 消息
+    /// - 目标空闲时进队列开轮; 目标正在跑或等待中断时以 next-step 待注入输入送达
+    /// - 返回时目标已回到空闲或等待中断 (本轮跑完), 结果取最近一轮的回复或错误
+    asio::awaitable<events::RespAgentRun> runAgentSession(
+        events::ReqAgentRun           req,
+        std::shared_ptr<AgentContext> callerCtx
+    );
+
+    /// 取消 agent 会话正在跑的轮次 (只取消当前轮, 队列置暂停; 空闲时报告没有在运行)
+    events::RespAgentCancel cancelAgentSession(const events::ReqAgentCancel& req);
+
+    /// 查询 agent 会话 (状态 / 待处理中断 / 最近一轮结果; 不加载冷会话)
+    events::RespAgentQuery queryAgentSession(
+        const events::ReqAgentQuery&  req,
+        std::shared_ptr<AgentContext> callerCtx
+    );
+
+    /// 进程内登记的 agent 会话数 (诊断/测试)
+    size_t agentSessionCount() const {
+        return agentSessions_.size();
+    }
+
+    /// 按空闲超时与 LRU 上限回收 agent 会话 (返回销毁个数)
+    size_t sweepAgentSessions();
+
+    /// agent 会话是否忙 (有一轮在跑或队列非空; SessionInputSink 查询用)
+    bool agentSessionTurnActive(std::string_view agentSessionId) const;
+
+    /// 往 agent 会话队列里提交一条输入并启动驱动循环 (SessionInputSink 用)
+    bool submitAgentSessionInput(
+        std::string_view agentSessionId,
+        std::string_view text,
+        std::string_view source,
+        bool             unpausePaused
+    );
 
     /// 把一条推送消息发给所有已连接客户端 (没有端点时忽略)
     void broadcastToClients(WireMessage msg);
@@ -345,10 +437,95 @@ private:
         const SubagentInherit&       inherit = SubagentInherit::none()
     ) const;
 
+    /// 待异步关闭的 agent: 节点已从注册表摘掉, 只剩 agent 对象等插件 stop 收尾
+    struct PendingClose {
+        std::shared_ptr<BaseAgent> agent;
+        std::string                agentId;
+    };
+
     /// 注入共享基础设施与插件管理器 (根与子代理共用)
     /// - threadPool / host 引用 / 插件管理器 (进程唯一那一份)
     /// - 插件挂载策略为 None 时不注入管理器
     void injectShared(std::shared_ptr<agentxx::agent::AgentContext> ctx);
+
+    /// 在指定 agent 的总线上注册 agent 会话服务 (run / cancel / query)
+    /// - `idsOut` 非空时写回三个服务句柄 (根卸载时注销用)
+    /// - 返回注册成功的服务个数
+    size_t registerAgentService(
+        const std::shared_ptr<AgentContext>& agentCtx,
+        size_t*                              runId    = nullptr,
+        size_t*                              cancelId = nullptr,
+        size_t*                              queryId  = nullptr
+    );
+
+    /// 注销根上注册的 agent 会话服务 (幂等)
+    void unregisterAgentService(
+        const std::shared_ptr<AgentContext>& agentCtx,
+        size_t&                              runId,
+        size_t&                              cancelId,
+        size_t&                              queryId
+    );
+
+    /// 注册会话总线上的中断与权限应答 (经待处理中断表等用户回答)
+    void registerAgentSessionInterruptResponders(
+        const std::shared_ptr<Session>& session,
+        const std::string&              agentId,
+        const std::string&              sessionId,
+        const std::string&              agentType
+    );
+
+    /// 新建一个 agent 会话记录 (派生 agent + 会话 + 服务登记); 失败返回空并写 error
+    asio::awaitable<std::shared_ptr<AgentSessionRecord>> createAgentSession(
+        const std::string&            agentType,
+        const std::string&            requestedSessionId,
+        const std::shared_ptr<AgentContext>& callerCtx,
+        const std::string&            callerSessionId,
+        std::string&                  error
+    );
+
+    /// 从会话库加载一个已有的 agent 会话 (已回收或重启后的冷会话)
+    asio::awaitable<std::shared_ptr<AgentSessionRecord>> loadAgentSession(
+        const std::string&            agentSessionId,
+        const std::string&            agentType,
+        const std::shared_ptr<AgentContext>& callerCtx,
+        const std::string&            callerSessionId,
+        std::string&                  error
+    );
+
+    /// 找已登记的 agent 会话 (不存在返回空)
+    std::shared_ptr<AgentSessionRecord> findAgentSession(std::string_view agentSessionId) const;
+
+    /// 启动 (或确保) 某个 agent 会话的驱动循环
+    void ensureAgentSessionDriver(const std::shared_ptr<AgentSessionRecord>& rec);
+
+    /// 驱动循环: 反复从会话队列取一条消息跑一轮, 队列空或暂停时退出
+    asio::awaitable<void> driveAgentSession(std::shared_ptr<AgentSessionRecord> rec);
+
+    /// 唤醒等这次轮次跑完的调用
+    /// - `reason`: 0 = 本轮结束 (读记录), 1 = 会话已回收 (调用方报错)
+    void wakeAgentSessionWaiters(const std::shared_ptr<AgentSessionRecord>& rec, int reason = 0);
+
+    /// 按记录当前状态组装一次 run 应答 (结果取最近一轮的回复或错误)
+    events::RespAgentRun agentRunResponseOf(const std::shared_ptr<AgentSessionRecord>& rec) const;
+
+    /// 销毁一个 agent 会话 (先摘掉登记, 再关闭 agent 节点)
+    asio::awaitable<void> destroyAgentSession(std::string_view agentSessionId);
+
+    /// 把一条记录从登记表摘掉 (同步): 清 inputSink、失效中断、唤醒等待者
+    std::shared_ptr<AgentSessionRecord> detachAgentSessionRecord(std::string_view agentSessionId);
+
+    /// 异步销毁一条已摘掉的记录 (关闭它的 agent 节点)
+    void scheduleAgentSessionCollapse(std::shared_ptr<AgentSessionRecord> rec);
+
+    /// 把将被关闭节点名下的 agent 会话一并摘掉 (父销毁级联)
+    /// - `removed` 里是已摘下的节点; 找到它们创建的 agent 会话后加入 `pending`
+    void detachAgentSessionsOf(std::vector<PendingClose>& pending);
+
+    /// 启动空闲回收定时器 (已有 agent 会话且未启动时)
+    void ensureAgentSessionSweepTimer();
+
+    /// 取出会话库里最近一条助手回复正文 (没有时为空)
+    static std::string lastAssistantTextOf(const std::shared_ptr<Session>& session);
 
     /// 在指定根的全局总线上注册子代理委派服务
     /// - 返回服务句柄 (0 = 注册失败/根的全局总线不存在)
@@ -359,10 +536,6 @@ private:
     void unregisterSubagentService(std::string_view agentId);
 
     /// 待异步关闭的 agent (节点已从注册表摘掉, 只剩 agent 对象等插件 stop 收尾)
-    struct PendingClose {
-        std::shared_ptr<BaseAgent> agent;
-        std::string                agentId;
-    };
 
     /// 摘下 agentId 及其子树节点 (先子后父), 返回待关闭列表
     /// - 节点立即从注册表消失 (调用方 unmountRoot 返回后 registry/findRoot 都查不到),
@@ -442,6 +615,12 @@ private:
     std::shared_ptr<EndpointConfig> endpointConfig_;
     /// 控制面 (进程一份)
     std::shared_ptr<agentxx::control::ControlPlane> controlPlane_;
+    /// 已登记的 agent 会话 (按 agentSessionId 索引; 仅 io 线程访问)
+    std::map<std::string, std::shared_ptr<AgentSessionRecord>, std::less<>> agentSessions_;
+    /// agent 会话使用序号 (LRU 汰换用)
+    uint64_t agentSessionUseSeq_ = 0;
+    /// agent 会话空闲回收定时器
+    std::shared_ptr<asio::steady_timer> agentSessionSweepTimer_;
 };
 
 } // namespace agent

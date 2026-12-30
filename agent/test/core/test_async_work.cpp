@@ -936,7 +936,7 @@ asio::awaitable<void> test_session_store_follows_creator() {
         XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
         // 没有会话库: 结果里没有会话标识行, 也没有存储占用
         XX_TEST_EXPECT_TRUE(
-            entry.value("result", std::string{}).find("[subagent session:") == std::string::npos
+            entry.value("result", std::string{}).find("[agent session:") == std::string::npos
         );
         XX_TEST_EXPECT_TRUE(fx->host->sessionClaims().storeOwnersJson().empty());
     }
@@ -1012,7 +1012,7 @@ asio::awaitable<void> test_session_store_follows_creator() {
     const auto entry = fx->host->asyncWork().entryJson(asyncId);
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_TRUE(
-        entry.value("result", std::string{}).find("[subagent session: " + asyncId + "]")
+        entry.value("result", std::string{}).find("[agent session: " + asyncId + "]")
         != std::string::npos
     );
     std::error_code existsEc;

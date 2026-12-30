@@ -1116,7 +1116,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             // 正常结果: 末尾一行给出会话 id (调用方据此续跑)
             XX_TEST_EXPECT_EQ(
                 resumeValues["tc_sess_1"].get<std::string>(),
-                std::string{"did the job\n\n[subagent session: subagent_w_1_1]"}
+                std::string{"did the job\n\n[agent session: subagent_w_1_1]"}
             );
             // 失败结果: 错误对象多一个 sessionId 字段
             const auto& err = resumeValues["tc_sess_boom"];

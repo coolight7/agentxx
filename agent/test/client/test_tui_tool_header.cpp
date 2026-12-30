@@ -552,7 +552,9 @@ std::shared_ptr<agentxx::plugin::ClientUiRegistry> makeTestToolRegistry() {
     // 主程序内置工具 (lib 内置实现, 没有对应插件): 主程序自身注册的渲染器
     // - 见 agentxx/plugin/client/builtin_tool_renderers.h (只给显示名 + 折叠内容)
     addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_share_store", "Store", agentxx::plugin::builtinShareStoreSummary, nullptr);
-    addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_subagent", "Subagent", agentxx::plugin::builtinSubagentSummary, nullptr);
+    addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_agent_run", "Agent/Run", agentxx::plugin::builtinAgentRunSummary, nullptr);
+    addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_agent_cancel", "Agent/Cancel", agentxx::plugin::builtinAgentCancelSummary, nullptr);
+    addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_agent_query", "Agent/Query", agentxx::plugin::builtinAgentQuerySummary, nullptr);
     // 后台任务族 (运行中也要有内容, 不能只剩 "正在调用工具...")
     addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_async_run", "AsyncRun", agentxx::plugin::builtinAsyncRunSummary, nullptr);
     addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_async_query", "AsyncQuery", agentxx::plugin::builtinAsyncQuerySummary, nullptr);
@@ -1789,7 +1791,7 @@ void testTuiToolHeaderDuration() {
     XX_TEST_EXPECT_TRUE(f9.plainRender().find("0.0s") == std::string::npos);
 }
 
-// 主程序内置工具 (lib 内置实现: agentxx_share_store / agentxx_subagent) 头部特化渲染:
+// 主程序内置工具 (lib 内置实现: agentxx_share_store / agentxx_agent_run 等) 头部特化渲染:
 // 显示名 + 一行摘要 (插件渲染器之外的"主程序内置渲染器"路径, 见
 // agentxx/plugin/client/builtin_tool_renderers.h)。展开体不受影响 (仍为参数/结果)。
 void testTuiToolHeaderBuiltin() {
@@ -1828,29 +1830,39 @@ void testTuiToolHeaderBuiltin() {
     f.pushTool("agentxx_share_store", R"({"opt":"delete","id":3})", true, true, "success");
     XX_TEST_EXPECT_TRUE(f.render().find("Store · delete") != std::string::npos);
 
-    // subagent 单发: 子代理名 + 任务首行
+    // agent 会话 run: agent 类型 + 消息首行
     f.pushTool(
-        "agentxx_subagent",
-        R"({"subagent":"explorer","message":"fix login bug\nmore details"})",
+        "agentxx_agent_run",
+        R"({"agent_type":"explorer","message":"fix login bug\nmore details"})",
         true,
         true,
         "done"
     );
     XX_TEST_EXPECT_TRUE(
-        f.render().find("Subagent · explorer · fix login bug") != std::string::npos
+        f.render().find("Agent/Run · explorer · fix login bug") != std::string::npos
     );
 
-    // subagent 批量: 任务数 + 子代理名
+    // agent 会话 cancel: 操作 + 会话 id
     f.pushTool(
-        "agentxx_subagent",
-        R"({"tasks":[{"subagent":"explorer","message":"a"},{"subagent":"coder","message":"b"}]})",
+        "agentxx_agent_cancel",
+        R"({"agentSessionId":"agent_task_1_2"})",
         true,
         true,
-        "ok"
+        "canceled"
     );
     XX_TEST_EXPECT_TRUE(
-        f.render().find("Subagent · 2 tasks: explorer, coder") != std::string::npos
+        f.render().find("Agent/Cancel · cancel agent_task_1_2") != std::string::npos
     );
+
+    // agent 会话 query: 查询项 + 会话 id
+    f.pushTool(
+        "agentxx_agent_query",
+        R"({"agentSessionId":"s1","opt":"result"})",
+        true,
+        true,
+        "{}"
+    );
+    XX_TEST_EXPECT_TRUE(f.render().find("Agent/Query · result s1") != std::string::npos);
 
     // 运行中 (未完成) 的 share_store: 无新增 id 后缀, 且显示名保持运行态高亮
     ToolHeaderFixture g;
@@ -1891,15 +1903,15 @@ void testTuiToolHeaderBuiltin() {
             != std::string::npos
         );
 
-        // run 子代理 + 起跑延时
+        // run agent 会话 + 起跑延时
         ToolHeaderFixture h3;
         h3.pushTool(
             "agentxx_async_run",
-            R"({"tool":"agentxx_subagent","args":{"subagent":"explorer","message":"m"},"delayMs":2000})",
+            R"({"tool":"agentxx_agent_run","args":{"agent_type":"explorer","message":"m"},"delayMs":2000})",
             false
         );
         XX_TEST_EXPECT_TRUE(
-            h3.plainRender().find("AsyncRun · subagent explorer +2s") != std::string::npos
+            h3.plainRender().find("AsyncRun · agent explorer +2s") != std::string::npos
         );
 
         // query: 按 id 或按分组

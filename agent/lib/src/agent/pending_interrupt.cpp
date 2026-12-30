@@ -25,6 +25,21 @@ int64_t nowMs() {
                                    .count());
 }
 
+/// 会话库 meta 键: 待处理中断记录
+constexpr std::string_view kMetaPendingInterrupts = "pending_interrupts";
+
+/// 已答复但还没人重新询问的中断结果的键
+std::string answerKeyOf(std::string_view sessionId, std::string_view node, std::string_view handle) {
+    std::string key;
+    key.reserve(sessionId.size() + node.size() + handle.size() + 2);
+    key += sessionId;
+    key += '\n';
+    key += node;
+    key += '\n';
+    key += handle;
+    return key;
+}
+
 } // namespace
 
 std::string_view pendingInterruptStatusText(PendingInterruptStatus status) noexcept {
@@ -116,50 +131,108 @@ asio::awaitable<utilxx_base::Json> PendingInterruptCenter::ask(
         }
     );
 
-    const int64_t id = nextId_++;
-
-    Entry entry;
-    entry.info.agentId     = ask.agentId;
-    entry.info.sessionId   = ask.sessionId;
-    entry.info.interruptId = id;
-    entry.info.agentType   = ask.agentType;
-    entry.info.sessionTitle = session ? session->title() : std::string{};
-    entry.info.node        = ask.node;
-    entry.info.handle      = ask.handle;
-    entry.info.argJson     = ask.argJson;
-    entry.info.createdAtMs = nowMs();
-    entry.info.deadlineMs
-        = ask.timeout.count() > 0
-              ? entry.info.createdAtMs
-                    + static_cast<int64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(ask.timeout).count()
-                    )
-              : 0;
-    entry.session = session;
-    entry.ui      = std::move(uiJson);
-    entry.channel = std::make_shared<Channel>(host_.ioCtx()->get_executor(), 1);
-
-    // 先往源会话展示历史写一条不可点击的等待提示, 再入表并推全量列表:
-    // 客户端看到列表条目时对应提示已经存在
-    if (session) {
-        ViewMessage vm = ViewMessage::makeText(
-            ViewMessage::Role::Tip,
-            tipText(entry.info.node, entry.info.handle)
-        );
-        vm.collapsed                   = true;
-        vm.tip->interrupt              = ViewMessage::TipInterrupt{};
-        vm.tip->interrupt->interruptId = id;
-        vm.tip->interrupt->node        = entry.info.node;
-        vm.tip->interrupt->handle      = entry.info.handle;
-        vm.tip->interrupt->status      = ViewMessage::TipInterruptStatus::Pending;
-        vm.id                          = session->appendViewMessage(vm);
-        entry.tipMsgId                 = vm.id;
-        session->flushViewMessages();
+    // 恢复后用户已先答复了这个会话的中断: 直接取用那个结果
+    {
+        const auto key = answerKeyOf(ask.sessionId, ask.node, ask.handle);
+        auto       it  = storedAnswers_.find(key);
+        if (it != storedAnswers_.end()) {
+            StoredAnswer answer = std::move(it->second);
+            storedAnswers_.erase(it);
+            if (answer.canceled) {
+                co_return utilxx_base::Json{
+                    {"__Canceled__", true}
+                };
+            }
+            co_return utilxx_base::Json{
+                {"values", answer.values}
+            };
+        }
     }
-    auto channel = entry.channel;
-    entries_.emplace(id, std::move(entry));
-    order_.push_back(id);
-    publishList();
+
+    // ---- 复用重启前留下的待处理条目 (同会话 + 同一节点 + 同一 handle, 还没人问) ----
+    int64_t                  id         = 0;
+    int64_t                  deadlineMs = 0;
+    std::shared_ptr<Channel> channel;
+    for (auto& [existingId, existing] : entries_) {
+        if (!existing.info.sessionId.empty() && existing.info.sessionId == ask.sessionId
+            && existing.info.node == ask.node && existing.info.handle == ask.handle
+            && !existing.channel) {
+            id            = existingId;
+            deadlineMs    = existing.info.deadlineMs;
+            existing.channel = std::make_shared<Channel>(host_.ioCtx()->get_executor(), 1);
+            if (session) {
+                existing.session         = session;
+                existing.info.sessionTitle = session->title();
+            }
+            if (!uiJson.empty()) {
+                existing.ui = std::move(uiJson);
+            }
+            channel = existing.channel;
+            break;
+        }
+    }
+    if (id != 0) {
+        // 已过期: 直接按超时结束 (不再等)
+        if (deadlineMs > 0 && deadlineMs <= nowMs()) {
+            finish(
+                id,
+                PendingInterruptStatus::Timeout,
+                ViewMessage::TipInterruptStatus::Timeout,
+                "timed out waiting for an answer"
+            );
+            co_return utilxx_base::Json::array();
+        }
+        // 条目一直在列表里, 不新建 Tip, 也不再推列表
+    } else {
+        id = nextId_++;
+
+        Entry entry;
+        entry.info.agentId      = ask.agentId;
+        entry.info.sessionId    = ask.sessionId;
+        entry.info.interruptId  = id;
+        entry.info.agentType    = ask.agentType;
+        entry.info.sessionTitle = session ? session->title() : std::string{};
+        entry.info.node         = ask.node;
+        entry.info.handle       = ask.handle;
+        entry.info.argJson      = ask.argJson;
+        entry.info.createdAtMs  = nowMs();
+        entry.info.deadlineMs
+            = ask.timeout.count() > 0
+                  ? entry.info.createdAtMs
+                        + static_cast<int64_t>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(ask.timeout)
+                                .count()
+                        )
+                  : 0;
+        deadlineMs    = entry.info.deadlineMs;
+        entry.session = session;
+        entry.ui      = std::move(uiJson);
+        entry.channel = std::make_shared<Channel>(host_.ioCtx()->get_executor(), 1);
+        channel       = entry.channel;
+
+        // 先往源会话展示历史写一条不可点击的等待提示, 再入表并推全量列表:
+        // 客户端看到列表条目时对应提示已经存在
+        if (session) {
+            ViewMessage vm = ViewMessage::makeText(
+                ViewMessage::Role::Tip,
+                tipText(entry.info.node, entry.info.handle)
+            );
+            vm.collapsed                   = true;
+            vm.tip->interrupt              = ViewMessage::TipInterrupt{};
+            vm.tip->interrupt->interruptId = id;
+            vm.tip->interrupt->node        = entry.info.node;
+            vm.tip->interrupt->handle      = entry.info.handle;
+            vm.tip->interrupt->status      = ViewMessage::TipInterruptStatus::Pending;
+            vm.id                          = session->appendViewMessage(vm);
+            entry.tipMsgId                 = vm.id;
+            session->flushViewMessages();
+        }
+        entries_.emplace(id, std::move(entry));
+        order_.push_back(id);
+        publishList();
+        // 待处理记录随会话写入会话库: 重启 / 重新加载后还能接着处理
+        persistSession(ask.sessionId, session);
+    }
 
     // ---- 等应答 ----
     // 取消令牌用 fork 出来的子令牌: 它单独绑到本容器的 io 线程上, 不干扰原令牌
@@ -170,10 +243,14 @@ asio::awaitable<utilxx_base::Json> PendingInterruptCenter::ask(
         static_cast<void>(waitOp->bind_executor(host_.ioCtx()->get_executor()));
     }
 
-    // 超时定时器: 到点后把这条中断记为超时并叫醒等待方
+    // 超时定时器: 有截止时间就按剩余时长等 (重启恢复后接着原截止时间算)
     std::shared_ptr<asio::steady_timer> timer;
-    if (ask.timeout.count() > 0) {
-        timer = std::make_shared<asio::steady_timer>(host_.ioCtx()->get_executor(), ask.timeout);
+    if (deadlineMs > 0) {
+        const int64_t remainingMs = deadlineMs > nowMs() ? deadlineMs - nowMs() : 0;
+        timer = std::make_shared<asio::steady_timer>(
+            host_.ioCtx()->get_executor(),
+            std::chrono::milliseconds{remainingMs}
+        );
         timer->async_wait([this, id, channel](const ErrorCode& ec) {
             if (ec) {
                 return; // 已收到答案或已停止
@@ -286,6 +363,11 @@ bool PendingInterruptCenter::resolve(
     }
     const auto status = canceled ? PendingInterruptStatus::Canceled
                                  : PendingInterruptStatus::Handled;
+    // 恢复后还没人重新询问 (channel 为空): 先记下结果, 等重新询问时直接取用
+    if (!entry.channel) {
+        storedAnswers_[answerKeyOf(entry.info.sessionId, entry.info.node, entry.info.handle)]
+            = StoredAnswer{valuesObj, canceled};
+    }
     finish(
         interruptId,
         status,
@@ -435,6 +517,117 @@ void PendingInterruptCenter::finish(
         entry.info.node
     );
     publishList();
+    // 待处理记录写回会话库 (去掉已结束的这一条)
+    persistSession(entry.info.sessionId, entry.session);
+}
+
+void PendingInterruptCenter::persistSession(
+    std::string_view                sessionId,
+    const std::shared_ptr<Session>& session
+) {
+    if (!session || sessionId.empty()) {
+        return;
+    }
+    utilxx_base::Json arr = utilxx_base::Json::array();
+    for (const auto id : order_) {
+        auto it = entries_.find(id);
+        if (it == entries_.end()) {
+            continue;
+        }
+        const auto& e = it->second;
+        if (e.info.sessionId != sessionId) {
+            continue;
+        }
+        arr.push_back(utilxx_base::Json{
+            {"interruptId", e.info.interruptId},
+            {"agentId", e.info.agentId        },
+            {"sessionId", e.info.sessionId    },
+            {"agentType", e.info.agentType    },
+            {"node", e.info.node              },
+            {"handle", e.info.handle          },
+            {"argJson", e.info.argJson        },
+            {"createdAtMs", e.info.createdAtMs},
+            {"deadlineMs", e.info.deadlineMs  },
+            {"tipMsgId", e.tipMsgId           },
+        });
+    }
+    // 空数组时删掉该键 (setMetaText 空值删除)
+    session->setMetaText(kMetaPendingInterrupts, arr.empty() ? std::string{} : arr.dump());
+}
+
+void PendingInterruptCenter::restoreSession(const std::shared_ptr<Session>& session) {
+    if (!session) {
+        return;
+    }
+    const std::string raw = session->metaText(kMetaPendingInterrupts);
+    if (raw.empty()) {
+        return;
+    }
+    utilxx_base::Json arr;
+    utilxx_base::catchError<bool>(
+        [&]() -> bool {
+            arr = utilxx_base::Json::parse(raw);
+            return true;
+        },
+        [&](std::string errmsg) -> bool {
+            XX_LOGW("[interrupt] pending records parse failed: {}", errmsg);
+            return false;
+        }
+    );
+    if (!arr.is_array()) {
+        return;
+    }
+    bool added = false;
+    for (const auto& item : arr) {
+        if (!item.is_object()) {
+            continue;
+        }
+        const int64_t id = item.value("interruptId", int64_t{0});
+        if (id <= 0 || entries_.contains(id)) {
+            continue;
+        }
+        Entry entry;
+        entry.info.agentId      = item.value("agentId", std::string{});
+        entry.info.sessionId    = item.value("sessionId", std::string{});
+        entry.info.interruptId  = id;
+        entry.info.agentType    = item.value("agentType", std::string{});
+        entry.info.sessionTitle = session->title();
+        entry.info.node         = item.value("node", std::string{});
+        entry.info.handle       = item.value("handle", std::string{});
+        entry.info.argJson      = item.value("argJson", std::string{});
+        entry.info.createdAtMs  = item.value("createdAtMs", int64_t{0});
+        entry.info.deadlineMs   = item.value("deadlineMs", int64_t{0});
+        entry.tipMsgId          = item.value("tipMsgId", std::string{});
+        entry.session           = session;
+        // ui 描述从参数里取回 (结果文本要用); 解析失败时留空
+        utilxx_base::catchError<bool>(
+            [&]() -> bool {
+                const auto arg = middleware::InterruptHandleArg::fromJson(
+                    utilxx_base::Json::parse(entry.info.argJson)
+                );
+                if (arg.has_value() && !arg->ui.empty()) {
+                    entry.ui = arg->ui.toJson();
+                }
+                return true;
+            },
+            [&](std::string) -> bool {
+                return false;
+            }
+        );
+        // channel 为空: 等对应轮次重新询问时接上 (或用户先答复时记入 storedAnswers_)
+        nextId_ = std::max(nextId_, id + 1);
+        entries_.emplace(id, std::move(entry));
+        order_.push_back(id);
+        added = true;
+    }
+    if (added) {
+        XX_LOGI(
+            "[interrupt] restored {} pending interrupt(s) for session `{}`",
+            order_.size(),
+            session->title()
+        );
+        publishList();
+    }
 }
 
 } // namespace agent

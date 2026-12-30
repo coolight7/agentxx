@@ -463,6 +463,48 @@ std::string SessionStore::sessionTitleSource(std::string_view sessionId) {
     return impl_->catalog.titleSource(sessionId);
 }
 
+std::string SessionStore::metaText(std::string_view sessionId, std::string_view key) {
+    std::string out;
+    if (sessionId.empty() || key.empty()) {
+        return out;
+    }
+    impl_->db.readOp(sessionId, "metaText", [&](agentxx::util::SqliteDb& db) {
+        auto stmt = db.prepare("SELECT value FROM meta WHERE key = ?");
+        stmt.bindText(1, key);
+        if (stmt.step()) {
+            out = stmt.columnText(0);
+        }
+    });
+    return out;
+}
+
+bool SessionStore::setMetaText(
+    std::string_view sessionId,
+    std::string_view key,
+    std::string_view value
+) {
+    if (sessionId.empty() || key.empty()) {
+        return false;
+    }
+    return impl_->db.writeOp(sessionId, "setMetaText", [&](agentxx::util::SqliteDb& db) {
+        if (value.empty()) {
+            auto stmt = db.prepare("DELETE FROM meta WHERE key = ?");
+            stmt.bindText(1, key);
+            while (stmt.step()) {
+            }
+            return;
+        }
+        auto stmt = db.prepare(
+            "INSERT INTO meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        );
+        stmt.bindText(1, key);
+        stmt.bindText(2, value);
+        while (stmt.step()) {
+        }
+    });
+}
+
 bool SessionStore::setSessionTitle(std::string_view sessionId, std::string_view title) {
     if (title.empty()) {
         return false;

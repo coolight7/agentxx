@@ -12,39 +12,8 @@ namespace middleware {
 
 namespace {
 
-/// 注入给模型的 subagent tool 薄封装 (实际执行委托给中间件持有的
-/// SubAgentManagerTool 单实例)
-/// - 中间件自身持有 shared_ptr<SubAgentManagerTool> (生命周期 + 事件总线
-///   服务注册), 而 toolcalls 中的 unique_ptr 会在
-///   BaseAgent::initMiddlewareTools 被 move 进 engine, 故此处为委托封装,
-///   而非直接放入同一对象 (两处共享同一实例, 行为一致)
-class SubAgentDelegatingTool : public agentxx::tools::XXToolBase {
-public:
-
-    SubAgentDelegatingTool(
-        std::weak_ptr<agentxx::agent::AgentContext>          in_agentContext,
-        std::shared_ptr<agentxx::tools::SubAgentManagerTool> in_tool
-    ) :
-        agentxx::tools::XXToolBase("subagent_manager", std::move(in_agentContext)),
-        tool_(std::move(in_tool)) {}
-
-    std::string get_name() const override {
-        return tool_->get_name();
-    }
-
-    neograph::ChatTool get_definition() const override {
-        return tool_->get_definition();
-    }
-
-    asio::awaitable<agentxx::util::ToolResult>
-        execute_async(const utilxx_base::Json& arguments) override {
-        co_return co_await tool_->execute_async(arguments);
-    }
-
-private:
-
-    std::shared_ptr<agentxx::tools::SubAgentManagerTool> tool_;
-};
+/// 默认 agent 模板名（`agent_type` 缺省值）
+constexpr std::string_view kDefaultAgentType = "agent_task";
 
 } // namespace
 
@@ -54,11 +23,11 @@ SubagentManagerMiddlewareHandle::SubagentManagerMiddlewareHandle(
     BaseMiddlewareHandle<_SubagentManagerMiddlewareState>("subagent_manager", in_agentContext) {
     auto agentCtx = agentContext.lock();
     // 先创建实际 subagent 管理工具 (单实例; 事件总线服务与 toolcall 执行共用),
-    // 再 applyConfig: applyConfig 按配置决定是否把委托工具注入 toolcalls,
-    // 依赖 tool 已存在 (注入的委托工具转发到同一实例)
+    // 再 applyConfig: applyConfig 按配置决定是否把 agent 会话工具注入 toolcalls,
+    // 依赖 tool 已存在 (注入的工具从它的 subAgentList 取模板清单)
     tool = std::make_shared<agentxx::tools::SubAgentManagerTool>("subagent_manager", agentContext);
-    // 注册默认 subagent 任务 (历史逻辑从 BaseAgent::initMiddleware 迁移)
-    const auto nodeName = std::string{"subagent_task"};
+    // 注册默认 agent 模板 (历史逻辑从 BaseAgent::initMiddleware 迁移)
+    const auto nodeName = std::string{kDefaultAgentType};
     tool->subAgentList.insert(std::make_pair(
         nodeName,
         std::make_shared<agentxx::tools::SubAgentNormalTask>(
@@ -83,9 +52,26 @@ void SubagentManagerMiddlewareHandle::applyConfig(
     // 重复调用幂等: 先清空已注入项再按配置决定
     toolcalls.clear();
     if (config->enableSubagent) {
-        // 启用: 注入 `agentxx_subagent` tool, 模型可发起子代理委派
-        toolcalls.push_back(std::make_unique<SubAgentDelegatingTool>(agentContext, tool));
-        XX_LOGD("subagent manager: tool `agentxx_subagent` injected (enableSubagent=true)");
+        // 启用: 注入 agent 会话三工具 (run / cancel / query), 模型可驱动 agent 会话
+        toolcalls.push_back(std::make_unique<agentxx::tools::AgentRunTool>(
+            "agent_run",
+            agentContext,
+            tool
+        ));
+        toolcalls.push_back(std::make_unique<agentxx::tools::AgentCancelTool>(
+            "agent_cancel",
+            agentContext,
+            tool
+        ));
+        toolcalls.push_back(std::make_unique<agentxx::tools::AgentQueryTool>(
+            "agent_query",
+            agentContext,
+            tool
+        ));
+        XX_LOGD(
+            "subagent manager: tools `agentxx_agent_run` / `agentxx_agent_cancel` / "
+            "`agentxx_agent_query` injected (enableSubagent=true)"
+        );
     }
 }
 

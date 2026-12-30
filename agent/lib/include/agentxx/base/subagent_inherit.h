@@ -8,7 +8,7 @@ namespace base {
 /// - 默认**全部关闭** = 轻量子代理 (现状行为): 只带内置/中间件工具,
 ///   不挂插件、不连 MCP、不注入父级 Skill/Memory/RAG
 /// - 由委派调用方按需打开 (`AgentHost::makeSubagentConfig` 的参数):
-///   `agentxx_subagent` 工具把全部打开, 让子代理与主会话拥有同一套工具;
+///   `agentxx_agent_run` 建的 agent 会话把全部打开, 让 agent 会话与主会话拥有同一套工具;
 ///   上下文压缩等内部路径保持缺省
 /// - 只影响"配置派生", 不影响子代理的隔离语义 (独立会话上下文、独立节点)
 struct SubagentInherit {

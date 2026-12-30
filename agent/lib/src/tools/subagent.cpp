@@ -99,7 +99,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
                                 : std::nullopt,
                 // 指定运行 session (同上下文模式): 空时保持默认独立 subagent 线程
                 .sessionId = t.value("sessionId", std::string{}),
-                // 续跑已有子代理会话: 来自上一次结果里的 `[subagent session: ...]`
+                // 续跑已有子代理会话: 来自上一次结果里的 `[agent session: ...]`
                 .resumeSessionId = t.value("session_id", std::string{}),
                 // 工具策略 (无工具/继承父/自定义): 缺省不设置 (子代理默认全部)
                 .tools = (t.contains("tools") && t["tools"].is_array())
@@ -133,7 +133,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
                                 ? std::optional<utilxx_base::Json>{arg["messages"]}
                                 : std::nullopt,
             .sessionId    = arg.value("sessionId", std::string{}),
-            // 续跑已有子代理会话: 来自上一次结果里的 `[subagent session: ...]`
+            // 续跑已有子代理会话: 来自上一次结果里的 `[agent session: ...]`
             .resumeSessionId = arg.value("session_id", std::string{}),
             .tools        = (arg.contains("tools") && arg["tools"].is_array())
                                 ? std::optional<utilxx_base::Json>{arg["tools"]}
@@ -475,8 +475,7 @@ asio::awaitable<agentxx::util::ToolResult>
         }
     }
 
-    // 子代理始终同步返回结果: 要后台跑由 `agentxx_async_run` 提交
-    // (`tool="agentxx_subagent"` + 同样的参数), 不再随 `async_work.enable` 改变形态
+    // 内部路径 (上下文压缩、事件等待等) 始终同步返回结果: 要后台跑由 `agentxx_async_run` 提交工具调用
 
     // 中断参数: tasks 数组 (首次调用写入 graphData, 恢复时从中断结果提取)
     auto buildInterruptArg = [&]() {
@@ -691,6 +690,319 @@ void SubAgentManagerTool::unregisterFromBus() {
         }
     }
     registeredBus_.reset();
+}
+
+// ===========================================================================
+// agent 会话工具 (agentxx_agent_run / agentxx_agent_cancel / agentxx_agent_query)
+// ===========================================================================
+
+AgentSessionToolBase::AgentSessionToolBase(
+    std::string_view                            in_nodeName,
+    std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
+    std::shared_ptr<SubAgentManagerTool>        in_manager
+) :
+    XXToolBase(in_nodeName, in_agentContext, false, false),
+    manager_(std::move(in_manager)) {}
+
+std::vector<std::string> AgentSessionToolBase::agentTypeNames() const {
+    std::vector<std::string> names;
+    if (!manager_) {
+        return names;
+    }
+    for (const auto& item : manager_->subAgentList) {
+        names.push_back(item.first);
+    }
+    return names;
+}
+
+std::string AgentSessionToolBase::agentTypeDepicts() const {
+    std::ostringstream oss;
+    if (!manager_) {
+        return {};
+    }
+    for (const auto& item : manager_->subAgentList) {
+        oss << fmt::format(
+            "`{}`: {}\n",
+            item.first,
+            item.second ? item.second->depict : std::string{}
+        );
+    }
+    return oss.str();
+}
+
+namespace {
+
+/// 工具参数里的调用方会话 id (执行层注入的 `sessionId`, 模型侧不声明)
+std::string callerSessionIdOf(const utilxx_base::Json& arguments) {
+    return arguments.value("sessionId", std::string{});
+}
+
+} // namespace
+
+std::string AgentRunTool::get_name() const {
+    return "agentxx_agent_run";
+}
+
+neograph::ChatTool AgentRunTool::get_definition() const {
+    auto        agentPtr = agentContext.lock();
+    const auto& prompt   = agentPtr->agentConfig->prompt.toolPrompt[get_name()];
+
+    utilxx_base::Json params = utilxx_base::Json{
+        {"type", "object"},
+        {
+         "properties",
+         {
+                {
+                    "agentSessionId",
+                    {
+                        {"type", "string"},
+                        {"description", prompt.getArg("agentSessionId")},
+                    },
+                },
+                {
+                    "agent_type",
+                    {
+                        {"type", "string"},
+                        // 注意: 必须用圆括号直接初始化 (而非 {} 列表初始化),
+                        // 否则重载决议会优先选择 initializer_list 构造函数,
+                        // 把 vector 包成单个元素产生 [[...]] 嵌套数组,
+                        // 生成非法 enum schema 导致严格校验的上游 (如 gpt-5.6-luna) HTTP 400
+                        {"enum", utilxx_base::Json(agentTypeNames())},
+                        {
+                            "description",
+                            fmt::format(
+                                "{}\n{}",
+                                prompt.getArg("agent_type"),
+                                agentTypeDepicts()
+                            ),
+                        },
+                    },
+                },
+                {
+                    "message",
+                    {
+                        {"type", "string"},
+                        {"description", prompt.getArg("message")},
+                    },
+                },
+            },
+         },
+        {"required", utilxx_base::Json::array({"message"})},
+    };
+    return {"agentxx_agent_run", prompt.depict, agentxx::util::toNeographJson(params)};
+}
+
+asio::awaitable<agentxx::util::ToolResult>
+    AgentRunTool::execute_async(const utilxx_base::Json& arguments) {
+    auto agentCtxPtr = agentContext.lock();
+    if (!agentCtxPtr) {
+        throw std::runtime_error{"AgentContext not available"};
+    }
+    const auto message = arguments.value("message", std::string{});
+    if (message.empty()) {
+        throw std::invalid_argument{"Arg `message` is empty"};
+    }
+    auto agentType = arguments.value("agent_type", std::string{});
+    if (agentType.empty()) {
+        agentType = "agent_task";
+    }
+    if (!manager_ || manager_->subAgentList.find(agentType) == manager_->subAgentList.end()) {
+        std::string names;
+        for (const auto& name : agentTypeNames()) {
+            if (!names.empty()) {
+                names += ",";
+            }
+            names += name;
+        }
+        throw std::invalid_argument{
+            fmt::format("Arg `agent_type` is not one of [{}]", names)
+        };
+    }
+    if (!agentCtxPtr->bus) {
+        co_return agentxx::util::ToolResult::fail("agent bus not available");
+    }
+    events::ReqAgentRun req;
+    req.agentSessionId = arguments.value("agentSessionId", std::string{});
+    req.agentType      = agentType;
+    req.message        = message;
+    req.callerSessionId = callerSessionIdOf(arguments);
+    // 请求不限制超时: agent 会话可能要跑很久 (还可能停下来等用户处理中断)
+    auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentRun, events::RespAgentRun>(
+        events::Topic::AgentRun,
+        std::move(req),
+        std::chrono::milliseconds{0}
+    );
+    if (!resp.has_value()) {
+        co_return agentxx::util::ToolResult::fail(
+            fmt::format("agent service request failed: {}", resp.error())
+        );
+    }
+    const auto& r = *resp;
+    if (r.hasError) {
+        co_return agentxx::util::ToolResult::fail(
+            r.errorMessage.empty() ? std::string{"agent session failed"} : r.errorMessage
+        );
+    }
+    if (r.canceled) {
+        co_return agentxx::util::ToolResult::canceled(
+            r.errorMessage.empty() ? std::string{"agent session canceled"} : r.errorMessage
+        );
+    }
+    std::string text = r.content;
+    if (!r.agentSessionId.empty()) {
+        if (!text.empty()) {
+            text += "\n\n";
+        }
+        text += renderAgentSessionFooter(r.agentSessionId);
+    }
+    co_return agentxx::util::ToolResult::ok(std::move(text));
+}
+
+std::string AgentCancelTool::get_name() const {
+    return "agentxx_agent_cancel";
+}
+
+neograph::ChatTool AgentCancelTool::get_definition() const {
+    auto        agentPtr = agentContext.lock();
+    const auto& prompt   = agentPtr->agentConfig->prompt.toolPrompt[get_name()];
+
+    utilxx_base::Json params = utilxx_base::Json{
+        {"type", "object"},
+        {
+         "properties",
+         {
+                {
+                    "agentSessionId",
+                    {
+                        {"type", "string"},
+                        {"description", prompt.getArg("agentSessionId")},
+                    },
+                },
+                {
+                    "reason",
+                    {
+                        {"type", "string"},
+                        {"description", prompt.getArg("reason")},
+                    },
+                },
+            },
+         },
+        {"required", utilxx_base::Json::array({"agentSessionId"})},
+    };
+    return {"agentxx_agent_cancel", prompt.depict, agentxx::util::toNeographJson(params)};
+}
+
+asio::awaitable<agentxx::util::ToolResult>
+    AgentCancelTool::execute_async(const utilxx_base::Json& arguments) {
+    auto agentCtxPtr = agentContext.lock();
+    if (!agentCtxPtr) {
+        throw std::runtime_error{"AgentContext not available"};
+    }
+    const auto agentSessionId = arguments.value("agentSessionId", std::string{});
+    if (agentSessionId.empty()) {
+        throw std::invalid_argument{"Arg `agentSessionId` is empty"};
+    }
+    if (!agentCtxPtr->bus) {
+        co_return agentxx::util::ToolResult::fail("agent bus not available");
+    }
+    events::ReqAgentCancel req;
+    req.agentSessionId = agentSessionId;
+    req.reason         = arguments.value("reason", std::string{});
+    auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentCancel, events::RespAgentCancel>(
+        events::Topic::AgentCancel,
+        std::move(req),
+        std::chrono::milliseconds{0}
+    );
+    if (!resp.has_value()) {
+        co_return agentxx::util::ToolResult::fail(
+            fmt::format("agent service request failed: {}", resp.error())
+        );
+    }
+    if (!resp->ok) {
+        co_return agentxx::util::ToolResult::fail(
+            resp->message.empty() ? std::string{"cancel failed"} : resp->message
+        );
+    }
+    co_return agentxx::util::ToolResult::ok(
+        resp->message.empty() ? std::string{"canceled"} : resp->message
+    );
+}
+
+std::string AgentQueryTool::get_name() const {
+    return "agentxx_agent_query";
+}
+
+neograph::ChatTool AgentQueryTool::get_definition() const {
+    auto        agentPtr = agentContext.lock();
+    const auto& prompt   = agentPtr->agentConfig->prompt.toolPrompt[get_name()];
+
+    utilxx_base::Json params = utilxx_base::Json{
+        {"type", "object"},
+        {
+         "properties",
+         {
+                {
+                    "agentSessionId",
+                    {
+                        {"type", "string"},
+                        {"description", prompt.getArg("agentSessionId")},
+                    },
+                },
+                {
+                    "opt",
+                    {
+                        {"type", "string"},
+                        {"enum", utilxx_base::Json::array({"info", "interrupt", "result"})},
+                        {"description", prompt.getArg("opt")},
+                    },
+                },
+            },
+         },
+        {"required", utilxx_base::Json::array({"agentSessionId"})},
+    };
+    return {"agentxx_agent_query", prompt.depict, agentxx::util::toNeographJson(params)};
+}
+
+asio::awaitable<agentxx::util::ToolResult>
+    AgentQueryTool::execute_async(const utilxx_base::Json& arguments) {
+    auto agentCtxPtr = agentContext.lock();
+    if (!agentCtxPtr) {
+        throw std::runtime_error{"AgentContext not available"};
+    }
+    const auto agentSessionId = arguments.value("agentSessionId", std::string{});
+    if (agentSessionId.empty()) {
+        throw std::invalid_argument{"Arg `agentSessionId` is empty"};
+    }
+    auto opt = arguments.value("opt", std::string{});
+    if (opt.empty()) {
+        opt = "info";
+    }
+    if (opt != "info" && opt != "interrupt" && opt != "result") {
+        throw std::invalid_argument{"Arg `opt` must be one of [info, interrupt, result]"};
+    }
+    if (!agentCtxPtr->bus) {
+        co_return agentxx::util::ToolResult::fail("agent bus not available");
+    }
+    events::ReqAgentQuery req;
+    req.agentSessionId  = agentSessionId;
+    req.opt             = opt;
+    req.callerSessionId = callerSessionIdOf(arguments);
+    auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentQuery, events::RespAgentQuery>(
+        events::Topic::AgentQuery,
+        std::move(req),
+        std::chrono::milliseconds{0}
+    );
+    if (!resp.has_value()) {
+        co_return agentxx::util::ToolResult::fail(
+            fmt::format("agent service request failed: {}", resp.error())
+        );
+    }
+    if (!resp->ok) {
+        co_return agentxx::util::ToolResult::fail(
+            resp->errorMessage.empty() ? std::string{"query failed"} : resp->errorMessage
+        );
+    }
+    co_return agentxx::util::ToolResult::ok(resp->data.dump());
 }
 
 }; // namespace tools
