@@ -123,7 +123,7 @@
     - ✅支持依托`事件`实现异步获取结果
     - ✅返回值自动转换字符编码到 utf8
     - ✅部分Tool支持连续重复调用检查
-    - ✅Sub-Agent (启动子agent，支持批量并发执行，并保证返回顺序正确)
+    - ✅agent 会话工具 (`agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query`：在独立 agent 会话上跑消息、取消当前轮、查询状态与待处理中断，可续跑同一会话)
     - ✅filesystem (`同步`/`asio io_uring/IOCP 协程异步` 文件读写、超时限制)
         - list (file/dir/recursive-dir/limit)
         - read (full / offset-limit)
@@ -190,11 +190,10 @@
     - Toolcall/LLM 节点异常时 自动判断保留已生成的消息、补充添加消息到上下文，保持角色消息顺序正确
     - 轮次开始时，自动检查和修复消息上下文角色顺序和内容
     - 保持 Middleware 拦截执行的顺序和异常处理正确
-- ✅**Sub-Agent**
-    - 依托 `Toolcall` 实现, 允许 llm/代码 异步启动 SubAgent
-    - Toolcall 支持并发，因此支持同时启动运行多个 Subagent
-    - 内置实现:
-        - subagent_task (仅隔离上下文, 默认注册名; 支持批量 tasks 并行委派)
+- ✅**agent 会话 (Sub-Agent)**
+    - 模型经 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 新建或续跑独立 agent 会话 (隔离上下文, 模板由 `agent_type` 选取, 默认注册 `agent_task`)
+    - 会话由主程序的会话登记表持有: 运行中可继续投递消息 (下一次模型调用前注入输入), 取消只停当前轮不清空队列, 空闲 5 分钟回收、最多保留 5 个
+    - 支持并发: 多个工具调用可同时驱动不同 agent 会话; 后台运行走 `agentxx_async_run`
 - ✅**Middleware**
     - 支持层次化栈式拦截 (层层执行 start，压栈对应的 end，再逐层向外退栈执行 end) `agentCallStart`、`agentCallEnd`、`modelCallStart`、`modelCallEnd`、`toolCallStart`、`toolCallEnd`
     - 实际栈: SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint

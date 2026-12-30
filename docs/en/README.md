@@ -168,7 +168,7 @@
             - Character-based chunking
             - Structural chunking (recursive splitting for oversized chunks)
             - ⬜ Semantic chunking
-    - ✅ Sub-Agent (supports concurrent coroutine execution while preserving return order; default `subagent_task` with batched `tasks` parallelism)
+    - ✅ Agent session tools (`agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query`: run a message on an independent agent session, cancel the current turn, query state and pending interrupts; the same session can be continued)
     - `tool_skill_search` logic inlined as a lazy-retrieval template (not a standalone tool)
     - ✅ get_current_datetime (retrieves system timestamp, local time, and UTC time)
 - ✅ **Tree-Messages**
@@ -202,11 +202,10 @@
     - On node exceptions, automatically determines whether to retain generated messages and repairs context role sequence.
     - Validates and fixes role ordering and content at the start of each turn.
     - Ensures correct order of execution and error propagation across Middlewares.
-- ✅ **Sub-Agent**
-    - Implemented as a `Toolcall`, allowing the LLM or code to launch SubAgents asynchronously.
-    - Concurrent toolcalls enable parallel execution of multiple SubAgents.
-    - Built-in implementations:
-        - subagent_task (isolated context execution, default registered name; supports batched parallel delegation via `tasks`).
+- ✅ **Agent Session (Sub-Agent)**
+    - The model uses `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` to start or continue an independent agent session (isolated context, template picked by `agent_type`, default registered `agent_task`).
+    - Sessions are held by the host session registry: a running session accepts more messages (injected before the next model call), cancelling only stops the current turn without clearing the queue, idle sessions are reclaimed after 5 minutes and at most 5 are kept.
+    - Concurrent toolcalls can drive several agent sessions at once; background runs go through `agentxx_async_run`.
 - ✅ **Middleware**
     - Hierarchical stack interception: Executes `start` in order, pushes corresponding `end` onto stack, and unwinds stack upon completion: `agentCallStart`, `agentCallEnd`, `modelCallStart`, `modelCallEnd`, `toolCallStart`, `toolCallEnd`.
     - Actual stack: SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint.

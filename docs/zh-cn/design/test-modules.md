@@ -11,7 +11,7 @@ path/to/agentxx_test --fail-fast        # 遇到失败立即终止
 path/to/agentxx_test string_util regex  # 只跑指定模块
 ```
 
-模块总数: 160 (同步 79 / 异步 81)
+模块总数: 161 (同步 79 / 异步 82)
 
 | 模块 | 调度 | 构建 |
 |---|---|---|
@@ -108,6 +108,7 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `subagent_bus` | 异步 | 通用 |
 | `subagent_tool` | 异步 | 通用 |
 | `agent_host` | 异步 | 通用 |
+| `agent_session` | 异步 | 通用 |
 | `string_tools` | 异步 | 通用 |
 | `math_tools` | 异步 | 通用 |
 | `share_store` | 异步 | 通用 |

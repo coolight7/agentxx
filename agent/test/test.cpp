@@ -2,6 +2,7 @@
 #include "agentxx-test/core/test_acp.h"
 #include "agentxx-test/core/test_agent.h"
 #include "agentxx-test/core/test_agent_host.h"
+#include "agentxx-test/core/test_agent_session.h"
 #include "agentxx-test/core/test_aho_corasick.h"
 #include "agentxx-test/core/test_anthropic_provider.h"
 #include "agentxx-test/core/test_assembly_snapshot.h"

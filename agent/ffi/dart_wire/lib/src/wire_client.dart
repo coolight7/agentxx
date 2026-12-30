@@ -184,18 +184,22 @@ class AgentxxWireClient {
     send(WireSelectModel(sessionId: sessionId, model: model));
   }
 
-  /// 应答中断 (`interrupt_request` 的 `id`; [values] 是表单值的 JSON)
+  /// 应答一条待处理中断 ([interruptId] 取自 pending_interrupts 条目;
+  /// [values] 是表单结果对象; `canceled` 为 true 表示取消这条中断)
   void respondInterrupt(
     int interruptId,
     Object? values, {
+    bool canceled = false,
     int requestId = 0,
     String agentId = '',
+    String? targetSessionId,
   }) {
     send(WireInterruptResponse(
       agentId: agentId,
-      sessionId: sessionId,
-      id: interruptId,
+      sessionId: targetSessionId ?? sessionId,
+      interruptId: interruptId,
       result: values,
+      canceled: canceled,
       requestId: requestId,
     ));
   }

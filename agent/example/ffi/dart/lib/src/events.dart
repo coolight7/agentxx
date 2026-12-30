@@ -7,8 +7,9 @@
 ///           "arguments","result","hasError","tipType",...}
 /// - delta_text_batch: {"msgId","kind","text"}  (合批窗口内的文本增量)
 /// - turn_result: {"sessionId","hasError","errorMessage"(可选),"interrupted"}
-/// - interrupt_request: {"interruptId","sessionId","node","value",
-///                       "argJson": "<内嵌 JSON 字符串>"}
+/// - interrupt_request: {"interruptId","agentId","sessionId","agentType",
+///                       "sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}
+///   ("argJson" 是内嵌 JSON 字符串; 条目来自服务端待处理中断列表)
 library;
 
 import 'dart:convert';
@@ -308,10 +309,14 @@ class InterruptReqEvent extends AgentEvent {
   }
 
   int get interruptId => (raw['interruptId'] as num?)?.toInt() ?? 0;
+  String get agentId => raw['agentId'] as String? ?? '';
+  String get sessionId => raw['sessionId'] as String? ?? '';
+  String get agentType => raw['agentType'] as String? ?? '';
+  String get sessionTitle => raw['sessionTitle'] as String? ?? '';
   String get node => raw['node'] as String? ?? '';
-
-  /// 触发中断的原始值 (权限中断时为工具调用参数 JSON 文本)
-  String get value => raw['value'] as String? ?? '';
+  String get handle => raw['handle'] as String? ?? '';
+  int get createdAtMs => (raw['createdAtMs'] as num?)?.toInt() ?? 0;
+  int get deadlineMs => (raw['deadlineMs'] as num?)?.toInt() ?? 0;
 
   /// 中断名: "permission" | "subagent" | 自定义输入收集 ...
   String interruptName = '';

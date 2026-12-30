@@ -100,11 +100,13 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `agentxx_codegraph_path` | 查找两符号间的调用流程径 |
 | | 实际注册 5 工具 (search/context/callers/callees/path; 日志 `loaded (6 tools)` 中的第 6 个是 client 侧 Info 段, 非 agent 工具); 仅当该插件经 yaml `plugin.list` 段配置加载且编译启用 `AGENTXX_ENABLE_PLUGIN_CODEGRAPH` 时注册 |
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
-| **子代理** | `agentxx_subagent` | 创建和管理子代理执行委派任务 (单任务字段 subagent/message, 或批量 tasks 数组并行; 由 SubagentManager 中间件持有单实例注入, 默认注册 `subagent_task`); 子代理会话的存储跟随创建者主会话的会话存储开关, 结果末尾附 `[subagent session: <id>]`, 把 id 作为 `session_id` 传回可续跑同一个子代理会话 |
+| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (默认注册 `agent_task`); 等包含这条消息的轮次跑完后返回结果, 末尾附 `[agent session: <id>]`; 会话由主程序的会话登记表持有, 空闲 5 分钟回收、最多保留 5 个 |
+| | `agentxx_agent_cancel` | 取消 agent 会话当前正在跑的轮次 (只取消当前轮, 队列置为暂停不清空, 下一次 `run` 解除暂停) |
+| | `agentxx_agent_query` | 查询 agent 会话 (`opt` = info / interrupt / result): 状态、待处理中断列表、最近一轮结果 |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
 | **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入 / `event:` 事件值与后台任务结果), 各命名空间的 id 在同一会话里独立编号; 存储只属于会话 |
 | **事件/后台** | `agentxx_async_emit` | 发布值 / 结束事件流 (`value` + `end`)；能不能发由事件创建时声明的发布者决定 |
-| | `agentxx_async_run` | 把**一次工具调用**放后台跑 (`agentxx_subagent` 也一样按普通工具提交), `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
+| | `agentxx_async_run` | 把**一次工具调用**放后台跑 (`agentxx_agent_run` 也一样按普通工具提交), `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
 | | `agentxx_async_query` | 查本会话的后台任务 (`group` 六档 / `id` 单条, 含结果正文; 延时中的项开头 `*`) |
 | | `agentxx_async_await` | 阻塞本轮等某条任务 (`timeoutMs` 默认 30s, 上限 5min) |
 | | `agentxx_async_manager` | `opt`=`cancel` 取消任务, `opt`=`delay` 改起跑延时, `0` = 去掉; `id` 是 id 数组 |
@@ -182,7 +184,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
-| **SubagentManagerMiddleware** | 子代理委派管理: 持有 `SubAgentManagerTool` 单实例 (`agentxx_subagent`), 按 yaml `subagent.enable` 决定是否注入给模型; 事件总线服务 `service.subagent.execute` 始终注册 (供上下文压缩等内部路径调用) |
+| **SubagentManagerMiddleware** | agent 会话管理: 持有 `SubAgentManagerTool` 单实例 (`agentxx_subagent` 执行服务, `service.subagent.execute` 始终注册供上下文压缩等内部路径调用), 按 yaml `subagent.enable` 决定是否向模型注入 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 三个工具 |
 | **AgentHost** | 进程级 agent 主程序: 主 agent 与子代理平等注册 (AgentNode), 派生独立 agent 运行子代理, 在根与每个子代理的全局总线上 serve service.subagent (委派扁平化: 嵌套委派与根委派同路径), 强制深度/并发预算, HostBus 跨 agent 消息路由, 生命周期回收 |
 | **EventBridge** | 将 GraphEngine 事件翻译为 EventBus 强类型事件 |
 | **LogPrint** | 调试日志输出中间件 (条件编译，按配置控制日志级别) |
@@ -225,9 +227,9 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 后台任务由 `agentxx::agent::AsyncWorkManager` 管，它由 `AgentHost` 的 `AsyncWorkService` 持有，见
 `agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`：任务表 + 每队列 FIFO + 额度，
 额度由 `async_work.max_concurrent` 控制，默认 3，队列 = 创建者 agentId；不设排队条数/嵌套深度/
-全局上限。`agentxx_async_run {tool:"agentxx_subagent", args:{subagent, message, ...}}`
-把子代理工具放后台: 它按普通工具 (`kind=tool`) 执行, 参数、校验与结果跟直接调用完全一致;
-`agentxx_subagent` 自己就是同步语义；返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
+全局上限。`agentxx_async_run {tool:"agentxx_agent_run", args:{agent_type, message}}`
+把 agent 会话工具放后台: 它按普通工具 (`kind=tool`) 执行, 参数、校验与结果跟直接调用完全一致;
+`agentxx_agent_run` 自己就是同步语义；返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
 `kind=agent` 的 `asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`，
 其中 `opt` = `cancel` / `delay`，`id` 可以是数组；agent 关停走
 `AsyncWorkService::cancelByCreator`。
@@ -456,79 +458,109 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 内部路径与子代理的提示行 (错误、取消、中断、轮次统计) 与 `message_tip` 通道同样写入展示历史；
 主轮次 `runTurnAsync(io=nullptr)` 的 headless 调用保持原行为，不写提示行 (用户行、助手行、
 工具行照常写入)。子代理的展示历史留在自己的会话里 (创建者开启会话存储时一并写入磁盘,
-目录在创建者会话目录下的 `agent/` 里; 已存在的子代理会话可用 `session_id` 续跑)，后续要做查看可直接读会话展示历史，不需要另外维护一份记录。
+目录在创建者会话目录下的 `agent/` 里; 已存在的子代理会话可把它作为 `agentSessionId` 续跑)，后续要做查看可直接读会话展示历史，不需要另外维护一份记录。
 `runInternalAsync` 在核心返回后按原语义抛出取消或错误；`AgentHost::spawnOneTask` 用同一核心
 运行子代理，取消或未处理的中断按响应字段返回。
 
-#### Subagent 执行流程 (NodeInterrupt → 总线派发 → 主程序派生独立 agent)
+#### agent 会话执行流程 (agentxx_agent_run → 会话登记表 → 独立 agent)
+
+模型侧的三个工具由 `SubagentManagerMiddlewareHandle` 注入 (按 `AgentConfig::enableSubagent`):
+`agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query`。它们只经本 agent 的总线
+请求主程序的 agent 会话服务 (`agentxx.agent.service.agent.run` / `.cancel` / `.query`);
+`SubAgentManagerTool` (`agentxx_subagent`) 与 `service.subagent.execute` 保留给内部路径
+(上下文压缩、后台 `kind=agent` 任务等), 不再注入给模型。
 
 ```
-父 agent LLM 发起 agentxx_subagent (单任务 = tasks 数组含 1 项, 批量 = 多任务)
-  → SubagentManagerMiddlewareHandle (独立中间件, 持有 SubAgentManagerTool
-    单实例; 按 AgentConfig::enableSubagent 决定是否把 agentxx_subagent
-    注入 toolcalls, 事件总线服务始终注册)
-      → SubAgentManagerTool::execute_async
-          → 校验任务参数 (subagent 名合法 + message/messages 至少其一)
-          → MiddlewareContext::requestInterrupt: 首次存储中断参数 ({tasks: [...]})
-            到 graphData, 抛出 NodeInterrupt → engine checkpoint 暂停父图
+父 agent LLM 发起 agentxx_agent_run {agent_type?, agentSessionId?, message}
+  → AgentRunTool::execute_async → 总线请求 agentxx.agent.service.agent.run
+  → AgentHost::runAgentSession
+      → agentSessionId 空: createAgentSession 新建登记 (派生 agent 节点 + 会话)
+      → 非空: 内存里有登记则复用; 没有则 loadAgentSession 从会话库加载 (会话不存在时返回错误)
+      → 目标空闲: 消息进 Session 队列, 解除暂停, 启动驱动循环
+      → 目标正在跑 / 等中断: 登记为 next-step 待注入输入 (下一次 modelcall 注入), 不开新轮
+      → 等包含这条消息的轮次跑完 (驱动循环退出) 后返回; 正常结果末尾附 [agent session: <id>]
+  → driveAgentSession (每个会话一个驱动循环)
+      → 反复从 Session 队列取消息, 经统一轮次核心 runSessionTurnAsync 跑一轮
+      → 干净结束: 队列空则 Idle, 非空继续; 失败 / 取消 / 中断未处理 置 Paused
+      → 退出时唤醒等待者; Session::inputSink 指向容器入口, 事件投递与轮末残留
+        next-step 输入经它提升为下一轮队列条目 (与主会话同一路径)
+  → 派生配置 makeSubagentConfig(full()): 继承创建者插件 / 工具 / MCP / Skill / Memory,
+      toolWhitelist = 创建者工具, 开上下文压缩, 会话存储跟随创建者会话存储开关
+      ({创建者存储根}/{创建者会话 id}/agent), 工作目录与 worktree 跟随创建者会话,
+      继承权限运行时状态 (记住的规则 / 完全授权 / 会话隔离), 模型按 model.use.subagent 固定
+  → 中断与权限: 会话自己的总线上注册应答器, 询问进 AgentHost 的待处理中断表
+      (与主会话同一张表: 写源会话 Tip、推全量待处理列表, 客户端按
+       agentId + sessionId + interruptId 应答; 超时 / 源会话终止时失效)
+  → 取消: 触发当前轮的取消令牌, 队列置 Paused (不清空、不自动开轮),
+      会话名下待处理中断按取消结束; 下一次 run 解除暂停
+  → 查询: info (状态 / 队列长度 / 最近结果) / interrupt (待处理中断) /
+      result (最近一轮助手正文); 冷会话 (只在会话库里) 只读会话库, 不加载 agent
+  → 回收: 空闲 5 分钟 (agentSessionIdleTimeout) 或超过上限 5 个 (maxAgentSessions)
+      时销毁最久未用的空闲会话; 正在跑的会话不回收; 创建者销毁时级联销毁它的会话
+```
+
+- agent 会话的会话 id 新建时为 `agent_<agent_type>_<agentId>_<seq>`; 结果末尾附
+  `[agent session: <id>]`, 把它作为 `agentSessionId` 传给 `agentxx_agent_run` 可续跑同一个会话
+  (内存没有时先从会话库加载; 会话库里也没有则返回会话不存在)
+- 会话存储跟随创建者主会话的 `enableSessionStore`: 开启时写到
+  `{创建者存储根}/{创建者会话 id}/agent/{agent 会话 id}` (删除父会话目录时一并清理);
+  没开存储时只在内存, 回收即消失
+- 从磁盘加载时只恢复会话库里有的内容 (LLM 上下文、展示历史、标题、待处理中断记录与
+  图 checkpoint); 事件记录、后台任务表、权限记住的规则、图执行的内存状态不恢复
+- 待处理中断记录 (meta `pending_interrupts`) 与图 checkpoint (meta `graph_checkpoint` /
+  `graph_pending_writes`) 随会话写入会话库: 重启或重新加载会话后按原 `deadlineMs` 恢复等待,
+  回答后从中断处继续执行
+
+#### 内部委派流程 (NodeInterrupt → 总线派发 → 主程序派生独立 agent)
+
+以下流程是内部路径 (上下文压缩等) 与旧子代理委派共用的实现: 经 `ReqSubagentBatch` /
+`service.subagent.execute` 派发独立 agent, 一次运行结束即回收节点。
+
+```
+内部调用方 (上下文压缩等) 发起 ReqSubagentBatch / service.subagent.execute
+  → SubAgentManagerTool (单实例, service.subagent.execute 始终注册)
+      → 校验任务参数 (subagent 名合法 + message/messages 至少其一)
+      → MiddlewareContext::requestInterrupt: 首次存储中断参数 ({tasks: [...]})
+        到 graphData, 抛出 NodeInterrupt → engine checkpoint 暂停父图
   → AgentRunner (统一中断循环, 主 agent 与子代理共用同一实现):
       → 逐个解析 graphData 中的 interrupt args, 按 handle name 分派:
-        - "subagent" 中断 (统一批量语义): 解析 ReqSubagentBatch (共享实现
+        - "subagent" 中断: 解析 ReqSubagentBatch (共享实现
           parseSubagentBatchFromInterrupt), 经本 agent 的全局总线
-          service.subagent 请求委派 (旧单发 ReqSubagentStart 已合并)
+          service.subagent 请求委派
         - 其他中断 (权限询问等 HIL): 经会话总线 service.interrupt 请求,
-          超时取 IO 端点 interruptTimeout 配置 (子代理不共享父会话 IO 端点,
-          由派发方把父 IO 的超时值经 hooks.hilTimeout 传入); 根 agent 同时插入
-          一条中断头提示行 (Role::Tip)
+          超时取 IO 端点 interruptTimeout 配置; 等待与列表由待处理中断表负责
   → AgentHost::spawnBatch → spawnOneTask:
       → 每个任务派生"独立 agent" (独立 AgentContext / engine / SessionStore /
         中间件栈), 与主 agent 完全平等 (AgentNode); 配置由
         `makeSubagentConfig(parentConfig, SubagentInherit)` 派生:
         - **缺省 (inherit 全关)** = 轻量子代理: 不建 MCP 连接 / 不加载插件 /
           RAG / CodeGraph, 不注入父级 Skill/Memory; 会话存储跟随创建者主会话的
-          `enableSessionStore` (`session_store` 另设的键已删除); 模型在创建时按
-          `model.use.subagent` 固定到子代理会话 (未配置时用主模型)
-        - **inherit 全开** (`agentxx_subagent` 工具与 `agentxx_async_run` 的
-          子代理任务写的值) = 与主会话同一套插件 / 工具 / MCP / Skill / Memory:
-          继承 `pluginMountPolicy` / 名单 / 排除 / 挂载参数, 于是插件工具在子代理里
-          同样注册 (插件工具是 mount 时写进 per-agent ToolRegistry 的);
+          `enableSessionStore`; 模型在创建时按 `model.use.subagent` 固定到子代理会话
+        - **inherit 全开** = 与主会话同一套插件 / 工具 / MCP / Skill / Memory:
+          继承 `pluginMountPolicy` / 名单 / 排除 / 挂载参数;
           `tools: []` / `toolExecutionDisabled` 的纯文本运行即使要求继承也跳过
-          插件挂载 (挂了也用不上)
+          插件挂载
       → 工作目录与权限继承: 子代理配置的 work_dir 取父会话当前生效的工作目录
         (worktree 绑定 > 会话工作目录覆写 > agent 配置; 后台任务另用提交时的
         快照 spec.workDir); 子代理 init 后把父代理权限中间件的运行时状态复制
         过来 (注册过的规则历史、配置拒绝路径、默认动作、完全授权状态, 以及
         父会话的 worktree 会话隔离边界; 见 PermissionMiddlewareHandle::
         inheritRuntimeStateFrom)
-      → 主程序强制嵌套深度 (maxDepth) 与并发预算 (maxConcurrentSubagents)
       → 子代理构造完成后, 主程序在其全局总线上 serve service.subagent
-        (与根 agent 总线 attachRoot 挂接对称): 子代理作用域内的 "subagent"
-        中断 (嵌套委派) 经本总线请求, 与根委派完全同路径 (扁平化,
-        无逐级主程序函数直调)
-      → HIL 冒泡: 子代理会话共享父会话总线 (不共享父会话 IO 端点: 展示历史增量
-        不带会话 id, 共享 IO 会把子代理的展示消息发给父会话的客户端); 权限/
-        中断询问经总线直达父会话 IO 端点, HIL 超时用父 IO 端点的配置;
-        父会话从父 agent (parentAgentCtx) 的 SessionStore 查找, 嵌套时
-        是上一级子代理而非根
-      → 构造与运行配置与主 agent 对齐: 子代理经同一条 createAgentInstance
-        路径拿到容器的 io_context 与建在它上面的全局事件总线 (总线 executor
-        要有人 run); 子代理整轮经统一轮次核心 `BaseAgent::runSessionTurnAsync`
-        运行: AgentRunner 中断循环 (中断未完成时才报错)、EventBridge 展示历史、
-        取消令牌与快照登记、指标与轮次事件、轮末持久化都由核心处理; 子代理没有
-        IO 端点, 展示历史只写入自己的会话, 不向父会话推实时增量; 同上下文模式
-        与父会话共用 sessionId 与整段前缀, 不重复追加用户消息展示行, 也不发布
-        轮次事件
+        (与根 agent 总线 attachRoot 挂接对称): 嵌套委派与根委派完全同路径
+      → HIL 冒泡: 子代理会话共享父会话总线 (不共享父会话 IO 端点);
+        权限/中断询问经总线直达父会话 IO 端点 (主会话经 SessionRuntime 应答器
+        路由到待处理中断表), HIL 超时用父 IO 端点的配置
+      → 子代理整轮经统一轮次核心 `runSessionTurnAsync` 运行; 没有 IO 端点,
+        展示历史只写入自己的会话; 同上下文模式与父会话共用 sessionId 与整段前缀
       → 会话存储: 创建者开了会话存储时写到
-        `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}`
-        (会话 id 新建时生成, 后台任务用 asyncId; 同上下文模式与父会话共 id, 不建自己的库),
-        运行期间按存储根与会话 id 独占登记, 子代理回收时释放
-      → 续跑 (resumeSessionId 非空): 先校验目标会话存在 (不存在 / 未开存储 / 同时给了
-        同上下文 sessionId 都返回错误), 从会话库恢复历史后只把本次 message 追回成
-        user 消息; 新建或续跑都在响应里带回子代理会话 id
-      → 取消令牌传递: 父取消级联中止子代理 (engine run 取消)
+        `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}`,
+        运行期间按存储根与会话 id 独占登记, 回收时释放
+      → 续跑 (resumeSessionId 非空): 先校验目标会话存在, 从会话库恢复历史后只把
+        本次 message 追加成 user 消息; 新建或续跑都在响应里带回子代理会话 id
+      → 取消令牌传递: 父取消级联中止子代理
       → 进度经 hostBus agent.progress 发布, 结束经 agent.done 通知
-      → 运行结束 (成功/错误/取消) 主程序立即回收 AgentNode: 会话与中间件状态
-        随 AgentContext 析构整体释放, 无按 thread 累积泄漏
+      → 运行结束 (成功/错误/取消) 主程序立即回收 AgentNode
   → 结果经 interruptResult channel 写回 graphData
   → AgentRunner resume_async 恢复父图, execute_async 按
     (tool_call_id + "_") + (result_id | 任务序号) 提取结果返回
@@ -539,30 +571,18 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   `{创建者存储根}/{创建者会话 id}/agent/{子代理会话 id}` (目录在父会话目录下,
   删除父会话目录时一并清理); 目录名沿用会话库的清洗规则; 没开存储时不写盘、响应里
   不带会话 id
-- 续跑: `agentxx_subagent` 的 `session_id` (任务字段 `resumeSessionId`) 指定已有子代理
-  会话, 恢复历史后只追加本次 message; 带 `session_id` 时必须有 message 且不能同时
-  给 `messages`; 模型调用不认执行层注入的 `sessionId` (同上下文模式只给内部调用方)
-- 后台工具路径: `agentxx_subagent` 在后台任务里执行时 (参数带 `async_work_id`) 没有
-  父轮次可以中断, 直接经创建者总线请求 `subagent` 委派, 与 AgentRunner 的中断处理
-  同一条路; 结果文本末尾附 `[subagent session: <id>]`, 错误对象带 `sessionId` 字段
-- `agentxx_subagent` 工具在模型侧不接受 `system_prompt` / `tools` /
-  `enable_summarization` 三个参数: 工具自己填成调用会话当前的系统提示词，并要求子代理
-  原样保留，对应参数 `keep_provided_system`；`tools=["*"]` 继承调用会话的工具；
-  `enable_summarization=true`; 代码调用 (总线服务 `service.subagent.execute`，上下文
-  压缩走这条) 仍按参数取值，见 `executeInternalAsync`
+- 续跑: 任务字段 `resumeSessionId` 指定已有子代理会话, 恢复历史后只追加本次 message;
+  带 `session_id` 时必须有 message 且不能同时给 `messages`
 - 子代理是独立 agent: 与根 agent 同构 (AgentNode), 消息上下文完全隔离
 - 中断处理循环唯一实现 (AgentRunner): 主 agent 与子代理共用, 差异统一为
-  hooks (checkpoint 持久化 / 中断头消息 / 事件回调 / resume 前后处理);
-  委派超时不限制 (子代理可能长时间运行), 否则可能导致根 agent 总线请求
-  默认 30s 截断长任务的问题
+  hooks (checkpoint 持久化 / 事件回调 / resume 前后处理);
+  委派超时不限制 (子代理可能长时间运行)
 - 中断结果 key 规则 (tool_call_id + "_") + (result_id | 任务序号) 统一到
   共享实现 (makeSubagentResumeKey / buildSubagentResumeValues), 写入侧
   (AgentRunner) 与读取侧 (SubAgentManagerTool) 同一函数, 前缀避免同一轮
   多个中断的序号 key 互相覆盖, 支持同轮多任务并发
-- subagent 工具注入与事件总线注册由独立中间件
-  (SubagentManagerMiddlewareHandle) 管理: 按配置 (subagent.enable) 决定
-  工具是否注入给模型, 与上下文压缩 (summarization 经 service.subagent.execute
-  直接调用) 解耦
+- subagent 管理中间件 (SubagentManagerMiddlewareHandle) 同时负责把 agent 会话三工具
+  注入模型, 与上下文压缩 (经 service.subagent.execute 直接调用) 解耦
 - 中断处理完成后清理 graphData 中的 interrupt args (避免同轮再次中断时
   重复处理已完成的任务)
 - 跨 agent 消息 (agent.message): 本地 mailbox 路由 (持久会话 agent 扩展点),
@@ -591,7 +611,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` 把该会话
   加入关注集合，已在集合里则刷新：先回 `reply`，`data: {workDir, title}`，再只向这条连接
   推该会话的状态，包括 `sync` 的完整 / 尾窗 / 增量补拉 / delta 重放，以及 `model_info`、`context_stats`、
-  `async_works`、能力允许时的 `queue_update`、未解决的 `interrupt_request`；这是该根第一个被
+  `async_works`、能力允许时的 `queue_update` (待处理中断不随关注补发: 握手完成后拿到当前
+  全量列表, 之后每次变化由主程序广播新列表)；这是该根第一个被
   本连接关注的会话时再补 `model_list` 与 `permission_state`。会话对象还没加载时先等它从会话
   库读出来再推，不能把“还没读出来”当成空会话；会话还没有展示历史时，比如新建会话、或还没
   写入消息，同样回一份零条消息的完整同步：客户端切换会话时靠它把上一会话的展示历史整体
@@ -614,8 +635,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   - 会话级：`user_input` / `cancel` / `select_model` / `interrupt_response` /
     `interrupt_and_run_next` / `clear_message_queue` / `remove_queue_item` / `get_context` /
     `compact_context` / `get_view_messages` / `list_dir`；下行推送 `delta` / `sync` /
-    `turn_result` / `context_stats` / `model_info` / `queue_update` / `interrupt_request` /
-    `interrupt_expired` / `session_title` / `async_works`；服务端发起的请求 `host_tool_call`
+    `turn_result` / `context_stats` / `model_info` / `queue_update` / `session_title` /
+    `async_works`；服务端发起的请求 `host_tool_call`
+  - 容器级：下行推送 `pending_interrupts` (全部会话的待处理中断全量列表, 含修订号; 握手
+    完成后首推, 任何增删改后广播给所有连接); 应答 `interrupt_response` 按 `agentId` +
+    `sessionId` + `interruptId` 定位到待处理中断表
   - 排队消息管理: 执行中排队由服务端按会话维护并经 `queue_update` 同步, 客户端可删除单条
     (`remove_queue_item`) / 清空队列 (`clear_message_queue`) / 打断当前轮次立即执行队列首条
     (`interrupt_and_run_next`); 插件事件经 `plugin_data` (agent→client 下行) /
@@ -745,7 +769,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   插件不进入 UI 线程; 结果经动作通道回传 (`__submit` + `{"values":{...}}` / `__cancel`),
   `commitOnPick` 的候选项点击即提交
 - **TUI 模式**: 基于 FTXUI 的终端 UI，支持：
-  - 消息列表 (User/Event/Assistant/Thinking/Tool/System/Tip/Interrupt 角色)
+  - 消息列表 (User/Event/Assistant/Thinking/Tool/System/Tip 角色)
   - 可折叠消息 (用户消息/事件输入/Thinking/Tool/System/Tip) 点击整块切换折叠:
     用户消息开头是 `-` (展开) / `+` (折叠, 单行预览), 事件输入默认折叠并以
     `+ [事件] <名字>` 折叠头展示 (仿工具配色), 详见 [tui.md](tui.md) §2.17 / §2.18
@@ -800,10 +824,13 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   - 中断询问的**声明式 UI 描述**渲染 (通用机制, TUI 不含任何具体询问类型
     ——含权限询问——的特化分支): agent 侧在 `InterruptHandleArg.ui`
     (schema 见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h))
-    声明头行分段与**有序块列表**, 客户端 `InterruptView` 统一负责渲染/高度估算/
-    命中区域/交互/结果生成:
-    - **一条中断请求 = 一条消息 = 一份表单**: 描述可含多个控件块, 用户一次提交
-      全部值; 描述**自包含** (客户端不读取消息上的其他字段)
+    声明头行分段与**有序块列表**, 客户端 `InterruptOverlay` (弹窗) 复用声明式组件层
+    统一负责渲染/命中区域/交互/结果生成:
+    - **中断不再在消息列表里放可点击表单**: 服务端把待处理中断汇总到主程序的
+      待处理中断表, 向所有已连接客户端推全量列表 (`WirePendingInterrupts`, 含修订号);
+      客户端在输入框上方显示 `· 待处理中断 (n个)   处理`, 点"处理"打开弹窗列出全部会话的
+      中断, 选中一条进入表单 (`InterruptOverlay` 按描述渲染)。描述可含多个控件块,
+      用户一次提交全部值; 描述**自包含** (客户端不读取消息上的其他字段)
     - **内容块可自由组合** (自定义渲染): `text` (样式/缩进/硬折行) / `markdown`
       (富文本, 客户端按 markdown 渲染; 行式前端打印原文) / `diff` / `separator` /
       `gap`; 预留 `custom` 块 (组件名 + 属性; 客户端组件渲染器未实现前渲染
@@ -819,13 +846,14 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
       数值/按钮与列表=候选项原始值/文本=字符串); 空对象 = 未应答/取消。权限询问的
       "记住此选择" 即勾选控件 (id `remember`), **规则注册在 agent 侧完成**
       (权限处理器按 `values.remember` 经总线注册路径规则), 客户端不参与权限语义
-    - **展示行由服务端写入**: 询问时服务端在会话展示历史里插入一条 `Waiting` 的
-      `Role::Interrupt` 行 (insert_message, 先于 `interrupt_request` 下发); 提交/
-      取消/过期时服务端用 update_message 覆盖同一条行 (状态、`interruptResult` 结果
-      文案、`collapsed` 由服务端给出)。客户端不构造或改写这行, 只把表单值或取消
-      经结果通道回传 (`WireInterruptResponse`, 取消带 `canceled` 标志)
-    - 描述**必填**: 走客户端 HIL 的中断必须携带描述 (生产者用预设模板/构建器构造);
-      经总线由主程序处理、不进入客户端渲染路径的中断 (如 subagent 委派) 可为空。
+    - **等待提示由服务端写入**: 中断建立时服务端在源会话展示历史里插入一条不可点击的
+      `Role::Tip` 行 (`TipData::interrupt`: `interruptId` / `status` (pending / handled /
+      canceled / timeout / invalid) / `node` / `handle` / `resultText`); 提交/取消/超时/失效时
+      服务端用 update_message 覆盖同一条行。客户端只把表单值或取消经
+      `WireInterruptResponse` (按 `agentId` + `sessionId` + `interruptId` 定位,
+      取消带 `canceled` 标志) 回传
+    - 描述**必填**: 走客户端的中断必须携带描述 (生产者用预设模板/构建器构造);
+      不进入客户端渲染路径的中断可为空。
       描述缺失/非法按约定错误处理 (诊断行且不可交互); 未知块类型忽略/降级
       (向前兼容); **不保留历史版本兼容**
     - 命中区域按**描述块下标** + 控件 id + 子序号定位; 渲染与估算同源: 单一布局
@@ -1209,8 +1237,8 @@ memory:
   list:
     - "./AGENT.md"
 
-# 子代理委派开关 (默认 true; false 时 subagent 管理中间件不注入
-# `agentxx_subagent` 工具, 模型无法发起子代理委派; 事件总线服务
+# agent 会话委派开关 (默认 true; false 时不向模型注入 agentxx_agent_run /
+# agentxx_agent_cancel / agentxx_agent_query 三个工具; 事件总线服务
 # service.subagent.execute 仍注册, 程序内部路径如上下文压缩不受影响)
 subagent:
   enable: true
@@ -1824,7 +1852,7 @@ AgentIOBase (公共约定)
     ├── getInput() [双向]          → 提供用户输入 (client 侧被本端输入循环调用;
     │                                 会话运行时恒返回 nullopt, 输入由 host 端点路由进来)
     ├── handleInterrupt() [双向]   → HIL 交互 (会话输出口经会话总线被 BaseAgent 调用,
-    │                                 client 侧收到 interrupt_request 后调用)
+    │                                 服务端登记到待处理中断表并等应答)
     ├── registerOnBus() [server]   → 与会话级 EventBus 绑定 (注册 interrupt/permission handler)
     ├── setTransport()/runTransportLoop() [双向] → transport 加载与接收循环
     └── (protected)
@@ -1837,10 +1865,10 @@ AgentIOBase (公共约定)
 AgentIOBase (客户端端点: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedClientAgentIO)
     ├── onDelta/onSync/onTurnResult/onContextStats (protected) ← 收对端事件 → 渲染
     ├── getInput()         → 从 stdin/FTXUI 读输入
-    ├── handleInterrupt()  → 在消息列表内联渲染中断表单并等待提交/取消
-    │                        (TUI: 表单行由服务端写入, 本端只挂结果通道并用
-    │                        InterruptView 渲染/交互; CLI: 逐项问答)
-    └── onPeerMessage()    → 覆写: 额外处理 interrupt_request / log / model_list /
+    ├── handleInterrupt()  → TUI 不注册会话总线, 这里满足基类约定 (HIL 应答走服务端
+    │                        待处理中断表: 列表弹窗提交后经 submitInterruptResponse 发
+    │                        WireInterruptResponse); CLI: 逐项问答
+    └── onPeerMessage()    → 覆写: 额外处理 pending_interrupts / log / model_list /
                               model_info / permission_state / session_title / async_works /
                               reply / hello_ack 等
 
@@ -1851,8 +1879,8 @@ SessionRuntime + SessionIOAdapter (会话运行时与交给 BaseAgent 的轮次�
     │      缓冲按条数上限裁剪 (deltaBufferCap=4096), 超限丢最旧 → 客户端按 seq 缺口回退完整 sync
     ├── onDelta/onSync (SessionIOAdapter) → protected 空实现 (server 不会从 client 收到)
     ├── getInput() (SessionIOAdapter) → 恒返回 nullopt (输入由 HostEndpoint 路由进 SessionRuntime 队列)
-    ├── handleInterrupt() → 发 interrupt_request 给关注该会话的连接并等应答 (超时/过期通知);
-    │                        没有连接时等待到重连 / 超时 / 取消
+    ├── handleInterrupt() → 登记到主程序的待处理中断表 (写源会话 Tip、向所有连接推全量
+    │                        列表并等 WireInterruptResponse; 超时或会话结束时失效/取消)
     ├── SessionRuntime::run() → 驱动循环: 取输入 → 执行轮次 → 推送结果
     ├── SessionRuntime::stop() → 停止驱动循环 (关闭输入 channel/取消轮次/fail pending)
     └── SessionRuntime::handleGetViewMessages() → 历史分页请求: 按绝对下标取段 [before-count, before)
@@ -2106,8 +2134,9 @@ AgentContext
 要点:
 
 - 加载**与 `AgentConfig::enableSubagent` 无关** —— 该开关只决定是否把
-  `agentxx_subagent` 工具注入给模型; 程序内部路径 (上下文压缩) 同样依赖
-  `service.subagent`, 缺主程序时会报 `no server registered` 并退化为硬截断
+  `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` 工具注入给模型;
+  程序内部路径 (上下文压缩) 同样依赖 `service.subagent`, 缺主程序时会报
+  `no server registered` 并退化为硬截断
 - 返回值必须由调用方持有到会话结束 (总线 handler 只持 `weak_ptr`)
 - **会话存储根独占**: agent 开始用某个存储根前先登记
   (`SessionClaims::claimStoreRoot`), 路径规范化后相同即冲突 (同一份磁盘会话只能由
@@ -2529,13 +2558,13 @@ agent/
 │   │   │   ├── permission.h      # PermissionMiddleware (工具权限 HIL)
 │   │   │   ├── skill.h           # SkillMiddleware (技能发现与加载)
 │   │   │   ├── memory_file.h     # MemoryFileMiddleware (上下文文件注入)
-│   │   │   ├── subagent_manager.h # SubagentManagerMiddleware (子代理委派管理, 持有 agentxx_subagent)
+│   │   │   ├── subagent_manager.h # SubagentManagerMiddleware (agent 会话工具注入 + 内部委派, 持有 SubAgentManagerTool)
 │   │   │   └── summarization.h   # SummarizationMiddleware (上下文压缩)
 │   │   ├── tools/                # 工具 (lib 内仅保留 share_store / subagent / tool_skill_search 模板 / git_worktree;
 │   │   │                         #   文件系统/命令/网络/知识检索/字符串/系统时间/规划等已拆分为 agent/plugins 下独立插件)
 │   │   │   ├── tool.h            # XXToolBase / XXToolWrap 工具基类
 │   │   │   ├── share_store.h     # 会话级文本寄存 (agentxx_share_store)
-│   │   │   ├── subagent.h        # 子代理管理工具 (agentxx_subagent)
+│   │   │   ├── subagent.h        # agent 会话三工具 (agentxx_agent_run / cancel / query) 与内部子代理管理工具
 │   │   │   ├── tool_skill_search.h # 工具/技能延迟加载搜索子代理任务 (逻辑已内联, 当前未独立注册为 tool)
 │   │   │   └── git_worktree.h    # Git Worktree 工具 (create/info/status/remove, yaml worktree.enable 开启)
 │   │   ├── protocol/             # 协议实现
@@ -2967,12 +2996,13 @@ EventBus (事件总线)
 
 ### ViewMessage (UI 展示消息)
 - 通用字段: id (msgId, appendViewMessage 分配), role, text, startTimeMs/durationMs, collapsed
-- 角色枚举 Role: User / Assistant / Think / System / Tool / Interrupt / Tip
+- 角色枚举 Role: User / Assistant / Think / System / Tool / Tip
 - 角色专属 optional 子结构:
   - Tool: ToolData {toolName, toolCallId, toolResult, diff (edit diff 预留), toolFinished}
   - Think: ThinkData {reasoningTokens, isEncrypted}
-  - Tip: TipData {tipLevel: Info/Warning/Error} — 系统提示与 Turn 统计经 InsertMessage 原子插入
-  - Interrupt: InterruptData {interruptId, ui (声明式表单描述), interruptStatus (Waiting/Confirmed/Canceled/Expired, 服务端写入), interruptResult (服务端按描述生成的结果展示文本)}
+  - Tip: TipData {tipLevel: Info/Warning/Error, interrupt (可选) }
+    - TipInterrupt {interruptId, status (pending / handled / canceled / timeout / invalid), node, handle, resultText}: 中断的等待提示 (不可点击), 后续状态变化只改这一条
+  - 已删除: Role::Interrupt / InterruptData / InterruptStatus (改为待处理中断表 + Tip)
 - 序列化: toJson/fromJson 供 Wire Sync 与写入数据库共用; 对应 role 下保证子结构非空
 
 ### Delta (流式增量事件, 统一 seq)
@@ -2987,8 +3017,8 @@ EventBus (事件总线)
   一条 role=tool 的行 (正文是参数 JSON), 结果到达时 update_message 整条覆盖 (toolResult / toolFinished /
   status / durationMs 都在行上)。成败只由行里的 `status` 表示 (取值 `ok`/`failed`/`interrupted`/`canceled`,
   由执行层给出), 客户端不解析结果文本 (文本里出现 `[Error: ...]` 不代表失败)
-- **提示与中断表单也是普通展示行**: 服务端写一条 role=tip / role=interrupt 的行再按 id 下发
-  (询问=insert_message, 提交/取消/过期=update_message); 没有单独的提示增量, 客户端也不再
+- **提示行也是普通展示行**: 服务端写一条 role=tip 的行再按 id 下发
+  (插入=insert_message, 状态更新=update_message); 没有单独的提示增量, 客户端也不再
   自造本地行 (副本里的行全部来自服务端)
 - gen_status: 模型生成阶段占位提示 (Waiting 等待响应 / ToolCall 正在调用工具, toolName 为已解析出的
   工具名 / Done 清除), 仅 UI 展示不入历史。agent 侧在模型节点发出请求后发 Waiting, Provider 收到首个

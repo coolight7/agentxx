@@ -323,8 +323,8 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 | `EVT_COMPONENTS` | wire append_component_info JSON | 启动组件 (MCP/Skill/Memory/插件) 加载信息 |
 | `EVT_MESSAGE_QUEUE` | wire message_queue_update JSON | 待发队列变化 `{sessionId, items[], state?}` |
 | `EVT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | 完全授权状态**广播** |
-| `EVT_INTERRUPT_REQ` | `{"interruptId","sessionId","node","value","argJson"}` | HIL 中断询问; `argJson` 为 `InterruptHandleArg` (`{name,arg,resultId,ui}`), 渲染指引见 4.7 |
-| `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | 中断已过期/取消, 不再可应答 |
+| `EVT_INTERRUPT_REQ` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL 中断询问 (服务端待处理中断列表里新出现的条目; 列表由全部会话共用, 按 `interruptId` 唯一); `argJson` 为 `InterruptHandleArg` (`{name,arg,resultId,ui}`), 渲染指引见 4.7 |
+| `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | 中断从待处理列表消失 (已处理/过期/取消), 不再可应答 |
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | 嵌入方工具调用被取消 (停止/销毁时未应答的调用统一上报) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | agent 侧插件事件转发 (`{topic,data}`) |
@@ -495,7 +495,7 @@ ui = { "version": 1,
 `{"interruptId":N,"canceled":true}` (不带 `values`)。
 
 > 参考实现: 控制台嵌入方程序见 `agent/example/ffi/dart/` (按 `control` 块逐项问答的最小形态);
-> 完整描述驱动渲染见 TUI 的 `InterruptView` (`agent/client/.../components/interrupt_view.cpp`)。
+> 完整描述驱动渲染见 TUI 的中断弹窗 `InterruptOverlay` (`agent/client/src/io/tui/components/overlays_interrupt.cpp`)。
 
 ### 4.8 生命周期与嵌入方工具
 

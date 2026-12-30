@@ -351,8 +351,8 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 | `EVT_COMPONENTS` | wire append_component_info JSON | Startup components (MCP/Skill/Memory/plugins) |
 | `EVT_MESSAGE_QUEUE` | wire message_queue_update JSON | Pending-input queue changes `{sessionId, items[], state?}` |
 | `EVT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | Full-authorization state **broadcast** |
-| `EVT_INTERRUPT_REQ` | `{"interruptId","sessionId","node","value","argJson"}` | HIL interrupt; `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
-| `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | Interrupt expired/canceled, cannot be answered anymore |
+| `EVT_INTERRUPT_REQ` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL interrupt (a new entry in the server pending interrupt list; the list is shared by all sessions and unique by `interruptId`); `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
+| `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | The interrupt left the pending list (handled/expired/canceled), cannot be answered anymore |
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | Agent-side plugin event forwarding (`{topic,data}`) |
@@ -529,11 +529,11 @@ cancel. Confirm submits the whole form; cancel cancels the interrupt request.
 Pseudocode (any language): iterate `blocks`, render content blocks directly, render `control`
 blocks by their `control` field while keeping an `id → value` map; on confirm (or a
 `commitOnPick` button) encode the map as `{"interruptId":N,"values":{...}}` and pass it to
-`agentxx_ffi_call`; on cancel send `{"values":{}}`.
+`agentxx_ffi_call`; on cancel send `{"interruptId":N,"canceled":true}` (without `values`).
 
 > Reference implementations: the console host in `agent/example/ffi/dart/` (a minimal
-> question-per-control form); the full descriptor-driven renderer is the TUI `InterruptView`
-> (`agent/client/.../components/interrupt_view.cpp`).
+> question-per-control form); the full descriptor-driven renderer is the TUI interrupt dialog
+> `InterruptOverlay` (`agent/client/src/io/tui/components/overlays_interrupt.cpp`).
 
 ### 4.8 Lifecycle & Host Tools
 

@@ -1264,7 +1264,7 @@ enum AgentxxFFIEventType {
   /// < 权限状态广播 (非应答): {fullAuth}
   AGENTXX_FFI_EVT_PERMISSION_STATE(12),
 
-  /// < HIL 中断询问: {interruptId, sessionId, node, value, argJson}
+  /// < HIL 中断询问: {interruptId, agentId, sessionId, agentType, sessionTitle, node, handle, argJson, createdAtMs, deadlineMs}
   AGENTXX_FFI_EVT_INTERRUPT_REQ(13),
 
   /// < 中断已过期/已取消: {interruptId}

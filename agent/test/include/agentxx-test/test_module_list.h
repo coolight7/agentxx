@@ -108,6 +108,7 @@
     X("subagent_bus", Async, Common, run_subagent_bus_tests) \
     X("subagent_tool", Async, Common, run_subagent_tool_tests) \
     X("agent_host", Async, Common, run_agent_host_tests) \
+    X("agent_session", Async, Common, run_agent_session_tests) \
     X("string_tools", Ctx, Common, run_string_tools_tests) \
     X("math_tools", Ctx, Common, run_math_tools_tests) \
     X("share_store", Async, Common, run_share_store_tests) \

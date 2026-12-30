@@ -126,3 +126,109 @@
 - 文档更新：`index.md`、`events.md`、`plugins.md`、`ffi.md` 与英文对应页、FFI dart 示例
   （不再有 `value` 字段）→ 步骤 6。
 - `resolve()` 的地址不匹配只记日志（不拒绝）；需要严格校验时再收紧。
+
+## 步骤 4 + 5：agent 会话三工具与主程序会话登记表
+
+### 改动
+**工具层**
+- `agent/lib/include/agentxx/event/events.h`：`Topic::AgentRun/AgentCancel/AgentQuery`
+  (`agentxx.agent.service.agent.run/cancel/query`) 与请求/响应结构
+  `ReqAgentRun/RespAgentRun`、`ReqAgentCancel/RespAgentCancel`、
+  `ReqAgentQuery/RespAgentQuery`。
+- `agent/lib/include/agentxx/tools/subagent.h` / `src/tools/subagent.cpp`：
+  - `AgentSessionToolBase` 与三个工具 `AgentRunTool` (`agentxx_agent_run`)、
+    `AgentCancelTool` (`agentxx_agent_cancel`)、`AgentQueryTool` (`agentxx_agent_query`)；
+    参数 `agentSessionId` / `agent_type` (默认 `agent_task`) / `message`，查询 `opt` =
+    info / interrupt / result。
+  - `renderAgentSessionFooter`：`[agent session: <id>]`；错误文案
+    `Arg \`message\` is empty`、`Arg \`agent_type\` is not one of [...]`。
+- `agent/lib/src/middlewares/subagent_manager.cpp`：不再注入 `agentxx_subagent`，
+  改为注入三个 agent 会话工具；默认模板名 `subagent_task` → `agent_task`；
+  `SubAgentManagerTool` 与 `service.subagent.execute` 留给内部路径。
+
+**主程序 (`agent_host.h` / `agent_host.cpp`)**
+- `AgentSessionRecord` 登记表：`runAgentSession` / `cancelAgentSession` / `queryAgentSession` /
+  `agentSessionCount` / `sweepAgentSessions` / `agentSessionTurnActive` /
+  `submitAgentSessionInput`。
+- 驱动循环 `driveAgentSession`：从 `Session` 队列取消息跑 `runSessionTurnAsync`；干净结束且
+  队列空置 `Idle`，否则继续；错误 / 取消 / 未处理中断把队列置 `Paused`；`Session::inputSink`
+  接到主程序入口 (与主会话同一条 next-step 投递路径)；流式片段累加成本轮回复文本。
+- 创建：`createAgentSession` 注册 agent 节点与会话，继承创建者插件 / 工具 / MCP / Skill /
+  Memory、权限运行时状态 (`inheritRuntimeStateFrom`)、工作目录与 worktree、会话存储
+  (`{创建者存储根}/{创建者会话 id}/agent`)；模型按 `model.use.subagent` 固定。
+- 新会话 id `agent_<agent_type>_<agentId>_<seq>`；`loadAgentSession` 从会话库加载续跑。
+- 取消：只取消当前轮令牌并把队列置 `Paused`，不清空；下一次 `run` 解除暂停。
+- 查询：`info` (状态 / 队列长度 / 最近结果) / `interrupt` (待处理中断) / `result`
+  (最近助手回复；冷会话只读会话库)。
+- 回收：空闲 5 分钟 (`agentSessionIdleTimeout`) 或超过 5 个 (`maxAgentSessions`) 回收最久未用
+  的空闲会话，运行中不回收；`destroyAgentAsync` 级联销毁子会话。
+- 中断与权限：`registerAgentSessionInterruptResponders` 把 agent 会话的询问接到
+  `AgentHost::interrupts()` 待处理中断表 (与主会话同一张表)。
+
+**持久化 (§5.4)**
+- `session_store.*` / `session_store_hooks.*` / `context.h`：`metaText` / `setMetaText` 与
+  `Session::metaText` / `setMetaText`。
+- `pending_interrupt.*`：`PendingInterruptCenter::persistSession` / `restoreSession`；
+  中断记录写 meta `pending_interrupts`；恢复后按原 `deadlineMs` 等剩余时间，回答走
+  `storedAnswers_`，重新询问时直接取用。
+- `checkpoint_store.*`：`SessionCheckpointStore` (meta `graph_checkpoint` /
+  `graph_pending_writes`)；`BaseAgent` 在会话存储开启时用它做图 checkpoint 持久化。
+
+**客户端工具行与文案**
+- `builtin_tool_renderers.*`：内置工具行 7 → 9 个 (新增 `Agent/Run` `Agent/Cancel`
+  `Agent/Query` 与后台任务族)，折叠内容分别为 `<agent_type> · <message 首行>` /
+  `cancel <agentSessionId>` / `<opt> <agentSessionId>` 等。
+- `prompt.cpp` / `summarization.cpp` / `chatbot` / `async_work.cpp` 等提示词与注释改名。
+
+### 验证
+- `--quick test` 编译通过；模块通过：`subagent_tool` 186、`agent_host` 350、`async_tools` 198、
+  `async_work` 158、`event_subagent` 69、`client_plugins` 1435、`prompt_stability` 19、
+  `prompt_cache_prefix` 34、`prompt_sources` 47、`prompt_stability_io` 53、`summarization` 485、
+  `boundaries` 26、`tui_tool_header` 180。
+- 适配测试：`test_subagent_tool` (footer `[agent session: ...]`)、`test_event_subagent`
+  (结果带会话标识行)、`test_async_tools` (改 `agentxx_agent_run`)、`test_async_work`、
+  `test_agent_host` (新增 `HostPendingResponder` 应答待处理中断表；脚本调用改
+  `agentxx_agent_run`；权限/中断用例改断言 responder 计数)、`test_client_plugins`
+  (内置工具行 9)、`test_tui_tool_header`。
+
+## 步骤 6：测试模块 `agent_session` 与文档
+
+### 改动
+**新测试模块**
+- `agent/test/include/agentxx-test/core/test_agent_session.h`、
+  `agent/test/core/test_agent_session.cpp` (156 断言)：中断后的 next-step、运行中投递
+  next-step、取消暂停队列、空闲回收、LRU 上限与运行中不回收、父销毁级联、从会话库重载、
+  模拟重启后恢复待处理中断并从 checkpoint 续跑。
+- `agent/test/test.cpp` 与 `test_module_list.h` 注册 `agent_session`；
+  `docs/zh-cn/design/test-modules.md` 重新生成。
+
+**文档**
+- `docs/zh-cn/design/index.md` + `docs/en/design/index.md`：工具表、`SubagentManagerMiddleware`、
+  async_run 段、agent 会话与内部委派两段流程、中断 UI 说明 (待处理中断表 + Tip +
+  `InterruptOverlay`)、wire 消息目录 (`pending_interrupts`、`interrupt_response`)、配置注释、
+  文件树、附录 ViewMessage (TipInterrupt)、架构图 (wire 与 handleInterrupt)。
+- `docs/zh-cn/design/events.md`：async_run/async 示例与说明改 `agentxx_agent_run`，续跑参数
+  `agentSessionId`，`[agent session: <id>]`。
+- `docs/zh-cn/design/plugins.md` + `docs/en/design/plugins.md`：内置工具行覆盖清单与
+  §19.4 通道事件 `INTERRUPT` payload (`id` / `node` / `handle` / `argJson`)。
+- `docs/zh-cn/design/tui.md`：组件表 (`InterruptOverlay`、输入框待处理中断行)、中断应答
+  说明 (全量列表 + 弹窗 + `WireInterruptResponse`)、Tip 中断状态提示。
+- `docs/zh-cn/design/ffi.md` + `docs/en/design/ffi.md`：`EVT_INTERRUPT_REQ` payload 新字段，
+  取消应答写法，`InterruptOverlay` 引用。
+- `README.md` / `docs/en/README.md`：Sub-Agent 段改为 agent 会话三工具。
+- `agent/lib/include/agentxx/ffi_api.h` 注释、`agent/ffi/dart/lib/agentxx_ffi_bindings.dart`
+  对应注释、`agent/example/ffi/dart/lib/src/events.dart` (`InterruptReqEvent` 新字段，去掉
+  `value`)、`agent/ffi/dart_wire/lib/src/messages.dart` + `wire_client.dart`
+  (`WirePendingInterrupt(s)`、`WireInterruptResponse` 改 `interruptId` / `canceled`)。
+
+### 验证
+- `agent/script/windows_debug_build.bat --quick test` 通过。
+- 模块通过：`boundaries` 26、`test_modules` 3、`agent_session` 156、`agent_host` 350、
+  `subagent_tool` 186、`async_tools` 198、`async_work` 158、`event_subagent` 69、
+  `prompt_stability` 19、`client_plugins` 1435、`tui_interrupt` 155。
+- `git diff --check` 无输出；改动与新增文件均为 LF 无 BOM。
+
+### 剩余
+- 英文文档只有 `docs/en/design/{index,plugins,ffi}.md` 与 `docs/en/README.md` 对应页
+  (`events.md` / `tui.md` 只有中文版)。
+- 未跑完整顶层 release 构建 (需要时再跑)。

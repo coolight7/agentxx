@@ -94,7 +94,9 @@ Rich suite of tools organized by functional categories. Core programming utiliti
 | | `agentxx_codegraph_path` | Finds call-chain paths connecting two symbols. |
 | | | 5 tools actually registered (search/context/callers/callees/path; the 6th count in the `loaded (6 tools)` log covers the client-side Info section, not an agent tool); registered only when configured in the YAML `plugins` section and compiled with `AGENTXX_ENABLE_PLUGIN_CODEGRAPH`. |
 | **Planning** | `agentxx_planning` | Two-layer task planning (Mermaid state diagrams + Todo lists + Memo notes; dual-sided plugin: plans persisted to `{dataDir}/plans/{thread}.json`, publishes `plugin.agentxx_planning.planning` events, renders on the client via a type-level tool renderer (live + replayed history) plus runtime decor and an Info section, resubscribes to `agentxx.agent.host.client_attached` for re-attach self-healing). |
-| **Sub-Agent** | `agentxx_subagent` | Spawns and manages subagents for delegated task execution (single-task fields subagent/message, or parallel `tasks` batch; injected as a singleton by the SubagentManager middleware, default `subagent_task` registered). Subagent session storage follows the creator session's session-store switch; a result ends with `[subagent session: <id>]`, and passing that id back as `session_id` continues the same subagent session. |
+| **Agent Session** | `agentxx_agent_run` | Runs one user message on a new or existing agent session (empty `agentSessionId` = new; non-empty = continue on that session, loading it from the session store when it is not in memory); `agent_type` picks the template (default registered `agent_task`); waits for the turn containing the message to end and returns its result ending with `[agent session: <id>]`; sessions are held by the host session registry, idle ones are reclaimed after 5 minutes and at most 5 are kept |
+| | `agentxx_agent_cancel` | Cancels the turn currently running on the agent session (only the current turn; the queue is set to paused and not cleared; the next `run` clears the pause) |
+| | `agentxx_agent_query` | Queries an agent session (`opt` = info / interrupt / result): state, pending interrupt list, last turn result |
 | | `tool_skill_search` logic | Lazy tool/skill search: `ToolSkillSearchSubAgentTask` is only a system-prompt template (currently not registered as a standalone tool; retrieval logic is inlined by subagents on demand). |
 | **Data** | `agentxx_share_store` | Text storage for context economy. An entry is addressed by the handle `[scope/]namespace:id` (`tool:` manual storage / `call:` tool output / `input:` user and injected input live in the session scope; `event:` event values and background task results live in the host scope); each namespace numbers its ids independently. |
 | | `agentxx_string_html_to_markdown` | Converts HTML to Markdown. |
@@ -140,7 +142,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
 | **SkillMiddleware** | Progressive discovery and loading of skill definitions (`SKILL.md`). |
 | **MemoryFileMiddleware** | Reads and caches context memory files; content is appended to the end of the system message (stable prefix, so upstream KV/prefix caching can hit it). |
 | **SummarizationMiddleware** | Token tracking and automatic context compaction, preventing model window overflow. |
-| **SubagentManagerMiddleware** | Subagent delegation management: owns the `SubAgentManagerTool` singleton (`agentxx_subagent`), injecting it for models per YAML `subagent.enable`; the `service.subagent.execute` bus service stays registered (for internal paths like context compaction). |
+| **SubagentManagerMiddleware** | Agent session management: owns the `SubAgentManagerTool` singleton (`agentxx_subagent` execution service; `service.subagent.execute` stays registered for internal paths like context compaction), and per YAML `subagent.enable` decides whether to inject the three tools `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` for models. |
 | **AgentHost** | Process-level agent host: Registers root agent and subagents as equal peers (`AgentNode`), spawning independent agents for subagent execution, serving `service.subagent` on both root and child global buses (flattening nested and root delegations into identical paths), routing inter-agent messages via `HostBus`, and handling lifecycle cleanup. It holds three process-wide services: `AsyncWorkService` (`async_work_service.h`, owns `AsyncWorkManager` in `async_work.h`: per-queue FIFO + quota; no global or nesting-depth limit), `SessionClaims` (`session_claims.h`: session store root and per-session exclusivity) and `HostMessaging` (`host_messaging.h`: local mailboxes and the A2A bridge). |
 | **EventBridge** | Translates internal GraphEngine events into strongly-typed EventBus events. |
 | **LogPrint** | Debug logging middleware (conditionally compiled, log levels controlled by configuration). |
@@ -278,97 +280,161 @@ statistics (`Session::emitViewDelta` returns directly). Internal paths and subag
 the headless main call `runTurnAsync(io=nullptr)` keeps its old behavior and writes no tip rows
 (user, assistant and tool rows are still written). A subagent's view history stays in its own
 session (written to disk when the creator's session storage is on, under the `agent/` directory
-inside the creator session directory; an existing subagent session can be continued with
-`session_id`). Reading it later for a viewer can therefore use the session view history
+inside the creator session directory; an existing subagent session can be continued by passing
+its id as `agentSessionId`). Reading it later for a viewer can therefore use the session view history
 directly without a second record. After the core returns, `runInternalAsync` still throws
 cancellation or errors as before; `AgentHost::spawnOneTask` runs subagents through the same core and
 maps cancellation or an unresolved interrupt into the response fields.
 
-#### Subagent Execution Pipeline (NodeInterrupt → Bus Dispatch → Host Spawns Independent Agent)
+#### Agent Session Pipeline (agentxx_agent_run → session registry → independent agent)
+
+The model-facing tools are injected by `SubagentManagerMiddlewareHandle` (per
+`AgentConfig::enableSubagent`): `agentxx_agent_run` / `agentxx_agent_cancel` /
+`agentxx_agent_query`. They only send a request on the local bus to the host's agent session
+service (`agentxx.agent.service.agent.run` / `.cancel` / `.query`); `SubAgentManagerTool`
+(`agentxx_subagent`) and `service.subagent.execute` stay for internal paths (context
+compaction, background `kind=agent` tasks) and are no longer injected into models.
 
 ```
-Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, batch = multiple tasks)
-  → SubagentManagerMiddlewareHandle (independent middleware owning SubAgentManagerTool singleton;
-    injects agentxx_subagent into tools based on AgentConfig::enableSubagent; bus service always registered)
-      → SubAgentManagerTool::execute_async
-          → Validates parameters (valid subagent name + message/messages provided)
-          → MiddlewareContext::requestInterrupt: saves interrupt args ({tasks: [...]})
-            into graphData, throws NodeInterrupt → engine checkpoint pauses parent graph
+Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message}
+  → AgentRunTool::execute_async → bus request agentxx.agent.service.agent.run
+  → AgentHost::runAgentSession
+      → empty agentSessionId: createAgentSession registers a new session (agent node + session)
+      → non-empty: reuse the in-memory record; otherwise loadAgentSession reads it from the session store
+        (returns an error when the session does not exist)
+      → target idle: push the message into the Session queue, clear the pause, start the driver loop
+      → target running / waiting for an interrupt: record it as a next-step pending input (injected at the
+        next model call), no new turn is started
+      → waits until the turn containing this message finishes (driver loop exits); a normal result ends with
+        [agent session: <id>]
+  → driveAgentSession (one driver loop per session)
+      → pops messages from the Session queue and runs each turn through runSessionTurnAsync
+      → clean end: Idle when the queue is empty, otherwise keep running; error / cancel / unresolved
+        interrupt set the queue to Paused
+      → wakes waiters on exit; Session::inputSink points at the host entry so event deliveries and
+        leftover next-step inputs at turn end are promoted into queue items (same path as the main session)
+  → derived config makeSubagentConfig(full()): inherits creator plugins / tools / MCP / Skill / Memory,
+      toolWhitelist = creator tools, summarization on, session storage follows the creator session's
+      store switch ({creator store root}/{creator session id}/agent), work dir and worktree follow the
+      creator session, permission runtime state (remembered rules / full auth / session isolation) is
+      copied from the creator, model pinned per model.use.subagent
+  → interrupts and permissions: responders are registered on the session's own bus; asks go to the
+      AgentHost pending interrupt table (same table as the main session: writes the Tip into the source
+      session, pushes the full pending list, the client answers by agentId + sessionId + interruptId;
+      entries expire on timeout or when the source session ends)
+  → cancel: cancels the current turn token and sets the queue to Paused (not cleared, no automatic next
+      turn); pending interrupts of the session end as canceled; the next run clears the pause
+  → query: info (state / queue size / last result) / interrupt (pending interrupts) / result (last
+      assistant reply); a cold session (only in the session store) is read without loading the agent
+  → reclaim: idle for 5 minutes (agentSessionIdleTimeout) or more than 5 sessions (maxAgentSessions)
+      destroys the least recently used idle session; running sessions are never reclaimed; destroying
+      the creator agent destroys its sessions immediately
+```
+
+- A new agent session id is `agent_<agent_type>_<agentId>_<seq>`. Results end with
+  `[agent session: <id>]`; passing that id as `agentSessionId` to `agentxx_agent_run` continues the
+  same session (loaded from the session store when not in memory; an unknown session returns not found).
+- Session storage follows the creator session's `enableSessionStore`: when on it writes to
+  `{creator store root}/{creator session id}/agent/{agent session id}` (removed together with the
+  parent session directory); with storage off the session stays in memory and disappears on reclaim.
+- Loading from disk restores only what the session store holds (LLM context, view history, title,
+  pending interrupt records and graph checkpoint); event records, the background task table,
+  remembered permission rules and in-memory graph state are not restored.
+- Pending interrupt records (meta `pending_interrupts`) and the graph checkpoint (meta
+  `graph_checkpoint` / `graph_pending_writes`) are written into the session store: after a restart or
+  reload the interrupts are restored with their original `deadlineMs`, and answering one continues
+  execution from the interrupted node.
+
+#### Internal Delegation Pipeline (NodeInterrupt → Bus Dispatch → Host Spawns Independent Agent)
+
+The pipeline below is the internal path (context compaction and other internal callers) and the old
+subagent delegation: it dispatches through `ReqSubagentBatch` / `service.subagent.execute` and
+reclaims the node as soon as the run ends.
+
+```
+Internal caller (context compaction, ...) sends ReqSubagentBatch / service.subagent.execute
+  → SubAgentManagerTool (singleton; service.subagent.execute is always registered)
+      → validates parameters (valid subagent name + message/messages provided)
+      → MiddlewareContext::requestInterrupt: saves interrupt args ({tasks: [...]})
+        into graphData, throws NodeInterrupt → engine checkpoint pauses the parent graph
   → AgentRunner (unified interrupt loop shared by root agent and subagents):
-      → Parses interrupt args in graphData, dispatching by handle name:
-        - "subagent" interrupt (unified batch semantics): parses ReqSubagentBatch
-          (shared parseSubagentBatchFromInterrupt), requests delegation via local bus service.subagent
-        - Other interrupts (permission prompts, etc.): requested via session bus service.interrupt,
-          timing out per IO endpoint interruptTimeout; root agent inserts MessageTip header
+      → parses interrupt args in graphData, dispatching by handle name:
+        - "subagent" interrupt: parses ReqSubagentBatch (shared
+          parseSubagentBatchFromInterrupt), requests delegation via the local bus service.subagent
+        - other interrupts (permission prompts, etc.): requested via session bus service.interrupt,
+          timing out per IO endpoint interruptTimeout; waiting and listing live in the pending
+          interrupt table
   → AgentHost::spawnBatch → spawnOneTask:
-      → Spawns an "independent agent" per task (isolated AgentContext / engine / SessionStore /
-        middleware stack), registered as equal peer (AgentNode). Configured as lightweight subagent:
-        no MCP connections / no plugins / no RAG / no CodeGraph, no parent Skill/Memory injected;
-        session storage follows the creator session's `enableSessionStore` (written under
-        `{creator store root}/{creator session id}/agent/{subagent session id}`, claimed per session
-        while running); the model is pinned to the subagent session at creation from
-        `model.use.subagent` (primary model when unset)
-      → Host enforces nesting depth (maxDepth) and concurrency limits (maxConcurrentSubagents)
-      → After subagent construction, host serves service.subagent on its global bus:
-        subagent-scoped "subagent" interrupts (nested delegations) route via this bus,
-        sharing identical paths with root delegations (flat delegation, no nested direct host calls)
-      → HITL bubbling: subagent sessions share the parent session bus (not the parent IO endpoint:
-        view deltas carry no session id, sharing IO would send subagent display rows to the parent
-        session's client); permission/interrupt requests reach the parent session IO endpoint
-        through the bus and the HIL timeout follows the parent IO endpoint; the parent session is
-        looked up from parentAgentCtx's SessionStore (the immediate parent when nested)
-      → Construction and run configuration match the root agent: the subagent gets the container's
-        io_context and a global event bus built on it through the same createAgentInstance call
-        (the bus executor must be running). The whole subagent turn runs through the unified turn
-        core `BaseAgent::runSessionTurnAsync`: AgentRunner's interrupt loop (only an unresolved
-        interrupt is an error), EventBridge view history, cancel token and snapshot registration,
-        metrics, turn events and turn-end persistence all belong to the core. A subagent has no IO
-        endpoint, so view history goes to its own session only and no live deltas go to the parent
-        session. Same-context mode shares the parent sessionId and full prompt prefix, so it does
-        not append duplicate user view rows and does not publish turn events.
-      → Resume (`resumeSessionId` set): checks the target session exists (missing session /
-        storage off / same-context `sessionId` given too all return an error), restores its
-        history from the session store and appends only this `message` as a user message; both
-        new and resumed runs return the subagent session id in the response
-      → Cancellation propagation: parent cancellation cascades to subagent (engine run cancelled)
-      → Progress reported via hostBus agent.progress; completion notified via agent.done
-      → On completion (success/error/cancel), host immediately reclaims AgentNode: session and middleware
-        states are freed alongside AgentContext destruction, preventing thread-accumulated leaks
-  → Results written back to graphData via interruptResult channel
-  → AgentRunner resume_async resumes parent graph; execute_async extracts results keyed by
-    (tool_call_id + "_") + (result_id | task_index) (plain text for single task, JSON array for batch)
+      → spawns an "independent agent" per task (isolated AgentContext / engine / SessionStore /
+        middleware stack), an equal peer (AgentNode); configured via
+        `makeSubagentConfig(parentConfig, SubagentInherit)`:
+        - **default (inherit all off)** = lightweight subagent: no MCP connections / no plugins /
+          no RAG / no CodeGraph, no parent Skill/Memory; session storage follows the creator
+          session's `enableSessionStore`; the model is pinned at creation per `model.use.subagent`
+        - **inherit all on** = same plugins / tools / MCP / Skill / Memory as the main session:
+          inherits `pluginMountPolicy` / lists / excludes / mount args; pure-text runs
+          (`tools: []` / `toolExecutionDisabled`) skip plugin mounting even then
+      → work dir and permission inheritance: the subagent work dir takes the parent session's
+        effective work dir (worktree binding > session work dir override > agent config;
+        background tasks use the spec.workDir snapshot taken at submit); after init the subagent
+        copies the parent permission middleware runtime state (remembered rule history, config
+        deny paths, default action, full-auth state, parent worktree session isolation; see
+        PermissionMiddlewareHandle::inheritRuntimeStateFrom)
+      → after construction the host serves service.subagent on the subagent's global bus
+        (mirroring attachRoot on a root bus): nested delegations use the same path
+      → HITL bubbling: the subagent session shares the parent session bus (not the parent IO
+        endpoint); permission/interrupt asks reach the parent session IO endpoint through the bus
+        (the main session routes them through its SessionRuntime responder into the pending
+        interrupt table); the HIL timeout follows the parent IO endpoint
+      → the whole subagent turn runs through the unified turn core `runSessionTurnAsync`; without
+        an IO endpoint view history goes to its own session only; same-context mode shares the
+        parent sessionId and full prompt prefix
+      → session storage: written to `{creator store root}/{creator session id}/agent/{subagent
+        session id}` when the creator has session storage on, claimed per (store root, session id)
+        while running and released on reclaim
+      → resume (`resumeSessionId` set): validates the target session exists, restores its history
+        and appends only this message; new and resumed runs both return the subagent session id
+      → cancellation propagation: parent cancellation cascades to the subagent
+      → progress published on hostBus agent.progress; completion notified via agent.done
+      → on completion (success/error/cancel) the host immediately reclaims the AgentNode
+  → results written back to graphData via the interruptResult channel
+  → AgentRunner resume_async resumes the parent graph; execute_async extracts results keyed by
+    (tool_call_id + "_") + (result_id | task_index) (plain text for a single task, JSON array for batch)
 ```
 
 - Subagent session storage follows the creator session's `enableSessionStore`: when on, sessions
   are written to `{creator store root}/{creator session id}/agent/{subagent session id}` (the
   directory lives inside the parent session directory and goes away with it); with storage off
   nothing is written and no session id is returned.
-- Continuation: `session_id` on `agentxx_subagent` (task field `resumeSessionId`) names an
-  existing subagent session, restores its history and appends only this message; it requires
-  `message` and cannot be combined with `messages`. Model calls ignore the injected execution
-  `sessionId` (same-context mode is for internal callers only).
-- Background tool path: when `agentxx_subagent` runs inside a background task (arguments carry
-  `async_work_id`) there is no parent turn to interrupt, so it sends the `subagent` delegation
-  request over the creator bus directly (the same path as AgentRunner's interrupt handling);
-  the result text ends with `[subagent session: <id>]` and error objects carry a `sessionId` key.
-- Subagents are fully independent agents: Isomorphic to root agent (`AgentNode`), message contexts are completely isolated.
-- Single unified interrupt implementation (`AgentRunner`): Shared between root and subagents, with behavioral differences parameterized via hooks (checkpoint persistence / interrupt headers / event callbacks / pre-and-post resume logic). Delegation timeout is unlimited, preventing premature 30s timeouts on long tasks.
-- Shared resume key generation: `(tool_call_id + "_") + (result_id | task_index)` is centralized in `makeSubagentResumeKey` / `buildSubagentResumeValues`, eliminating collisions during concurrent multi-task runs.
-- Subagent tool injection and bus registration are decoupled from context compaction (which invokes `service.subagent.execute` directly).
+- Continuation: the task field `resumeSessionId` names an existing subagent session, restores its
+  history and appends only this message; `session_id` requires `message` and cannot be combined
+  with `messages`.
+- Subagents are fully independent agents: isomorphic to the root agent (`AgentNode`), message
+  contexts are completely isolated.
+- Single unified interrupt implementation (`AgentRunner`): shared between root and subagents,
+  differences parameterized through hooks (checkpoint persistence / event callbacks / pre- and
+  post-resume logic); delegation timeout stays unlimited so long tasks are not cut off.
+- Shared resume key generation: `(tool_call_id + "_") + (result_id | task_index)` is centralized
+  in `makeSubagentResumeKey` / `buildSubagentResumeValues`.
+- The subagent middleware (`SubagentManagerMiddlewareHandle`) also injects the three agent session
+  tools for models, decoupled from context compaction (which calls `service.subagent.execute`).
 - Cleans up interrupt args in `graphData` once resolved, preventing redundant processing.
-- Cross-agent messaging (`agent.message`): Routed via local mailboxes or forwarded to remote agents via A2A bridge (`HostMessaging::registerRemoteAgent`).
+- Cross-agent messaging (`agent.message`): routed via local mailboxes or forwarded to remote agents
+  via the A2A bridge (`HostMessaging::registerRemoteAgent`); an unregistered target returns an
+  explicit not-implemented error.
 
 ### Remote Communication
 
 - **WebSocket Service**: `AgentServer` provides WebSocket services with token authentication; after the token is accepted the connection is handed to `host->endpoint()->serveTransport(transport)` (in-process connections take the same path).
 - **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (turn driver, publishing and focus state; its parts live in `SessionInbox` for the message queue and collect window, `DeltaReplayBuffer` for delta replay, `sync_builder` for sync payloads, `InterruptBroker` for interrupts and compact acks, `GraceTimer` for the disconnect grace period and `InputLedger` for input records). The endpoint keeps its state in member objects: `HostEndpoint` owns the connection table (`ConnectionTable`), focus set (`FocusTable`), broadcast subscriptions (`BroadcastWatchTable`) and outbound dispatch / session observers (`SessionEventFanout`); `AgentEndpoint` owns the session directory (`AgentSessionDirectory`), model and permission state (`AgentModelPermissions`) and host tool bridge (`AgentHostToolBridge`). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
 - **Addressing**: a session address is `(agentId, sessionId)`; agent-level messages carry `agentId`, connection-level messages carry no address. `agentId` comes from `MountedRoot::agentId` in `AgentHost::roots()` (the built-in root is `root`, plugin roots use the `rootId` given by the plugin); only roots are addressable, subagents are internal. The client takes the root with `primary=true` from `hello_ack.agents` as its default root; mounting, unmounting or renaming a root broadcasts `agent_list` to every connection.
-- **Focus set (`session_focus` / `session_unfocus`)**: one connection can focus several sessions at once (across roots). `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` adds the session to the focus set (or refreshes its parameters): it replies `reply` (`data: {workDir, title}`) first, then pushes this session's state to that connection only — `sync` (full / tail window / incremental backfill / delta replay), `model_info`, `context_stats`, `async_works`, `queue_update` (when the capability is declared) and unresolved `interrupt_request`s; when this is the first session of the root that this connection focuses, `model_list` and `permission_state` are sent as well. A session whose object is not loaded yet is loaded from the session store first and its state is pushed after that ("not read yet" must not pass for an empty session). A session with no view history yet (a new session, or one that has not written any message) still gets a full sync with zero messages: a client switching sessions uses it to replace the previous session's view history as a whole. Focus only decides which session messages are received; requests are routed by address regardless of focus (the reply goes to the requesting connection). `session_unfocus` removes the session from the focus set; its pushes stop.
+- **Focus set (`session_focus` / `session_unfocus`)**: one connection can focus several sessions at once (across roots). `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` adds the session to the focus set (or refreshes its parameters): it replies `reply` (`data: {workDir, title}`) first, then pushes this session's state to that connection only — `sync` (full / tail window / incremental backfill / delta replay), `model_info`, `context_stats`, `async_works` and `queue_update` (when the capability is declared); pending interrupts are not re-sent per focus (the full list arrives after the handshake and every change broadcasts a new list from the host); when this is the first session of the root that this connection focuses, `model_list` and `permission_state` are sent as well. A session whose object is not loaded yet is loaded from the session store first and its state is pushed after that ("not read yet" must not pass for an empty session). A session with no view history yet (a new session, or one that has not written any message) still gets a full sync with zero messages: a client switching sessions uses it to replace the previous session's view history as a whole. Focus only decides which session messages are received; requests are routed by address regardless of focus (the reply goes to the requesting connection). `session_unfocus` removes the session from the focus set; its pushes stop.
 - **Wire Protocol (v6)**: bidirectional JSON message protocol. **The full message catalogue and field table live in [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)** (generated; the `wire_schema` test compares it byte for byte). Conventions: `{"type": "<type>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`; every request carries a `reqId` and always gets exactly one `reply{reqId, ok, reason?, error?, data?}` (failure reasons come from `WireReplyReason`, e.g. `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`; connection-level errors use `error{code, message}`); pushes carry no `reqId`. Message groups:
   - Connection level: `hello` / `hello_ack` / `reply` / `error` / `log` / `broadcast_watch` / `broadcast_value` / `agent_list`
   - Focus: `session_focus` / `session_unfocus`
   - Agent level: `list_sessions` / `rename_session` / `model_add` / `model_remove` / `permission_set` / `host_tool_register` / `host_tool_unregister` / `get_append_component_info` / `plugin_data_up`; pushes `model_list` / `permission_state` / `plugin_data`
-  - Session level: `user_input` / `cancel` / `select_model` / `interrupt_response` / `interrupt_and_run_next` / `clear_message_queue` / `remove_queue_item` / `get_context` / `compact_context` / `get_view_messages` / `list_dir`; pushes `delta` / `sync` / `turn_result` / `context_stats` / `model_info` / `queue_update` / `interrupt_request` / `interrupt_expired` / `session_title` / `async_works`; server-initiated request `host_tool_call`
+  - Session level: `user_input` / `cancel` / `select_model` / `interrupt_response` / `interrupt_and_run_next` / `clear_message_queue` / `remove_queue_item` / `get_context` / `compact_context` / `get_view_messages` / `list_dir`; pushes `delta` / `sync` / `turn_result` / `context_stats` / `model_info` / `queue_update` / `session_title` / `async_works`; server-initiated request `host_tool_call`
+- Host level: the `pending_interrupts` push (the full list of pending interrupts of all sessions, with a revision number; sent first after the handshake and broadcast to every connection on any change); the `interrupt_response` request is addressed by `agentId` + `sessionId` + `interruptId` in the pending interrupt table
   - Queue management: the active turn's queue is kept per session by the server and synced via `queue_update`. Clients can remove one item (`remove_queue_item`), clear the queue (`clear_message_queue`) or interrupt the current turn to run the queue head immediately (`interrupt_and_run_next`). Plugin events are forwarded as-is via `plugin_data` (agent→client downlink) / `plugin_data_up` (client→agent uplink).
   - Request data lives in `reply.data` (codec: `replyData*ToJson` / `replyData*FromJson`): `session_focus` → `{workDir, title}`; `select_model` → `{model}`; `user_input` → `{status, delivery, itemId?, reason?, detail?}` (`status=rejected` makes `ok=false`, `reason` is an `InputRejectReason`); `list_sessions` → `{sessions[], totalCount, hasMore, totalBytes}`; `rename_session` → `{title}`; `model_add` / `model_remove` → `{name}`; `permission_set` → `{fullAuth}`; `host_tool_register` → `{registered[], failed[]}`; `host_tool_unregister` → `{removed[]}`; `get_append_component_info` → `{notifications[]}`; `get_context` → `{messages[]}`; `get_view_messages` → `{startIndex, totalCount, messages[]}`; `list_dir` → `{currentDir, parentDir, entries[]}`.
 - **Client-registered tools (reverse calls)**: the client registers/unregisters local tools via `host_tool_register` / `host_tool_unregister` (name/description/JSON Schema/timeout). When the model calls such a tool, the server picks a connection that registered it and sends `host_tool_call{agentId, sessionId, name, argsJson, timeoutSec, reqId}`; the client executes it and answers `reply{reqId, ok, data: {result}}` or `ok=false` (`reason=tool_failed`). On the server side it joins the tool dispatcher as a `HostTool` (`agentxx/tools/host_tool.h`). FFI external tools use the same structures (see [ffi.md](ffi.md)).
@@ -399,17 +465,18 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
 ### Client UI
 
 - **TUI Mode**: FTXUI-based terminal interface featuring:
-  - Message list supporting User, Event, Assistant, Thinking, Tool, System, Tip, and Interrupt roles.
+  - Message list supporting User, Event, Assistant, Thinking, Tool, System, and Tip roles.
   - Foldable message blocks (user messages, event inputs, Thinking/Tool/System/Tip) toggle on click: a user message starts with `-` (expanded) or `+` (folded, one-line preview); event inputs start folded and render as a `+ [Event] <name>` header with tool-like colors.
   - Automatic folding/expansion of Thinking and Tool blocks (expanded while executing, folded upon completion; a Thinking stream the user manually expanded stays expanded when committed).
   - Interactive click-to-fold/expand: Clicking finalized messages toggles `msg.collapsed`; clicking the tail Thinking block during active streaming toggles the shared override state (`TUIRenderState::streamThinkOverride`, cycling: unset follows TailThinkingMode / folded / expanded). The override is scoped to the current stream: a manually expanded thinking stream stays expanded once committed (`pushCurrentTokenLocked` derives `msg.collapsed` from it, so the end of thinking no longer folds it back), and it resets to -1 on commit / new stream start so the next thinking round follows the configured default (it lives in the shared state because the commit happens on the client thread and has to read the UI thread's click). Hit areas are mapped from the previous frame's `visibleBoxes` (`collapsibleBoxes_` + `collapsibleIsStream_`).
   - Real-time streaming token rendering with Copy-on-Write (COW) semantics, preventing O(n²) string accumulation.
-  - Declarative interrupt-prompt rendering (generic mechanism; the TUI holds no specialization for any prompt type, including permission): the agent side declares the header segments and an **ordered block list** in `InterruptHandleArg.ui` (schema: [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h)); the client `InterruptView` implements rendering, height estimation, hit areas, interaction and result assembly:
-    - **One interrupt request = one message = one form**: the descriptor may contain multiple control blocks and the user submits all values at once; the descriptor is **self-contained** (no other message fields are read by the client).
+  - Declarative interrupt-prompt rendering (generic mechanism; the TUI holds no specialization for any prompt type, including permission): the agent side declares the header segments and an **ordered block list** in `InterruptHandleArg.ui` (schema: [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h)); the client `InterruptOverlay` (a dialog) reuses the declarative component layer for rendering, hit areas, interaction and result assembly:
+    - **No clickable form in the message list any more**: the server collects pending interrupts in the host pending interrupt table and pushes the full list to all connected clients (`WirePendingInterrupts`, with a revision number); the client shows `· Pending interrupts (n)   Handle` above the input bar, and clicking "Handle" opens a dialog listing the interrupts of all sessions; picking one opens its form (`InterruptOverlay` renders the descriptor). The descriptor may contain multiple control blocks and the user submits all values at once; the descriptor is **self-contained** (no other message fields are read by the client).
     - **Content blocks compose freely** (custom rendering): `text` (style/indent/hard-wrap) / `markdown` (rich text rendered with the client markdown renderer; line-based front-ends print the source) / `diff` / `separator` / `gap`; the reserved `custom` block (component + props) renders its `fallback` text until client-side component renderers exist.
     - **Control blocks declare their interaction form** (`control`): `buttons` (option buttons; `commitOnPick` submits on click) / `select` (vertical single-choice list) / `checkbox` / `text` / `number` (`integer`/`min`/`max`/`step`). Validation failures show a tip under that control and block submission; the keyboard acts on the most recently clicked control. **There is no "parameter type" (bool/int/enum…) concept in the protocol** — producers that want a "typed inputs + confirm" form generate the descriptor with the preset templates ([interrupt_presets.h](/agent/lib/include/agentxx/ui_desc/interrupt_presets.h): `preset::inputForm` / `permissionCard` / `confirmCard`).
     - The result is **always an object** `{"values": {"<control id>": value}}` (checkbox=bool / number=number / buttons & select=raw option value / text=string); an empty object means "not answered"/cancelled. Permission's "remember this choice" is a checkbox control (id `remember`); the **rule is registered agent-side** (the permission handler consumes `values.remember`), the client holds no permission semantics.
-    - The descriptor is **required** for client HIL interrupts (producers build it with presets or hand-assembled blocks); interrupts handled by the host through the bus and never rendered by a client (e.g. subagent delegation) may keep it empty. A missing/invalid descriptor is a contract error (diagnostic line, non-interactive); unknown block kinds are ignored/degraded (forward compatible); **no backward compatibility is retained**.
+    - **The waiting tip is written by the server**: when an interrupt is created the server inserts a non-clickable `Role::Tip` row in the source session view history (`TipData::interrupt`: `interruptId` / `status` (pending / handled / canceled / timeout / invalid) / `node` / `handle` / `resultText`); on submit / cancel / timeout / invalidation the server overwrites that same row with `update_message`. The client only sends the form values or a cancel through `WireInterruptResponse` (addressed by `agentId` + `sessionId` + `interruptId`, with a `canceled` flag for cancel).
+    - The descriptor is **required** for interrupts routed to a client (producers build it with presets or builders); interrupts that never enter the client rendering path may keep it empty. A missing/invalid descriptor is a contract error (diagnostic line, non-interactive); unknown block kinds are ignored/degraded (forward compatible); **no backward compatibility is retained**.
     - Hit areas are keyed by **block index** + control id + sub index; rendering and estimation are single-sourced: one layout pass (row model) yields both the elements and the row count, avoiding layout/estimate drift (see [interrupt_view.h](/agent/client/include/agentxx-client/io/tui/components/interrupt_view.h)); content blocks share one implementation with the plugin tool-decor items ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)).
   - Permission card with "Remember this choice" (declarative interrupt UI descriptor; the checkbox value is returned as `values.remember` and the rule is registered agent-side).
   - Runtime model selector dialog.
@@ -706,9 +773,10 @@ memory:
   list:
     - "./AGENT.md"
 
-  # Subagent delegation toggle (default true; when false, SubagentManagerMiddleware does not inject
-  # the `agentxx_subagent` tool, preventing model-initiated delegations; event bus service
-  # service.subagent.execute remains registered for internal uses like context compaction)
+  # Agent session delegation toggle (default true; when false, SubagentManagerMiddleware does not
+  # inject the `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` tools, preventing
+  # model-initiated delegations; event bus service service.subagent.execute remains registered for
+  # internal uses like context compaction)
 subagent:
   enable: true
 
@@ -1190,7 +1258,7 @@ AgentIOBase (Public Contract)
     ├── getInput() [Bidirectional]     → Supplies user input (polled by the local input loop on client;
     │                                     the session runtime always returns nullopt, input is routed by the host endpoint)
     ├── handleInterrupt() [Bidirectional] → Handles HITL interactions (invoked by BaseAgent via the session bus,
-    │                                     called upon WireInterruptRequest on client)
+    │                                     the server registers it in the pending interrupt table and waits for a reply)
     ├── registerOnBus() [Server]       → Binds to session EventBus (registers interrupt/permission handlers)
     ├── setTransport()/runTransportLoop() [Bidirectional] → Transport configuration & receive loop
     └── (protected)
@@ -1203,11 +1271,11 @@ AgentIOBase (Public Contract)
 AgentIOBase (Client Endpoints: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedClientAgentIO)
     ├── onDelta/onSync/onTurnResult/onContextStats (protected) ← Receives peer events → Render
     ├── getInput()         → Reads input from stdin / FTXUI
-    ├── handleInterrupt()  → Renders the interrupt form inline in the message list and awaits
-    │                        submit/cancel (TUI: the form row is written by the server, the client
-    │                        only attaches the result channel and renders it with InterruptView;
-    │                        CLI: item-by-item Q&A)
-    └── onPeerMessage()    → Overridden: additionally handles interrupt_request / log / model_list /
+    ├── handleInterrupt()  → the TUI endpoint registers no session bus; this keeps the base contract
+    │                        (HIL answering goes through the server pending interrupt table: the
+    │                        list dialog submits and submitInterruptResponse sends
+    │                        WireInterruptResponse); CLI: item-by-item Q&A
+    └── onPeerMessage()    → Overridden: additionally handles pending_interrupts / log / model_list /
                               model_info / permission_state / session_title / async_works /
                               reply / hello_ack, etc.
 
@@ -1219,9 +1287,10 @@ SessionRuntime + SessionIOAdapter (session runtime and the turn output port hand
     │      count (deltaBufferCap=4096), dropping the oldest -> clients fall back to a full sync
     ├── onDelta/onSync (SessionIOAdapter) → protected no-op (server never receives them from a client)
     ├── getInput() (SessionIOAdapter) → always nullopt (input is routed by HostEndpoint into SessionRuntime's queue)
-    ├── handleInterrupt() → sends interrupt_request to the connections focusing the session and waits
-    │                        for a reply (timeout/expiry notice); with no connection it waits
-    │                        for a reconnect / timeout / cancel
+    ├── handleInterrupt() → registers in the host pending interrupt table (writes the Tip in the
+    │                        source session, pushes the full list to every connection and waits
+    │                        for a WireInterruptResponse; timeout or session end settles it as
+    │                        invalid/canceled)
     ├── SessionRuntime::run() → driver loop: take input → execute turn → push results
     ├── SessionRuntime::stop() → stops the driver loop (closes the input channel / cancels the turn / fails pending)
     └── SessionRuntime::handleGetViewMessages() → history page request: slices [before-count, before)
@@ -1719,13 +1788,13 @@ agent/
 │   │   │   ├── permission.h      # PermissionMiddleware (tool invocation permission HITL)
 │   │   │   ├── skill.h           # SkillMiddleware (skill discovery and execution)
 │   │   │   ├── memory_file.h     # MemoryFileMiddleware (context memory files injection)
-│   │   │   ├── subagent_manager.h # SubagentManagerMiddleware (subagent delegation management, owns agentxx_subagent)
+│   │   │   ├── subagent_manager.h # SubagentManagerMiddleware (agent session tool injection + internal delegation, owns SubAgentManagerTool)
 │   │   │   └── summarization.h   # SummarizationMiddleware (context compaction)
 │   │   ├── tools/                # Tools (lib only retains share_store / subagent / tool_skill_search template / git_worktree;
 │   │   │                         #   filesystem, command, websearch, RAG, string, system datetime, and planning migrated to independent plugins under agent/plugins/)
 │   │   │   ├── tool.h            # XXToolBase / XXToolWrap tool base classes
 │   │   │   ├── share_store.h     # Session-level variable storage (agentxx_share_store)
-│   │   │   ├── subagent.h        # Subagent management tool (agentxx_subagent)
+│   │   │   ├── subagent.h        # Agent session tools (agentxx_agent_run / cancel / query) and internal subagent management tool
 │   │   │   ├── tool_skill_search.h # Tool/skill lazy-retrieval search subagent task (logic inlined; currently not registered as standalone tool)
 │   │   │   └── git_worktree.h    # Git Worktree tool (create/info/status/remove; enabled via YAML worktree.enable)
 │   │   ├── protocol/             # Protocol Implementations
@@ -2114,19 +2183,20 @@ EventBus (Event Bus)
 
 ### ViewMessage (UI Presentation Message)
 - Common fields: `id` (`msgId`, allocated by `appendViewMessage`), `role`, `text`, `startTimeMs`/`durationMs`, `collapsed`.
-- Role enumeration (`Role`): `User` / `Assistant` / `Think` / `System` / `Tool` / `Interrupt` / `Tip`.
+- Role enumeration (`Role`): `User` / `Assistant` / `Think` / `System` / `Tool` / `Tip`.
 - Role-specific optional sub-structures:
   - Tool: `ToolData` (`toolName`, `toolCallId`, `toolResult`, `diff`, `toolFinished`).
   - Think: `ThinkData` (`reasoningTokens`, `isEncrypted`).
-  - Tip: `TipData` (`tipLevel`: `Info`/`Warning`/`Error`)—system notifications and turn statistics are atomically inserted via `InsertMessage`.
-  - Interrupt: `InterruptData` (`interruptId`, `ui` = declarative form descriptor, status `Waiting`/`Confirmed`/`Canceled`/`Expired` written by the server, `interruptResult` = server-generated result display text).
+  - Tip: `TipData` (`tipLevel`: `Info`/`Warning`/`Error`, `interrupt` optional)
+    - `TipInterrupt {interruptId, status (pending / handled / canceled / timeout / invalid), node, handle, resultText}`: waiting tip for an interrupt (not clickable); later status changes only update this row
+  - Removed: `Role::Interrupt` / `InterruptData` / `InterruptStatus` (replaced by the pending interrupt table + Tip)
 - Serialization: `toJson`/`fromJson` shared between Wire Sync and chained hashing.
 
 ### Delta (Streaming Incremental Event, Unified seq)
 - Type: six message-level ops (`stream_begin` / `text_token` / `thinking_token` / `insert_message` / `update_message` / `stream_end`) and five UI-state ops (`turn_start` / `turn_end` / `node_start` / `node_end` / `gen_status`).
 - Fields: `seq` (monotonically increasing per session, shared by `EventBridge` and `SessionRuntime` via `Session::nextDeltaSeq`), `msgId` (every message-level op is addressed by id), `text` (appended stream text), `message` (full `ViewMessage` for insert/update), `streamRole` + `think` (for `stream_begin`), `nodeName`/`startTimeMs`/`durationMs`, `tps` (turn-level average rate for `turn_end`), `genPhase` + `toolName` (for `gen_status`).
 - **A tool call is an ordinary history row**: there is no tool_start/tool_end op — the call inserts a `role=tool` row whose text is the argument JSON, and the result arrives as a whole-row `update_message` (`toolResult` / `toolFinished` / `status` / `durationMs` on the row). Success is expressed only by the row's `status` (`ok`/`failed`/`interrupted`/`canceled`, decided by the execution layer); clients never parse the result text.
-- **Tips and interrupt forms are ordinary view rows too**: the server writes a `role=tip` / `role=interrupt` row and sends it by id (ask = `insert_message`, confirm/cancel/expire = `update_message`); there is no separate tip delta and the client no longer creates local rows (every row in the copy comes from the server).
+- **Tips are ordinary view rows too**: the server writes a `role=tip` row and sends it by id (insert = `insert_message`, status update = `update_message`); there is no separate tip delta and the client no longer creates local rows (every row in the copy comes from the server).
 - `gen_status`: placeholder for the generation phase (Waiting / ToolCall / Done), UI only.
 
 ### View History (viewMessages) and the Client Copy

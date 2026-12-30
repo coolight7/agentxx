@@ -1410,8 +1410,10 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      返回一块 `Text`), 模版机制已删除。
    - **通用 Diff 渲染**：展开体组件项支持 `{"kind":"agentxx.Diff","path":"...","oldStr":"...","newStr":"..."}`，也可以直接用扩展 kit 的 `agentxx::ui::kit::pathDiffRow`；TUI 会通用化渲染为自适应屏幕宽度的 side-by-side 或统一差异对比，任何插件均可自由复用。
 2. **主程序内置工具行 (lib 内置工具, 无对应插件)**：
-   - 少数工具由 **lib 内置实现**提供、没有对应插件 (当前为 `agentxx_share_store` 会话共享存储
-     与 `agentxx_subagent` 子代理委派)，其工具行同样登记成 `agentxx.client.tool` 上的
+   - 少数工具由 **lib 内置实现**提供、没有对应插件 (当前为 `agentxx_share_store` 会话共享存储、
+     `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query` agent 会话，
+     以及后台任务族 `agentxx_async_run` / `agentxx_async_query` / `agentxx_async_await` /
+     `agentxx_async_manager` / `agentxx_async_emit`)，其工具行同样登记成 `agentxx.client.tool` 上的
      声明项 + 内容：`agentxx::plugin::registerBuiltinToolRows(mgr)`
      (见 [builtin_tool_renderers.h](/agent/lib/include/agentxx/plugin/client/builtin_tool_renderers.h))，
      内部走 `ClientPluginManager::registerBuiltinToolContent` (归属名固定为 `agentxx.core`)。
@@ -1426,9 +1428,14 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      (前面的 ` · ` 由 TUI 统一加)，
      其中**区间只有 `get` 展示**，`offset`/`limit` 只对它生效，如 `[0, 100] get #12` /
      仅给 offset 时 `[40, ~] get #12`；`new`/`update` 为 `opt #id`，如 `new #7` / `update #3`；
-     `new` 的 id 取自结果 JSON，完成后才有，运行中只有 `new`）、`agentxx_subagent` →
-     `Subagent` (`explorer · <任务首行>` / `4 tasks: explorer, coder, planner, ...`)；
-     两者都只给折叠头一行, 展开体走主程序通用展示。
+     `new` 的 id 取自结果 JSON，完成后才有，运行中只有 `new`）；`agentxx_agent_run` →
+     `Agent/Run` (`<agent_type> · <message 首行预览>`)、`agentxx_agent_cancel` → `Agent/Cancel`
+     (`cancel <agentSessionId>`)、`agentxx_agent_query` → `Agent/Query` (`<opt> <agentSessionId>`)、
+     后台任务族 `agentxx_async_run` → `Async/Run` (`<目标工具> +5s (async-3)`)、
+     `agentxx_async_query` → `Async/Query` (`id=async-3` / `group=running`)、
+     `agentxx_async_await` → `Async/Await` (`async-3 (30s)`)、`agentxx_async_manager` →
+     `Async/Manager` (`cancel async-3, async-5` / `delay async-3 +5s`)、`agentxx_async_emit` →
+     `Async/Emit` (`<事件名> (end)`)；这些只给折叠头一行, 展开体走主程序通用展示。
 3. **实例级工具装饰 (`update_tool_decor`)**：
    - 订阅 `EVT_DELTA` 的 `insert_message` / `update_message` 后，按特定调用的 `tool_call_id` 推送语义 JSON (优先级高于类型级渲染器)；
      典型实现见 `agentxx_planning` (Mermaid 状态图 + 动态待办列表)。
@@ -1574,7 +1581,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - **工具行内容只有这一条注册路径**：回调式注册（`register_tool_renderer` / kit 的
     `registerToolRenderer` / JS 的 `registerToolRenderer`）已删除，不保留别名。
     C++ 插件用 kit 的 `clientRegisterToolRowAsync`，JS 插件用 `registerUiItem` +
-    `registerUiContent`。主程序内置工具行（`agentxx_share_store` / `agentxx_subagent`）
+    `registerUiContent`。主程序内置工具行（`agentxx_share_store`、agent 会话三工具与后台任务族）
     由主程序自身注册，同名时插件的覆盖内置的。
 - 回归测试：`client_plugins` 第 35 段（注册 / 列表 / 生成 / 推送 / 重新生成 / 失败保留 / 生成慢不阻塞 / 停用撤销）、
   第 36 段（工具行内容：显示名 / 折叠头纯文本 / 展开体 blocks / 多调用各算一份 / 撤销后摘掉）
@@ -2914,7 +2921,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `CONTEXT_STATS` | — | `contextTokens` / `maxContextTokens` / `tps` / `usage{...}` |
 | `INPUT_ACK` | — | 输入受理结果：`status` / `delivery` / `itemId` / `reason` / `detail` / `ok`（即 `reply` 的 `data`） |
 | `QUEUE_STATE` | — | `state` / `items[{id,text,createdAtMs}]` |
-| `INTERRUPT` | — | `id` / `node` / `value` / `argJson` (带 `interrupt_id`) |
+| `INTERRUPT` | — | `id` / `node` / `handle` / `argJson` (本通道会话在待处理中断列表里新出现的条目) |
 | `INTERRUPT_EXPIRED` | — | `id` |
 | `TIP` | 提示文本 | `level` (info/warning/error); 由展示行 (`Role::Tip`) 的插入/更新派生 |
 | `ERROR` | 错误文本 | `code` / `message` |

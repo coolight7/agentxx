@@ -82,7 +82,7 @@
     与 `mergeTextButton` (后者直接产出 `UiRow`, 不走 `renderItem`)
   - 命中登记 [ui_hit.h](/agent/client/include/agentxx-client/io/tui/framework/ui_hit.h) 的
     `UiHitRegistry::add/addRegions` (登记表每帧清空, 元素可能被缓存到下一帧)
-  消息列表的 decor/中断/附件命中框另走 `LazyBuiltItem::attachments`
+  消息列表的 decor/附件命中框另走 `LazyBuiltItem::attachments`
   (`shared_ptr<void>`, 随缓存元素一起释放), 见 [message_list.cpp]。
 
 ### 1.4 动画与帧
@@ -152,12 +152,12 @@
 
 | 组件 | 文件 | 说明 |
 |------|------|------|
-| `MessageListComponent` | [components/message_list.h](/agent/client/include/agentxx-client/io/tui/components/message_list.h) | 消息列表 (LazyScrollable), 折叠/中断表单/附件/decor 按钮/右侧跳转按钮列 (`▲ - + ▼`, 见 §2.15) |
-| `InputComponent` | [components/input_bar.h](/agent/client/include/agentxx-client/io/tui/components/input_bar.h) | 输入框 + 附件托盘 + 待发队列行 |
+| `MessageListComponent` | [components/message_list.h](/agent/client/include/agentxx-client/io/tui/components/message_list.h) | 消息列表 (LazyScrollable), 折叠/中断状态提示行/附件/decor 按钮/右侧跳转按钮列 (`▲ - + ▼`, 见 §2.15) |
+| `InputComponent` | [components/input_bar.h](/agent/client/include/agentxx-client/io/tui/components/input_bar.h) | 输入框 + 附件托盘 + 待发队列行 + 待处理中断行 (输入框上方) |
 | `StatusBarComponent` | [components/status_bar.h](/agent/client/include/agentxx-client/io/tui/components/status_bar.h) | 状态栏 (模型/上下文/插件项/会话/设置) |
 | `SidebarComponent` | [components/sidebar.h](/agent/client/include/agentxx-client/io/tui/components/sidebar.h) | 侧边栏 (内容区 + tabs 列表 + 宽度拖拽) |
 | 弹窗 | [components/overlays.h](/agent/client/include/agentxx-client/io/tui/components/overlays.h) | 模型/会话/设置/关于/更新提示/待发队列/上下文/mermaid/text/diff/custom/文件选择 (含跨设备标签页, 见 §2.10) |
-| `InterruptView` | [components/interrupt_view.h](/agent/client/include/agentxx-client/io/tui/components/interrupt_view.h) | 中断询问表单 (形态完全由描述数据决定; 控件与提交行复用 `ui_components`) |
+| `InterruptOverlay` | [components/overlays/interrupt_overlay.h](/agent/client/include/agentxx-client/io/tui/components/overlays/interrupt_overlay.h) | 待处理中断弹窗: 先列出全部会话的待处理中断, 选中一条进入表单 (形态完全由描述数据决定; 控件与提交行复用 `ui_components`) |
 | `SpinnerComponent` | [components/spinner.h](/agent/client/include/agentxx-client/io/tui/components/spinner.h) | 帧序列加载动画 (动画等级低于门槛时静态降级) |
 | `BannerArtComponent` | [components/banner_art.h](/agent/client/include/agentxx-client/io/tui/components/banner_art.h) | 空列表 banner 艺术字 (`AGENT++`): 右侧 `++` 由两个大字 `+` 变形为机器人图案 (见 §2.11) |
 | `ui_components` | [ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h) | **组件渲染唯一实现**: 把界面描述层 (`cxx_pluginxx_ui`) 的组件项渲染为行模型 (元素 + 行数 + 元素内可命中区域) |
@@ -347,32 +347,20 @@ struct UiActionItem {
   点击行内任意位置即聚焦该控件; 控件描述的 `help` 作为输入框的**占位文本**
   (值为空时用弱化色显示, 一输入就隐藏), 不再单起一行说明; `number` 两端保留
   `[ - ]` / `[ + ]` 步进按钮, 中间值区域撑满其余宽度 (点击即聚焦)。
-- 中断表单 (`InterruptView`) 与插件表单共用同一实现 (`ui_components` 的控件渲染 +
-  `UiFormState` + 点击/键盘/校验/取值函数), 差别只有结果去处 (中断经结果通道回传
-  `{"values":{...}}`)。表单行由服务端写入 (询问=insert_message, 处理结果=update_message),
-  `InterruptView` 只按行上的状态与描述渲染并接收交互。中断侧的命中区域记录 "行元素框 +
-  行内区域" (控件所在行由 `ui_components` 登记区域, `InterruptView` 按块记录归属),
-  与其它接入点的两级判定一致。
-- **中断消息的形态由处理状态决定** (一条消息只有三种形态, 用户不用记快捷键):
-
-  | 状态 | 标记 | 内容 | 可折叠 |
-  |---|---|---|---|
-  | 等待用户操作 (`Waiting`) | `!` (错误色 + 粗) | 头行 + 描述全部内容块 + 控件 + 提交行 | 否 (不登记折叠命中区) |
-  | 已处理 + 折叠 | `+` (弱化色) | 一行摘要 | 是 (点摘要行展开) |
-  | 已处理 + 展开 | `-` (弱化色) | 头行 + 结果文本 + 描述内容块 (跳过控件与提交行) | 是 (点头行收起) |
-
-  - 未处理的消息**不可能被折叠**: 渲染与命中都不读 `collapsed`, 从根上保证"待办不会被
-    折叠成一个 + 挡住"; 处理状态 (interruptStatus / interruptResult / collapsed) 由服务端
-    写入并由 update_message 下发, 客户端 `confirm`/`cancel` 只把表单值或取消经结果通道
-    回传, 不改消息行 (已提交的请求重复点击也只回传一次); 过期同样等服务的 update_message
-  - 标记列 = 1 列字形 + 1 个空格, 与其它角色的折叠标记同列; 头行文案因此不再自带 `!`
-  - 折叠行恒为一行: `摘要分段 · 补充说明 · 处理结果`, 列宽不足时依次牺牲
-    "补充说明 → 结果正文" (状态词 `已确认/已取消/已过期` 与摘要分段不裁)
-  - 摘要分段取 `InterruptUi.summary.segments`, 空则复用 `header.segments`, 都空用
-    默认前缀; 补充说明取 `summary.detail`(键优先), 再退到首个内容块首行
-  - 折叠/展开的命中**只在头行/摘要行** (整行判定, 用 `OwnedReflect` 自持反射框), 不并进
-    消息列表的 `handleCollapsibleClick` —— 否则展开态的控件点击会被折叠判定抢走;
-    已处理展开态没有控件命中区 (控件值已在结果文本里)
+- 中断应答不再在消息列表里放表单: 服务端把全部会话的待处理中断汇总到主程序待处理中断表,
+  向所有连接推全量列表 (`WirePendingInterrupts`, 含修订号)。客户端收到后整份替换
+  `TUIRenderState::pendingInterrupts`, 界面分两处展示:
+  - 输入框上方一行 `· 待处理中断 (n个)   处理` (n=0 不画): 点 [处理] 打开
+    `InterruptOverlay` 弹窗。弹窗先列出全部会话的待处理中断 (源会话标题优先, 无标题用
+    会话 id; 带 agent 类型与 `node/handle` 与描述摘要), ↑/↓ 或点击选中, Enter 或点击进入
+    表单; 表单里 Esc 退回列表, 列表里 Esc 关闭弹窗; 正在查看的那条从列表消失 (已处理 /
+    超时 / 源会话终止) 时自动退回列表
+  - 表单与插件表单共用同一实现 (`ui_components` 的控件渲染 + `UiFormState` + 点击/键盘/
+    校验/取值函数): Enter 提交 (先校验), Esc 取消 (回传 `canceled`); 结果对象由弹窗经
+    `WireInterruptResponse` (按 `agentId` + `sessionId` + `interruptId` 定位) 发回服务端,
+    界面刷新只等服务端重推的全量列表与源会话提示行的 update_message
+  - 等待提示由服务端写入: 中断建立时服务端在源会话展示历史里插入一条 `Role::Tip` 行
+    (`TipData::interrupt`, 见 §2.16), 只显示状态、不可点击、不可折叠
 - 中断描述里的工具名分段 (`kind: "tool"`) 由客户端换成该工具的**特化显示名**
   (`agentxx_filesystem_write` → `Write`): 显示名由渲染器**注册时**给出, UI 线程同步查表
   (`toolDisplayNameFor`: 实例装饰 > 注册名 > 原始工具名), 所以建行那一帧就有名字,
@@ -863,6 +851,9 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
 - 运行标记由发起方在**同一条消息** (同一 id) 的两次写入上置位/清除: 压缩开始插入时
   `running = true`, 结果文本写回时 `running = false` 并写 `durationMs`; 中断续跑复用同一 id,
   不会多出第二条提示
+- 带中断信息的提示 (`TipData::interrupt`: `TipInterrupt{interruptId, status, node, handle,
+  resultText}`) 是中断的等待提示: 只画 `!` + 头行 + 状态文案 (等待 / 已处理 / 已取消 /
+  已超时 / 已失效), **不可点击、不可折叠**; 状态变化由服务端 update_message 覆盖同一条行
 - 从会话库读回的展示历史一律清掉该标记 (`SessionStore` 的 `clearRunningTipFlag`):
   进程在工作结束前退出时库里留下的是带标记的副本, 重启后没有对应工作在跑, 不该一直转
 - 相关测试: `agentxx_test tui_scroll` 的场景 9 / 9b / 9c / 9d (前缀与级别文本、不再带 `#`、
@@ -929,12 +920,12 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
 的消息都用同一段渲染 (`appendAttachmentList` / `appendAttachmentCount`,
 `message_list.cpp`):
 
-- 展开态: 列表放在消息**末尾** (正文/参数/结果/中断控件之后), 首行
+- 展开态: 列表放在消息**末尾** (正文/参数/结果之后), 首行
   `|- n个附件（点击打开）` (`msg.attachCount` / `msg.attachCountOne` + `msg.attachOpen`),
   其下每条附件一行 `|- 类型: 文件名 大小`
 - 折叠态: 消息折叠头行**最右侧** (`filler()` 撑开) 显示 `n个附件`, 列表不展示;
   各角色折叠预览的列宽预算都扣掉这段计数 (`attachmentCountColumnsOf`)
-- 不可折叠的角色 (`Assistant` / `Interrupt`) 没有折叠形态, 带附件时总是展示列表;
+- 不可折叠的角色 (`Assistant`, 以及带中断信息的提示行) 没有折叠形态, 带附件时总是展示列表;
   可折叠角色名单的唯一来源是 `isCollapsibleRole` (渲染分支、折叠命中登记、
   附件排版与高度估算共用)
 - 点击某条附件行在文件管理器中定位对应文件 (`attachmentHits_` 命中区, 与早期卡片
@@ -1000,7 +991,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 - 命中表 `beginFrame()` 会释放上一帧的 `Box`。**若持有旧 Element 的容器跨帧缓存该元素**,
   其 `reflect` 节点仍引用已释放的 `Box` (悬空引用), 再次布局即非法访问。
   因此:
-  - 登记了命中的元素**不要**放进跨帧缓存 (消息列表把"含 decor 按钮/中断控件"的消息标记为
+  - 登记了命中的元素**不要**放进跨帧缓存 (消息列表把"含 decor 按钮"的消息标记为
     `cacheable = false` 正是为此);
   - 或者像 banner 的 [重试] 按钮那样**不每帧清空** (`MessageListComponent::bannerHits_`):
     缓存命中时命中项与元素一起跨帧存活 (Box 由同一 Element 的 `reflect` 每帧更新),
@@ -1128,7 +1119,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 - **滚轮 (每次 1 行)**: 事件只累积行数 (`pendingScrollRows_`), 下一帧布局时落实为
   "视口顶行上/下移 N 行": 上滚跨条目时先实测目标条目 (它即将进入视口), 顶行落在它
   的最后一行; 内容底部已进入视口时下滚恢复吸附底部, 上滚即解除吸附。
-  **不在事件里构建元素**: 构建会登记命中区 (decor 按钮/中断控件), 而每帧 `OnRender`
+  **不在事件里构建元素**: 构建会登记命中区 (decor 按钮), 而每帧 `OnRender`
   会清空登记表, 事件期构建的元素其命中区会丢 (同一元素不再重建) -> 按钮点击失效。
 - **滚轮到顶拉取历史分页**: 上滚且距已加载窗口顶部不足 `kHistoryPrefetchRows` 行时
   预取更早一页 (`MessageListComponent::maybeRequestMoreHistory`)。两条例外:
@@ -1264,7 +1255,7 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
     清理量自然很小甚至为 0。
 - **只在末尾追加时判定**: 历史分页前插 (`onViewMessagesPage`) 与整体替换
   (`onSync`, 如会话切换/尾窗同步) 都不触发清理; 后者本身就把列表换成尾窗。
-  触发点 = agent 下发的历史行 (`insert_message`, 含提示与中断表单行)、增量补拉
+  触发点 = agent 下发的历史行 (`insert_message`, 含提示行)、增量补拉
   (`onIncrementalSync`)。
 - **分页请求进行中推迟清理**: 头部清理会把历史窗口起点右移, 正在等的那一页响应
   随即贴不上新起点 (被当成不连续页丢弃)。判定时 `HistoryWindow::loading()` 为真
@@ -1277,13 +1268,13 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
   (`TUIClientAgentIO::applyLocalTrimCheck`), 同帧布局/渲染随即按新列表进行。
 - **清理内容**: 消息数据 (`TUIRenderState::messages` 头部若干条) + 该条目的渲染缓存
   (`LazyScrollable::notifyTrimmedHead`: 并行数组头删、被删条目的 Element 释放、锚点随索引
-  前移 —— 视口顶行仍指向同一条消息, 画面零跳变) + 中断视图/附件行/折叠行等上一帧命中区
+  前移 —— 视口顶行仍指向同一条消息, 画面零跳变) + 附件行/折叠行/decor 按钮等上一帧命中区
   的消息下标同步前移 (它们在下一帧重建之前仍参与点击判定)。
 - **可重新拉回**: 清理同时把历史窗口起点右移 (`HistoryWindow::noteTrimmedHead`), 于是
   `hasMore()` 重新为真 —— 用户上滚到窗口顶部时按页拉回这一段 (服务端展示历史为
   append-only, 绝对下标 (`seq - 1`) 不变, 内存里没有时回库读那一页)。因此清理只影响
   "当前驻留的条数", 不丢历史。
-  - 右移量就是被删条数: 客户端副本里的行全部来自服务端 (提示与中断表单也是服务端
+  - 右移量就是被删条数: 客户端副本里的行全部来自服务端 (提示也是服务端
     `insert_message` 下发的行), 不存在不计入窗口起点的本地行; 空白消息在副本里被
     过滤带来的偏差方向是起点偏小 (最多重复拉回少量已删消息, 前插时按 id 去重)。
 - 回归测试: `agentxx_test tui_model` (判定函数 + 窗口记账)、`tui_lazy_view` (头删后的锚点/

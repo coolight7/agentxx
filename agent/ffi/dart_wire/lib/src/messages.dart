@@ -796,33 +796,116 @@ class WireHostToolResult implements WireMessage {
   };
 }
 
-/// 应答一次中断请求 (interrupt_request): 把用户的选择回给服务端
+/// 服务端待处理中断列表里的一条 (全部会话共用一张表, 按 interruptId 唯一)
+class WirePendingInterrupt {
+  final String agentId;
+  final String sessionId;
+  final int interruptId;
+  final String agentType;
+  final String sessionTitle;
+  final String node;
+  final String handle;
+  final String argJson;
+  final int createdAtMs;
+  final int deadlineMs;
+
+  WirePendingInterrupt({
+    this.agentId = '',
+    this.sessionId = '',
+    this.interruptId = 0,
+    this.agentType = '',
+    this.sessionTitle = '',
+    this.node = '',
+    this.handle = '',
+    this.argJson = '',
+    this.createdAtMs = 0,
+    this.deadlineMs = 0,
+  });
+
+  factory WirePendingInterrupt.fromJson(Map<String, dynamic> j) => WirePendingInterrupt(
+    agentId: j['agentId'] as String? ?? '',
+    sessionId: j['sessionId'] as String? ?? '',
+    interruptId: j['interruptId'] as int? ?? 0,
+    agentType: j['agentType'] as String? ?? '',
+    sessionTitle: j['sessionTitle'] as String? ?? '',
+    node: j['node'] as String? ?? '',
+    handle: j['handle'] as String? ?? '',
+    argJson: j['argJson'] as String? ?? '',
+    createdAtMs: j['createdAtMs'] as int? ?? 0,
+    deadlineMs: j['deadlineMs'] as int? ?? 0,
+  );
+
+  Map<String, dynamic> toJson() => {
+    if (agentId.isNotEmpty) 'agentId': agentId,
+    if (sessionId.isNotEmpty) 'sessionId': sessionId,
+    'interruptId': interruptId,
+    'agentType': agentType,
+    'sessionTitle': sessionTitle,
+    'node': node,
+    'handle': handle,
+    'argJson': argJson,
+    'createdAtMs': createdAtMs,
+    'deadlineMs': deadlineMs,
+  };
+}
+
+/// 服务端全部会话的待处理中断全量列表 (任何增删改后推给所有连接)
+class WirePendingInterrupts implements WireMessage {
+  @override
+  String get type => 'pending_interrupts';
+
+  final int revision;
+  final List<WirePendingInterrupt> items;
+
+  WirePendingInterrupts({this.revision = 0, this.items = const []});
+
+  factory WirePendingInterrupts.fromJson(Map<String, dynamic> j) => WirePendingInterrupts(
+    revision: j['revision'] as int? ?? 0,
+    items: (j['items'] as List? ?? const [])
+        .whereType<Map<Object?, Object?>>()
+        .map((e) => WirePendingInterrupt.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false),
+  );
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': type,
+    'revision': revision,
+    'items': items.map((e) => e.toJson()).toList(growable: false),
+  };
+}
+
+/// 客户端对某条待处理中断的应答 (按 agentId + sessionId + interruptId 定位)
 ///
-/// `result` 是控件值的 JSON (没给就不发 `result`); 地址字段按 C++ `putAddr` 约定
-/// 为空时省略; `requestId` 非 0 时写 `reqId` (等 `reply` 用)
+/// `result` 是结果对象 (取消时不发); `canceled` 为 true 表示取消这条中断;
+/// 地址字段按 C++ `putAddr` 约定为空时省略; `requestId` 非 0 时写 `reqId`
+/// (等 `reply` 用)
 class WireInterruptResponse implements WireMessage {
   @override
   String get type => 'interrupt_response';
 
   final String agentId;
   final String sessionId;
-  final int id;
+  final int interruptId;
   final Object? result;
+  final bool canceled;
   final int requestId;
 
   WireInterruptResponse({
     this.agentId = '',
     this.sessionId = '',
-    this.id = 0,
+    this.interruptId = 0,
     this.result,
+    this.canceled = false,
     this.requestId = 0,
   });
 
   factory WireInterruptResponse.fromJson(Map<String, dynamic> j) => WireInterruptResponse(
     agentId: j['agentId'] as String? ?? '',
     sessionId: j['sessionId'] as String? ?? '',
-    id: j['id'] as int? ?? 0,
+    interruptId: j['interruptId'] as int? ?? 0,
     result: j['result'],
+    canceled: j['canceled'] as bool? ?? false,
     requestId: j['reqId'] as int? ?? 0,
   );
 
@@ -831,8 +914,9 @@ class WireInterruptResponse implements WireMessage {
     'type': type,
     if (agentId.isNotEmpty) 'agentId': agentId,
     if (sessionId.isNotEmpty) 'sessionId': sessionId,
-    'id': id,
+    'interruptId': interruptId,
     if (result != null) 'result': result,
+    if (canceled) 'canceled': true,
     if (requestId != 0) 'reqId': requestId,
   };
 }
@@ -893,6 +977,8 @@ WireMessage? parseWireMessage(Map<String, dynamic> j) {
       return WireHostToolCall.fromJson(j);
     case 'host_tool_result':
       return WireHostToolResult.fromJson(j);
+    case 'pending_interrupts':
+      return WirePendingInterrupts.fromJson(j);
     case 'interrupt_response':
       return WireInterruptResponse.fromJson(j);
     default:
