@@ -1653,6 +1653,61 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     co_return outcome.result;
 }
 
+namespace {
+
+/// 取会话在图检查点里保存的中断 graphData (没有时返回空 json)
+/// - 内存里已有该会话的 graphData 时不算 (那是本进程内的状态, 不走检查点恢复)
+/// - 图状态快照按 neograph `GraphState::serialize` 的结构存放: `channels.<名字>.value`
+utilxx_base::Json savedInterruptGraphData(
+    const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
+    const neograph::graph::GraphEngine*                  enginePtr,
+    std::string_view                                     sessionId
+) {
+    if (!agentContext || !agentContext->middlewareHandleContext || enginePtr == nullptr) {
+        return {};
+    }
+    if (agentContext->middlewareHandleContext->hasSessionGraphData(sessionId)) {
+        return {};
+    }
+    auto state = enginePtr->get_state(std::string{sessionId});
+    if (!state.has_value() || !state->is_object() || !state->contains("channels")) {
+        return {};
+    }
+    const auto& channels = state->at("channels");
+    const auto  key      = agentxx::middleware::MiddlewareContext::channel_savedGraphData;
+    if (!channels.is_object() || !channels.contains(key)) {
+        return {};
+    }
+    const auto& entry = channels.at(key);
+    if (!entry.is_object() || !entry.contains("value")) {
+        return {};
+    }
+    auto data = agentxx::util::fromNeographJson(entry.at("value"));
+    if (!data.is_object()) {
+        return {};
+    }
+    return data;
+}
+
+} // namespace
+
+asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::resumeInterruptedTurnAsync(
+    std::string_view             sessionId,
+    std::shared_ptr<AgentIOBase> io
+) {
+    TurnRequest request;
+    request.sessionId = std::string{sessionId};
+    request.inputMode = TurnRequest::InputMode::Resume;
+    // 主轮次无 IO 端点的 headless 调用保持原行为: 不写提示行
+    request.writeDisplayTips = io != nullptr;
+    request.io               = std::move(io);
+    co_return co_await runSessionTurnAsync(std::move(request));
+}
+
+bool BaseAgent::hasInterruptedTurn(std::string_view sessionId) const {
+    return savedInterruptGraphData(agentContext, engine.get(), sessionId).is_object();
+}
+
 asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnRequest request) {
     TurnOutcome outcome;
     const auto& sessionId = request.sessionId;
@@ -1665,6 +1720,24 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
     }
     session->bindIoThread();
     session->assertIoThread();
+
+    // 重启恢复中断: 图检查点里存着上次中断时的 graphData 时, 本轮跳过首跑直接进入
+    // 中断处理循环 (重新询问还没处理的中断并 resume)
+    // - 在轮次开始的各种登记之前判定: 恢复模式没有可恢复的状态时直接返回, 不留下一轮的痕迹
+    const auto savedGraphData  = savedInterruptGraphData(agentContext, engine.get(), sessionId);
+    const bool resumeInterrupt = savedGraphData.is_object();
+    if (resumeInterrupt) {
+        agentContext->middlewareHandleContext->setGraphDataFromState(savedGraphData, sessionId);
+    }
+    if (request.inputMode == TurnRequest::InputMode::Resume && !resumeInterrupt) {
+        XX_LOGW(
+            "resume turn requested, but session `{}` has no saved interrupt state",
+            sessionId
+        );
+        outcome.result.hasError     = true;
+        outcome.result.errorMessage = "no interrupted turn to resume";
+        co_return outcome;
+    }
 
     // 受检会话模块（verify::SessionModule）：轮次与步骤由 AgentRunner::run 开与收，
     // 这里只负责出错/取消的轮次作废写入代次
@@ -1766,22 +1839,6 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
         };
 
     selectModel(sessionId, request.modelName);
-
-    bool resumeInterrupt = false;
-    if (false == agentContext->middlewareHandleContext->hasSessionGraphData(sessionId)) {
-        auto data = agentxx::util::fromNeographJson(
-            engine->get_state(std::string{sessionId}).value_or(neograph::json{})
-        );
-        if (data.is_object()
-            && data.contains(agentxx::middleware::MiddlewareContext::channel_savedGraphData)
-            && data[agentxx::middleware::MiddlewareContext::channel_savedGraphData].is_object()) {
-            resumeInterrupt = true;
-            agentContext->middlewareHandleContext->setGraphDataFromState(
-                data[agentxx::middleware::MiddlewareContext::channel_savedGraphData],
-                sessionId
-            );
-        }
-    }
 
     if (request.inputMode == TurnRequest::InputMode::UserText) {
         auto processedInput = std::string{request.userInput};
@@ -1972,7 +2029,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
         // 用户输入已进入上下文: 立即写入磁盘 (用户输入属"事实", 不能让
         // "用户已看到自己的消息、磁盘上却没有" 的窗口存在)
         session->persistNow("user-input");
-    } else {
+    } else if (request.inputMode == TurnRequest::InputMode::Messages) {
         // 消息列表模式 (内部路径与子代理): 展示历史按需追加 user 行, 再替换 LLM 上下文
         // - 同上下文子代理共享父会话 id 且转发整段前缀, 不重复追加父会话的消息
         if (request.appendUserViewMessages) {

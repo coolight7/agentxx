@@ -226,6 +226,14 @@ public:
         return host->submitAgentSessionInput(agentSessionId_, text, source, unpausePaused);
     }
 
+    bool submitInterruptResume() override {
+        auto host = host_.lock();
+        if (!host) {
+            return false;
+        }
+        return host->resumeAgentSessionInterrupt(agentSessionId_);
+    }
+
 private:
 
     std::weak_ptr<AgentHost> host_;
@@ -2533,8 +2541,22 @@ asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionR
         co_return;
     }
     auto& queue = session->queue();
-    while (!queue.isHalted() && !queue.empty()) {
-        auto item = queue.popFront();
+    for (;;) {
+        bool              resumeTurn = false;
+        MessageQueueItem  item;
+        if (!queue.isHalted() && !queue.empty()) {
+            item = queue.popFront();
+        } else if (rec->resumeRequested) {
+            rec->resumeRequested = false;
+            if (!rec->agent || !rec->agent->hasInterruptedTurn(rec->agentSessionId)) {
+                // 答案已被上一轮的中断询问取用: 没有可恢复的状态, 不另开空轮
+                continue;
+            }
+            // 重启恢复出来的待处理中断已被应答: 从检查点续跑一轮 (不取队列条目)
+            resumeTurn = true;
+        } else {
+            break;
+        }
         queue.setState(SessionQueueState::Running);
         session->setTurnActive(true);
 
@@ -2568,17 +2590,25 @@ asio::awaitable<void> AgentHost::driveAgentSession(std::shared_ptr<AgentSessionR
               };
 
         BaseAgent::TurnRequest request;
-        request.sessionId    = rec->agentSessionId;
-        request.inputMode    = BaseAgent::TurnRequest::InputMode::UserText;
-        request.userInput    = item.text;
-        request.attachments  = item.attachments;
-        request.inputSource  = item.source;
-        request.cancelToken  = token;
-        request.io           = nullptr;
-        request.callback     = progressCb;
+        if (!resumeTurn) {
+            request.sessionId    = rec->agentSessionId;
+            request.inputMode    = BaseAgent::TurnRequest::InputMode::UserText;
+            request.userInput    = item.text;
+            request.attachments  = item.attachments;
+            request.inputSource  = item.source;
+            request.cancelToken  = token;
+            request.io           = nullptr;
+            request.callback     = progressCb;
+        }
 
         auto outcome = co_await agentxx::util::catchErrorAsync<BaseAgent::TurnOutcome>(
             [&]() -> asio::awaitable<BaseAgent::TurnOutcome> {
+                if (resumeTurn) {
+                    co_return co_await rec->agent->resumeInterruptedTurnAsync(
+                        rec->agentSessionId,
+                        nullptr
+                    );
+                }
                 co_return co_await rec->agent->runSessionTurnAsync(std::move(request));
             },
             [&](std::string errmsg) -> asio::awaitable<BaseAgent::TurnOutcome> {
@@ -2818,6 +2848,18 @@ bool AgentHost::submitAgentSessionInput(
     queue.push(std::move(item));
     queue.setState(SessionQueueState::Running);
     rec->lastActive = std::chrono::steady_clock::now();
+    ensureAgentSessionDriver(rec);
+    return true;
+}
+
+bool AgentHost::resumeAgentSessionInterrupt(std::string_view agentSessionId) {
+    auto rec = findAgentSession(agentSessionId);
+    if (!rec || !rec->session || !rec->agent) {
+        return false;
+    }
+    rec->resumeRequested = true;
+    rec->lastActive      = std::chrono::steady_clock::now();
+    rec->useSeq          = ++agentSessionUseSeq_;
     ensureAgentSessionDriver(rec);
     return true;
 }

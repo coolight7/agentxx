@@ -323,6 +323,8 @@ public:
     bool submitTurnInput(std::string_view text, std::string_view source, bool unpausePaused)
         override;
 
+    bool submitInterruptResume() override;
+
     void onAsyncWorksChanged() override;
 
     void onViewMessagesReplaced();
@@ -439,6 +441,10 @@ private:
 
     void onCancel(std::string_view reason = "unspecified");
 
+    /// 跑一轮恢复轮次: 重启恢复出来的待处理中断已应答, 从图检查点续跑
+    /// - 不取队列条目, 也不追加新输入
+    asio::awaitable<void> runInterruptResumeTurn();
+
     // ----- 持久化输入记录 -----
 
     // ----- 持久化输入记录 -----
@@ -544,6 +550,8 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> turnActive_{false};
     std::atomic<bool> stopped_{false};
+    /// 收到"恢复中断轮次"请求 (由驱动循环在空闲时处理)
+    std::atomic<bool> resumeRequested_{false};
 };
 
 // ---------------------------------------------------------------------------

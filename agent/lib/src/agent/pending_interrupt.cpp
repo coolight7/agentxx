@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/session_input_sink.h"
 #include "agentxx/middlewares/interrupt_handle_arg.h"
 #include "agentxx/util/exception.h"
 #include "asio/bind_cancellation_slot.hpp"
@@ -234,6 +235,9 @@ asio::awaitable<utilxx_base::Json> PendingInterruptCenter::ask(
         persistSession(ask.sessionId, session);
     }
 
+    // 超时定时器: 有截止时间就按剩余时长等 (重启恢复后接着原截止时间算)
+    armTimeoutTimer(id, deadlineMs);
+
     // ---- 等应答 ----
     // 取消令牌用 fork 出来的子令牌: 它单独绑到本容器的 io 线程上, 不干扰原令牌
     // 在引擎里已有的绑定
@@ -241,30 +245,6 @@ asio::awaitable<utilxx_base::Json> PendingInterruptCenter::ask(
     if (cancelToken) {
         waitOp = cancelToken->fork();
         static_cast<void>(waitOp->bind_executor(host_.ioCtx()->get_executor()));
-    }
-
-    // 超时定时器: 有截止时间就按剩余时长等 (重启恢复后接着原截止时间算)
-    std::shared_ptr<asio::steady_timer> timer;
-    if (deadlineMs > 0) {
-        const int64_t remainingMs = deadlineMs > nowMs() ? deadlineMs - nowMs() : 0;
-        timer = std::make_shared<asio::steady_timer>(
-            host_.ioCtx()->get_executor(),
-            std::chrono::milliseconds{remainingMs}
-        );
-        timer->async_wait([this, id, channel](const ErrorCode& ec) {
-            if (ec) {
-                return; // 已收到答案或已停止
-            }
-            finish(
-                id,
-                PendingInterruptStatus::Timeout,
-                ViewMessage::TipInterruptStatus::Timeout,
-                "timed out waiting for an answer"
-            );
-            if (channel) {
-                channel->try_send(ErrorCode{}, Answer{});
-            }
-        });
     }
 
     Answer answer;
@@ -294,9 +274,6 @@ asio::awaitable<utilxx_base::Json> PendingInterruptCenter::ask(
         waitOp
     );
 
-    if (timer) {
-        timer->cancel();
-    }
     if (waitOp) {
         waitOp->unbind_executor();
     }
@@ -377,6 +354,24 @@ bool PendingInterruptCenter::resolve(
     );
     if (entry.channel) {
         entry.channel->try_send(ErrorCode{}, Answer{valuesObj, canceled, true});
+    } else if (entry.session) {
+        // 重启恢复出来的条目没有轮次在等: 请会话的驱动者从检查点跑一轮恢复
+        if (auto sink = entry.session->inputSink.lock()) {
+            if (!sink->submitInterruptResume()) {
+                XX_LOGW(
+                    "[interrupt] #{} answered, but the session could not start a resume turn "
+                    "(session={})",
+                    interruptId,
+                    entry.info.sessionId
+                );
+            }
+        } else {
+            XX_LOGW(
+                "[interrupt] #{} answered, but the session has no driver to resume (session={})",
+                interruptId,
+                entry.info.sessionId
+            );
+        }
     }
     if (outStatus) {
         *outStatus = status;
@@ -485,6 +480,46 @@ void PendingInterruptCenter::publishList() {
     host_.broadcastToClients(WireMessage{listMessage()});
 }
 
+void PendingInterruptCenter::armTimeoutTimer(int64_t interruptId, int64_t deadlineMs) {
+    auto it = entries_.find(interruptId);
+    if (it == entries_.end()) {
+        return;
+    }
+    auto& entry = it->second;
+    if (entry.timer) {
+        entry.timer->cancel();
+        entry.timer.reset();
+    }
+    if (deadlineMs <= 0) {
+        return;
+    }
+    const int64_t remainingMs = deadlineMs > nowMs() ? deadlineMs - nowMs() : 0;
+    auto          timer       = std::make_shared<asio::steady_timer>(
+        host_.ioCtx()->get_executor(),
+        std::chrono::milliseconds{remainingMs}
+    );
+    entry.timer = timer;
+    timer->async_wait([this, interruptId](const ErrorCode& ec) {
+        if (ec) {
+            return; // 已收到答案或已结束
+        }
+        auto waiting = entries_.find(interruptId);
+        if (waiting == entries_.end()) {
+            return;
+        }
+        auto channel = waiting->second.channel;
+        finish(
+            interruptId,
+            PendingInterruptStatus::Timeout,
+            ViewMessage::TipInterruptStatus::Timeout,
+            "timed out waiting for an answer"
+        );
+        if (channel) {
+            channel->try_send(ErrorCode{}, Answer{});
+        }
+    });
+}
+
 void PendingInterruptCenter::finish(
     int64_t                            interruptId,
     PendingInterruptStatus             status,
@@ -498,6 +533,10 @@ void PendingInterruptCenter::finish(
     Entry entry = std::move(it->second);
     entries_.erase(it);
     order_.erase(std::remove(order_.begin(), order_.end(), interruptId), order_.end());
+    if (entry.timer) {
+        entry.timer->cancel();
+        entry.timer.reset();
+    }
     if (entry.session) {
         writeTip(
             entry.session,
@@ -577,7 +616,8 @@ void PendingInterruptCenter::restoreSession(const std::shared_ptr<Session>& sess
     if (!arr.is_array()) {
         return;
     }
-    bool added = false;
+    bool                 added = false;
+    std::vector<int64_t> expiredIds;
     for (const auto& item : arr) {
         if (!item.is_object()) {
             continue;
@@ -616,9 +656,17 @@ void PendingInterruptCenter::restoreSession(const std::shared_ptr<Session>& sess
         );
         // channel 为空: 等对应轮次重新询问时接上 (或用户先答复时记入 storedAnswers_)
         nextId_ = std::max(nextId_, id + 1);
+        const int64_t deadlineMs = entry.info.deadlineMs;
         entries_.emplace(id, std::move(entry));
         order_.push_back(id);
         added = true;
+        if (deadlineMs > 0) {
+            if (deadlineMs <= nowMs()) {
+                expiredIds.push_back(id);
+            } else {
+                armTimeoutTimer(id, deadlineMs);
+            }
+        }
     }
     if (added) {
         XX_LOGI(
@@ -627,6 +675,15 @@ void PendingInterruptCenter::restoreSession(const std::shared_ptr<Session>& sess
             session->title()
         );
         publishList();
+    }
+    // 已经过了原截止时间的恢复条目: 直接按超时结束
+    for (const auto id : expiredIds) {
+        finish(
+            id,
+            PendingInterruptStatus::Timeout,
+            ViewMessage::TipInterruptStatus::Timeout,
+            "timed out waiting for an answer"
+        );
     }
 }
 

@@ -11,8 +11,9 @@ namespace agent {
 /// 一轮 `runTurnAsync`, 否则两次轮次会同时改同一个 `Session` 的上下文。因此
 /// "往会话里塞一轮输入"统一经这个接口交回给当前驱动者排队。
 ///
-/// 实现方: `SessionRuntime` (服务端会话运行时)。它把弱引用登记在
-/// `Session::inputSink` 上, 投递方 (事件中心) 经 `Session` 取一次。
+/// 实现方: `SessionRuntime` (服务端会话运行时) 与 `AgentSessionInputSink` (agent 会话)。
+/// 它们把弱引用登记在 `Session::inputSink` 上, 投递方 (事件中心、待处理中断表) 经
+/// `Session` 取一次。
 class SessionInputSink {
 public:
 
@@ -34,6 +35,15 @@ public:
         std::string_view source,
         bool             unpausePaused
     ) = 0;
+
+    /// 会话停在中断处、答案已经送到 (重启恢复出来的待处理中断被应答)
+    ///
+    /// - 驱动者从会话的图检查点跑一轮恢复轮次 (不追加新输入), 由中断处理循环
+    ///   取用已经记下的答案并恢复执行
+    /// - `return` false = 没有驱动者或已经停止 (调用方只记日志)
+    virtual bool submitInterruptResume() {
+        return false;
+    }
 
     /// 会话的后台任务表变了 (提交 / 起跑 / 终态)
     ///

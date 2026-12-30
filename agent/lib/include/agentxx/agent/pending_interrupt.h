@@ -4,6 +4,7 @@
 #include "agentxx/agent/io/wire_messages.h"
 #include "asio/awaitable.hpp"
 #include "asio/experimental/concurrent_channel.hpp"
+#include "asio/steady_timer.hpp"
 #include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
 #include <chrono>
@@ -83,6 +84,7 @@ public:
     /// 客户端提交一条应答
     /// - 成功叫醒等待方并返回 true; 找不到 (已处理/已失效/不存在) 返回 false,
     ///   并在 outStatus 给出当前状态
+    /// - 重启恢复出来的条目 (还没有轮次在等) 记下答案后经会话的输入入口请求一轮恢复轮次
     bool resolve(
         std::string_view        agentId,
         std::string_view        sessionId,
@@ -114,6 +116,7 @@ public:
     /// 从会话库读回该会话留下的待处理中断 (加载会话后调用)
     /// - 条目按原 interruptId / deadlineMs 恢复, 等着对应轮次重新询问时接上
     /// - Tip 消息已在展示历史里 (保持等待态)
+    /// - 按原截止时间重新计时; 已经过了截止时间的直接按超时结束
     void restoreSession(const std::shared_ptr<Session>& session);
 
 private:
@@ -126,10 +129,17 @@ private:
         std::shared_ptr<Session> session;  ///< 源会话 (写展示历史里的提示)
         std::shared_ptr<Channel> channel;
         utilxx_base::Json        ui; ///< 中断 ui 描述 (生成结果文本)
+        /// 截止时间定时器 (有 deadlineMs 时建立; 条目结束时取消)
+        std::shared_ptr<asio::steady_timer> timer;
     };
+
+    /// 给条目挂截止时间定时器: 取消旧定时器, deadlineMs <= 0 时不再挂
+    /// - 到点结束条目 (超时)、推列表并唤醒等待中的询问
+    void armTimeoutTimer(int64_t interruptId, int64_t deadlineMs);
 
     /// 结束一条待处理中断: 从表里移除、更新提示状态、推全量列表
     /// - 条目已不在表里时忽略
+    /// - 条目带了截止时间定时器时一并取消
     void finish(
         int64_t                            interruptId,
         PendingInterruptStatus             status,

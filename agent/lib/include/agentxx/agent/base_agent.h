@@ -74,10 +74,12 @@ public:
     /// 统一轮次核心的请求
     /// - 主轮次、内部路径与子代理都经它描述一轮输入与运行选项
     struct TurnRequest {
-        /// 输入方式: 用户输入文本 (主轮次) 或现成消息列表 (内部路径与子代理)
+        /// 输入方式: 用户输入文本 (主轮次)、现成消息列表 (内部路径与子代理),
+        /// 或只从图检查点恢复被中断的轮次 (不追加输入)
         enum class InputMode : uint8_t {
             UserText,
             Messages,
+            Resume,
         };
 
         std::string sessionId;
@@ -161,6 +163,19 @@ public:
         std::vector<MediaAttachment> attachments = {},
         std::string_view             inputSource = ""
     );
+
+    /// 从图检查点恢复被中断的轮次 (不追加新输入)
+    /// - 用于重启后用户处理了待处理中断: 答案已记在待处理中断表里, 中断处理循环会
+    ///   直接取用并恢复图执行
+    /// - 会话没有可恢复的中断状态时返回错误结果 (errorMessage 说明原因)
+    asio::awaitable<TurnOutcome> resumeInterruptedTurnAsync(
+        std::string_view             sessionId,
+        std::shared_ptr<AgentIOBase> io
+    );
+
+    /// 会话是否有可恢复的中断状态: 内存里没有该会话的 graphData, 且图检查点里
+    /// 存着上次中断时的 graphData (与 [runSessionTurnAsync] 的恢复判定一致)
+    bool hasInterruptedTurn(std::string_view sessionId) const;
 
     /// 收集会话启动时通知的信息 (MCP/Skill/Memory)
     /// - CodeAgent 覆写以收集实际加载的组件列表

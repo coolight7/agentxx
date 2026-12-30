@@ -144,6 +144,8 @@ struct AgentSessionRecord {
     std::string storeRoot;
     /// 最近的取消请求是否已作用于当前轮 (避免重复取消)
     bool cancelRequested = false;
+    /// 收到恢复中断轮次的请求 (重启恢复出来的待处理中断被应答; 驱动循环空闲时处理)
+    bool resumeRequested = false;
     /// 最近使用序号 (LRU 汰换看它)
     uint64_t useSeq = 0;
     /// 最近一次活动时刻 (空闲计时起点)
@@ -170,7 +172,6 @@ struct AgentSessionRecord {
 ///   每个 agent 各自创建线程池)
 /// - 子代理委派 (service.subagent / service.subagent.batch) 由本容器在各根全局总线
 ///   上 registerServer: 派生的是独立 agent (不再复用父 AgentContext/subgraph)
-/// - 强制子代理嵌套深度与并发预算 (全局共享, 不按根拆分)
 /// - 生命周期: spawn 结束/取消后立即回收 AgentNode (Session/中间件状态
 ///   随 AgentContext 析构整体释放, 无按 thread 累积泄漏)
 class AgentHost : public std::enable_shared_from_this<AgentHost> {
@@ -277,6 +278,9 @@ public:
         std::string_view source,
         bool             unpausePaused
     );
+
+    /// 重启恢复出来的待处理中断被应答: 让 agent 会话从检查点续跑一轮 (SessionInputSink 用)
+    bool resumeAgentSessionInterrupt(std::string_view agentSessionId);
 
     /// 把一条推送消息发给所有已连接客户端 (没有端点时忽略)
     void broadcastToClients(WireMessage msg);

@@ -954,6 +954,130 @@ bool SessionRuntime::submitTurnInput(
     return true;
 }
 
+bool SessionRuntime::submitInterruptResume() {
+    if (stopped_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    // 驱动循环在空闲时会处理这个标记 (正忙时等本轮结束回到循环开头)
+    resumeRequested_.store(true, std::memory_order_release);
+    asio::dispatch(ex_, [self = shared_from_this()]() {
+        self->wakeDriver();
+    });
+    return true;
+}
+
+asio::awaitable<void> SessionRuntime::runInterruptResumeTurn() {
+    auto agent = this->agent();
+    if (!agent) {
+        co_return;
+    }
+    if (!agent->hasInterruptedTurn(sessionId_)) {
+        // 答案已被上一轮的中断询问取用 (或已没有可恢复的状态): 不另开空轮
+        XX_LOGD(
+            "[session] interrupt resume skipped: no saved interrupt state (session={})",
+            sessionId_
+        );
+        co_return;
+    }
+    turnActive_.store(true, std::memory_order_release);
+    if (auto sess = session()) {
+        sess->setTurnActive(true);
+    }
+    inbox_.setState(
+        inbox_.state() == SessionQueueState::Draining ? SessionQueueState::Draining
+                                                      : SessionQueueState::Running,
+        "interrupt resume turn started"
+    );
+
+    auto sendErrorTip = [&](std::string_view errmsg) {
+        auto sess = session();
+        if (!sess) {
+            return;
+        }
+        auto vm          = ViewMessage::makeText(ViewMessage::Role::Tip, std::string{errmsg});
+        vm.tip->tipLevel = ViewMessage::TipLevel::Error;
+        vm.collapsed     = true;
+        vm.id            = sess->appendViewMessage(vm);
+        // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
+        sess->flushViewMessages();
+    };
+
+    const auto nowMs = []() -> int64_t {
+        return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::system_clock::now().time_since_epoch()
+        )
+                                        .count());
+    };
+    const auto turnStartMs = nowMs();
+    auto       sendTurnResult = [&](bool hasError, std::string errorMessage, bool interrupted) {
+        const auto endMs = nowMs();
+        publishFromSession(WireTurnResult{
+            .agentId      = agentId_,
+            .sessionId    = sessionId_,
+            .errorMessage = std::move(errorMessage),
+            .startTimeMs  = turnStartMs,
+            .durationMs   = endMs > turnStartMs ? endMs - turnStartMs : 0,
+            .hasError     = hasError,
+            .interrupted  = interrupted,
+        });
+    };
+
+    BaseAgent::TurnOutcome outcome;
+    co_await agentxx::util::catchErrorAsync<bool>(
+        [&]() -> asio::awaitable<bool> {
+            outcome = co_await agent->resumeInterruptedTurnAsync(sessionId_, ioAdapter());
+            sendTurnResult(
+                outcome.result.hasError,
+                outcome.result.errorMessage,
+                outcome.result.interrupted
+            );
+            sendContextStats();
+            co_return true;
+        },
+        [&](std::string errmsg) -> asio::awaitable<bool> {
+            XX_LOGE("[session] interrupt resume turn error: {}", errmsg);
+            sendErrorTip(errmsg);
+            outcome.result.hasError     = true;
+            outcome.result.errorMessage = errmsg;
+            outcome.result.interrupted  = false;
+            sendTurnResult(true, std::move(errmsg), false);
+            co_return false;
+        },
+        [&](std::string& errmsg) -> std::optional<bool> {
+            XX_LOGE("[session] interrupt resume turn canceled: {}", errmsg);
+            outcome.result.hasError     = true;
+            outcome.result.canceled     = true;
+            outcome.result.errorMessage = "Canceled by user";
+            outcome.result.interrupted  = false;
+            sendTurnResult(true, std::string{"Canceled by user"}, false);
+            return false;
+        }
+    );
+
+    if (auto sess = session()) {
+        sess->noteTurnOutcome(outcome.result.hasError, outcome.result.canceled, outcome.result.errorMessage);
+        sess->setTurnActive(false);
+    }
+    // 队列状态与普通轮次同一套规则: 恢复轮次正常跑完才自动继续排队的输入
+    if (!outcome.result.hasError && !outcome.result.interrupted) {
+        inbox_.setState(
+            inbox_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,
+            "turn completed"
+        );
+    } else if (inbox_.hasResumeRequested()) {
+        inbox_.setState(
+            inbox_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,
+            "event input asked to resume"
+        );
+    } else {
+        inbox_.setState(SessionQueueState::Paused, "turn failed or interrupted");
+        if (!inbox_.empty()) {
+            sendMessageQueueUpdate();
+        }
+    }
+    turnActive_.store(false, std::memory_order_release);
+}
+
 void SessionRuntime::interruptAndRunNext() {
     if (inbox_.empty()) {
         return;
@@ -2220,6 +2344,15 @@ asio::awaitable<void> SessionRuntime::run() {
             co_await agent->agentContext->getSessionAsync(sessionId_);
         }
     }
+    // 重启恢复: 会话库里留着上次未完的待处理中断记录时恢复回表 (按原截止时间计时)
+    // - Tip 消息已在展示历史里; 答完由 submitInterruptResume 驱动一轮恢复轮次
+    if (auto sess = session()) {
+        if (auto agent = this->agent(); agent && agent->agentContext) {
+            if (auto host = agent->agentContext->host.lock(); host) {
+                host->interrupts().restoreSession(sess);
+            }
+        }
+    }
     recoverPendingInputs();
     // 事件投递入口: 登记本运行时作为该会话的驱动者
     if (auto sess = session()) {
@@ -2238,6 +2371,11 @@ asio::awaitable<void> SessionRuntime::run() {
             // 端点已释放: 不会再有人关注本会话, 退出驱动循环
             if (!agentEndpoint_.lock()) {
                 break;
+            }
+            // 恢复中断的轮次: 重启恢复出来的待处理中断被应答后, 从这里开始续跑
+            if (resumeRequested_.exchange(false, std::memory_order_acq_rel)) {
+                co_await runInterruptResumeTurn();
+                continue;
             }
             auto [ec, val]
                 = co_await wakeChannel_->async_receive(asio::as_tuple(asio::use_awaitable));

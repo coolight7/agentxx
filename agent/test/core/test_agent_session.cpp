@@ -11,8 +11,12 @@
 /// 7. 从会话库加载: 回收/重启后带 agentSessionId 调用时恢复历史并继续运行, 冷会话也能查询
 /// 8. 重启恢复中断: 会话库里的持久 checkpoint 与待处理中断记录恢复成待处理列表,
 ///    回答后从中断处继续执行, 对应 Tip 更新为已处理
+/// 9. 主会话重启恢复中断: 主会话的轮次停在中断处后, 把会话库拷到另一目录模拟重启;
+///    新容器的会话运行时加载会话时恢复待处理列表 (原中断 id / 时间), 应答后
+///    主会话从检查点续跑, 展示历史里的 Tip 更新为已处理
 #include "agentxx-test/fixtures/bounded_wait.h"
 #include "agentxx-test/fixtures/coro_util.h"
+#include "agentxx-test/fixtures/endpoint_fixture.h"
 #include "agentxx-test/fixtures/llm_simulator.h"
 
 #include "agentxx/agent/agent_host.h"
@@ -1559,6 +1563,239 @@ asio::awaitable<void> test_agent_session_restart_restores_interrupt() {
     co_return;
 }
 
+/// 9. 主会话重启恢复中断: 主会话的轮次停在中断处后, 把会话库拷到另一目录模拟重启;
+///    新容器的会话运行时加载会话时恢复待处理列表 (原中断 id / 时间), 应答后
+///    主会话从检查点续跑, 展示历史里的 Tip 更新为已处理
+asio::awaitable<void> test_root_session_restart_restores_interrupt() {
+#if XX_IS_WIN_D
+    const long pid = static_cast<long>(::GetCurrentProcessId());
+#else
+    const long pid = static_cast<long>(::getpid());
+#endif
+    const auto baseDir = std::filesystem::temp_directory_path()
+                         / fmt::format("agentxx_root_restart_{}", static_cast<uint64_t>(pid));
+    std::error_code ec;
+    std::filesystem::remove_all(baseDir, ec);
+    const std::string storeRoot1 = (baseDir / "sessions1").string();
+    const std::string storeRoot2 = (baseDir / "sessions2").string();
+    std::filesystem::create_directories(storeRoot1, ec);
+    std::filesystem::create_directories(storeRoot2, ec);
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<Json>{
+        scriptToolCall(
+            "ROOT_PRE",
+            "call_r1",
+            "agentxx_share_store",
+            storeNewArgs("root-restart")
+        ),
+        scriptText("ROOT_CLEANUP_FINAL"),
+        scriptText("ROOT_PHASE2_FINAL"),
+    };
+
+    const std::string sessionId = "root-session";
+
+    struct PendingSnapshot {
+        std::string agentId;
+        std::string sessionId;
+        int64_t     interruptId = 0;
+        std::string node;
+        std::string handle;
+        int64_t     createdAtMs = 0;
+        int64_t     deadlineMs  = 0;
+    };
+    auto pending1 = std::make_shared<PendingSnapshot>();
+
+    // ---- 阶段 1: 根会话的轮次停在 HIL 中断处 (会话库已有检查点与待处理中断记录) ----
+    {
+        agentxx::test::EndpointIoScope endpointIoScope;
+        auto                          cfg = makeSimConfig(baseUrl);
+        cfg->toolcallRepeatCheckThreshold = 1;
+        cfg->enableSessionStore           = true;
+        cfg->sessionStoreDirectory        = storeRoot1;
+        auto agent                        = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+        co_await agent->init();
+        auto fx = agentxx::test::EndpointFixture::create(agent);
+        fx->hello();
+        fx->focus(sessionId, /*historyTail=*/0);
+        fx->sendInput(sessionId, "do root work");
+
+        const bool gotPending = co_await fx->waitUntil(
+            [&] {
+                return !fx->host()->interrupts().pendingList().empty();
+            },
+            8000
+        );
+        XX_TEST_EXPECT_TRUE(gotPending);
+        if (gotPending) {
+            const auto item       = fx->host()->interrupts().pendingList().front();
+            pending1->agentId     = item.agentId;
+            pending1->sessionId   = item.sessionId;
+            pending1->interruptId = item.interruptId;
+            pending1->node        = item.node;
+            pending1->handle      = item.handle;
+            pending1->createdAtMs = item.createdAtMs;
+            pending1->deadlineMs  = item.deadlineMs;
+        }
+        XX_TEST_EXPECT_EQ(pending1->sessionId, sessionId);
+        XX_TEST_EXPECT_EQ(pending1->handle, std::string{"repeat_toolcall"});
+
+        // 把会话库文件复制一份当作"重启后的磁盘状态" (原轮次还挂在中断处等应答)
+        const auto srcDir = std::filesystem::path{storeRoot1}
+                            / agentxx::agent::SessionStore::sanitizeSessionId(sessionId);
+        const auto dstDir = std::filesystem::path{storeRoot2}
+                            / agentxx::agent::SessionStore::sanitizeSessionId(sessionId);
+        std::filesystem::create_directories(dstDir, ec);
+        XX_TEST_EXPECT_TRUE(std::filesystem::exists(srcDir / "session.db", ec));
+        for (const auto& entry : std::filesystem::directory_iterator(srcDir, ec)) {
+            if (entry.is_regular_file()) {
+                std::filesystem::copy_file(
+                    entry.path(),
+                    dstDir / entry.path().filename(),
+                    std::filesystem::copy_options::overwrite_existing,
+                    ec
+                );
+            }
+        }
+        XX_TEST_EXPECT_TRUE(std::filesystem::exists(dstDir / "session.db", ec));
+        {
+            // 拷过来的会话库里带着中断时的持久 checkpoint (含 graphData)
+            agentxx::agent::SessionStore copiedStore(storeRoot2, /*enableWriterLease=*/false);
+            const auto                       cpJson = copiedStore.metaText(
+                sessionId,
+                "graph_checkpoint"
+            );
+            XX_TEST_EXPECT_FALSE(cpJson.empty());
+            XX_TEST_EXPECT_TRUE(cpJson.find("xx_savedGraphData") != std::string::npos);
+        }
+
+        // 阶段 1 收尾: 回答中断, 让这一轮正常跑完
+        if (pending1->interruptId > 0) {
+            (void)fx->host()->interrupts().resolve(
+                pending1->agentId,
+                pending1->sessionId,
+                pending1->interruptId,
+                Json{{"allow", "true"}},
+                false
+            );
+            const bool cleaned = co_await fx->waitUntil(
+                [&] {
+                    return fx->host()->interrupts().pendingList().empty()
+                           && fx->countOf<agentxx::agent::WireTurnResult>() > 0;
+                },
+                8000
+            );
+            XX_TEST_EXPECT_TRUE(cleaned);
+        }
+    }
+
+    // ---- 阶段 2: 新容器从复制出来的会话库加载会话: 待处理列表恢复、应答续跑、Tip 已处理 ----
+    {
+        agentxx::test::EndpointIoScope endpointIoScope;
+        auto                          cfg = makeSimConfig(baseUrl);
+        cfg->toolcallRepeatCheckThreshold = 1;
+        cfg->enableSessionStore           = true;
+        cfg->sessionStoreDirectory        = storeRoot2;
+        auto agent                        = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+        co_await agent->init();
+        auto fx = agentxx::test::EndpointFixture::create(agent);
+        fx->hello();
+
+        XX_TEST_EXPECT_TRUE(fx->host()->interrupts().pendingList().empty());
+        // 会话库里的持久 checkpoint 带着中断时的 graphData: 加载前后都能判定为可恢复
+        XX_TEST_EXPECT_TRUE(agent->hasInterruptedTurn(sessionId));
+        fx->focus(sessionId, /*historyTail=*/0);
+
+        const bool gotPending = co_await fx->waitUntil(
+            [&] {
+                return !fx->host()->interrupts().pendingList().empty();
+            },
+            8000
+        );
+        XX_TEST_EXPECT_TRUE(gotPending);
+        if (!gotPending) {
+            std::filesystem::remove_all(baseDir, ec);
+            co_return;
+        }
+        const auto item = fx->host()->interrupts().pendingList().front();
+        // 恢复出来的条目沿用原来的中断 id、节点、handle 与时间
+        XX_TEST_EXPECT_EQ(item.interruptId, pending1->interruptId);
+        XX_TEST_EXPECT_EQ(item.sessionId, pending1->sessionId);
+        XX_TEST_EXPECT_EQ(item.node, pending1->node);
+        XX_TEST_EXPECT_EQ(item.handle, pending1->handle);
+        XX_TEST_EXPECT_EQ(item.createdAtMs, pending1->createdAtMs);
+        XX_TEST_EXPECT_EQ(item.deadlineMs, pending1->deadlineMs);
+
+        // 全量待处理列表已推给连接的客户端
+        auto list = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+            [&](const agentxx::agent::WirePendingInterrupts& l) {
+                return !l.items.empty() && l.items.front().sessionId == sessionId;
+            },
+            3000
+        );
+        XX_TEST_EXPECT_HAS_VALUE(list);
+
+        // 应答: 恢复出来的条目没有在等的轮次, 主会话应从这里跑一轮恢复轮次
+        auto sts = agentxx::agent::PendingInterruptStatus::Pending;
+        XX_TEST_EXPECT_TRUE(fx->host()->interrupts().resolve(
+            item.agentId,
+            item.sessionId,
+            item.interruptId,
+            Json{{"allow", "true"}},
+            false,
+            &sts
+        ));
+        XX_TEST_EXPECT_TRUE(sts == agentxx::agent::PendingInterruptStatus::Handled);
+
+        // 等恢复轮次跑完: 收到这一轮的轮次结果
+        auto turnResult = co_await fx->waitFor<agentxx::agent::WireTurnResult>(
+            [&](const agentxx::agent::WireTurnResult& r) {
+                return r.sessionId == sessionId;
+            },
+            10000
+        );
+        XX_TEST_EXPECT_HAS_VALUE(turnResult);
+        if (turnResult) {
+            XX_TEST_EXPECT_FALSE(turnResult->hasError);
+        }
+        XX_TEST_EXPECT_TRUE(fx->host()->interrupts().pendingList().empty());
+
+        // 会话从检查点续跑: 第二轮模型输出进入展示历史
+        auto sess = agent->getContext()->getSession(sessionId);
+        XX_TEST_EXPECT_TRUE(sess != nullptr);
+        bool sawPhase2  = false;
+        bool sawHandled = false;
+        if (sess) {
+            for (const auto& vm : sess->viewWindow()) {
+                if (vm.role == agentxx::agent::ViewMessage::Role::Assistant
+                    && contains(vm.text, "ROOT_PHASE2_FINAL")) {
+                    sawPhase2 = true;
+                }
+                if (vm.role == agentxx::agent::ViewMessage::Role::Tip && vm.tip
+                    && vm.tip->interrupt
+                    && vm.tip->interrupt->interruptId == item.interruptId
+                    && vm.tip->interrupt->status
+                           == agentxx::agent::ViewMessage::TipInterruptStatus::Handled) {
+                    sawHandled = true;
+                }
+            }
+        }
+        XX_TEST_EXPECT_TRUE(sawPhase2);
+        XX_TEST_EXPECT_TRUE(sawHandled);
+    }
+
+    std::filesystem::remove_all(baseDir, ec);
+    g_da_sim_response_script = std::vector<Json>{};
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_session_tests() {
     g_as_passed = 0;
     g_as_failed = 0;
@@ -1571,6 +1808,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_agent_session_parent_destroy_cascade();
         co_await test_agent_session_reload_from_store();
         co_await test_agent_session_restart_restores_interrupt();
+        co_await test_root_session_restart_restores_interrupt();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_session suite exception: " << e.what() << std::endl;
         ++g_as_failed;

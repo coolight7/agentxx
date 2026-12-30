@@ -1,0 +1,122 @@
+# 计划：agent 会话后续改造
+
+## 1. 背景
+
+上一轮（`resource/history/agent-run-tools/`）完成了 agent 会话、待处理中断表与持久化。
+用户确认的后续项：
+
+1. 主会话重启后恢复待处理中断并应答续跑
+2. `agent_type` 扩展点：代码与插件注册，内置 `agentxx.xxx`，插件 `plugin.xxx.x`
+3. `agentxx_agent_run` 接受附件
+4. agent 会话存储重构：全局会话表、存储平级、放开任意 agent 拉起会话
+5. 补充 agent 运行进度通知
+6. 修正文档与注释
+7. `kind=agent` 后台任务：待说明使用面后与用户确认（影响 `agentxx_chatbot` 与插件接口）
+
+## 2. 现状调查
+
+### 2.1 主会话重启恢复中断（项 1）
+
+- 重启恢复的三块状态：会话库 meta 的 `pending_interrupts`（`PendingInterruptCenter::persistSession`）、
+  图检查点（`SessionCheckpointStore` 写 meta `graph_checkpoint` / `graph_pending_writes`，含
+  `channel_savedGraphData`）、展示历史里的 Tip。
+- `PendingInterruptCenter::restoreSession` 唯一调用点是 `AgentHost::createAgentSession`（`agent_host.cpp:2454`），
+  主会话装载时不调用：`SessionRuntime::run()`（`session_endpoint.cpp:2206`）只做
+  `getSessionAsync` 预热、`recoverPendingInputs()`、登记 `Session::inputSink`。
+- 恢复出的条目 `channel == nullptr`：`resolve()` 只写 `storedAnswers_[sessionId\nnode\nhandle]`
+  并 `finish()`，没有任何东西驱动会话续跑。
+- `restoreSession` 不给恢复条目挂截止时间定时器；`ask()` 复用恢复条目时才起定时器。
+- 续跑入口：`BaseAgent::runSessionTurnAsync`（`base_agent.cpp:1656`）读引擎 checkpoint 的
+  `channel_savedGraphData` 判 `resumeInterrupt`，用 `graphDataKey_interruptNode` /
+  `interruptValue` 构造 `RunResult{interrupted=true}` 交给 `AgentRunner::run`；中断循环里 HIL 走
+  `session->bus` 的 `ReqInterrupt` 到 `AgentIOBase::registerOnBus` 的服务端 → `SessionRuntime::handleInterrupt`
+  → `PendingInterruptCenter::ask`，命中 `storedAnswers_` 直接返回答案、恢复图执行。
+- 现有 `TurnRequest::InputMode` 只有 `UserText` / `Messages`，没有"不追加输入、只续跑中断"的模式。
+- `SessionInputSink`（`session_input_sink.h`）实现方：`SessionRuntime`（根）与 `AgentSessionInputSink`
+  （`agent_host.cpp:204`，委托 `AgentHost`）。
+
+### 2.2 `agent_type` 扩展点（项 2）
+
+- 模板目前只有 `SubAgentManagerMiddlewareHandle` 构造时注册的 `agent_task`
+  （`subagent_manager.cpp:27-36`，`SubAgentNormalTask(name, depict)` 的 depict 仍是 `(need system prompt)`）。
+- `AgentSessionToolBase::agentTypeNames()/agentTypeDepicts()` 从 `SubAgentManagerTool::subAgentList` 取 enum 与描述。
+- `AgentRunTool::execute_async` 校验 `agent_type` 在 `subAgentList` 里；`AgentHost::runAgentSession` 里
+  `agentType` 空则默认 `agent_task`，不校验模板；`createAgentSession` 不用模板的 `systemPrompt` / `depict`，
+  新会话系统提示词取调用者 `callerSystemPrompt`。
+- 插件侧接口表见 `docs/zh-cn/design/plugins.md`（实施时定新表/追加成员方案）。
+
+### 2.3 `agentxx_agent_run` 附件（项 3）
+
+- 工具 schema 只有 `agentSessionId` / `agent_type` / `message`。
+- `events::ReqAgentRun` 无附件字段；`AgentHost::runAgentSession` 构造 `MessageQueueItem` 时未设 `attachments`；
+  `driveAgentSession` 已把 `item.attachments` 传给 `TurnRequest::attachments`；`MessageQueueItem` 有
+  `attachments` 字段（`conversation_types.h:393`）。
+- 附件结构 `MediaAttachment`（`agent/lib/include/agentxx/base/media_attachment.h`）：`fromJson` 认
+  `path_or_url` / `path` 等别名；按后缀取类型 `mediaTypeFromExtension`、MIME `mimeTypeFromExtension`。
+- 控制面 `input.send` 的附件写法：字符串当路径，对象走 `MediaAttachment::fromJson`（`commands_session.cpp:196`）。
+
+### 2.4 agent 会话存储与全局会话表（项 4）
+
+- 现状：`AgentHost::subagentStoreRoot()` = `{创建者存储根}/{父会话 id}/agent`，agent 会话目录 =
+  `{该根}/{agentSessionId}/session.db`；根会话目录 = `{创建者存储根}/{sessionId}/session.db`。
+- 待深入：`SessionCatalog`（列表扫描）、`SessionStore`、`SessionClaims`、`sessionStoreDirectory` 的语义。
+
+### 2.5 agent 运行进度通知（项 5）
+
+- `AgentHost::publishProgress`（`agent_host.cpp:974`）只在旧的一次性子代理路径发布
+  `agent.progress` / `agent.done`；`driveAgentSession` 不发任何进度事件。
+
+### 2.6 文档与注释（项 6）
+
+- `docs/zh-cn/design/index.md:188` 与 `agent_host.h` 文件头仍写"强制子代理嵌套深度与并发预算"（`2dca9dc5` 已删）。
+- `summarization.h:153` 注释仍写 `subagent="subagent_task"`；`SubAgentTaskBase` depict `(need system prompt)`。
+- `docs/zh-cn/design/events.md` async 章节仍有 `kind=agent` 子代理的描述（等项 7 结论再改）。
+
+## 3. 方案：主会话重启恢复中断（项 1）
+
+1. `PendingInterruptCenter`：
+   - `Entry` 加 `timer`（`std::shared_ptr<asio::steady_timer>`）；新增私有 `armTimeoutTimer(id, deadlineMs)`：
+     取消旧定时器，有截止时间就按剩余时长等，到点 `finish(Timeout, Tip Timeout, ...)` 并唤醒 channel。
+   - `ask()`：新条目与复用条目都走 `armTimeoutTimer`（删掉局部 `timer` 变量）。
+   - `restoreSession()`：恢复条目后挂原 `deadlineMs` 定时器；已经过期的直接 `finish(Timeout)`。
+   - `finish()`：取消并释放条目定时器。
+   - `resolve()`：无 channel 的恢复条目在 `finish` 后经 `Session::inputSink` 调 `submitInterruptResume()`；
+     没有 sink 时记一条警告（等下一次会话轮次重新询问）。
+2. `SessionInputSink` 加 `submitInterruptResume()`（默认 `false`）。
+3. `BaseAgent`：
+   - `TurnRequest::InputMode` 加 `Resume`。
+   - 新方法 `asio::awaitable<TurnOutcome> resumeInterruptedTurnAsync(sessionId, io)`：构造
+     `InputMode::Resume` 的请求（`writeDisplayTips = io != nullptr`）。
+   - `runSessionTurnAsync`：`Resume` 模式跳过 UserText/Messages 的输入写入；`resumeInterrupt` 为假时
+     记日志并返回错误 outcome（`no interrupted turn to resume`）。
+4. `SessionRuntime`：
+   - `run()`：预热完成后调用 `host->interrupts().restoreSession(sess)`；空闲分支在等唤醒前检查
+     `resumeRequested_`，有则跑 `runInterruptResumeTurn()`。
+   - 实现 `submitInterruptResume()`：未停止时置标志并唤醒驱动循环。
+   - `runInterruptResumeTurn()`：与正常轮次同样的 turnActive / 队列状态 / `WireTurnResult` /
+     上下文统计 / `noteTurnOutcome` 处理。
+5. `AgentHost`（agent 会话同样补上）：
+   - `AgentSessionRecord` 加 `resumeRequested`；`AgentSessionInputSink::submitInterruptResume()` →
+     `AgentHost::resumeAgentSessionInterrupt`；`driveAgentSession` 在队列空/暂停且有请求时跑
+     `resumeInterruptedTurnAsync`。
+6. 测试：`test_agent_session.cpp` 加"主会话重启恢复中断"用例：根会话进入 HIL 中断后把会话库复制到另一目录
+   （模拟重启），新 agent + 端点装载会话：待处理列表恢复、Tip 保持等待；应答后从检查点续跑、收到后续 delta、
+   Tip 变为已处理。
+
+## 4. 方案：其余项
+
+- 项 2、4、5、7 的方案在现状调查补充后填写。
+
+## 5. 验证
+
+- `agent/script/windows_debug_build.bat --quick test`
+- `agentxx_test --log-level warn` 跑：`agent_session`、`agent_host`、`remote_agent`、`session_persistence`、
+  `subagent_tool`、`async_tools`、`async_work`、`event_subagent`、`prompt_stability`、`boundaries`、
+  `test_modules`、`client_plugins`、`tui_interrupt`、`input_delivery`、`session_sync`、`control_commands`
+- `git diff --check`，改动文件为 UTF-8 无 BOM + LF
+
+## 6. 风险
+
+- `runSessionTurnAsync` 增加 Resume 模式：只影响新入口，不改变 UserText/Messages 行为。
+- `PendingInterruptCenter` 定时器改由条目持有：注意在 `finish` 里取消，避免已结束条目再被唤醒。
+- `SessionRuntime::run()` 结构调整要保持原来的队列/唤醒语义不变。
