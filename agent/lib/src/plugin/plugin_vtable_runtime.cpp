@@ -619,27 +619,6 @@ static bool parseSpecJson(
     );
 }
 
-/// 把 JSON 数组文本写成字符串列表 (空/`[]` = 不设置)
-static bool specStringList(
-    const utilxx_base::Json&    src,
-    std::vector<std::string>&   out,
-    std::string&                err,
-    const char*                 field
-) {
-    if (!src.is_array()) {
-        err = fmt::format("`{}` must be a JSON array of strings", field);
-        return false;
-    }
-    for (const auto& item : src) {
-        if (!item.is_string()) {
-            err = fmt::format("`{}` must contain only strings", field);
-            return false;
-        }
-        out.push_back(item.get<std::string>());
-    }
-    return true;
-}
-
 static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
     const PluginxxHost*               host,
     const AgentxxPluginAsyncWorkSpec* spec,
@@ -654,28 +633,19 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
     const auto text = [](const PluginxxStringView& view) { return pluginxx::svToStr(&view); };
 
     agent::AsyncWorkSpec work;
-    work.kind = (spec->kind == 1) ? agent::AsyncWorkKind::Tool : agent::AsyncWorkKind::Agent;
     work.name = text(spec->name);
     if (work.name.empty()) {
         work.name = "plugin-task";
     }
-    work.systemPrompt     = text(spec->system_prompt);
-    work.message          = text(spec->message);
-    work.model            = text(spec->model);
     work.creatorSessionId = text(spec->session_id);
     work.queueKey         = text(spec->queue_key);
-    work.workingDirectory = text(spec->work_dir);
-    work.language         = text(spec->language);
     work.notifyDelivery   = text(spec->notify_delivery);
-    // 追加字段 (旧插件填短结构体时读不到): kind=tool 的工名与参数
-    if (specHas(&AgentxxPluginAsyncWorkSpec::tool_name, spec->struct_size)) {
-        work.toolName = text(spec->tool_name);
+    work.toolName         = text(spec->tool_name);
+    if (work.toolName.empty()) {
+        XX_LOGW("[runtime] submit_async_work rejected: tool_name is required");
+        return rejectTableOp(error_out, "submit_async_work: tool name is required");
     }
-    if (work.kind == agent::AsyncWorkKind::Tool && work.toolName.empty()) {
-        XX_LOGW("[runtime] submit_async_work rejected: kind=tool requires tool_name");
-        return rejectTableOp(error_out, "submit_async_work: tool name is required for kind=tool");
-    }
-    if (specHas(&AgentxxPluginAsyncWorkSpec::tool_args_json, spec->struct_size)) {
+    {
         utilxx_base::Json toolArgs;
         std::string       toolErr;
         if (!parseSpecJson(spec->tool_args_json, toolArgs, toolErr, "tool_args_json")) {
@@ -690,77 +660,11 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
             work.toolArgs = std::move(toolArgs);
         }
     }
-    if (spec->interrupt_policy >= 0) {
-        work.interruptPolicy
-            = static_cast<agent::AsyncInterruptPolicy>(spec->interrupt_policy);
-    }
-    work.interruptTimeout = std::chrono::milliseconds{spec->interrupt_timeout_ms};
     // 插件侧的 `run_timeout_ms` 就是运行超时 (排队与延时不计入)
-    work.runTimeout = std::chrono::milliseconds{spec->run_timeout_ms};
-    // 追加字段: 起跑延时与排队时限 (旧插件填短结构体时读不到, 保持默认不限)
-    if (specHas(&AgentxxPluginAsyncWorkSpec::delay_ms, spec->struct_size)) {
-        work.delay = std::chrono::milliseconds{std::max<int64_t>(0, spec->delay_ms)};
-    }
-    if (specHas(&AgentxxPluginAsyncWorkSpec::queue_timeout_ms, spec->struct_size)) {
-        work.queueTimeout
-            = std::chrono::milliseconds{std::max<int64_t>(0, spec->queue_timeout_ms)};
-    }
-
-    std::string        err;
-    utilxx_base::Json  json;
-    std::vector<std::string> list;
-    if (!parseSpecJson(spec->tools_json, json, err, "tools_json")) {
-        XX_LOGW("[runtime] submit_async_work rejected: {}", err);
-        return rejectTableOp(error_out, "submit_async_work: invalid arguments");
-    }
-    if (!json.is_null()) {
-        if (!json.is_array()) {
-            XX_LOGW("[runtime] submit_async_work rejected: `tools_json` must be a JSON array");
-            return rejectTableOp(error_out, "submit_async_work: invalid arguments");
-        }
-        work.tools = json;
-    }
-    json = utilxx_base::Json{};
-    if (!parseSpecJson(spec->plugins_json, json, err, "plugins_json")) {
-        XX_LOGW("[runtime] submit_async_work rejected: {}", err);
-        return rejectTableOp(error_out, "submit_async_work: invalid arguments");
-    }
-    if (!json.is_null()) {
-        if (!json.is_object()) {
-            XX_LOGW("[runtime] submit_async_work rejected: `plugins_json` must be a JSON object");
-            return rejectTableOp(error_out, "submit_async_work: invalid arguments");
-        }
-        work.plugins = json;
-    }
-
-    struct ListField {
-        const PluginxxStringView* view;
-        const char*               name;
-        std::vector<std::string>* target;
-    };
-    const ListField listFields[] = {
-        {&spec->mcp_servers_json,   "mcp_servers_json",   &work.mcpServers  },
-        {&spec->skills_json,        "skills_json",        &work.skills      },
-        {&spec->memory_files_json,  "memory_files_json",  &work.memoryFiles },
-        {&spec->rag_docs_json,      "rag_docs_json",      &work.ragDocuments },
-        {&spec->permission_allow_json, "permission_allow_json", &work.permissionAllowPaths},
-        {&spec->permission_deny_json,  "permission_deny_json",  &work.permissionDenyPaths },
-    };
-    for (const auto& field : listFields) {
-        json = utilxx_base::Json{};
-        if (!parseSpecJson(*field.view, json, err, field.name)) {
-            XX_LOGW("[runtime] submit_async_work rejected: {}", err);
-            return rejectTableOp(error_out, "submit_async_work: invalid arguments");
-        }
-        if (json.is_null() || (json.is_array() && json.empty())) {
-            continue;
-        }
-        if (!specStringList(json, *field.target, err, field.name)) {
-            XX_LOGW("[runtime] submit_async_work rejected: {}", err);
-            return rejectTableOp(error_out, "submit_async_work: invalid arguments");
-        }
-    }
-    (void)list;
+    work.runTimeout = std::chrono::milliseconds{std::max<int64_t>(0, spec->run_timeout_ms)};
+    work.delay      = std::chrono::milliseconds{std::max<int64_t>(0, spec->delay_ms)};
+    work.queueTimeout
+        = std::chrono::milliseconds{std::max<int64_t>(0, spec->queue_timeout_ms)};
 
     // 事件回调: 跨边界函数指针与 user_data 按值带进 C++ 闭包
     if (spec->on_event != nullptr) {

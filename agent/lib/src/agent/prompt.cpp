@@ -423,7 +423,7 @@ The agent session keeps its own message context, so it cannot see this conversat
 
 ## Limits
 - `queueTimeoutMs` > 0: how long the task may wait for a queue slot once its delay is over (the delay itself does not count). Default `0` = no limit. A task that misses it ends as `failed` with a `queue timeout` reason.
-- `runTimeoutMs` > 0: how long the task may run once it starts (queue and delay do not count). Default `0` = no limit. A task that exceeds it ends as `failed` with a `run timeout` reason; the running tool is asked to stop (tools that watch cancellation stop quickly, others keep going in the background and their result is discarded).
+- `runTimeoutMs` > 0: how long the task may run once it starts (queue and delay do not count). Default `0` = no limit. A task that exceeds it is canceled (state `canceled`, with a `run timeout` error); the running tool is asked to stop (tools that watch cancellation stop quickly, others keep going in the background and their result is discarded).
 - These two are task-side limits; `agentxx_async_await`'s `timeoutMs` only limits how long *you* wait.
 
 ## Notes
@@ -445,7 +445,7 @@ The agent session keeps its own message context, so it cannot see this conversat
                       {"queueTimeoutMs",
                        R"_(Optional. Milliseconds the task may stay queued for a slot after its delay is over (default `0` = no limit). On timeout it ends as `failed` with a `queue timeout` reason.)_"},
                       {"runTimeoutMs",
-                       R"_(Optional. Milliseconds the task may run after it starts (default `0` = no limit; queue and delay do not count). On timeout it ends as `failed` with a `run timeout` reason.)_"},
+                       R"_(Optional. Milliseconds the task may run after it starts (default `0` = no limit; queue and delay do not count). On timeout the task is canceled (state `canceled` with a `run timeout` error).)_"},
                   },
           },
       },

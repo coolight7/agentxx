@@ -34,6 +34,9 @@
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/api/plugin_spec.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/plugin/tool_registry.h"
+#include "agentxx/tools/tool.h"
+#include "agentxx/util/tool_result.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/executor_work_guard.hpp"
@@ -326,6 +329,28 @@ std::shared_ptr<agentxx::plugin::PluginInstance> makeInstance(
     return inst;
 }
 
+/// 后台工具任务的目标工具: 固定返回一段文本
+class RuntimeProbeTool final : public agentxx::tools::XXToolBase {
+public:
+
+    explicit RuntimeProbeTool(std::weak_ptr<agentxx::agent::AgentContext> in_ctx) :
+        XXToolBase("probe_tool", std::move(in_ctx), false, false, 0, false, false) {}
+
+    neograph::ChatTool get_definition() const override {
+        return {
+            get_name(),
+            "Probe tool for the background task tests.",
+            neograph::json::parse(R"({"type":"object","properties":{}})")
+        };
+    }
+
+    asio::awaitable<agentxx::util::ToolResult>
+        execute_async(const utilxx_base::Json& arguments) override {
+        (void)arguments;
+        co_return agentxx::util::ToolResult::ok("probe ok");
+    }
+};
+
 /// 造一份会话配置: 模型走本进程的模拟服务, 不写入磁盘
 std::shared_ptr<agentxx::agent::AgentConfig>
     makeConfig(std::string_view baseUrl, std::string_view prompt) {
@@ -491,7 +516,7 @@ asio::awaitable<void> runBody(
     }
 
     // ===================== 1b. 后台任务入口 (v2 尾部追加) =====================
-    // 结论: 4 个成员可用; kind=tool 需追加字段 `tool_name` (旧布局按参数错拒);
+    // 结论: 4 个成员可用; 后台任务只跑工具 (spec 必须给 `tool_name`);
     // 任务能真跑完, 任务表/清单/取消都只能碰本实例提交的那几条 (别的插件看不到也取消不了)
     {
         XX_TEST_EXPECT_TRUE(runtime->submit_async_work != nullptr);
@@ -499,40 +524,44 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(runtime->get_async_work != nullptr);
         XX_TEST_EXPECT_TRUE(runtime->list_async_work != nullptr);
 
-        // 后台任务派生时会按创建者会话查 worktree / HIL, 因此主上下文要有会话管理器
+        // 工具任务在创建者上下文的工具表里找工具: 准备一张注册表与一个测试工具
         if (!primaryCtx->sessions) {
             primaryCtx->sessions = std::make_shared<agentxx::agent::SessionsManager>();
         }
+        if (!primaryCtx->toolRegistry) {
+            primaryCtx->toolRegistry = std::make_shared<agentxx::plugin::ToolRegistry>();
+        }
+        XX_TEST_EXPECT_TRUE(primaryCtx->toolRegistry->registerTool(
+            "probe_tool",
+            std::make_shared<RuntimeProbeTool>(primaryCtx)
+        ));
 
-        std::string message{"do the plugin work"};
+        std::string toolName{"probe_tool"};
         std::string name{"probe-task"};
         AgentxxPluginAsyncWorkSpec spec{};
-        spec.struct_size          = sizeof(AgentxxPluginAsyncWorkSpec);
-        spec.interrupt_policy     = -1;
-        spec.session_store        = -1;
-        spec.name                 = PluginStringView::from(name);
-        spec.message              = PluginStringView::from(message);
+        spec.struct_size = sizeof(AgentxxPluginAsyncWorkSpec);
+        spec.name        = PluginStringView::from(name);
+        spec.tool_name   = PluginStringView::from(toolName);
 
-        // 1) kind=tool 需要追加字段 tool_name: 只填旧字段时在受理阶段被拒
+        // 1) 不给 tool_name: 在受理阶段被拒
         {
-            spec.kind        = 1;
-            const auto reply = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
+            AgentxxPluginAsyncWorkSpec noTool{};
+            noTool.struct_size = sizeof(AgentxxPluginAsyncWorkSpec);
+            noTool.name        = PluginStringView::from(name);
+            const auto reply   = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
                 hostView,
                 runtime,
-                &spec
+                &noTool
             );
             XX_TEST_EXPECT_FALSE(reply.accepted);
             XX_TEST_EXPECT_TRUE(reply.text.empty());
-            spec.kind = 0;
         }
 
-        // 1b) kind=tool 的 tool_args_json 必须是 JSON 对象
+        // 1b) tool_args_json 必须是 JSON 对象
         {
-            std::string toolName{"probe_no_such_tool"};
             std::string badArgs{"[1,2]"};
             AgentxxPluginAsyncWorkSpec toolSpec{};
             toolSpec.struct_size    = sizeof(AgentxxPluginAsyncWorkSpec);
-            toolSpec.kind           = 1;
             toolSpec.tool_name      = PluginStringView::from(toolName);
             toolSpec.tool_args_json = PluginStringView::from(badArgs);
             const auto reply        = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
@@ -581,7 +610,7 @@ asio::awaitable<void> runBody(
         spec.user_data = nullptr;
         spec.on_event  = nullptr;
 
-        // 3) 等跑完 (模拟模型立即回复), 任务表可查且归属本实例
+        // 3) 等跑完 (测试工具立即返回), 任务表可查且归属本实例
         const bool done = co_await waitUntil(
             ex,
             std::chrono::seconds{60},
@@ -605,8 +634,8 @@ asio::awaitable<void> runBody(
             XX_TEST_EXPECT_TRUE(text.find(asyncId) != std::string::npos);
             XX_TEST_EXPECT_TRUE(text.find("plugin:runtime_probe") != std::string::npos);
             XX_TEST_EXPECT_TRUE(text.find("\"done\"") != std::string::npos);
-            // 结果正文已落任务表 (具体内容取决于模拟模型, 只看字段在不在)
-            XX_TEST_EXPECT_TRUE(text.find("\"result\"") != std::string::npos);
+            // 结果正文已落任务表
+            XX_TEST_EXPECT_TRUE(text.find("probe ok") != std::string::npos);
         }
 
         // 4) 清单里能查到 (按会话过滤为空时也给本实例全部)
@@ -657,13 +686,12 @@ asio::awaitable<void> runBody(
             XX_TEST_EXPECT_TRUE(failedWith(reply, "invalid_state"));
         }
 
-        // 7b) kind=tool: 工名不存在也能受理 (查找在运行期), 收尾按 failed 记
+        // 7b) 工名不存在也能受理 (查找在运行期), 收尾按 failed 记
         {
-            std::string toolName{"probe_no_such_tool"};
+            std::string missingTool{"probe_no_such_tool"};
             AgentxxPluginAsyncWorkSpec toolSpec{};
             toolSpec.struct_size = sizeof(AgentxxPluginAsyncWorkSpec);
-            toolSpec.kind        = 1;
-            toolSpec.tool_name   = PluginStringView::from(toolName);
+            toolSpec.tool_name   = PluginStringView::from(missingTool);
             const auto reply     = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
                 hostView,
                 runtime,
@@ -682,16 +710,15 @@ asio::awaitable<void> runBody(
             );
             XX_TEST_EXPECT_TRUE(toolSettled);
             const auto toolEntry = mgr->runtimeGetAsyncWork(inst.get(), toolAsyncId);
-            XX_TEST_EXPECT_TRUE(toolEntry.find("\"tool\"") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(toolEntry.find("not found") != std::string::npos);
         }
 
-        // 7c) 追加字段 delay_ms / queue_timeout_ms: 进任务表, 延时中取消立即收尾
+        // 7c) delay_ms / queue_timeout_ms: 进任务表, 延时中取消立即收尾
         {
-            std::string toolName{"probe_no_such_tool"};
+            std::string missingTool{"probe_no_such_tool"};
             AgentxxPluginAsyncWorkSpec delaySpec{};
             delaySpec.struct_size      = sizeof(AgentxxPluginAsyncWorkSpec);
-            delaySpec.kind             = 1;
-            delaySpec.tool_name        = PluginStringView::from(toolName);
+            delaySpec.tool_name        = PluginStringView::from(missingTool);
             delaySpec.delay_ms         = 60000;
             delaySpec.queue_timeout_ms = 5000;
             const auto reply           = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(

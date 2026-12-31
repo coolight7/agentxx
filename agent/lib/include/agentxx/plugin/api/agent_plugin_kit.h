@@ -1874,51 +1874,30 @@ inline asio::awaitable<pluginxx::TableOpResult>
  */
 
 /// 提交参数 (字段语义与 `AgentxxPluginAsyncWorkSpec` 一致; 全部可选)
+///
+/// 后台任务只有一种: 把一次工具调用放到后台跑 (`toolName` 必填)。
 struct AsyncWorkOptions {
     std::string name = "plugin-task";
-    std::string systemPrompt;
-    /// 任务正文 (agent 任务必需: 空且没有上下文时提交会被拒)
-    std::string message;
-    /// 空 = 创建者的 subagent 模型
-    std::string model;
-    /// 创建者会话 (结果事件与 HIL 的去处)
+    /// 创建者会话 (结果事件与结果投递的去处)
     std::string sessionId;
     /// 排队与额度分组; 空 = 创建者 agentId
     std::string queueKey;
-    std::string workDir;
-    std::string language;
     /// 结果额外投递到创建者会话: 空 = 不投递; `next-step` / `inject` / `next-turn`
     std::string notifyDelivery;
-    /// 工具策略: 空 = 默认; `[]` = 无工具; `["*"]` = 继承创建者; 否则名单
-    utilxx_base::Json tools;
-    /// 插件挂载 (与 yaml `plugin.mount` 同构); 空 = 不挂
-    /// - 键: `mode` (`all` / `listed` / `none`)、`list`、`args`、`exclude`
-    /// - `exclude` 是剔除名单 (`All` / `Listed` 都生效): 插件提交任务时用它把自己排除在外
-    utilxx_base::Json plugins;
-    utilxx_base::Json mcpServers;
-    utilxx_base::Json skills;
-    utilxx_base::Json memoryFiles;
-    utilxx_base::Json ragDocs;
-    utilxx_base::Json permissionAllow;
-    utilxx_base::Json permissionDeny;
-    /// 中断策略: -1 = 跟随配置, 0 = bubble, 1 = deny, 2 = allow
-    int32_t interruptPolicy = -1;
-    int64_t interruptTimeoutMs = 0;
     /// 运行时限 (毫秒; 0 = 不限制): 计时从起跑开始, 排队与延时不算
-    /// - `kind=agent`: 到点置取消令牌, 引擎在检查点停下
-    /// - `kind=tool`: 到点只结束等待, 工具本体可能继续跑 (结果丢弃)
-    int64_t runTimeoutMs       = 0;
+    /// - 到点置取消令牌, 任务按取消收尾 (`canceled`, 错误写明运行超时)
+    /// - 工具如果不认识取消, 执行体可能继续跑, 结果丢弃
+    int64_t runTimeoutMs = 0;
     /// 起跑延时 (毫秒; 0 = 不延时): 到点之前任务一直是 `queued`, 不占名额
     /// - 提交后没有改延时的成员; 要改就取消后重新提交
-    int64_t delayMs            = 0;
+    int64_t delayMs = 0;
     /// 排队时限 (毫秒; 0 = 不限制): 计时起点是**延时结束那一刻** (无延时 = 提交时)
     /// - 到点还没拿到名额: 任务出队并按 `failed` 收尾 (`error` 写 queue timeout)
-    int64_t queueTimeoutMs     = 0;
-    /// 非空 = 提交一个 `kind=tool` 的后台任务: 把这一次工具调用放到后台跑
-    /// - 工具在你挂的这个根的工具表里查 (找不到时任务按失败收尾)
-    /// - `message` / 派生配置 / 工具策略都不参与 (不会另起 agent)
-    /// - 需要本端 SDK 与主程序都懂追加字段, 否则返回 `ERR_ARG`
-    std::string       toolName;
+    int64_t queueTimeoutMs = 0;
+    /// 要后台执行的工具名 (必填): 在插件挂的那个根/会话的工具表里查
+    /// - 找不到时任务按失败收尾
+    std::string toolName;
+    /// 工具参数 (必须是 JSON 对象)
     utilxx_base::Json toolArgs = utilxx_base::Json::object();
     /// 任务事件回调 (可空); **在容器 io 线程调用, 必须快速返回**
     AgentxxPluginAsyncWorkEventFn onEvent  = nullptr;
@@ -1930,30 +1909,14 @@ namespace detail {
 /// 后台任务提交的全部入参 (协程形态要按值带到提交那一刻)
 struct AsyncWorkSpecKeep {
     std::string name;
-    std::string systemPrompt;
-    std::string message;
-    std::string model;
     std::string sessionId;
     std::string queueKey;
-    std::string workDir;
-    std::string language;
     std::string notifyDelivery;
-    std::string tools;
-    std::string plugins;
-    std::string mcpServers;
-    std::string skills;
-    std::string memoryFiles;
-    std::string ragDocs;
-    std::string allow;
-    std::string deny;
     std::string toolName;
     std::string toolArgs;
-    int32_t     kind               = 0;
-    int32_t     interruptPolicy    = -1;
-    int64_t     interruptTimeoutMs = 0;
-    int64_t     runTimeoutMs       = 0;
-    int64_t     delayMs            = 0;
-    int64_t     queueTimeoutMs     = 0;
+    int64_t     runTimeoutMs   = 0;
+    int64_t     delayMs        = 0;
+    int64_t     queueTimeoutMs = 0;
     AgentxxPluginAsyncWorkEventFn onEvent  = nullptr;
     void*                         userData = nullptr;
 };
@@ -1964,66 +1927,34 @@ inline AsyncWorkSpecKeep keepAsyncWorkOptions(const AsyncWorkOptions& opt) {
         return value.is_null() ? std::string{} : value.dump();
     };
     AsyncWorkSpecKeep k;
-    k.name               = opt.name;
-    k.systemPrompt       = opt.systemPrompt;
-    k.message            = opt.message;
-    k.model              = opt.model;
-    k.sessionId          = opt.sessionId;
-    k.queueKey           = opt.queueKey;
-    k.workDir            = opt.workDir;
-    k.language           = opt.language;
-    k.notifyDelivery     = opt.notifyDelivery;
-    k.tools              = jsonText(opt.tools);
-    k.plugins            = jsonText(opt.plugins);
-    k.mcpServers         = jsonText(opt.mcpServers);
-    k.skills             = jsonText(opt.skills);
-    k.memoryFiles        = jsonText(opt.memoryFiles);
-    k.ragDocs            = jsonText(opt.ragDocs);
-    k.allow              = jsonText(opt.permissionAllow);
-    k.deny               = jsonText(opt.permissionDeny);
-    k.toolName           = opt.toolName;
-    k.toolArgs           = jsonText(opt.toolArgs);
-    k.kind               = opt.toolName.empty() ? 0 : 1;
-    k.interruptPolicy    = opt.interruptPolicy;
-    k.interruptTimeoutMs = opt.interruptTimeoutMs;
-    k.runTimeoutMs       = opt.runTimeoutMs;
-    k.delayMs            = opt.delayMs;
-    k.queueTimeoutMs     = opt.queueTimeoutMs;
-    k.onEvent            = opt.onEvent;
-    k.userData           = opt.userData;
+    k.name           = opt.name;
+    k.sessionId      = opt.sessionId;
+    k.queueKey       = opt.queueKey;
+    k.notifyDelivery = opt.notifyDelivery;
+    k.toolName       = opt.toolName;
+    k.toolArgs       = jsonText(opt.toolArgs);
+    k.runTimeoutMs   = opt.runTimeoutMs;
+    k.delayMs        = opt.delayMs;
+    k.queueTimeoutMs = opt.queueTimeoutMs;
+    k.onEvent        = opt.onEvent;
+    k.userData       = opt.userData;
     return k;
 }
 
 /// 沿用入参填出跨边界 spec (字符串视图指向 `keep` 里的字符串)
 inline void fillAsyncWorkSpec(const AsyncWorkSpecKeep& keep, AgentxxPluginAsyncWorkSpec& spec) {
-    spec.struct_size           = sizeof(AgentxxPluginAsyncWorkSpec);
-    spec.kind                  = keep.kind;
-    spec.interrupt_policy      = keep.interruptPolicy;
-    spec.interrupt_timeout_ms  = keep.interruptTimeoutMs;
-    spec.run_timeout_ms        = keep.runTimeoutMs;
-    spec.session_id            = PluginStringView::from(keep.sessionId);
-    spec.queue_key             = PluginStringView::from(keep.queueKey);
-    spec.name                  = PluginStringView::from(keep.name);
-    spec.system_prompt         = PluginStringView::from(keep.systemPrompt);
-    spec.message               = PluginStringView::from(keep.message);
-    spec.model                 = PluginStringView::from(keep.model);
-    spec.tools_json            = PluginStringView::from(keep.tools);
-    spec.plugins_json          = PluginStringView::from(keep.plugins);
-    spec.mcp_servers_json      = PluginStringView::from(keep.mcpServers);
-    spec.skills_json           = PluginStringView::from(keep.skills);
-    spec.memory_files_json     = PluginStringView::from(keep.memoryFiles);
-    spec.rag_docs_json         = PluginStringView::from(keep.ragDocs);
-    spec.work_dir              = PluginStringView::from(keep.workDir);
-    spec.language              = PluginStringView::from(keep.language);
-    spec.permission_allow_json = PluginStringView::from(keep.allow);
-    spec.permission_deny_json  = PluginStringView::from(keep.deny);
-    spec.notify_delivery       = PluginStringView::from(keep.notifyDelivery);
-    spec.tool_name             = PluginStringView::from(keep.toolName);
-    spec.tool_args_json        = PluginStringView::from(keep.toolArgs);
-    spec.delay_ms              = keep.delayMs;
-    spec.queue_timeout_ms      = keep.queueTimeoutMs;
-    spec.on_event              = keep.onEvent;
-    spec.user_data             = keep.userData;
+    spec.struct_size      = sizeof(AgentxxPluginAsyncWorkSpec);
+    spec.run_timeout_ms   = keep.runTimeoutMs;
+    spec.session_id       = PluginStringView::from(keep.sessionId);
+    spec.queue_key        = PluginStringView::from(keep.queueKey);
+    spec.name             = PluginStringView::from(keep.name);
+    spec.notify_delivery  = PluginStringView::from(keep.notifyDelivery);
+    spec.tool_name        = PluginStringView::from(keep.toolName);
+    spec.tool_args_json   = PluginStringView::from(keep.toolArgs);
+    spec.delay_ms         = keep.delayMs;
+    spec.queue_timeout_ms = keep.queueTimeoutMs;
+    spec.on_event         = keep.onEvent;
+    spec.user_data        = keep.userData;
 }
 
 } // namespace detail

@@ -159,9 +159,8 @@ std::string renderEntryDetail(const Json& entry, bool withResult = true) {
     const auto  start  = entry.value("startedAtMs", int64_t{0});
     const auto  finish = entry.value("finishedAtMs", int64_t{0});
     std::string out    = fmt::format(
-        "id={} kind={} name={} state={}",
+        "id={} name={} state={}",
         entry.value("asyncId", std::string{}),
-        entry.value("kind", std::string{}),
         entry.value("name", std::string{}),
         state
     );
@@ -253,13 +252,11 @@ std::string renderTaskList(std::string_view group, const Json& items) {
         }
         ++matched;
         const auto id   = item.value("asyncId", std::string{});
-        const auto kind = item.value("kind", std::string{});
         const auto name = item.value("name", std::string{});
         if (state == "running") {
             lines.push_back(fmt::format(
-                "- {} [running] {} {} elapsed={}",
+                "- {} [running] {} elapsed={}",
                 id,
-                kind,
                 name,
                 formatElapsed(nowMs() - item.value("startedAtMs", int64_t{0}))
             ));
@@ -267,10 +264,9 @@ std::string renderTaskList(std::string_view group, const Json& items) {
             // 延时中的任务用 `*` 开头标记 (与普通排队项区分)
             const auto remaining = delayRemainingMs(item);
             lines.push_back(fmt::format(
-                "{} {} [queued]  {} {} ahead={}{}",
+                "{} {} [queued]  {} ahead={}{}",
                 remaining > 0 ? "*" : "-",
                 id,
-                kind,
                 name,
                 item.value("queueAhead", int64_t{0}),
                 remaining > 0 ? fmt::format(" delay={} left", formatDelay(remaining))
@@ -280,10 +276,9 @@ std::string renderTaskList(std::string_view group, const Json& items) {
             const auto start  = item.value("startedAtMs", int64_t{0});
             const auto finish = item.value("finishedAtMs", int64_t{0});
             lines.push_back(fmt::format(
-                "- {} [{}] {} {} elapsed={}",
+                "- {} [{}] {} elapsed={}",
                 id,
                 stateMark(state),
-                kind,
                 name,
                 formatElapsed(finish - start)
             ));
@@ -544,7 +539,6 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
             toolName
         )};
     }
-    spec.kind     = agentxx::agent::AsyncWorkKind::Tool;
     spec.toolName = toolName;
     spec.toolArgs = toolArgs;
     targetLine    = fmt::format("tool={}\n", toolName);

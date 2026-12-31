@@ -79,9 +79,7 @@ struct TUIPendingInput {
 struct TUIAsyncWorkItem {
     /// 任务 id (`asyncId`)
     std::string id;
-    /// 种类文本 (`agent` / `tool`)
-    std::string kind;
-    /// 任务名 (子代理模板名)
+    /// 任务名 (工具任务为工具名)
     std::string name;
     /// 状态文本 (`queued` / `running` / `done` / `failed` / `canceled`)
     std::string state;

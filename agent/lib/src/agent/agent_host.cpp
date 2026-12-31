@@ -1417,8 +1417,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     const SubagentTask&                           task,
     std::string_view                              parentSessionId,
     std::shared_ptr<neograph::graph::CancelToken> cancelToken,
-    std::shared_ptr<AgentContext>                 parentAgentCtx,
-    const AsyncWorkSpec*                          spec
+    std::shared_ptr<AgentContext>                 parentAgentCtx
 ) {
     if (cancelToken && cancelToken->is_cancelled()) {
         co_return events::RespSubagentBatchItem{
@@ -1444,21 +1443,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     req.inherit                   = task.inherit;
     req.enableSessionStore        = false;
     req.acceptExternalInput       = false;
-    AsyncInterruptPolicy interruptPolicy = AsyncInterruptPolicy::Bubble;
-    if (spec != nullptr) {
-        req.inherit              = task.inherit | spec->inherit;
-        req.model                = spec->model;
-        req.pluginMount          = spec->plugins;
-        req.mcpServers           = spec->mcpServers;
-        req.skills               = spec->skills;
-        req.memoryFiles          = spec->memoryFiles;
-        req.ragDocuments         = spec->ragDocuments;
-        req.workingDirectory     = spec->workingDirectory;
-        req.language             = spec->language;
-        req.permissionAllowPaths = spec->permissionAllowPaths;
-        req.permissionDenyPaths  = spec->permissionDenyPaths;
-        interruptPolicy          = spec->interruptPolicy.value_or(AsyncInterruptPolicy::Bubble);
-    }
 
     std::string error;
     auto        creation = co_await createAgentSessionFromRequest(
@@ -1467,9 +1451,9 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         {},
         parentAgentCtx,
         std::string{parentSessionId},
-        spec ? spec->baseConfig : nullptr,
-        spec ? spec->creatorAgentId : std::string{},
-        interruptPolicy,
+        nullptr,
+        {},
+        AsyncInterruptPolicy::Bubble,
         error
     );
     if (!creation) {

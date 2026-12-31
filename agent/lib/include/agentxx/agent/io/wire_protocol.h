@@ -617,7 +617,6 @@ inline ModelCapabilityInfo modelCapabilityInfoFromJson(const utilxx_base::Json& 
 inline utilxx_base::Json asyncWorkItemToJson(const WireAsyncWorkItem& w) {
     return utilxx_base::Json{
         {"id",         w.id        },
-        {"kind",       w.kind      },
         {"name",       w.name      },
         {"state",      w.state     },
         {"elapsedMs",  w.elapsedMs },
@@ -628,7 +627,6 @@ inline utilxx_base::Json asyncWorkItemToJson(const WireAsyncWorkItem& w) {
 inline WireAsyncWorkItem asyncWorkItemFromJson(const utilxx_base::Json& j) {
     WireAsyncWorkItem w;
     w.id         = j.value("id", std::string{});
-    w.kind       = j.value("kind", std::string{});
     w.name       = j.value("name", std::string{});
     w.state      = j.value("state", std::string{});
     w.elapsedMs  = j.value("elapsedMs", int64_t{0});

@@ -43,7 +43,6 @@ AsyncWorkDeliveryResult deliverAsyncWorkResult(AsyncWorkDeliveryInput input) {
         = input.eventName.empty() ? std::string{kAsyncDoneEvent} : input.eventName;
     auto value = utilxx_base::Json{
         {"asyncId",          input.entryId     },
-        {"kind",             toString(input.kind)},
         {"name",             input.name        },
         {"resultBytes",      input.resultBytes },
         {"hasError",         input.hasError    },

@@ -110,73 +110,6 @@ struct AwFixture {
     }
 };
 
-/// 建夹具 + 挂根 (maxConcurrent = 每队列额度)
-/// - `storeRoot` 非空: 打开创建者的会话存储 (它的子代理会话写到这个根下)
-bool buildFixture(
-    const std::shared_ptr<AwFixture>& fx,
-    size_t                            maxConcurrent = 3,
-    const std::string&                storeRoot     = {}
-) {
-    fx->sim = startDaSimServer();
-    g_da_sim_response_content     = "async work result";
-    g_da_sim_tool_calls           = Json::array();
-    g_da_sim_tool_calls_remaining = -1;
-    g_da_sim_delay_ms             = 0;
-    g_da_sim_fail_count           = 0;
-    g_da_sim_request_count        = 0;
-
-    fx->io                   = std::make_shared<asio::io_context>();
-    fx->cfg                  = std::make_shared<agentxx::agent::AgentConfig>();
-    fx->cfg->model.baseUrl   = "http://127.0.0.1:" + std::to_string(fx->sim.port);
-    fx->cfg->model.apiKey    = "EMPTY";
-    fx->cfg->model.modelName = "test-sim";
-    fx->cfg->prompt.systemPrompt = "You are a helpful assistant.";
-    fx->cfg->permissionMode      = agentxx::agent::PermissionMode::Pass;
-    fx->cfg->llmMaxRetry         = 1;
-    fx->cfg->asyncWorkMaxConcurrent = maxConcurrent;
-    if (!storeRoot.empty()) {
-        fx->cfg->enableSessionStore    = true;
-        fx->cfg->sessionStoreDirectory = storeRoot;
-    }
-
-    auto              io = fx->io;
-    std::atomic<bool> done{false};
-    std::atomic<bool> ok{false};
-    asio::co_spawn(
-        *io,
-        keepAliveRun([fx, &done, &ok]() -> asio::awaitable<void> {
-            agentxx::agent::AgentHost::Config hostCfg;
-            hostCfg.ioCtx = fx->io;
-            fx->host      = agentxx::agent::AgentHost::create(hostCfg);
-            fx->agent     = std::make_shared<agentxx::agent::CodeAgent>(fx->cfg);
-            co_await fx->agent->init();
-            fx->host->attachRoot(fx->agent);
-            ok   = true;
-            done = true;
-        }),
-        asio::detached
-    );
-    pumpIoUntil(io, done);
-    return ok.load();
-}
-
-/// 一个后台任务提交参数 (目标为内置 `subagent_task`)
-agentxx::agent::AsyncWorkSpec makeSpec(
-    const std::shared_ptr<AwFixture>&  fx,
-    std::string                        name,
-    std::string                        queueKey = {},
-    std::shared_ptr<agentxx::agent::AgentConfig> base     = nullptr
-) {
-    agentxx::agent::AsyncWorkSpec spec;
-    spec.name             = std::move(name);
-    spec.systemPrompt     = "You are a worker.";
-    spec.message          = "do the async work";
-    spec.creatorSessionId = fx->sessionId;
-    spec.queueKey         = std::move(queueKey);
-    spec.baseConfig       = base ? std::move(base) : fx->cfg;
-    return spec;
-}
-
 /// 测试用工具: 按参数睡一段再返回固定文本, 并记下收到的参数 (验证 sessionId 注入)
 class AwTestSleepTool final : public agentxx::tools::XXToolBase {
 public:
@@ -227,6 +160,80 @@ public:
     int               calls    = 0;
     std::mutex        mutex;
 };
+
+/// 建夹具 + 挂根 (maxConcurrent = 每队列额度)
+/// - `storeRoot` 非空: 打开创建者的会话存储 (它的子代理会话写到这个根下)
+bool buildFixture(
+    const std::shared_ptr<AwFixture>& fx,
+    size_t                            maxConcurrent = 3,
+    const std::string&                storeRoot     = {}
+) {
+    fx->sim = startDaSimServer();
+    g_da_sim_response_content     = "async work result";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_request_count        = 0;
+
+    fx->io                   = std::make_shared<asio::io_context>();
+    fx->cfg                  = std::make_shared<agentxx::agent::AgentConfig>();
+    fx->cfg->model.baseUrl   = "http://127.0.0.1:" + std::to_string(fx->sim.port);
+    fx->cfg->model.apiKey    = "EMPTY";
+    fx->cfg->model.modelName = "test-sim";
+    fx->cfg->prompt.systemPrompt = "You are a helpful assistant.";
+    fx->cfg->permissionMode      = agentxx::agent::PermissionMode::Pass;
+    fx->cfg->llmMaxRetry         = 1;
+    fx->cfg->asyncWorkMaxConcurrent = maxConcurrent;
+    if (!storeRoot.empty()) {
+        fx->cfg->enableSessionStore    = true;
+        fx->cfg->sessionStoreDirectory = storeRoot;
+    }
+
+    auto              io = fx->io;
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+    asio::co_spawn(
+        *io,
+        keepAliveRun([fx, &done, &ok]() -> asio::awaitable<void> {
+            agentxx::agent::AgentHost::Config hostCfg;
+            hostCfg.ioCtx = fx->io;
+            fx->host      = agentxx::agent::AgentHost::create(hostCfg);
+            fx->agent     = std::make_shared<agentxx::agent::CodeAgent>(fx->cfg);
+            co_await fx->agent->init();
+            fx->host->attachRoot(fx->agent);
+            ok   = true;
+            done = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, done);
+    if (ok.load() && fx->ctx() && fx->ctx()->toolRegistry) {
+        fx->ctx()->toolRegistry->registerTool(
+            "aw_test_sleep",
+            std::make_shared<AwTestSleepTool>(fx->ctx())
+        );
+    }
+    return ok.load();
+}
+
+/// 一个后台工具任务提交参数 (目标为测试工具 `aw_test_sleep`)
+/// - 睡多久由当前的 `g_da_sim_delay_ms` 决定 (与旧用例的节奏保持一致)
+agentxx::agent::AsyncWorkSpec makeSpec(
+    const std::shared_ptr<AwFixture>&  fx,
+    std::string                        name,
+    std::string                        queueKey = {},
+    std::shared_ptr<agentxx::agent::AgentConfig> base     = nullptr
+) {
+    agentxx::agent::AsyncWorkSpec spec;
+    spec.name             = std::move(name);
+    spec.toolName         = "aw_test_sleep";
+    spec.toolArgs         = Json{{"sleepMs", static_cast<int64_t>(g_da_sim_delay_ms)}};
+    spec.creatorSessionId = fx->sessionId;
+    spec.queueKey         = std::move(queueKey);
+    spec.baseConfig       = base ? std::move(base) : fx->cfg;
+    return spec;
+}
 
 /// 探针: 模拟"驱动会话的端点" (生产里是 SessionRuntime), 只关心任务表变化通知
 class AwProbeSink : public agentxx::agent::SessionInputSink {
@@ -483,38 +490,32 @@ asio::awaitable<void> test_no_linger_sweep() {
     co_return;
 }
 
-/// 5. 任务 agent 的 sessionId 就是 asyncId (一个值, 不另造)
-asio::awaitable<void> test_session_id_is_async_id() {
+/// 5. 后台任务只跑工具: 不建 agent 节点, 任务表不记 agentId
+asio::awaitable<void> test_tool_task_has_no_agent_node() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/2));
 
     g_da_sim_delay_ms = 500;
+    const size_t nodesBefore = fx->host->registry().size();
 
     std::string asyncId;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        auto r = fx->host->asyncWork().submit(makeSpec(fx, "sessionprobe"), fx->ctx());
+        auto r = fx->host->asyncWork().submit(makeSpec(fx, "toolprobe"), fx->ctx());
         if (!r.accepted) {
             co_return false;
         }
         asyncId = r.asyncId;
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWork().entryJson(asyncId).value("state", std::string{}) == "running";
+            return fx->host->asyncWork().entryJson(asyncId).value("state", std::string{})
+                   == "running";
         });
     });
     XX_TEST_EXPECT_FALSE(asyncId.empty());
 
-    // 运行期节点: agentId 与 sessionId 都在任务表/节点里
-    const auto ledger  = fx->host->asyncWork().entryJson(asyncId);
-    const auto agentId = ledger.value("agentId", std::string{});
+    const auto ledger = fx->host->asyncWork().entryJson(asyncId);
     XX_TEST_EXPECT_EQ(ledger.value("state", std::string{}), std::string{"running"});
-    if (!agentId.empty()) {
-        auto node = fx->host->registry().get(agentId);
-        XX_TEST_EXPECT_TRUE(node != nullptr);
-        if (node) {
-            XX_TEST_EXPECT_EQ(node->sessionId, asyncId);
-            XX_TEST_EXPECT_EQ(node->parentAgentId, std::string{"root"});
-        }
-    }
+    XX_TEST_EXPECT_TRUE(ledger.value("agentId", std::string{}).empty());
+    XX_TEST_EXPECT_EQ(fx->host->registry().size(), nodesBefore);
 
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
@@ -573,24 +574,23 @@ asio::awaitable<void> test_cancel_queued_and_running() {
     co_return;
 }
 
-/// 7. `kind=tool`: 在创建者工具表里执行同名工具, 结果写入任务表/事件
+/// 7. 在创建者工具表里执行同名工具, 结果写入任务表/事件
 asio::awaitable<void> test_tool_kind_runs() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
 
     auto ctx  = fx->ctx();
-    auto tool = std::make_shared<AwTestSleepTool>(ctx);
-    XX_TEST_EXPECT_TRUE(ctx->toolRegistry->registerTool(tool->get_name(), tool));
+    auto tool = std::dynamic_pointer_cast<AwTestSleepTool>(
+        ctx->toolRegistry->find("aw_test_sleep")
+    );
+    XX_TEST_EXPECT_TRUE(tool != nullptr);
 
     agentxx::agent::AsyncWorkSpec spec;
-    spec.kind             = agentxx::agent::AsyncWorkKind::Tool;
     spec.name             = "sleepy";
     spec.toolName         = "aw_test_sleep";
     spec.toolArgs         = Json{{"sleepMs", 30}};
     spec.creatorSessionId = fx->sessionId;
     spec.baseConfig       = fx->cfg;
-    // 工具任务不需要 message: 不写也算受理
-    XX_TEST_EXPECT_TRUE(spec.message.empty());
 
     auto submitted = fx->host->asyncWork().submit(std::move(spec), ctx);
     XX_TEST_EXPECT_TRUE(submitted.accepted);
@@ -605,7 +605,6 @@ asio::awaitable<void> test_tool_kind_runs() {
 
     const auto entry = fx->host->asyncWork().entryJson(submitted.asyncId);
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
-    XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"tool"});
     XX_TEST_EXPECT_EQ(entry.value("name", std::string{}), std::string{"sleepy"});
     XX_TEST_EXPECT_FALSE(entry.value("hasError", true));
     XX_TEST_EXPECT_EQ(entry.value("result", std::string{}), std::string{"tool says hi"});
@@ -620,25 +619,21 @@ asio::awaitable<void> test_tool_kind_runs() {
     co_return;
 }
 
-/// 8. `kind=tool` 的拒绝与失败路径
+/// 8. 后台工具任务的拒绝与失败路径
 asio::awaitable<void> test_tool_kind_failures() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
 
-    auto ctx  = fx->ctx();
-    auto tool = std::make_shared<AwTestSleepTool>(ctx);
-    XX_TEST_EXPECT_TRUE(ctx->toolRegistry->registerTool(tool->get_name(), tool));
+    auto ctx = fx->ctx();
 
     // 缺 toolName: 直接拒
     agentxx::agent::AsyncWorkSpec noName;
-    noName.kind = agentxx::agent::AsyncWorkKind::Tool;
-    auto r1     = fx->host->asyncWork().submit(std::move(noName), ctx);
+    auto r1 = fx->host->asyncWork().submit(std::move(noName), ctx);
     XX_TEST_EXPECT_FALSE(r1.accepted);
     XX_TEST_EXPECT_TRUE(r1.error.find("toolName") != std::string::npos);
 
     // 缺创建者上下文 (工具表在它身上): 直接拒
     agentxx::agent::AsyncWorkSpec noCtx;
-    noCtx.kind       = agentxx::agent::AsyncWorkKind::Tool;
     noCtx.toolName   = "aw_test_sleep";
     noCtx.baseConfig = fx->cfg;
     auto r2          = fx->host->asyncWork().submit(std::move(noCtx), nullptr);
@@ -647,7 +642,6 @@ asio::awaitable<void> test_tool_kind_failures() {
 
     // 工具不存在: 受理 (提交时只校形状), 跑起来后按失败收尾
     agentxx::agent::AsyncWorkSpec unknown;
-    unknown.kind             = agentxx::agent::AsyncWorkKind::Tool;
     unknown.toolName         = "aw_no_such_tool";
     unknown.creatorSessionId = fx->sessionId;
     unknown.baseConfig       = fx->cfg;
@@ -656,7 +650,6 @@ asio::awaitable<void> test_tool_kind_failures() {
 
     // 工具自己返回失败: 任务表按 failed 记, 正文进 error
     agentxx::agent::AsyncWorkSpec failing;
-    failing.kind             = agentxx::agent::AsyncWorkKind::Tool;
     failing.toolName         = "aw_test_sleep";
     failing.toolArgs         = Json{{"fail", true}};
     failing.creatorSessionId = fx->sessionId;
@@ -683,27 +676,17 @@ asio::awaitable<void> test_tool_kind_failures() {
     XX_TEST_EXPECT_TRUE(
         failed.value("error", std::string{}).find("tool said no") != std::string::npos
     );
-
-    // message 为空时仍要拒 (agent 任务那条规则不能被放宽)
-    auto bad = makeSpec(fx, "no-message");
-    bad.message.clear();
-    auto rejected = fx->host->asyncWork().submit(std::move(bad), ctx);
-    XX_TEST_EXPECT_FALSE(rejected.accepted);
-    XX_TEST_EXPECT_TRUE(rejected.error.find("message") != std::string::npos);
     co_return;
 }
 
-/// 9. `kind=tool` 的取消: 慢工具被取消后按 canceled 收尾 (工具本身尽力而为)
+/// 9. 后台工具任务的取消: 慢工具被取消后按 canceled 收尾 (工具本身尽力而为)
 asio::awaitable<void> test_tool_kind_cancel() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
 
-    auto ctx  = fx->ctx();
-    auto tool = std::make_shared<AwTestSleepTool>(ctx);
-    XX_TEST_EXPECT_TRUE(ctx->toolRegistry->registerTool(tool->get_name(), tool));
+    auto ctx = fx->ctx();
 
     agentxx::agent::AsyncWorkSpec spec;
-    spec.kind             = agentxx::agent::AsyncWorkKind::Tool;
     spec.toolName         = "aw_test_sleep";
     spec.toolArgs         = Json{{"sleepMs", 3000}};
     spec.creatorSessionId = fx->sessionId;
@@ -732,53 +715,98 @@ asio::awaitable<void> test_tool_kind_cancel() {
     co_return;
 }
 
-/// 10. 中断策略: 未显式指定时跟随配置, 显式指定时覆盖配置
-asio::awaitable<void> test_interrupt_policy_from_config() {
+/// 10. 运行超时: 到点按取消收尾 (canceled, 错误写明运行超时), 回调走取消阶段
+asio::awaitable<void> test_run_timeout_cancels_task() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
+    auto ctx = fx->ctx();
 
-    // 配置 deny: 不指定策略的任务解析为 deny
-    fx->cfg->asyncWorkInterruptPolicy = "deny";
-    auto fromConfig                   = fx->host->asyncWork().submit(makeSpec(fx, "deny-default"), fx->ctx());
-    XX_TEST_EXPECT_TRUE(fromConfig.accepted);
-    XX_TEST_EXPECT_EQ(
-        fx->host->asyncWork().entryJson(fromConfig.asyncId).value("interruptPolicy", std::string{}),
-        std::string{"deny"}
-    );
+    struct Recorder {
+        std::atomic<int> canceledPhase{0};
+        std::atomic<int> finishedPhase{0};
+        std::mutex       mutex;
+        std::string      terminalPayload;
+    };
+    auto rec = std::make_shared<Recorder>();
 
-    // 单次提交显式给 allow: 覆盖配置
-    auto explicitSpec            = makeSpec(fx, "allow-explicit");
-    explicitSpec.interruptPolicy = agentxx::agent::AsyncInterruptPolicy::Allow;
-    auto explicitRes             = fx->host->asyncWork().submit(std::move(explicitSpec), fx->ctx());
-    XX_TEST_EXPECT_TRUE(explicitRes.accepted);
-    XX_TEST_EXPECT_EQ(
-        fx->host->asyncWork().entryJson(explicitRes.asyncId).value("interruptPolicy", std::string{}),
-        std::string{"allow"}
-    );
+    agentxx::agent::AsyncWorkSpec spec;
+    spec.name             = "timeout-job";
+    spec.toolName         = "aw_test_sleep";
+    spec.toolArgs         = Json{{"sleepMs", 1500}};
+    spec.creatorSessionId = fx->sessionId;
+    spec.baseConfig       = fx->cfg;
+    spec.runTimeout       = std::chrono::milliseconds{150};
+    spec.onEvent          = [rec](agentxx::agent::AsyncWorkEventPhase phase,
+                         const utilxx_base::Json&              payload) {
+        if (phase == agentxx::agent::AsyncWorkEventPhase::Canceled) {
+            rec->canceledPhase.fetch_add(1);
+            std::lock_guard<std::mutex> lock(rec->mutex);
+            rec->terminalPayload = payload.dump();
+        } else if (phase == agentxx::agent::AsyncWorkEventPhase::Finished) {
+            rec->finishedPhase.fetch_add(1);
+        }
+    };
 
-    // 配置改成 allow: 后续未指定的任务跟随
-    fx->cfg->asyncWorkInterruptPolicy = "allow";
-    auto cfgAllow                     = fx->host->asyncWork().submit(makeSpec(fx, "allow-default"), fx->ctx());
-    XX_TEST_EXPECT_TRUE(cfgAllow.accepted);
-    XX_TEST_EXPECT_EQ(
-        fx->host->asyncWork().entryJson(cfgAllow.asyncId).value("interruptPolicy", std::string{}),
-        std::string{"allow"}
-    );
-
-    // 配置里的非法取值: 按默认 bubble (加载期已校验, 这里只保证回退不崩)
-    fx->cfg->asyncWorkInterruptPolicy = "bogus";
-    auto cfgBogus                     = fx->host->asyncWork().submit(makeSpec(fx, "bogus-default"), fx->ctx());
-    XX_TEST_EXPECT_TRUE(cfgBogus.accepted);
-    XX_TEST_EXPECT_EQ(
-        fx->host->asyncWork().entryJson(cfgBogus.asyncId).value("interruptPolicy", std::string{}),
-        std::string{"bubble"}
-    );
-
+    std::string asyncId;
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        co_return co_await waitUntil([&] {
-            return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0;
-        });
+        auto r = fx->host->asyncWork().submit(std::move(spec), ctx);
+        if (!r.accepted) {
+            co_return false;
+        }
+        asyncId = r.asyncId;
+        const bool settled = co_await waitUntil(
+            [&] {
+                return fx->host->asyncWork().entryJson(asyncId).value("state", std::string{})
+                       == "canceled";
+            },
+            5000
+        );
+        if (!settled) {
+            co_return false;
+        }
+        const auto entry = fx->host->asyncWork().entryJson(asyncId);
+        if (!entry.value("canceled", false)) {
+            co_return false;
+        }
+        const auto error = entry.value("error", std::string{});
+        if (error.find("run timeout") == std::string::npos
+            || error.find("canceled after") == std::string::npos) {
+            co_return false;
+        }
+        co_return rec->canceledPhase.load() == 1 && rec->finishedPhase.load() == 0;
     }));
+    XX_TEST_EXPECT_FALSE(asyncId.empty());
+    {
+        std::lock_guard<std::mutex> lock(rec->mutex);
+        XX_TEST_EXPECT_TRUE(rec->terminalPayload.find("\"canceled\":true") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(rec->terminalPayload.find("run timeout") != std::string::npos);
+    }
+    co_return;
+}
+
+/// 11. 等终态超时只结束等待, 不影响任务本身
+asio::awaitable<void> test_await_timeout_does_not_cancel() {
+    auto fx = std::make_shared<AwFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx));
+    g_da_sim_delay_ms = 300;
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        auto r = fx->host->asyncWork().submit(makeSpec(fx, "await-timeout"), fx->ctx());
+        if (!r.accepted) {
+            co_return false;
+        }
+        const auto outcome = co_await fx->host->asyncWork().waitTerminal(r.asyncId, 50, nullptr);
+        if (outcome != agentxx::agent::AsyncWorkManager::WaitOutcome::TimedOut) {
+            co_return false;
+        }
+        co_return co_await waitUntil(
+            [&] {
+                return fx->host->asyncWork().entryJson(r.asyncId).value("state", std::string{})
+                       == "done";
+            },
+            3000
+        );
+    }));
+    g_da_sim_delay_ms = 0;
     co_return;
 }
 
@@ -1013,36 +1041,16 @@ asio::awaitable<void> test_session_store_follows_creator() {
     co_return;
 }
 
-/// 11. 创建者已销毁: 只靠提交快照继续跑完, 结果只落任务表 (无事件中心可投递)
-/// - `creator` 传空 + 快照里带配置: 仍能派生并跑完
-/// - 没有创建者上下文就没有事件中心: `delivered=false`, 正文仍可在任务表查到
-asio::awaitable<void> test_creator_gone_still_runs() {
+/// 12. 后台工具任务必须有创建者上下文 (工具表在它身上): 传空直接拒
+asio::awaitable<void> test_creator_gone_rejected() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
 
-    auto snapshot = std::make_shared<agentxx::agent::AgentConfig>(*fx->cfg);
-    std::string asyncId;
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        auto spec             = makeSpec(fx, "orphan-job", {}, snapshot);
-        spec.creatorSessionId = "gone-session";
-        auto r                = fx->host->asyncWork().submit(std::move(spec), nullptr);
-        asyncId               = r.asyncId;
-        co_return r.accepted;
+        auto spec = makeSpec(fx, "orphan-job");
+        auto r    = fx->host->asyncWork().submit(std::move(spec), nullptr);
+        co_return !r.accepted && r.error.find("creator") != std::string::npos;
     }));
-    XX_TEST_EXPECT_FALSE(asyncId.empty());
-
-    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        co_return co_await waitUntil([&] {
-            const auto state
-                = fx->host->asyncWork().entryJson(asyncId).value("state", std::string{});
-            return state == "done" || state == "failed" || state == "canceled";
-        });
-    }));
-    const auto entry = fx->host->asyncWork().entryJson(asyncId);
-    XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
-    XX_TEST_EXPECT_FALSE(entry.value("delivered", true));
-    XX_TEST_EXPECT_TRUE(entry.value("result", std::string{}).find("async work result") != std::string::npos);
-    // 启动用的会话 id 就是 asyncId (不另造)
     co_return;
 }
 
@@ -1277,17 +1285,18 @@ asio::awaitable<TestResult> run_async_work_tests() {
     co_await test_queues_independent();
     co_await test_unbounded_queue();
     co_await test_no_linger_sweep();
-    co_await test_session_id_is_async_id();
+    co_await test_tool_task_has_no_agent_node();
     co_await test_cancel_queued_and_running();
     co_await test_tool_kind_runs();
     co_await test_tool_kind_failures();
     co_await test_tool_kind_cancel();
-    co_await test_interrupt_policy_from_config();
+    co_await test_run_timeout_cancels_task();
+    co_await test_await_timeout_does_not_cancel();
     co_await test_interrupt_responders();
     co_await test_session_store_follows_creator();
     co_await test_session_store_concurrent_subagents();
     co_await test_queue_quota_shared();
-    co_await test_creator_gone_still_runs();
+    co_await test_creator_gone_rejected();
     co_await test_works_changed_notification();
 
     result.passed = g_aw_passed;

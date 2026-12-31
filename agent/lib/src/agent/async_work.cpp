@@ -12,7 +12,6 @@
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/store/value_store.h"
-#include "agentxx/tools/subagent.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/name_match.h"
@@ -365,13 +364,6 @@ void fireAsyncWorkEvent(
     );
 }
 
-/// 从 spec 切出子代理任务参数 (两者共用 [SubagentTask] 这一份字段定义)
-events::SubagentBatchItem taskOfSpec(const AsyncWorkSpec& spec) {
-    events::SubagentBatchItem task;
-    static_cast<SubagentTask&>(task) = spec;
-    return task;
-}
-
 /// 后台工具任务的执行体解析结果
 struct ToolTarget {
     /// 执行体 (只借; 寿命由下面两个 shared_ptr 之一保证)
@@ -426,10 +418,10 @@ bool resolveCreatorTool(
     return false;
 }
 
-/// 跑一个工具任务 (`kind == Tool`): 在创建者的工具表里执行同名工具
+/// 跑一个后台工具任务: 在创建者的工具表里执行同名工具
 ///
 /// 取消是"尽力而为": 等待靠 [AsyncWake] 通知 (完成 / 取消 / 运行超时三者任一都会叫醒),
-/// 置位后立即按取消收尾 (工具本身如果不认识取消, 它会在后台继续跑到自己的超时, 结果被
+/// 置位后立即按取消收尾 (工具本身如果不认识取消, 它会在后台继续跑, 结果被
 /// 丢弃); 协程状态用 shared_ptr 持有, 不会因为本函数提前退出而悬挂。
 asio::awaitable<events::RespSubagentBatchItem> runToolWork(
     const std::shared_ptr<AgentContext>&          creator,
@@ -516,31 +508,16 @@ asio::awaitable<events::RespSubagentBatchItem> runToolWork(
         asio::detached
     );
 
-    // 等完成 / 等取消 / 等到期: 不再轮询 —— 三者任一发生都会把等待叫醒
-    // (`spec.runTimeout` 为 0 时不设到期, 只等完成或取消)
-    const int64_t runTimeoutMs = std::max<int64_t>(0, spec.runTimeout.count());
-    const int64_t deadline
-        = runTimeoutMs > 0 ? steadyNowMs() + runTimeoutMs : 0;
+    // 等完成与取消: 不再轮询 —— 完成 / 取消 / 运行超时 (由 runner 的定时器置取消令牌
+    // 并叫醒) 任一发生都会把等待叫醒
     while (!state->done.load(std::memory_order_acquire)) {
         if (token && token->is_cancelled()) {
             co_return fail("async tool canceled", /*canceled=*/true);
         }
-        int64_t waitMs = 0; // 0 = 不设到期
-        if (deadline != 0) {
-            const auto now = steadyNowMs();
-            if (now >= deadline) {
-                co_return fail(fmt::format(
-                    "run timeout: still running after {} ms (async_work run limit); the tool "
-                    "keeps running in the background and its result is discarded",
-                    runTimeoutMs
-                ));
-            }
-            waitMs = deadline - now;
-        }
         if (!wake) {
             co_return fail("async tool: wake handle is missing");
         }
-        co_await wake->wait(std::chrono::milliseconds{waitMs});
+        co_await wake->wait(std::chrono::milliseconds{0});
     }
 
     // 工具输出压缩: 与前台工具调用同一份实现/同一套阈值 (工具的 autoSummaryOutput
@@ -597,16 +574,6 @@ std::string_view toString(AsyncWorkState state) noexcept {
             return "failed";
         case AsyncWorkState::Canceled:
             return "canceled";
-    }
-    return "unknown";
-}
-
-std::string_view toString(AsyncWorkKind kind) noexcept {
-    switch (kind) {
-        case AsyncWorkKind::Agent:
-            return "agent";
-        case AsyncWorkKind::Tool:
-            return "tool";
     }
     return "unknown";
 }
@@ -675,19 +642,13 @@ AsyncWorkManager::~AsyncWorkManager() {
 AsyncWorkSubmitResult
     AsyncWorkManager::submit(AsyncWorkSpec spec, std::shared_ptr<AgentContext> creator) {
     AsyncWorkSubmitResult out;
-    if (spec.kind == AsyncWorkKind::Tool) {
-        // 异步工具: 在**创建者**的工具表里执行, 所以必须有上下文 (工具表在它身上)
-        if (spec.toolName.empty()) {
-            out.error = "tool name is empty (kind `tool` needs `toolName`)";
-            return out;
-        }
-        if (!creator) {
-            out.error = "kind `tool` needs the creator context (tool registry)";
-            return out;
-        }
-    } else if (spec.message.empty()
-               && !(spec.messages.has_value() && spec.messages->is_array())) {
-        out.error = "message is empty (need `message` or `messages`)";
+    // 后台任务只在创建者的工具表里执行工具, 所以必须有工具名与创建者上下文
+    if (spec.toolName.empty()) {
+        out.error = "tool name is empty (need `toolName`)";
+        return out;
+    }
+    if (!creator) {
+        out.error = "the creator context (tool registry) is required";
         return out;
     }
     auto host = host_.lock();
@@ -707,15 +668,6 @@ AsyncWorkSubmitResult
     if (spec.queueKey.empty()) {
         spec.queueKey = spec.creatorAgentId.empty() ? "root" : spec.creatorAgentId;
     }
-    // 中断策略: 未指定时跟随创建者配置 (配置里的取值已在加载期校验过, 认不出用默认)
-    if (!spec.interruptPolicy.has_value()) {
-        AsyncInterruptPolicy policy = AsyncInterruptPolicy::Bubble;
-        if (spec.baseConfig
-            && !parseInterruptPolicy(spec.baseConfig->asyncWorkInterruptPolicy, &policy)) {
-            policy = AsyncInterruptPolicy::Bubble;
-        }
-        spec.interruptPolicy = policy;
-    }
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -724,14 +676,12 @@ AsyncWorkSubmitResult
         entry.asyncId          = fmt::format("async-{}", ++seq_);
         entry.seq              = seq_;
         entry.internal.taskId  = seq_;
-        entry.kind             = spec.kind;
         entry.state            = AsyncWorkState::Queued;
         entry.queueKey         = spec.queueKey;
         entry.creatorAgentId   = spec.creatorAgentId;
         entry.creatorSessionId = spec.creatorSessionId;
         entry.owner            = spec.owner;
         entry.name             = spec.name;
-        entry.model            = spec.model;
         entry.createdAtMs      = systemNowMs();
         // 起跑延时: 到点之前一直是排队中 (pump 跳过它)
         const auto delayMs                = std::max<int64_t>(0, spec.delay.count());
@@ -800,9 +750,9 @@ AsyncWorkSubmitResult
     }
 
     XX_LOGI(
-        "[async_work] submitted {} ({}) queue={} creator={} session={} ahead={} delay={}ms",
+        "[async_work] submitted {} tool={} queue={} creator={} session={} ahead={} delay={}ms",
         out.asyncId,
-        toString(spec.kind),
+        spec.toolName,
         spec.queueKey,
         spec.creatorAgentId,
         spec.creatorSessionId,
@@ -815,7 +765,6 @@ AsyncWorkSubmitResult
         auto            cb      = spec.onEvent;
         auto            payload = utilxx_base::Json{
             {"asyncId", out.asyncId  },
-            {"kind",    toString(spec.kind)},
             {"name",    spec.name    },
             {"queueAhead", out.queueAhead},
             {"delayMs", out.delayMs  },
@@ -906,7 +855,6 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
             launch.cb        = entry.internal.spec.onEvent;
             launch.payload   = utilxx_base::Json{
                 {"asyncId", queuedId          },
-                {"kind",    toString(entry.kind)},
                 {"name",    entry.name       },
             };
             launch.creator   = entry.internal.creatorCtx.lock();
@@ -1130,16 +1078,12 @@ asio::awaitable<void>
     }
     const auto startedAtMs = systemNowMs();
 
-    auto task   = taskOfSpec(spec);
-    const bool isToolTask = spec.kind == agentxx::agent::AsyncWorkKind::Tool;
-
-    // 运行超时 (`kind=agent`): 到点置取消令牌 —— 引擎在下一个检查点停下, 收尾按失败报
-    // - 工具任务由 `runToolWork` 自己的等待算到点, 这里不必再挂定时器
+    // 运行超时: 到点置取消令牌并叫醒等待方 (与手动取消相同动作), 收尾按取消报
     // - 处理器只持 shared_ptr 拷贝: 计时器先于任务释放也不会悬垂
     auto             timedOut = std::make_shared<std::atomic<bool>>(false);
     asio::steady_timer runTimer{co_await asio::this_coro::executor};
     const auto       runTimeoutMs = std::max<int64_t>(0, spec.runTimeout.count());
-    if (!isToolTask && runTimeoutMs > 0) {
+    if (runTimeoutMs > 0) {
         runTimer.expires_after(std::chrono::milliseconds{runTimeoutMs});
         runTimer.async_wait([timedOut, wake, token](const utilxx_base::AsioErrorCode& ec) {
             if (ec) {
@@ -1157,20 +1101,11 @@ asio::awaitable<void>
 
     auto result = co_await agentxx::util::catchErrorAsync<events::RespSubagentBatchItem>(
         [&]() -> asio::awaitable<events::RespSubagentBatchItem> {
-            if (isToolTask) {
-                co_return co_await runToolWork(creator, spec, token, wake);
-            }
-            co_return co_await host->spawnOneTask(
-                task,
-                spec.creatorSessionId,
-                token,
-                creator,
-                &spec
-            );
+            co_return co_await runToolWork(creator, spec, token, wake);
         },
-        [&task](std::string errmsg) -> asio::awaitable<events::RespSubagentBatchItem> {
+        [&spec](std::string errmsg) -> asio::awaitable<events::RespSubagentBatchItem> {
             co_return events::RespSubagentBatchItem{
-                .resultId     = task.resultId,
+                .resultId     = spec.resultId,
                 .hasError     = true,
                 .Canceled    = false,
                 .errorMessage = fmt::format(
@@ -1179,9 +1114,9 @@ asio::awaitable<void>
                 ),
             };
         },
-        [&task](std::string& errmsg) -> std::optional<events::RespSubagentBatchItem> {
+        [&spec](std::string& errmsg) -> std::optional<events::RespSubagentBatchItem> {
             return events::RespSubagentBatchItem{
-                .resultId     = task.resultId,
+                .resultId     = spec.resultId,
                 .hasError     = true,
                 .Canceled    = true,
                 .errorMessage = fmt::format(
@@ -1201,12 +1136,12 @@ asio::awaitable<void>
     bool        hasError = result.hasError && !canceled;
     std::string content  = result.content;
     std::string error    = result.errorMessage;
-    // 运行超时导致的"取消"不是用户取消: 按失败报, 并说明是哪个限制
+    // 运行超时按取消收尾: 状态是取消, 错误写明是运行超时这个限制
     if (timedOut->load()) {
-        canceled = false;
-        hasError = true;
+        canceled = true;
+        hasError = false;
         error    = fmt::format(
-            "run timeout: still running after {} ms (async_work run limit)",
+            "run timeout: canceled after {} ms (async_work run limit)",
             runTimeoutMs
         );
         content.clear();
@@ -1249,7 +1184,6 @@ void AsyncWorkManager::finishEntry(
     const size_t      resultBytes   = content.size();
     const std::string resultPreview = previewOfText(content);
 
-    AsyncWorkKind                              kind = AsyncWorkKind::Agent;
     std::string                                name;
     std::string                                queueKey;
     std::string                                sessionId;
@@ -1273,7 +1207,6 @@ void AsyncWorkManager::finishEntry(
         if (entry.state != AsyncWorkState::Queued && entry.state != AsyncWorkState::Running) {
             return; // 已经收过尾: 幂等
         }
-        kind             = entry.kind;
         name             = entry.name;
         queueKey         = entry.queueKey;
         sessionId        = entry.creatorSessionId;
@@ -1346,7 +1279,6 @@ void AsyncWorkManager::finishEntry(
     // ---- 叫醒等待方 + 结果事件 + 写会话 / 只广播 ----
     const auto delivery = deliverAsyncWorkResult(AsyncWorkDeliveryInput{
         .entryId        = std::string{entryId},
-        .kind           = kind,
         .name           = name,
         .sessionId      = sessionId,
         .eventName      = eventName,
@@ -1407,7 +1339,6 @@ void AsyncWorkManager::finishEntry(
             canceled ? AsyncWorkEventPhase::Canceled : AsyncWorkEventPhase::Finished,
             utilxx_base::Json{
                 {"asyncId",  entryId         },
-                {"kind",     toString(kind)  },
                 {"name",     name           },
                 {"hasError", hasError        },
                 {"canceled", canceled        },

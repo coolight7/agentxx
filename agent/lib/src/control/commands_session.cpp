@@ -167,11 +167,10 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdSessionStats(CommandCall& ca
     utilxx_base::Json asyncWorks = utilxx_base::Json::array();
     for (const auto& work : target->session->asyncWorksSnapshot()) {
         utilxx_base::Json item = utilxx_base::Json::object();
-        item["id"]             = work.id;
-        item["kind"]           = work.kind;
-        item["name"]           = work.name;
-        item["state"]          = work.state;
-        item["elapsedMs"]      = work.elapsedMs;
+        item["id"]        = work.id;
+        item["name"]      = work.name;
+        item["state"]     = work.state;
+        item["elapsedMs"] = work.elapsedMs;
         asyncWorks.push_back(std::move(item));
     }
     data["asyncWorks"] = std::move(asyncWorks);

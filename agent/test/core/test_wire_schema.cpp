@@ -567,14 +567,12 @@ std::vector<WireSample> wireSamples() {
         m.sessionId = "s1";
         m.items.push_back(WireAsyncWorkItem{
             .id        = "async-7",
-            .kind      = "agent",
             .name      = "research",
             .state     = "running",
             .elapsedMs = 42000,
         });
         m.items.push_back(WireAsyncWorkItem{
             .id         = "async-9",
-            .kind       = "tool",
             .name       = "translate",
             .state      = "queued",
             .queueAhead = 2,

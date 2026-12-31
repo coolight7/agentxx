@@ -1431,48 +1431,12 @@ JSValue JsEngine::bridgeCall(
                 return JS_ThrowTypeError(ctx, "submitAsyncWork: options object required");
             }
             JSValueConst opt = argv[0];
-            // kind: 字符串 `agent`/`tool` 或数字; 给了 toolName 即 `tool`
-            int32_t kind = static_cast<int32_t>(propInt64(ctx, opt, "kind", 0));
-            {
-                JSValue kv = JS_GetPropertyStr(ctx, opt, "kind");
-                if (JS_IsString(kv)) {
-                    kind = jsToCppString(ctx, kv) == "tool" ? 1 : 0;
-                }
-                JS_FreeValue(ctx, kv);
-            }
-            const std::string toolName = propString(ctx, opt, "toolName");
-            if (!toolName.empty()) {
-                kind = 1;
-            }
-            // interruptPolicy: `bubble`/`deny`/`allow` 或数字; 缺省跟随创建者
-            int32_t interruptPolicy = -1;
-            {
-                JSValue pv = JS_GetPropertyStr(ctx, opt, "interruptPolicy");
-                if (JS_IsString(pv)) {
-                    const std::string text = jsToCppString(ctx, pv);
-                    interruptPolicy = text == "bubble" ? 0 : (text == "deny" ? 1 : (text == "allow" ? 2 : -1));
-                } else if (JS_IsNumber(pv)) {
-                    JS_ToInt32(ctx, &interruptPolicy, pv);
-                }
-                JS_FreeValue(ctx, pv);
-            }
+            // 后台任务只打一次工具调用 (toolName 必填)
+            const std::string toolName       = propString(ctx, opt, "toolName");
             const std::string name           = propString(ctx, opt, "name");
-            const std::string systemPrompt   = propString(ctx, opt, "systemPrompt");
-            const std::string message        = propString(ctx, opt, "message");
-            const std::string model          = propString(ctx, opt, "model");
             const std::string sessionId      = propString(ctx, opt, "sessionId");
             const std::string queueKey       = propString(ctx, opt, "queueKey");
-            const std::string workDir        = propString(ctx, opt, "workDir");
-            const std::string language       = propString(ctx, opt, "language");
             const std::string notifyDelivery = propString(ctx, opt, "notifyDelivery");
-            const std::string toolsJson      = propJson(ctx, opt, "tools");
-            const std::string pluginsJson    = propJson(ctx, opt, "plugins");
-            const std::string mcpJson        = propJson(ctx, opt, "mcpServers");
-            const std::string skillsJson     = propJson(ctx, opt, "skills");
-            const std::string memoryJson     = propJson(ctx, opt, "memoryFiles");
-            const std::string ragJson        = propJson(ctx, opt, "ragDocs");
-            const std::string allowJson      = propJson(ctx, opt, "permissionAllow");
-            const std::string denyJson       = propJson(ctx, opt, "permissionDeny");
             const std::string toolArgsJson   = propJson(ctx, opt, "toolArgs");
 
             // 任务事件回调: 存本实例的回调表, 主程序事件投递回 JS 线程再调
@@ -1490,34 +1454,18 @@ JSValue JsEngine::bridgeCall(
                 return agentxx::plugin::PluginStringView::from(s.data(), s.size());
             };
             AgentxxPluginAsyncWorkSpec spec{};
-            spec.struct_size          = sizeof(AgentxxPluginAsyncWorkSpec);
-            spec.kind                 = kind;
-            spec.interrupt_policy     = interruptPolicy;
-            spec.interrupt_timeout_ms = propInt64(ctx, opt, "interruptTimeoutMs", 0);
-            spec.run_timeout_ms       = propInt64(ctx, opt, "runTimeoutMs", 0);
-            spec.delay_ms             = propInt64(ctx, opt, "delayMs", 0);
-            spec.queue_timeout_ms     = propInt64(ctx, opt, "queueTimeoutMs", 0);
-            spec.session_id           = sv(sessionId);
-            spec.queue_key            = sv(queueKey);
-            spec.name                 = sv(name);
-            spec.system_prompt        = sv(systemPrompt);
-            spec.message              = sv(message);
-            spec.model                = sv(model);
-            spec.tools_json           = sv(toolsJson);
-            spec.plugins_json         = sv(pluginsJson);
-            spec.mcp_servers_json     = sv(mcpJson);
-            spec.skills_json          = sv(skillsJson);
-            spec.memory_files_json    = sv(memoryJson);
-            spec.rag_docs_json        = sv(ragJson);
-            spec.work_dir             = sv(workDir);
-            spec.language             = sv(language);
-            spec.permission_allow_json = sv(allowJson);
-            spec.permission_deny_json  = sv(denyJson);
-            spec.notify_delivery       = sv(notifyDelivery);
-            spec.tool_name             = sv(toolName);
-            spec.tool_args_json        = sv(toolArgsJson);
-            spec.on_event              = hook ? &JsEngine::onAsyncWorkEvent : nullptr;
-            spec.user_data             = hook;
+            spec.struct_size      = sizeof(AgentxxPluginAsyncWorkSpec);
+            spec.run_timeout_ms   = propInt64(ctx, opt, "runTimeoutMs", 0);
+            spec.delay_ms         = propInt64(ctx, opt, "delayMs", 0);
+            spec.queue_timeout_ms = propInt64(ctx, opt, "queueTimeoutMs", 0);
+            spec.session_id       = sv(sessionId);
+            spec.queue_key        = sv(queueKey);
+            spec.name             = sv(name);
+            spec.notify_delivery  = sv(notifyDelivery);
+            spec.tool_name        = sv(toolName);
+            spec.tool_args_json   = sv(toolArgsJson);
+            spec.on_event         = hook ? &JsEngine::onAsyncWorkEvent : nullptr;
+            spec.user_data        = hook;
 
             return tableOpPromise(
                 ctx,

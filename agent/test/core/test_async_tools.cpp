@@ -461,7 +461,6 @@ asio::awaitable<void> test_start_tool_notify_default() {
 
     // 任务表: done + 结果正文
     const auto entry = fx->host->asyncWork().entryJson(asyncId);
-    XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"tool"});
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_EQ(entry.value("result", std::string{}), std::string{"tool says hi"});
     // 执行层补了 sessionId (下游工具会读)
@@ -571,7 +570,7 @@ asio::awaitable<void> test_start_notify_off() {
 }
 
 /// 3. agent 会话工具 (普通工具): 后台跑的就是 `agentxx_agent_run` 工具本身
-/// - 提交时按普通工具受理 (kind=tool), 参数原样交给工具
+/// - 提交时按普通工具任务受理, 参数原样交给工具
 /// - 结果与直接调用一致 (文本), 同样回到会话
 asio::awaitable<void> test_start_subagent_target() {
     auto fx = std::make_shared<AtFixture>();
@@ -606,7 +605,6 @@ asio::awaitable<void> test_start_subagent_target() {
     // 不再特化: 目标行是普通工具名
     XX_TEST_EXPECT_TRUE(contains(text, "tool=agentxx_agent_run"));
     const auto entry = fx->host->asyncWork().entryJson(asyncId);
-    XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"tool"});
     XX_TEST_EXPECT_EQ(entry.value("name", std::string{}), std::string{"my worker"});
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_TRUE(contains(entry.value("result", std::string{}), "async subagent result"));
@@ -1052,7 +1050,6 @@ asio::awaitable<void> test_query() {
         slowId = parseAsyncId(slow);
         // 别的会话启动的任务 (直接走容器, 验证归属隔离)
         agentxx::agent::AsyncWorkSpec spec;
-        spec.kind     = agentxx::agent::AsyncWorkKind::Tool;
         spec.toolName = "at_test_sleep";
         spec.toolArgs = Json{
             {"sleepMs", 5}
@@ -1372,7 +1369,6 @@ asio::awaitable<void> test_manager_cancel() {
         );
         // 别的会话的任务不能管
         agentxx::agent::AsyncWorkSpec spec;
-        spec.kind     = agentxx::agent::AsyncWorkKind::Tool;
         spec.toolName = "at_test_sleep";
         spec.toolArgs = Json{
             {"sleepMs", 2000}
@@ -1537,7 +1533,7 @@ asio::awaitable<void> test_task_timeouts_and_marker() {
             )) {
             co_return false;
         }
-        // 运行超时: 工具睡 1500ms, runTimeoutMs = 200ms → failed
+        // 运行超时: 工具睡 1500ms, runTimeoutMs = 200ms → canceled
         runTimeoutId = parseAsyncId(co_await execTool(
             start,
             Json{
@@ -1551,7 +1547,7 @@ asio::awaitable<void> test_task_timeouts_and_marker() {
         if (!co_await waitUntil(
                 [&] {
                     return fx->host->asyncWork().entryJson(runTimeoutId).value("state", std::string{})
-                           == "failed";
+                           == "canceled";
                 },
                 8000
             )) {
@@ -1608,8 +1604,10 @@ asio::awaitable<void> test_task_timeouts_and_marker() {
     XX_TEST_EXPECT_EQ(queueEntry.value("state", std::string{}), std::string{"failed"});
     XX_TEST_EXPECT_TRUE(contains(queueEntry.value("error", std::string{}), "queue timeout"));
     const auto runEntry = fx->host->asyncWork().entryJson(runTimeoutId);
-    XX_TEST_EXPECT_EQ(runEntry.value("state", std::string{}), std::string{"failed"});
+    XX_TEST_EXPECT_EQ(runEntry.value("state", std::string{}), std::string{"canceled"});
+    XX_TEST_EXPECT_TRUE(runEntry.value("canceled", false));
     XX_TEST_EXPECT_TRUE(contains(runEntry.value("error", std::string{}), "run timeout"));
+    XX_TEST_EXPECT_TRUE(contains(runEntry.value("error", std::string{}), "canceled after"));
     // 延时不计入排队时限: 到点跑完, 不是 queue timeout
     const auto delayExcluded = fx->host->asyncWork().entryJson(delayExcludedId);
     XX_TEST_EXPECT_EQ(delayExcluded.value("state", std::string{}), std::string{"done"});

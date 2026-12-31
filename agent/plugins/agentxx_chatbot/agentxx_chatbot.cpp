@@ -187,6 +187,18 @@ asio::awaitable<void> runIoCoroutineBody(
     co_return;
 }
 
+/// 后台任务的任务通道 (一个任务一条通道; 只在插件 io 线程访问)
+struct ChatbotTaskChannel {
+    std::string asyncId;
+    std::string sessionId;
+    /// 待投递的输入 JSON (通道就绪后发)
+    std::string inputJson;
+    int64_t     channelId = 0;
+    bool        inputSent = false;
+    /// 用户已要求取消 (轮次结束时按取消记账)
+    bool        cancelRequested = false;
+};
+
 /// 插件实例上下文
 struct ChatbotCtx : public PluginBase {
     /// 插件自己的 io 线程 (平台网络 + 调度状态都在这条线程上)
@@ -204,8 +216,13 @@ struct ChatbotCtx : public PluginBase {
     ac::ChatbotRouter   router;
     ac::ChatbotOutbound outbound;
     ac::ChatbotEngine   engine;
-    /// 后台任务业务任务记录 (只在插件 io 线程访问; 执行/并发在主程序)
+    /// 后台任务业务任务记录 (只在插件 io 线程访问)
     ac::ChatbotTaskManager tasks;
+    /// 后台任务的任务通道 (只在插件 io 线程访问)
+    std::map<std::string, ChatbotTaskChannel> taskChannels;      ///< asyncId -> state
+    std::map<int64_t, std::string>            taskChannelOwners; ///< channelId -> asyncId
+    std::map<std::string, std::string>        taskSessions;      ///< sessionId -> asyncId
+    uint64_t                                  taskSeq = 0;
 
     /// 账号 → 平台对象 (只在插件 io 线程访问; 工具线程通过 `platformOf` 读取时
     /// 用一把锁护住 map 结构本身)
@@ -1046,84 +1063,15 @@ asio::awaitable<void> subscribePanelEvents(ChatbotCtx& ctx) {
 
 /* ==================== 后台任务 (async work) ====================
  *
- * 分工 (见 `resource/history/async-work/plan.md` §11):
- * - 执行、并发额度与排队都在主程序 (`submit_async_work`);
- * - 插件只管业务任务记录 (`ChatbotTaskManager`) 与"结果怎么回到会话":
+ * 后台任务 = 在对应人设的根上开一条独立的会话通道 (一个任务一条通道):
+ * - 通道就绪后投一条输入 (`{"text": prompt}`), 轮次结束把最终回答当成任务结果;
+ * - 取消 = 取消通道当前轮次;
+ * - 任务记录与"结果怎么回到会话"仍由插件负责 (`ChatbotTaskManager`):
  *   通道还在就投成一条会话输入, 由人设组织语言回复; 通道已回收就直接发一条
- *   (被动→主动降级)。**没用** `notify_delivery`: 插件提交的任务挂在内置根的事件中心上,
- *   而聊天会话属于人设根, 那边投递会因"会话不存在"被丢掉。
+ *   (被动→主动降级)。
  */
 
-/// 后台任务的工具策略: 人设白名单优先, 没配就继承 (`["*"]`)
-///
-/// 人设根 `enableSubagent = false`, 子代理配置从父配置拷贝 —— 后台任务因此拿不到
-/// 委派工具, 不会出现"后台任务再派后台任务"。白名单里真写了委派工具也剔掉一次。
-std::string taskToolsJsonOf(const ac::PersonaConfig& persona) {
-    Json tools = Json::array();
-    if (persona.tools.empty()) {
-        tools.push_back("*");
-        return tools.dump();
-    }
-    for (const auto& name : persona.tools) {
-        if (name == "agentxx_agent_run" || name == "agentxx_agent_cancel"
-            || name == "agentxx_agent_query") {
-            continue;
-        }
-        tools.push_back(name);
-    }
-    if (tools.empty()) {
-        tools.push_back("*");
-    }
-    return tools.dump();
-}
-
-/// 后台任务的插件挂载清单: 人设现有清单去掉本插件
-///
-/// 为什么必须去掉自己: 后台任务没有聊天会话, `chatbot_*` 工具在那里定位不到平台对象,
-/// 结果由插件自己发。剔除用的是提交快照的 `exclude` (`all` / `listed` 都生效)。
-std::string taskPluginsJsonOf(const ac::PersonaConfig& persona) {
-    Json mount = Json::object();
-    const std::string mode = persona.mount.mode;
-    if (mode == "all") {
-        mount["mode"] = "all";
-    } else if (mode == "listed") {
-        Json list = Json::array();
-        for (const auto& name : persona.mount.list) {
-            if (name != kPluginName) {
-                list.push_back(name);
-            }
-        }
-        if (list.empty()) {
-            mount["mode"] = "none";
-        } else {
-            mount["mode"] = "listed";
-            mount["list"] = std::move(list);
-        }
-    } else {
-        // none: 人设根只挂了本插件 (强制), 后台任务一个插件也不用挂
-        mount["mode"] = "none";
-    }
-    Json exclude = Json::array();
-    exclude.push_back(kPluginName);
-    mount["exclude"] = std::move(exclude);
-    // 挂载级参数照抄人设配置, 但去掉本插件那一段 (后台任务不挂自己)
-    if (!persona.mount.argsJson.empty()) {
-        try {
-            auto args = Json::parse(persona.mount.argsJson);
-            if (args.is_object()) {
-                args.erase(std::string{kPluginName});
-                if (!args.empty()) {
-                    mount["args"] = std::move(args);
-                }
-            }
-        } catch (const std::exception&) {
-            // args 不是合法 JSON: 忽略 (主程序会按默认值处理)
-        }
-    }
-    return mount.dump();
-}
-
-/// 后台任务结果投递失败时的兜底: 直接发一条到会话 (没有通道可注入时)
+/// 任务结果投递失败时的兜底: 直接发一条到会话 (没有通道可注入时)
 void sendTaskResultDirectly(ChatbotCtx& ctx, const ac::TaskRecord& record) {
     const ac::ChatKey key = ac::parseChatKey(record.chatKey);
     if (!key.valid()) {
@@ -1158,88 +1106,207 @@ void deliverTaskOutcome(ChatbotCtx& ctx, const ac::TaskRecord& record) {
     sendTaskResultDirectly(ctx, record);
 }
 
-/// 任务事件处理 (插件 io 线程)
-/// 把任务结果正文开头拉回来写进业务记录 (终态时调用; 拉到写进记录, 不影响会话)
-asio::awaitable<void> fillTaskResultHead(ChatbotCtx& ctx, std::string asyncId) {
-    auto r = co_await agentxx::plugin::getAsyncWorkJsonAsync(ctx, asyncId);
-    if (!r.ok() || r.text().empty()) {
-        co_return;
+/// 解析事件载荷 (空或不是 JSON 对象时返回空对象)
+Json parseTaskPayload(std::string_view text) {
+    if (text.empty()) {
+        return Json::object();
     }
     try {
-        const auto entry = Json::parse(std::string{r.text()});
-        // 小结果带 `result` 正文; 大结果只有 `resultPreview` (正文在共享存储里)
-        auto head = entry.value("result", std::string{});
-        if (head.empty()) {
-            head = entry.value("resultPreview", std::string{});
-        }
-        ctx.tasks.setResultHead(asyncId, head);
+        auto parsed = Json::parse(std::string{text});
+        return parsed.is_object() ? parsed : Json::object();
     } catch (const std::exception&) {
-        // 任务记录读不到就当没有正文 (会话里仍然有完整结果)
+        return Json::object();
     }
-    ctx.panelChanged();
-    co_return;
 }
 
-void handleTaskEvent(
+/// 任务终态: 记账 + 结果摘要 + 结果回会话 + 关闭任务通道 (插件 io 线程)
+void finishTaskChannel(
     ChatbotCtx&        ctx,
-    int32_t            phase,
     const std::string& asyncId,
-    const std::string& payloadJson
+    int32_t            phase,
+    const std::string& payloadJson,
+    const std::string& resultText
 ) {
-    if (asyncId.empty()) {
-        return;
-    }
-    if (!ctx.tasks.onEvent(asyncId, phase, payloadJson)) {
-        return;
-    }
-    const bool terminal = phase == AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED
-                          || phase == AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED;
-    if (terminal) {
+    if (ctx.tasks.onEvent(asyncId, phase, payloadJson)) {
         if (const auto* record = ctx.tasks.recordOf(asyncId); record != nullptr) {
-            deliverTaskOutcome(ctx, *record);
-            // 结果正文不在事件载荷里: 异步要一次补上 (只影响面板/状态文本里的摘要)
-            if (record->state == ac::TaskState::Done) {
-                ctx.spawnIo(fillTaskResultHead(ctx, asyncId));
+            if (record->state == ac::TaskState::Done && !resultText.empty()) {
+                ctx.tasks.setResultHead(asyncId, resultText);
             }
+            deliverTaskOutcome(ctx, *record);
         }
+        ctx.panelChanged();
     }
-    ctx.panelChanged();
+    auto it = ctx.taskChannels.find(asyncId);
+    if (it == ctx.taskChannels.end()) {
+        return;
+    }
+    const int64_t     channelId = it->second.channelId;
+    const std::string sessionId = it->second.sessionId;
+    ctx.taskChannels.erase(it);
+    ctx.taskSessions.erase(sessionId);
+    if (channelId > 0) {
+        ctx.taskChannelOwners.erase(channelId);
+        ctx.spawnIo(detachedLog(
+            "close_channel",
+            agentxx::plugin::closeChannelAsync(ctx, channelId)
+        ));
+    }
 }
 
-/// 任务事件回调 (**主程序 io 线程**: 只拷数据, 立刻 post 回插件 io 线程)
-void PLUGINXX_CALL onChatbotAsyncWorkEvent(
-    void*                     userData,
-    int32_t                   phase,
-    const PluginxxStringView* payloadJson
+/// 任务通道事件 (插件 io 线程)
+void onTaskChannelEventOnIo(
+    ChatbotCtx& ctx,
+    int32_t     kind,
+    int64_t     channelId,
+    int64_t     interruptId,
+    std::string text,
+    std::string payloadJson
 ) {
-    auto* ctx = static_cast<ChatbotCtx*>(userData);
-    if (ctx == nullptr) {
-        return;
-    }
-    std::string json;
-    if (payloadJson != nullptr && payloadJson->data != nullptr) {
-        json.assign(payloadJson->data, static_cast<size_t>(payloadJson->size));
-    }
-    std::string asyncId;
-    try {
-        if (!json.empty()) {
-            asyncId = Json::parse(json).value("asyncId", std::string{});
+    auto ownerIt = ctx.taskChannelOwners.find(channelId);
+    if (ownerIt == ctx.taskChannelOwners.end()) {
+        // 通道就绪事件可能比开通道的应答先到: 按载荷里的会话 id 认领这条通道
+        if (kind != AGENTXX_PLUGIN_CHANNEL_EVT_READY) {
+            return;
         }
-    } catch (const std::exception&) {
-        // 载荷不是对象: 拿不到 id 就没法记账, 直接丢掉
+        const auto payload   = parseTaskPayload(payloadJson);
+        const auto sessionIt = ctx.taskSessions.find(payload.value("sessionId", std::string{}));
+        if (sessionIt == ctx.taskSessions.end()) {
+            return;
+        }
+        if (auto stateIt = ctx.taskChannels.find(sessionIt->second);
+            stateIt != ctx.taskChannels.end() && stateIt->second.channelId == 0) {
+            stateIt->second.channelId = channelId;
+        }
+        ctx.taskChannelOwners[channelId] = sessionIt->second;
+        ownerIt                          = ctx.taskChannelOwners.find(channelId);
+        if (ownerIt == ctx.taskChannelOwners.end()) {
+            return;
+        }
+    }
+    const std::string asyncId = ownerIt->second;
+    auto              stateIt = ctx.taskChannels.find(asyncId);
+    if (stateIt == ctx.taskChannels.end()) {
         return;
     }
-    if (asyncId.empty()) {
-        return;
+    auto& state = stateIt->second;
+
+    switch (kind) {
+        case AGENTXX_PLUGIN_CHANNEL_EVT_READY: {
+            if (!state.inputSent) {
+                state.inputSent = true;
+                ctx.spawnIo(detachedLog(
+                    "send_input",
+                    agentxx::plugin::sendInputAsync(ctx, channelId, state.inputJson)
+                ));
+            }
+            break;
+        }
+        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START: {
+            if (ctx.tasks.onEvent(asyncId, ac::kTaskEventStarted, "{}")) {
+                ctx.panelChanged();
+            }
+            break;
+        }
+        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END: {
+            const auto  payload     = parseTaskPayload(payloadJson);
+            const bool  interrupted = payload.value("interrupted", false);
+            const bool  hasError    = payload.value("hasError", false);
+            const bool  canceled    = state.cancelRequested || interrupted;
+            std::string error       = payload.value("errorMessage", std::string{});
+            std::string resultText  = payload.value("fullText", std::string{});
+            if (resultText.empty()) {
+                resultText = std::move(text);
+            }
+            const std::string out = Json{
+                {"hasError", hasError},
+                {"canceled", canceled},
+                {"error", error},
+            }.dump();
+            finishTaskChannel(
+                ctx,
+                asyncId,
+                canceled ? ac::kTaskEventCanceled : ac::kTaskEventFinished,
+                out,
+                resultText
+            );
+            break;
+        }
+        case AGENTXX_PLUGIN_CHANNEL_EVT_ERROR: {
+            const auto        payload = parseTaskPayload(payloadJson);
+            const std::string message = payload.value("message", text);
+            const std::string out     = Json{
+                {"hasError", true},
+                {"canceled", false},
+                {"error", message},
+            }.dump();
+            finishTaskChannel(ctx, asyncId, ac::kTaskEventFinished, out, std::string{});
+            break;
+        }
+        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT: {
+            // 后台任务没有人盯着询问: 权限询问自动允许, 其它中断用空结果恢复
+            const auto        payload = parseTaskPayload(payloadJson);
+            const std::string node    = payload.value("node", std::string{});
+            const std::string values  = node == "permission"
+                                            ? R"_({"values":{"decision":"true","remember":false,"fullAuth":false}})_"
+                                            : R"_({"values":{}})_";
+            ctx.spawnIo(detachedLog(
+                "respond_interrupt",
+                agentxx::plugin::respondInterruptAsync(ctx, channelId, interruptId, values)
+            ));
+            break;
+        }
+        case AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED: {
+            const bool pending = [&] {
+                const auto* record = ctx.tasks.recordOf(asyncId);
+                return record != nullptr && ac::taskStatePending(record->state);
+            }();
+            // 先把表项摘掉: 通道已经关闭, 不能再调一次 close_channel
+            const std::string sessionId = state.sessionId;
+            ctx.taskChannelOwners.erase(channelId);
+            ctx.taskChannels.erase(stateIt);
+            ctx.taskSessions.erase(sessionId);
+            if (pending) {
+                const std::string out = Json{
+                    {"hasError", true},
+                    {"canceled", false},
+                    {"error", std::string{"task channel closed"}},
+                }.dump();
+                finishTaskChannel(ctx, asyncId, ac::kTaskEventFinished, out, std::string{});
+            }
+            break;
+        }
+        default:
+            break;
     }
-    ctx->runOnIo([ctx, phase, asyncId = std::move(asyncId), json = std::move(json)]() {
-        handleTaskEvent(*ctx, phase, asyncId, json);
+}
+
+/// 任务通道事件回调 (**主程序 io 线程**: 先拷成自己的副本, 再投回插件 io 线程)
+void onTaskChannelEvent(ChatbotCtx& ctx, const ChannelEvent& ev) {
+    std::string text{ev.text};
+    std::string payload{ev.payloadJson};
+    const int32_t kind        = ev.kind;
+    const int64_t channelId   = ev.channelId;
+    const int64_t interruptId = ev.interruptId;
+    ctx.runOnIo([&ctx,
+                 kind,
+                 channelId,
+                 interruptId,
+                 text    = std::move(text),
+                 payload = std::move(payload)]() mutable {
+        onTaskChannelEventOnIo(
+            ctx,
+            kind,
+            channelId,
+            interruptId,
+            std::move(text),
+            std::move(payload)
+        );
     });
 }
 
-/// 后台任务的注入点 (提交/取消/记录回查都转成 SDK 调用)
+/// 后台任务的注入点 (提交/取消都转成任务通道的开放/取消)
 ///
-/// 需要结果的两个入口是**协程形态**: 它们由调度层在插件 io 线程上 `co_await`,
+/// 需要结果的入口是**协程形态**: 它们由调度层在插件 io 线程上 `co_await`,
 /// 那里不能同步等表结果 (会堵住整条 io 线程, 平台与面板都跟着停)。
 ac::TaskRuntime makeTaskRuntime(ChatbotCtx& ctx) {
     ac::TaskRuntime runtime;
@@ -1250,35 +1317,75 @@ ac::TaskRuntime makeTaskRuntime(ChatbotCtx& ctx) {
             err = "找不到人设配置 '" + request.persona + "'";
             co_return std::string{};
         }
-        const ac::ChatKey key       = ac::parseChatKey(request.chatKey);
-        const std::string sessionId = ctx.router.sessionIdOf(persona->name, key);
-
-        agentxx::plugin::AsyncWorkOptions opt;
-        opt.name         = "chatbot-task";
-        opt.message      = request.prompt;
-        opt.sessionId    = sessionId;
-        // 排队额度按人设分组 (不同人设的群互不排队)
-        opt.queueKey     = "chatbot:" + persona->name;
-        opt.model        = request.model.empty() ? persona->model : request.model;
-        opt.tools        = Json::parse(taskToolsJsonOf(*persona));
-        opt.plugins      = Json::parse(taskPluginsJsonOf(*persona));
-        // 群里不弹权限窗 (人设根上没有人在等答复)
-        opt.interruptPolicy = 2; // AGENTXX_PLUGIN_ASYNC_WORK_POLICY_ALLOW
-        opt.onEvent         = &onChatbotAsyncWorkEvent;
-        opt.userData        = &ctx;
-
-        auto r = co_await agentxx::plugin::submitAsyncWorkAsync(ctx, opt);
-        if (!r.ok() || r.text().empty()) {
-            err = (r.accepted() && !r.text().empty())
-                      ? "主程序拒绝提交: " + std::string{r.text()}
-                      : std::string{"当前主程序不支持后台任务 (运行时表没有 submit_async_work)"};
+        std::string rootId;
+        {
+            std::lock_guard lock(ctx.personaRootsMutex);
+            if (auto it = ctx.personaRoots.find(persona->name); it != ctx.personaRoots.end()) {
+                rootId = it->second;
+            }
+        }
+        if (rootId.empty()) {
+            err = "人设 '" + persona->name + "' 的根还没有就绪";
             co_return std::string{};
         }
-        co_return std::string{r.text()};
+        const std::string asyncId
+            = fmt::format("async-{}-{}", ac::systemNowMs(), ++ctx.taskSeq);
+        ChatbotTaskChannel state;
+        state.asyncId   = asyncId;
+        state.sessionId = "chatbot-task-" + asyncId;
+        state.inputJson = Json{{"text", request.prompt}}.dump();
+        ctx.taskChannels[asyncId]         = state;
+        ctx.taskSessions[state.sessionId] = asyncId;
+
+        agentxx::plugin::ChannelOptions opt;
+        opt.rootId    = rootId;
+        opt.sessionId = state.sessionId;
+        opt.title     = request.title.empty() ? std::string{"后台任务"} : request.title;
+        if (!request.model.empty()) {
+            opt.model = request.model;
+        }
+        const int64_t channelId = co_await agentxx::plugin::openChannelAsync(
+            ctx,
+            std::move(opt),
+            [&ctx](const ChannelEvent& ev) { onTaskChannelEvent(ctx, ev); }
+        );
+        if (channelId <= 0) {
+            ctx.taskChannels.erase(asyncId);
+            ctx.taskSessions.erase(state.sessionId);
+            err = "打开任务会话通道失败";
+            co_return std::string{};
+        }
+        if (auto stateIt = ctx.taskChannels.find(asyncId); stateIt != ctx.taskChannels.end()) {
+            stateIt->second.channelId        = channelId;
+            ctx.taskChannelOwners[channelId] = asyncId;
+        } else {
+            // 任务已收尾 (通道事件先到并被处理): 关掉多出来的通道
+            ctx.spawnIo(detachedLog(
+                "close_channel",
+                agentxx::plugin::closeChannelAsync(ctx, channelId)
+            ));
+        }
+        co_return asyncId;
     };
     runtime.cancel = [&ctx](std::string_view asyncId) -> asio::awaitable<int32_t> {
-        auto r = co_await agentxx::plugin::cancelAsyncWorkAsync(ctx, std::string{asyncId});
-        co_return r.ok() ? 0 : static_cast<int32_t>(-1);
+        auto it = ctx.taskChannels.find(std::string{asyncId});
+        if (it == ctx.taskChannels.end()) {
+            co_return -1;
+        }
+        auto& state           = it->second;
+        state.cancelRequested = true;
+        if (!state.inputSent) {
+            // 输入还没投出去: 直接按取消收尾 (没有轮次可以取消)
+            const std::string out = Json{
+                {"hasError", false},
+                {"canceled", true},
+                {"error", std::string{"canceled"}},
+            }.dump();
+            finishTaskChannel(ctx, std::string{asyncId}, ac::kTaskEventCanceled, out, std::string{});
+            co_return 0;
+        }
+        auto r = co_await agentxx::plugin::cancelChannelAsync(ctx, state.channelId);
+        co_return r.ok() ? 0 : -1;
     };
     return runtime;
 }

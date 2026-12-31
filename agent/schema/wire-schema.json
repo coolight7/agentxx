@@ -858,7 +858,7 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "items": "array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}>"
+        "items": "array<object{id:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}>"
       },
       "sample": {
         "type": "async_works",
@@ -867,7 +867,6 @@
         "items": [
           {
             "id": "async-7",
-            "kind": "agent",
             "name": "research",
             "state": "running",
             "elapsedMs": 42000,
@@ -875,7 +874,6 @@
           },
           {
             "id": "async-9",
-            "kind": "tool",
             "name": "translate",
             "state": "queued",
             "elapsedMs": 0,

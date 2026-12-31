@@ -50,7 +50,7 @@
 | 32 | model_info | `model_info` | `type` string, `agentId` string, `sessionId` string, `currentModel` string |
 | 33 | queue_update | `queue_update` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, text:string, createdAtMs:integer}>, `state` string |
 | 34 | session_title | `session_title` | `type` string, `agentId` string, `sessionId` string, `title` string |
-| 35 | async_works | `async_works` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
+| 35 | async_works | `async_works` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
 | 36 | compact_context | `compact_context` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
 | 37 | get_context | `get_context` | `type` string, `agentId` string, `sessionId` string, `tail` integer, `reqId` integer |
 | 38 | clear_message_queue | `clear_message_queue` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |

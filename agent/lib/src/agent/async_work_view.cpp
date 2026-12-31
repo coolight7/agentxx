@@ -6,7 +6,6 @@ namespace agent {
 utilxx_base::Json asyncWorkEntryToJson(const AsyncWorkEntry& e, int64_t steadyNowMs) {
     utilxx_base::Json out = utilxx_base::Json{
         {"asyncId",          e.asyncId         },
-        {"kind",             toString(e.kind)  },
         {"name",             e.name            },
         {"state",            toString(e.state) },
         {"queueKey",         e.queueKey        },
@@ -14,7 +13,6 @@ utilxx_base::Json asyncWorkEntryToJson(const AsyncWorkEntry& e, int64_t steadyNo
         {"creatorSessionId", e.creatorSessionId},
         {"owner",            e.owner           },
         {"agentId",          e.agentId         },
-        {"model",            e.model           },
         {"createdAtMs",      e.createdAtMs     },
         {"startedAtMs",      e.startedAtMs     },
         {"finishedAtMs",     e.finishedAtMs    },
@@ -23,9 +21,6 @@ utilxx_base::Json asyncWorkEntryToJson(const AsyncWorkEntry& e, int64_t steadyNo
         {"delivered",        e.delivered       },
         {"resultPreview",    e.resultPreview   },
         {"resultBytes",      e.resultBytes     },
-        // 中断策略属于提交快照, 诊断/测试用它确认"从配置解析到了什么"
-        {"interruptPolicy",
-         toString(e.internal.spec.interruptPolicy.value_or(AsyncInterruptPolicy::Bubble))},
     };
     if (!e.error.empty()) {
         out["error"] = e.error;
@@ -69,7 +64,6 @@ utilxx_base::Json asyncWorkListEntryToJson(
 ) {
     utilxx_base::Json item = utilxx_base::Json{
         {"asyncId",      e.asyncId         },
-        {"kind",         toString(e.kind)  },
         {"name",         e.name            },
         {"state",        toString(e.state) },
         {"owner",        e.owner           },

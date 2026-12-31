@@ -529,11 +529,9 @@ struct WireTurnResult {
 
 /// 信息侧边栏「后台任务」段的一条 (`async_works` 推送)
 struct WireAsyncWorkItem {
-    /// 任务 id (`asyncId`; 也是任务 agent 的 sessionId)
+    /// 任务 id (`asyncId`)
     std::string id;
-    /// 种类文本 (`agent` / `tool`)
-    std::string kind;
-    /// 任务名 (子代理模板名)
+    /// 任务名 (工具任务为工具名)
     std::string name;
     /// 状态文本 (`queued` / `running` / `done` / `failed` / `canceled`)
     std::string state;

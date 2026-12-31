@@ -14,7 +14,7 @@
 - [x] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
 - [x] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
 - [x] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
-- [ ] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
+- [x] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
 - [ ] 第 6 步：会话列表、线协议、旧数据不兼容与回收
 - [ ] 第 7 步：client 展示
 - [ ] 第 8 步：插件接口
@@ -161,6 +161,62 @@
   async_tools plugin_sdk local_host_runtime session_sync remote_agent boundaries config_keys` 通过；
   `agent event_bridge interrupt_bus message_supplement race_guards jsonl_mode jsonl_runner
   session_admin` 通过
+
+## 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
+
+- 改动：
+  - `agent/lib/include/agentxx/agent/async_work.h`、`agent/lib/src/agent/async_work.cpp`：删
+    `AsyncWorkKind` 与 `toString(AsyncWorkKind)`；`AsyncWorkSpec` 不再继承 `SubagentTask`，只留
+    工具任务字段（`name` / `asyncId` / `creatorAgentId` / `creatorSessionId` / `queueKey` / `owner` /
+    `workingDirectory` / `queueTimeout` / `runTimeout` / `delay` / `notifyDelivery` / `onEvent` /
+    `resultId` / `toolName` / `toolArgs` / `maxConcurrent` / `baseConfig`），删 `model` / `plugins` /
+    `mcpServers` / `skills` / `memoryFiles` / `ragDocuments` / `language` / `permission*` /
+    `interruptPolicy` / `interruptTimeout`；`submit` 只要求 `toolName` 非空与创建者存在；
+    `runner` 只走 `runToolWork`，`runTimeout` 到点置取消令牌并叫醒，收尾为 `canceled`（错误写
+    `run timeout: canceled after <N> ms (async_work run limit)`），结果事件、回调与投递照发；
+    `agentxx_async_await` 等待超时不变
+  - `agent/lib/src/agent/async_work_view.cpp`、`async_work_delivery.h/.cpp`、`agent_host.h/.cpp`、
+    `tools/async_tools.cpp`、`agent/prompt.cpp`：视图、投递、创建与提示词去掉 kind 与子代理字段；
+    `spawnOneTask` 不再转 `AsyncWorkSpec`，删 `friend class AsyncWorkManager`
+  - 插件接口表：`plugin_api.h` 的 agent 运行时表换 IID 为 `agent_runtime2`（`VERSION` 4 / 
+    `MIN_VERSION` 4，基线改为新结构）；`AgentxxPluginAsyncWorkSpec` 只留工具任务字段
+    （`tool_name` / `tool_args_json` / `session_id` / `queue_key` / `name` / `notify_delivery` /
+    `on_event` / `run_timeout_ms` / `delay_ms` / `queue_timeout_ms`）；
+    `plugin_vtable_runtime.cpp`、`plugin_manager_runtime.cpp`、`agent_plugin_kit.h` 跟着改，
+    `js_engine_agent_bridge.cpp` 的 `submitAsyncWork` 只认工具任务参数
+  - `agent/plugins/agentxx_chatbot/agentxx_chatbot.cpp`：后台任务不再经 `submit_async_work(kind=agent)`，
+    改成在 persona 根上开独立通道（`open_channel` → READY 后 `send_input`），按通道事件
+    （TURN_START / TURN_END / ERROR / CLOSED / INTERRUPT）驱动任务状态与结果投递；取消先调
+    `cancelChannelAsync`，输入还没发出时直接按取消收尾；相关的旧回调与 JSON 拼装代码删除
+  - 线协议与显示：`wire_messages.h` / `wire_protocol.h` / `context_stats_wire.cpp` / TUI
+    （`tui_state.h` / `agent_tui_endpoint.cpp`）/ `commands_app.cpp` / `commands_session.cpp` /
+    `cli_runner.cpp` 删 `WireAsyncWorkItem.kind`；重新生成 `agent/schema/wire-schema.json` 与
+    `docs/zh-cn/design/wire-protocol-fields.md`；`docs/zh-cn/design/plugins.md` 列出新 IID
+  - `agent/lib/src/agent/io/session_endpoint.cpp`、`host_endpoint.h`：新增 `ensureSessionKindMeta()`；
+    会话种类 meta 不再在连接预热时写（那会提前建出会话库），改成已有会话库时补写、首次输入写库
+    前写（`persistInputAdmitted`），保持“首条输入才建会话目录”
+  - 测试：`test_async_work.cpp`（工具任务替代子代理任务、删 kind 与中断策略用例，新增
+    `test_run_timeout_cancels_task` / `test_await_timeout_does_not_cancel`，创建者已销毁改为拒绝）；
+    `test_async_tools.cpp`（去处 kind 断言，运行超时按取消校验）；
+    `test_plugin_agent_runtime.cpp`（新增 `RuntimeProbeTool`，改新 spec 字段与拒错断言）；
+    `test_wire_schema.cpp` / `test_wire_roundtrip.cpp` / `test_tui_widget.cpp` 删 kind 字段
+- 验证：`windows_debug_build.bat --quick` 通过；在 `agent/build/windows-debug/exec` 下运行
+  `agentxx_test --log-level warn async_work async_tools plugin_agent_runtime plugin_example_chatbot
+  plugin_sdk plugin_runtime plugin_example_runtime plugin_bridge plugins control_commands boundaries
+  wire_roundtrip wire_schema tui_widget config_keys agent_host agent_session remote_agent
+  local_host_runtime session_sync session_persistence prompt_stability prompt_stability_io
+  prompt_sources tui_tool_header event_bridge jsonl_runner summarization` 通过（`plugins` 的
+  并发 call_tool 用例在批量跑时偶发超时，单跑通过）；第二批
+  `plugin_multi_mount plugin_multi_instance plugin_host_mount plugin_feature plugin_point
+  plugin_dispatch plugin_executor plugin_resources plugin_cleanup plugin_broadcast
+  plugin_llm_uncensored plugin_net feature_points session_admin input_delivery fake_provider cancel
+  race_guards view_replica storage_consistency settings_db session_schema event_tools event_delivery
+  subagent_tool subagent_bus interrupt_bus message_supplement checkpoint_store usage_ledger
+  toolcall_parallel` 通过；改 `session_endpoint.cpp` 后再跑 `input_delivery agent_session
+  session_persistence local_host_runtime session_sync` 与 `agent_host remote_agent control_commands
+  boundaries` 通过
+- 说明：插件 ABI 的换 IID 与字段删除归在本步完成；chatbot 的多轮会话入口（第 8 步的
+  `agentxx.agent.session` 追加成员）留待第 8 步，届时可再迁移到会话表
 
 ## 现状调查与方案规划
 

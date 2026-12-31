@@ -1111,14 +1111,12 @@ void test_info_sidebar_async_works() {
         works.sessionId = "session";
         works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-7",
-            .kind      = "agent",
             .name      = "research",
             .state     = "running",
             .elapsedMs = 42000,
         });
         works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id         = "async-9",
-            .kind       = "agent",
             .name       = "translate",
             .state      = "queued",
             .queueAhead = 2,
@@ -1182,21 +1180,18 @@ void test_info_sidebar_async_works() {
         works.sessionId = "session";
         works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-7",
-            .kind      = "agent",
             .name      = "research",
             .state     = "failed",
             .elapsedMs = 65000,
         });
         works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-8",
-            .kind      = "tool",
             .name      = "grep",
             .state     = "done",
             .elapsedMs = 3000,
         });
         works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-9",
-            .kind      = "agent",
             .name      = "translate",
             .state     = "canceled",
             .elapsedMs = 1000,

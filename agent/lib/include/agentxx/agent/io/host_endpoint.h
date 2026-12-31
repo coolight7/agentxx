@@ -518,7 +518,9 @@ private:
 
     // ----- 持久化输入记录 -----
 
-    // ----- 持久化输入记录 -----
+    /// 会话种类写进会话库 meta (已有值不覆盖)
+    /// - 写 meta 会建出会话库, 只在会话已写库或即将首次写库时调
+    void ensureSessionKindMeta();
 
     void persistInputStatus(
         std::string_view id,

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "agentxx/agent/async_wake.h"
-#include "agentxx/base/subagent_task.h"
 #include "agentxx/event/events.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/store/store_types.h"
@@ -48,11 +47,6 @@ struct AsyncResultTicket {
     std::atomic<bool>          ready{false};
 };
 
-/// 异步任务种类
-/// - `Agent`: 启动一个 agent 跑任务 (子代理形态)
-/// - `Tool`: 把一次工具调用放到后台跑 (创建者工具表里的同名工具; 结果同样走事件)
-enum class AsyncWorkKind : int { Agent = 0, Tool = 1 };
-
 /// 异步任务状态
 enum class AsyncWorkState : uint8_t {
     Queued = 0,
@@ -68,9 +62,8 @@ enum class AsyncWorkState : uint8_t {
 /// - `Allow`:  一律允许 (人工中断用空结果 resume)
 enum class AsyncInterruptPolicy : uint8_t { Bubble = 0, Deny = 1, Allow = 2 };
 
-/// 状态/种类/策略的稳定文本 (`queued`/`running`/... 用于 JSON 与日志)
+/// 状态/策略的稳定文本 (`queued`/`running`/... 用于 JSON 与日志)
 std::string_view toString(AsyncWorkState state) noexcept;
-std::string_view toString(AsyncWorkKind kind) noexcept;
 std::string_view toString(AsyncInterruptPolicy policy) noexcept;
 
 /// 中断策略解析 (`bubble`/`deny`/`allow`); 无法识别时返回 false
@@ -82,27 +75,25 @@ bool parseInterruptPolicy(std::string_view text, AsyncInterruptPolicy* out) noex
 enum class AsyncWorkEventPhase : uint8_t { Queued = 0, Started = 1, Finished = 2, Canceled = 3 };
 
 /// 提交方的任务事件回调 (`Queued` / `Started` / `Finished` / `Canceled`)
-/// - `payload` 带 `asyncId` / `kind` / `name` / `queueAhead` / `hasError` / `canceled` / `error`
+/// - `payload` 带 `asyncId` / `name` / `queueAhead` / `hasError` / `canceled` / `error`
 /// - **在容器 io 线程调用, 必须快速返回**: 不得同步阻塞 (整个进程的会话都在这条线程)
 using AsyncWorkEventFn = std::function<void(AsyncWorkEventPhase, const utilxx_base::Json&)>;
 
 /// 提交参数: 自包含, 提交后不再回读创建者 (快照在手)
 ///
-/// 后台任务把一次工具调用放到后台跑; 创建者自己的派生参数 (子代理字段) 不在
-/// 这里 —— 要起带自定义配置的背景 agent 会话用统一会话入口建 `subagent` 会话并发输入。
-struct AsyncWorkSpec : SubagentTask {
+/// 后台任务只有一种: 把一次工具调用放到后台跑; 要起带自定义配置的后台 agent 会话,
+/// 用统一会话入口建 `subagent` 会话并发输入。
+struct AsyncWorkSpec {
     /// 任务表显示名 (模型工具提交时换成工具名)
     std::string name = "async";
 
-    AsyncWorkKind kind = AsyncWorkKind::Agent;
-
-    /// 任务 id (`async-<n>`; 由管理器分配, 同时是该任务 agent 的 sessionId)
+    /// 任务 id (`async-<n>`; 由管理器分配)
     /// - 提交方不需要填; 内部使用
     std::string asyncId;
 
     /// 归属账本 (由提交入口填; C++ 调用方可留空 = 不使用创建者上下文)
     std::string creatorAgentId;
-    /// 创建者会话: 结果事件与 HIL 的去处; 可空
+    /// 创建者会话: 结果事件与投递的去处; 可空
     std::string creatorSessionId;
     /// 排队与额度的分组键; 空 = creatorAgentId
     std::string queueKey;
@@ -112,26 +103,8 @@ struct AsyncWorkSpec : SubagentTask {
     /// - 模型工具提交的任务为空 (归属看 creatorAgentId / creatorSessionId)
     std::string owner;
 
-    /// 模型名; 空 = 创建者的 subagent 模型
-    std::string model;
-
-    /// 显式挂载清单 (空 = 不挂, 与现状子代理一致)
-    /// - 与继承来的 [SubagentTask::inherit] 可共存: 显式清单在继承之后叠加
-    std::optional<utilxx_base::Json> plugins; ///< 与 yaml `plugin.mount` 同构
-    std::vector<std::string>         mcpServers;
-    std::vector<std::string>         skills;
-    std::vector<std::string>         memoryFiles;
-    std::vector<std::string>         ragDocuments;
-    std::string                      workingDirectory; ///< 空 = 跟随创建者
-    std::string                      language;         ///< 空 = 跟随创建者
-    std::vector<std::string>         permissionAllowPaths;
-    std::vector<std::string>         permissionDenyPaths;
-
-    /// 中断策略与时限
-    /// - `中断策略` 为空 = 跟随创建者配置 `async_work.interrupt_policy` (默认 bubble);
-    ///   单次提交可直接指定, 覆盖配置 (插件/内部调用用法)
-    std::optional<AsyncInterruptPolicy> interruptPolicy;
-    std::chrono::milliseconds           interruptTimeout{0};
+    /// 工作目录快照 (空 = 跟随创建者; 供工具读取)
+    std::string workingDirectory;
 
     /// 排队超时 (毫秒; <= 0 = 不限制)
     /// - 计时起点是**延时结束那一刻** (没延时就是提交时刻): 延时本来就规定
@@ -142,8 +115,8 @@ struct AsyncWorkSpec : SubagentTask {
 
     /// 运行超时 (毫秒; <= 0 = 不限制)
     /// - 计时起点是**起跑那一刻**: 排队与延时都不算
-    /// - `kind=tool`: 到点立即按 `failed` 收尾 (执行体继续跑, 结果丢弃)
-    /// - `kind=agent`: 到点置取消令牌 (引擎在下一个检查点停), 同样按 `failed` 收尾
+    /// - 到点置取消令牌并叫醒等待方, 任务按取消收尾 (`canceled` 状态, 错误写明运行超时);
+    ///   工具如果不认识取消, 执行体继续跑, 结果丢弃
     std::chrono::milliseconds runTimeout{0};
 
     /// 起跑延时 (毫秒; <= 0 = 不延时)
@@ -160,8 +133,9 @@ struct AsyncWorkSpec : SubagentTask {
     /// 任务事件回调 (空 = 不回调): 排队/起跑/终态各一次
     AsyncWorkEventFn onEvent;
 
-    /// ---- 以下两项只在 `kind == Tool` 时使用 ----
-    ///
+    /// 任务结果标识 (写回工具调用的 `tool_call_id`; 可空)
+    std::string resultId;
+
     /// 要后台执行的工具名, 在**创建者**身上按名字查, 两个来源都算:
     /// - 内置 / 中间件工具 (share_store / 事件发布 / 后台任务族等) 由执行图引擎持有,
     ///   经 `AgentContext::builtinToolIndex` 拿到 (任务期间锁住 `AgentContext::engine`);
@@ -203,7 +177,7 @@ void installAsyncInterruptResponders(
 /// 提交应答 (队列不限条数, 因此只有"受理/拒绝"两种)
 struct AsyncWorkSubmitResult {
     bool           accepted = false;
-    std::string    asyncId; ///< `async-<n>`; 同时是该任务 agent 的 sessionId
+    std::string    asyncId; ///< `async-<n>`
     AsyncWorkState state   = AsyncWorkState::Queued;
     size_t         queueAhead = 0;
     /// 实际生效的起跑延时 (毫秒; 0 = 不延时)
@@ -214,16 +188,14 @@ struct AsyncWorkSubmitResult {
 /// 任务条目的展示视图 (查询、列表与界面显示用; 不含调度与运行期对象)
 struct AsyncWorkView {
     std::string    asyncId;
-    AsyncWorkKind  kind  = AsyncWorkKind::Agent;
     AsyncWorkState state = AsyncWorkState::Queued;
     std::string    queueKey;
     std::string    creatorAgentId;
     std::string    creatorSessionId;
     /// 归属标记 (插件提交时为 `plugin:<实例名>`; 模型提交为空)
     std::string    owner;
-    std::string    agentId; ///< 运行期 registry id (结束后仅用于日志关联)
+    std::string    agentId; ///< 运行期标识 (工具任务为空; 仅用于日志关联)
     std::string    name;
-    std::string    model;
     int64_t        createdAtMs  = 0;
     int64_t        startedAtMs  = 0;
     int64_t        finishedAtMs = 0;
@@ -281,7 +253,7 @@ struct AsyncWorkEntry : AsyncWorkView {
 
 /// 异步任务管理器 (进程一份, 挂在 [AgentHost] 上)
 ///
-/// 一次任务 = 一次后台执行 (`kind` = agent / tool), 提交即可, 结果统一走事件。
+/// 一次任务 = 一次后台工具执行, 提交即可, 结果统一走事件。
 /// 每队列 (默认按创建者) 一条 FIFO + 额度, 队列只在内存 (进程退出即丢)。
 ///
 /// 线程模型: 提交/取消/查询可在任意线程 (内部加锁); 队列推进与任务运行在容器
@@ -405,7 +377,7 @@ private:
     /// - 调用方必须已持有 mutex_
     void pruneFinishedEntriesLocked();
 
-    /// 任务主体: 跑子代理 / 工具, 结果发事件 + 回任务表 (容器 io 线程)
+    /// 任务主体: 跑后台工具, 结果发事件 + 回任务表 (容器 io 线程)
     /// - 协程帧持有容器强引用: 容器 (含本管理器) 在任务结束前不会被释放
     asio::awaitable<void> runner(std::shared_ptr<AgentHost> host, std::string entryId);
 

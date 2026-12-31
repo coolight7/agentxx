@@ -1205,7 +1205,6 @@ void TUIClientAgentIO::onAsyncWorks(const agentxx::agent::WireAsyncWorks& works)
         for (const auto& work : works.items) {
             st.asyncWorks.push_back(TUIAsyncWorkItem{
                 .id         = work.id,
-                .kind       = work.kind,
                 .name       = work.name,
                 .state      = work.state,
                 .elapsedMs  = work.elapsedMs,

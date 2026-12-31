@@ -1027,9 +1027,8 @@ int commandStatus(const Invocation& inv) {
         std::cout << fmt::format("后台任务  : {}\n", works.size());
         for (const auto& work : works) {
             std::cout << fmt::format(
-                "  {} {} {} {}\n",
+                "  {} {} {}\n",
                 work.value("id", std::string{}),
-                work.value("kind", std::string{}),
                 work.value("state", std::string{}),
                 work.value("name", std::string{})
             );

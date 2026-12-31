@@ -1061,14 +1061,12 @@ TestResult testWireRoundtrip() {
         works.sessionId = "s1";
         works.items.push_back(WireAsyncWorkItem{
             .id        = "async-7",
-            .kind      = "agent",
             .name      = "research",
             .state     = "running",
             .elapsedMs = 42000,
         });
         works.items.push_back(WireAsyncWorkItem{
             .id         = "async-9",
-            .kind       = "tool",
             .name       = "translate",
             .state      = "queued",
             .queueAhead = 2,
@@ -1083,7 +1081,7 @@ TestResult testWireRoundtrip() {
             XX_TEST_EXPECT_EQ(back.items[0].name, std::string{"research"});
             XX_TEST_EXPECT_EQ(back.items[0].elapsedMs, 42000);
             XX_TEST_EXPECT_EQ(back.items[1].id, std::string{"async-9"});
-            XX_TEST_EXPECT_EQ(back.items[1].kind, std::string{"tool"});
+            XX_TEST_EXPECT_EQ(back.items[1].name, std::string{"translate"});
             XX_TEST_EXPECT_EQ(back.items[1].state, std::string{"queued"});
             XX_TEST_EXPECT_EQ(back.items[1].queueAhead, 2);
         }

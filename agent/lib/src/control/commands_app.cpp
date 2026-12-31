@@ -434,7 +434,6 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdAsyncList(CommandCall& call)
     for (const auto& work : target->session->asyncWorksSnapshot()) {
         utilxx_base::Json item = utilxx_base::Json::object();
         item["id"]             = work.id;
-        item["kind"]           = work.kind;
         item["name"]           = work.name;
         item["state"]          = work.state;
         item["elapsedMs"]      = work.elapsedMs;

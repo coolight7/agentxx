@@ -468,7 +468,7 @@ private:
     /// - `requestedSessionId`: 指定的会话 id (空 = 生成)
     /// - `callerCtx`: 创建者上下文 (空 = 用根上下文; 配置仍可用 `baseConfig`)
     /// - `callerSessionId`: 创建者会话 id (用量记账 / 共享存储 / 工作目录继承)
-    /// - `baseConfig`: 显式基准配置 (后台任务快照; 空 = callerCtx 的配置)
+    /// - `baseConfig`: 显式基准配置 (空 = callerCtx 的配置)
     /// - `creatorAgentIdHint`: 节点登记的创建者节点 id (空 = callerCtx->agentId)
     /// - `interruptPolicy`: 一次性子代理的权限/中断策略 (可寻址会话不看它)
     /// - `error`: 失败原因
@@ -544,14 +544,12 @@ private:
     /// - HIL 类中断 (权限询问等) 经子代理会话总线冒泡到父 IO:
     ///   parentAgentCtx 指定父 agent 上下文 (从该上下文的 SessionStore
     ///   查找父会话), 嵌套时是上一级子代理而非根
-    /// - task 为子代理任务参数 (与后台任务提交共用 [SubagentTask])
-    /// - spec 非空时按异步任务的提交快照派生 (基准配置来自快照, 创建者销毁后仍可跑)
+    /// - task 为子代理任务参数 (与委派请求共用 [SubagentTask])
     asio::awaitable<events::RespSubagentBatchItem> spawnOneTask(
         const SubagentTask&                           task,
         std::string_view                              parentSessionId,
         std::shared_ptr<neograph::graph::CancelToken> cancelToken,
-        std::shared_ptr<AgentContext>                 parentAgentCtx = nullptr,
-        const AsyncWorkSpec*                          spec           = nullptr
+        std::shared_ptr<AgentContext>                 parentAgentCtx = nullptr
     );
     std::string nextAgentId();
     /// 容器主根 (内置根) 的 agentId; 没有主根时为空
@@ -559,9 +557,6 @@ private:
 
     /// 按 agentId 找已挂载的根 (内部使用; 不加锁)
     MountedRoot* findMountedRoot(std::string_view agentId);
-
-    /// 异步任务管理器需要直调派生入口 (private spawnOneTask / makeSubagentConfig)
-    friend class AsyncWorkManager;
 
     Config                                      cfg_;
     std::shared_ptr<asio::io_context>           ioCtx_;

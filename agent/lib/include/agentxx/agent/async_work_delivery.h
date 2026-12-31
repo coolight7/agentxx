@@ -16,7 +16,6 @@ class AgentContext;
 /// - 不碰任务表, 不加管理器锁: 所需信息由收尾方在锁内取好
 struct AsyncWorkDeliveryInput {
     std::string entryId;
-    AsyncWorkKind kind = AsyncWorkKind::Agent;
     std::string name;
     std::string sessionId;
     std::string eventName;

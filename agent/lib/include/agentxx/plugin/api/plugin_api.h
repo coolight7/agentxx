@@ -1190,11 +1190,13 @@ typedef struct AgentxxPluginMountIface {
 /// 边界: 本表用句柄寻址 (`root_id` / `channel_id`), 因此**不带** agent 引用参数 ——
 /// 它是容器级接口, 不是"当前 agent"接口。`root_id` 与该根的 `agentId` 是同一个值,
 /// 需要 agent 级操作 (查挂了哪些插件等) 时直接当 agentId 用。
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME             AGENTXX_TABLE_ID("agent_runtime")
+#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME             AGENTXX_TABLE_ID("agent_runtime2")
 /// v2: 表尾追加 4 个后台任务入口 (submit/cancel/get/list_async_work)
 /// v3: 21 个成员全部改成异步操作约定 (受理即返回, 结果经 cb 交回; 基线重置为整表长度)
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION     3
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_MIN_VERSION 3
+/// v4: `submit_async_work` 的参数结构 `AgentxxPluginAsyncWorkSpec` 只保留工具任务字段
+///     (删 `kind` 与子代理字段): 参数布局破坏性改动, 按规则换 IID; 版本与基线重置
+#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION     4
+#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_MIN_VERSION 4
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
 #define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE sizeof(AgentxxPluginRuntimeIface)
 
@@ -1375,60 +1377,32 @@ typedef void(PLUGINXX_CALL* AgentxxPluginAsyncWorkEventFn)(
 
 /// 提交一个后台任务 (`submit_async_work` 的参数)
 ///
-/// 语义与 C++ 侧 `agentxx::agent::AsyncWorkSpec` 一致: 提交即入队, 结果发到固定事件
+/// 后台任务只有一种: 把一次工具调用放到后台跑。语义与 C++ 侧
+/// `agentxx::agent::AsyncWorkSpec` 一致: 提交即入队, 结果发到固定事件
 /// `agentxx.agent.async.done` (值里用 `asyncId` 区分), 标识不另传。
 /// 字段全是可选/有默认; 新字段只能追加在尾部 (读取方用 `specSizeOk` 判)。
+/// 要起带自定义配置的后台 agent 会话, 用会话入口建 `subagent` 会话并发输入。
 typedef struct AgentxxPluginAsyncWorkSpec {
     uint32_t struct_size; ///< sizeof(AgentxxPluginAsyncWorkSpec); 0 = 基线布局
-    /// 0 = `agent` (起一个 agent 跑任务) ; 1 = `tool` (把一次工具调用放到后台跑)
-    /// - `1` 需要 `tool_name` (追加字段, 旧布局填不出来时按 `ERR_ARG` 拒)
-    int32_t kind;
-    /// 中断策略: 0 = bubble 1 = deny 2 = allow; -1 = 跟随创建者配置
-    int32_t interrupt_policy;
-    /// 已废弃: 保留字段位置以兼容旧插件, 运行时忽略
-    /// - 子代理与后台任务的会话是否写盘跟随创建者主会话的会话存储开关
-    int32_t session_store;
-    int32_t _reserved;
-    int64_t interrupt_timeout_ms; ///< 0 = 不限
+    int32_t  _reserved;
     /// 运行时限 (`AsyncWorkSpec::runTimeout`): 从起跑算起, 0 = 不限
-    /// - `kind=0` (agent): 到点置取消令牌, 引擎在检查点停下, 任务按失败收尾
-    /// - `kind=1` (tool): 到点只结束等待, 工具本体可能继续跑 (结果丢弃)
-    /// - 原名 `time_limit_ms`: 只改字段名, 类型与偏移未变 (旧插件编好的库照样能用)
+    /// - 到点置取消令牌并叫醒等待方, 任务按取消收尾 (`canceled` 状态, 错误写明运行超时)
+    /// - 工具如果不认识取消, 执行体可能继续跑 (结果丢弃)
     int64_t run_timeout_ms;
-    /// 创建者会话 (通道的会话): 结果事件与 HIL 都按它找创建者; 空 = 不关联会话
+    /// 创建者会话: 结果事件与结果投递都按它找创建者; 空 = 不关联会话
     PluginxxStringView session_id;
     /// 排队与额度分组; 空 = 创建者 agentId
     PluginxxStringView queue_key;
     PluginxxStringView name;
-    PluginxxStringView system_prompt;
-    PluginxxStringView message;
-    /// 空 = 创建者的 subagent 模型
-    PluginxxStringView model;
-    /// 工具策略 JSON: 空 = 默认; `[]` = 无工具; `["*"]` = 继承创建者; 否则名单
-    PluginxxStringView tools_json;
-    /// 插件挂载 (与 yaml `plugin.mount` 同构); 空 = 不挂
-    /// - 键: `mode` (`all` / `listed` / `none`)、`list`、`args`、`exclude`
-    /// - `exclude` 是剔除名单 (`all` / `listed` 都生效)
-    PluginxxStringView plugins_json;
-    PluginxxStringView mcp_servers_json; ///< 字符串数组
-    PluginxxStringView skills_json;      ///< 字符串数组
-    PluginxxStringView memory_files_json; ///< 字符串数组
-    PluginxxStringView rag_docs_json;     ///< 字符串数组
-    PluginxxStringView work_dir;          ///< 空 = 跟随创建者
-    PluginxxStringView language;          ///< 空 = 跟随创建者
-    PluginxxStringView permission_allow_json; ///< 字符串数组
-    PluginxxStringView permission_deny_json;  ///< 字符串数组
     /// 结果额外投递到创建者会话: 空 = 不投递; `next-step` / `inject` / `next-turn`
     PluginxxStringView notify_delivery;
     /// 任务事件回调 (可空)
     AgentxxPluginAsyncWorkEventFn on_event;
     void*                          user_data;
-    /// ---- 以下两项是追加字段: 只在 `kind = 1` (`tool`) 时使用 ----
-    /// 要后台执行的工具名 (在**插件自己挂的那个根/会话**的工具表里查)
+    /// 要后台执行的工具名 (在**插件自己挂的那个根/会话**的工具表里查; 必填)
     PluginxxStringView tool_name;
     /// 工具参数 JSON 对象原文 (空 = `{}`); 不是对象时按 `ERR_ARG` 拒
     PluginxxStringView tool_args_json;
-    /// ---- 以下两项也是追加字段 (排队与起跑时机) ----
     /// 起跑延时 (毫秒; <= 0 = 不延时): 到点之前任务一直是 `queued`, 不占名额
     /// - 提交后没有改延时的成员: 要改就 `cancel_async_work` 后重新提交
     int64_t delay_ms;
@@ -1438,7 +1412,7 @@ typedef struct AgentxxPluginAsyncWorkSpec {
 } AgentxxPluginAsyncWorkSpec;
 
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
-#define AGENTXX_PLUGIN_ASYNC_WORK_SPEC_BASELINE_SIZE offsetof(AgentxxPluginAsyncWorkSpec, tool_name)
+#define AGENTXX_PLUGIN_ASYNC_WORK_SPEC_BASELINE_SIZE sizeof(AgentxxPluginAsyncWorkSpec)
 
 typedef struct AgentxxPluginRuntimeIface {
     int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION
@@ -1618,9 +1592,9 @@ typedef struct AgentxxPluginRuntimeIface {
 
     /* ---- 后台任务 (v2 尾部追加, v3 起改为异步操作约定) ---- */
 
-    /// 提交一个后台任务 (入队即返回; 结果发到 `agentxx.agent.async.done`)
+    /// 提交一个后台工具任务 (入队即返回; 结果发到 `agentxx.agent.async.done`)
     /// - 只校验参数, 不因额度/排队被拒 (额度只影响何时起跑)
-    /// - 完成时 `payload` 是框架分配的 id (= 该任务 agent 的 sessionId)
+    /// - 完成时 `payload` 是框架分配的 id (`async-<n>`)
     /// - 插件禁用/卸载时本实例提交的任务会被取消 (终态照常记录)
     PluginxxOperatorHandle*(PLUGINXX_CALL* submit_async_work)(
         const PluginxxHost*               host,

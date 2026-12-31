@@ -176,6 +176,18 @@ std::shared_ptr<SessionStore> SessionRuntime::sessionStore() const {
     return nullptr;
 }
 
+void SessionRuntime::ensureSessionKindMeta() {
+    auto sess = session();
+    if (!sess) {
+        return;
+    }
+    if (!sess->metaText(session_store_detail::kMetaSessionKind).empty()) {
+        return;
+    }
+    // 写 meta 会建出会话库: 调用方要先确认会话已经写库, 或者正处在首次写库之前
+    sess->setMetaText(session_store_detail::kMetaSessionKind, sessionKindText(sessionKind_));
+}
+
 SyncQueueSnapshot SessionRuntime::queueSnapshot() const {
     return SyncQueueSnapshot{
         .items = inbox_.itemsSnapshot(),
@@ -1083,6 +1095,8 @@ void SessionRuntime::interruptAndRunNext() {
 
 void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId) {
     auto sess = session();
+    // 首次输入就要写会话库: 写之前先把会话种类记进 meta, 列表索引与第一条记录同时到位
+    ensureSessionKindMeta();
     ledger_.persistAdmitted(
         sessionStore(),
         sess,
@@ -2385,10 +2399,9 @@ asio::awaitable<void> SessionRuntime::run() {
         }
     }
     // 会话种类写进会话库 meta: 列表索引按它区分根会话与派生会话
-    // - 还没写过时补上 (已有值的会话保留原值)
-    if (auto sess = session();
-        sess && sess->metaText(session_store_detail::kMetaSessionKind).empty()) {
-        sess->setMetaText(session_store_detail::kMetaSessionKind, sessionKindText(sessionKind_));
+    // - 已有会话库时补上 (还没有会话库的新会话不在这里建库, 等首次输入写库前再写)
+    if (auto store = sessionStore(); store && store->sessionDataDirExists(sessionId_)) {
+        ensureSessionKindMeta();
     }
     // 重启恢复: 会话库里留着上次未完的待处理中断记录时恢复回表 (按原截止时间计时)
     // - Tip 消息已在展示历史里; 答完由 submitInterruptResume 驱动一轮恢复轮次

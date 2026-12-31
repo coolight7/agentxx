@@ -68,7 +68,6 @@ std::vector<WireAsyncWorkItem>
     for (const auto& item : works) {
         WireAsyncWorkItem work;
         work.id    = item.value("asyncId", std::string{});
-        work.kind  = item.value("kind", std::string{});
         work.name  = item.value("name", std::string{});
         work.state = item.value("state", std::string{});
         if (work.id.empty()) {
