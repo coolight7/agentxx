@@ -581,7 +581,7 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 | `agentxx_agent_tools` | 5 | `register_tool/unregister_tool`, `call_tool` (插件互调, cb 保证 IO 线程 post; 取消统一用 `agentxx.cancel.op_cancel`); v3 = 工具成败只由最终通知的状态位表达，结果文本不带 `[Error]` 前缀; v4 = 工具结果改成**两段上报** (正文原样字节 + 元数据 JSON), 完成通知器换成 `AgentxxPluginToolNotify`, 互调回调换成 `AgentxxPluginToolCallback` (见 §8.4); v5 = `register_tool`/`unregister_tool` 改成异步操作约定，`call_tool_async` 更名为 `call_tool` (见 §8.0) |
 | `agentxx_agent_control` | 1 | 命令表 (给脚本/命令行/MCP/别的插件调): `register_command` (在挂载的 agent 上注册一条命令, 对外全名 `plugin.<插件 id>.<短名>`; 注册内容追加 `timeout_ms`: 0 = 主程序默认等待上限, <0 = 不限, 声明与执行体迟迟不回答按 `timeout` 失败) + `unregister_command` (只能注销自己注册的) + `call_command` (调任何命令, 含内置与别的插件注册的; 来源记 `plugin.<插件 id>`, `fromLocal=false`, 嵌套深度取发起插件当前处理深度加一, 上限 8, 重入自身回 `permission_denied`; 请求的 `timeout_ms` 为 0 时用目标命令的 `defaultTimeoutMs`)。安全级别 `remote_safe` / `local` (`local` 只接受本机用户, 默认拒绝插件调用), 出口位 http/mcp/ffi/plugin, `mcp_tool` 非 0 且 `remote_safe` 时在 MCP 里单独成一个工具; 停用/卸载/拆挂载时按插件批量注销其命令。详见 §8.1.2 |
 | `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (工具权限限制由工具来源方声明) + `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明)。v3 = 全部成员改成异步操作约定 (见 §8.0) |
-| `agentxx_agent_session` | 2 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。v7 = 表尾追加 `get_session_temp_dir(agent, session_id)` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`, 只拼路径不建目录), 基线改为 `offsetof` 该成员, 旧插件照常加载。当前 IID 是 `agentxx_agent_session3` (v1 重置, 现 v2): 共享存储只属于会话, 删参数属于改签名, 按规则换 IID 并重置四件套, 旧插件需按新 IID 重编 |
+| `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。v7 = 表尾追加 `get_session_temp_dir(agent, session_id)` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`, 只拼路径不建目录), 基线改为 `offsetof` 该成员, 旧插件照常加载。v8 = 表尾追加会话控制七项: `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (会话列表与类型筛选、关注、投递输入、取消一轮、查状态、建或续跑 agent 会话), 详见 §8.1.1; `MIN_VERSION` 与基线不变, 旧插件按 `struct_size` 不读新成员, 读取须用 `ifaceHas`。当前 IID 是 `agentxx_agent_session3` (v1 重置, 现 v3): 共享存储只属于会话, 删参数属于改签名, 按规则换 IID 并重置四件套, 旧插件需按新 IID 重编 |
 | `agentxx_agent_model` | 3 | `get_config(agent)` (该 agent 的主模型及关联配置 JSON, 经 `payload` 交回)。v3 = 改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_prompt` | 4 | `get_prompt/set_prompt` (主程序提示词读写) + `get_tool_prompt(tool_name)` (工具提示词配置 JSON `{depict, args}`, 主程序级配置; v3 从插件框架通用表迁入)。v4 = 全部成员改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_resources` | 3 | `register_skill_dir/memory_file/mcp_server` (仅初始化阶段) + `get_own_resources` (冻结后不可变)。v3 = 全部成员改成异步操作约定 (登记类完成时已生效, 清单经 `payload` 交回, 见 §8.0) |
@@ -679,6 +679,56 @@ MCP 面的取舍 (工具越多模型越容易选错):
   `xx_messagesMeta`, 下一轮节点写入时自然刷新。
 - **流式输出中不能整段替换**: `set_view_messages` 在会话还有未定稿的流式段 (`ViewHistory::streamingView`
   非空) 时按失败交回, 等本轮结束再写。
+
+#### 会话控制成员 (v8 追加)
+
+v8 在表尾追加七个成员, 都是异步操作约定 (§8.0), 都有 `agent` 参数 (会话属于该挂载所在的根),
+失败按 `PLUGINXX_OPERATOR_FAILED` 交回原因文本:
+
+| 成员 | 入参 | 完成时 `payload` |
+|------|------|------------------|
+| `list_sessions` | `params_json` (空 = 默认) | 会话条目 JSON 数组文本 |
+| `focus_session` / `unfocus_session` | `session_id` | 空 |
+| `submit_input` | `session_id` + `input_json` | user_input 应答数据 JSON 文本 |
+| `cancel_session` | `session_id` | 空 |
+| `query_session` | `session_id` | 状态 JSON 对象文本 |
+| `run_agent_session` | `params_json` | `{agentSessionId, content, canceled, interrupted}` |
+
+约定:
+
+- **`list_sessions`**: `params_json` 是 `{ "kinds":["agent","subagent"], "keyword":"",
+  "beforeMs":0, "beforeId":"", "limit":0 }`; `kinds` 空或缺失 = 默认列表 (只列根会话
+  `agent`), 带 `subagent` 才列派生会话; `limit` > 0 按 `beforeMs` + `beforeId` 游标分页
+  (取上一页最后一条的 `lastActiveMs` / `sessionId` 当游标), `keyword` 非空按内容检索;
+  条目字段与线协议会话列表一致 (sessionId / title / lastActiveMs / kind / agentType /
+  creatorSessionId / storeBytes / snippet); 会话索引不兼容 (重构前的旧数据) 时按失败交回原因。
+- **`focus_session` / `unfocus_session`**: 只登记关注, 不要求会话已经存在; 关注期间回收跳过该会话
+  (空闲超时与 LRU 都不回收它); 重复关注幂等; 关注项归属插件实例, 插件禁用/卸载时自动清掉。
+- **`submit_input`**: `input_json` 形态同 user_input 输入 (`text` / `attachments` / `model` /
+  `delivery`); 应答 `payload` 是 user_input 的应答数据 (`status` 为 `started` / `queued` /
+  `steered`, 另有 `delivery` 与 `itemId`); 输入被拒绝按失败交回。派生会话必须已经在运行
+  (登记记录被回收、只剩会话库时按失败“agent session ... is not running”); 根会话没有运行时
+  就在这个根上建一个 (会话库里有这个会话就接着跑, 没有就是新会话)。
+- **`cancel_session`**: 取消当前轮, 队列置暂停 (不会自动开下一轮, 与界面上的取消一致);
+  会话没有在跑的轮次时按失败交回。
+- **`query_session`**: 不建运行时也不加载冷会话; 应答 `{sessionId, kind, agentType,
+  state, running, queueSize, title, lastOutcome, lastError}`, 其中 `state` 取
+  `running` / `interrupted` / `idle` / `not_found`, `lastOutcome` 取
+  `none` / `completed` / `canceled` / `failed`; 只在会话库里的会话按 `idle` 答, 标题与
+  类型取自会话库。
+- **`run_agent_session`**: 参数与 `events::ReqAgentRun` 字段一一对应 (蛇式命名): `agent_session_id` /
+  `agent_type` / `message` / `attachments` / `session_kind` / `enable_session_store` /
+  `accept_external_input` / `messages` / `same_context_session_id` / `inherit` / `model` /
+  `system_prompt` / `tools_json` / `enable_summarization` / `keep_provided_system_message` /
+  `inherit_request_tools` / `tool_execution_disabled` / `plugin_mount_json` / `mcp_servers_json` /
+  `skills_json` / `memory_files_json` / `rag_documents_json` / `working_directory` / `language` /
+  `permission_allow_json` / `permission_deny_json` / `caller_session_id`; `*_json` 字段既可以是
+  JSON 文本也可以是 JSON 值; 未知字段按失败; `accept_external_input` 不能为 `false`; 与模型
+  工具 `agentxx_agent_run` 共用同一份创建实现, `agent_session_id` 非空时在已有会话上续跑;
+  完成回调在整轮结束后才交回, 这一轮失败按失败交回原因。
+- **SDK 包装**: `agent_plugin_kit.h` 的 `PluginBase::listSessions` / `focusSession` /
+  `unfocusSession` / `submitInput` / `cancelSession` / `querySession` / `runAgentSession`
+  (成员函数, 逐个用 `ifaceHas` 判定后才调用, 老主程序上按失败交回)。
 
 ### 8.1.3 共享存储 (`get_share_store` / `add_share_store`)
 
@@ -843,6 +893,8 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 | `AGENTXX_PLUGIN_TOOL_FLAG_AUTO_SUMMARY` | 输出超过 `toolcallSummaryLimitOutputLength` 时自动压缩 (原文经 share_store 卸载) |
 | `AGENTXX_PLUGIN_TOOL_FLAG_PARALLEL_SAFE` | **执行体可与其他并行安全工具并发执行** |
 | `AGENTXX_PLUGIN_TOOL_FLAG_REPEAT_CALL_CHECK` | **连续相同调用重复检查**: 同一 llm↔tool 链内连续同名同参调用达阈值 (`toolcallRepeatCheckThreshold`, 默认 5) 时询问用户, 确认后才继续执行 (与内置工具 `XXToolBase::repeatCallCheck` 同语义) |
+| `AGENTXX_PLUGIN_TOOL_FLAG_SYNCHRONOUS_ONLY` | **只能直接调用**: 不能经 `agentxx_async_run` 放到后台 (目标为它时按参数错误拒绍) |
+| `AGENTXX_PLUGIN_TOOL_FLAG_ASYNCHRONOUS_ONLY` | **只能经 `agentxx_async_run` 启动**: 模型直接调用按失败结果交回 (提示改用 `agentxx_async_run`), 不问权限也不执行 |
 
 `AUTO_SUMMARY` 只给"输出大小无法由参数决定"的工具置位。工具自己能控制输出大小的**不要置位**:
 
@@ -865,6 +917,14 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 `agentxx_string_html_to_markdown`、`agentxx_get_current_datetime`); 同一 llm↔tool 交替链内
 连续同名同参调用达阈值 (`AgentConfig::toolcallRepeatCheckThreshold`, 默认 5, 0 = 全局禁用)
 时向用户询问, 确认后才继续执行 —— 与内置工具 `XXToolBase::repeatCallCheck` 同语义。
+
+两个启动方式位 (`SYNCHRONOUS_ONLY` / `ASYNCHRONOUS_ONLY`): 对应内置 `XXToolBase` 的
+`launchMode` 属性 (`extra["launchMode"]` 写 `both` / `synchronous_only` / `asynchronous_only`) ——
+两个位都未置位 = `both`, 插件不改代码即为 `both`; 两个都置位时按 `synchronous_only` 处理。
+`agentxx_agent_run` 是 `asynchronous_only`, `agentxx_async_run` 自己是 `synchronous_only`
+(所以它不能被放进自己); `agentxx_agent_cancel` / `agentxx_agent_query` 与其余后台任务工具都是
+`both`。JS 插件的 `registerTool` 认 `synchronousOnly` / `asynchronousOnly` 两个属性, 置位后
+落到同一对标志位。
 
 ### 工具权限声明的语义 (agentxx_agent_permission)
 
@@ -2852,48 +2912,39 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 `CLOSED` 事件, 再直接停掉通道的驱动壳 (`LocalHostRuntime::stop`); 会话端点的
 断开停止开关在这里没有用到 (保持默认关闭)。
 
-**后台任务四成员 (v2)**:
+**后台任务四成员 (v2 起; 现 `agent_runtime2` v4)**:
 
-- `submit_async_work` 的参数是 `AgentxxPluginAsyncWorkSpec` (带 `struct_size`, 字段语义
-  与 C++ 侧 `AsyncWorkSpec` 一致): 任务正文 `message`、身份 `name` / `system_prompt` /
-  `model`、显式挂载清单 (`tools_json` / `plugins_json` / `mcp_servers_json` / `skills_json` /
-  `memory_files_json` / `rag_docs_json`)、目录与语言、权限清单、`interrupt_policy`
-  (-1 = 跟随创建者配置)、`notify_delivery`、`on_event` 回调、
-  起跑延时与两个任务侧时限 (见下一条); `session_store` 字段已废弃, 保留位置以兼容旧插件,
-  运行时忽略 (子代理会话存储跟随创建者主会话的会话存储开关);
-- 提交**只校验参数**, 不因额度或排队条数被拒 (额度只决定何时起跑); 返回的 `asyncId`
-  同时是该任务 agent 的 `sessionId`;
+- `submit_async_work` 的参数是 `AgentxxPluginAsyncWorkSpec` (带 `struct_size`):
+  后台任务只有一种 —— 把**一次工具调用**放到后台跑。字段: `tool_name` (必填) /
+  `tool_args_json` (JSON 对象原文, 空 = `{}`) / `session_id` (创建者会话, 结果事件与投递按它找
+  创建者) / `queue_key` / `name` / `notify_delivery` / `on_event` + `user_data` /
+  `run_timeout_ms` / `delay_ms` / `queue_timeout_ms`。要起带自定义配置的后台 agent 会话, 改用
+  会话表的 `run_agent_session` (§8.1.1) 建 `subagent` 会话再投输入;
+- 提交**只校验参数**: `tool_name` 为空或 `tool_args_json` 不是 JSON 对象时按**未受理**同步
+  返回 `NULL` (`error_out` 给原因); 额度或排队条数不拒 (额度只决定何时起跑)。`asyncId`
+  是任务自己的 id (`async-<n>`), 任务不派生 agent, 也没有自己的会话;
+- 工具在**插件这个根**上按名字查: 内置/中间件工具经 `AgentContext::builtinToolIndex`
+  (对象归图引擎, 任务期间锁住 `AgentContext::engine`), 插件工具与动态注册的工具在该根的
+  工具注册表里; 两处都找不到时任务按失败收尾; 参数原样转交 (执行层补 `sessionId` /
+  `tool_call_id`); 权限在**提交时**按目标工具问一次;
 - 结果统一发 `agentxx.agent.async.done` (值里用 `asyncId` 区分); 模型侧的读取入口是
   `agentxx_async_query` / `agentxx_async_await` (不再经事件发布工具);
 - `cancel/get/list` 都**只能碰本实例提交的** (`owner = plugin:<实例名>`): 取消别人的按
   `invalid_argument` 失败, 查别人的按 `not_found` 失败; 插件禁用/卸载时主程序按 owner
   把这批未完成任务取消 (只置取消令牌, 终态照常记录);
 - `on_event` 回调 (**容器 io 线程, 必须快速返回**): `QUEUED` / `STARTED` / `FINISHED` /
-  `CANCELED` 四个阶段, `payload_json` 带 `asyncId` / `kind` / `name` / `queueAhead` /
+  `CANCELED` 四个阶段, `payload_json` 带 `asyncId` / `name` / `queueAhead` /
   `delayMs` (仅 `QUEUED` 阶段) / `hasError` / `canceled` / `error`; 实例释放/禁用后不再进入插件代码;
-- 三个时限与起跑延时都在接口表里 (尾部追加字段, 旧插件填短结构体时读不到 = 不限):
-  `run_timeout_ms` = 运行时限 (SDK `AsyncWorkOptions::runTimeoutMs`, 从起跑算起): agent 任务到点
-  被引擎在检查点停下, tool 任务到点只结束等待 (工具本体可能继续跑, 结果丢弃);
+- 三个时限与起跑延时都在 spec 里 (尾部追加字段, 旧插件填短结构体时读不到 = 不限):
+  `run_timeout_ms` = 运行时限 (SDK `AsyncWorkOptions::runTimeoutMs`, 从起跑算起): 到点置取消
+  令牌并叫醒等待方, 任务按取消收尾 (`canceled` 状态, 错误写运行超时), 结果事件与回调照发;
+  工具不认识取消则执行体可能继续跑, 结果丢弃;
   `delay_ms` = 起跑延时 (SDK `delayMs`), 到点之前一直是 `queued`、不占名额;
   `queue_timeout_ms` = 排队时限 (SDK `queueTimeoutMs`), 计时起点是延时结束那一刻。
   插件提交后没有“改延时”的成员: 要改就取消后重新提交;
-- 老主程序 (v1) 没有这 4 个成员: 用 `ifaceHas<&AgentxxPluginRuntimeIface::submit_async_work>`
-  判定后降级; SDK 便捷层是 `submitAsyncWork` / `cancelAsyncWork` /
+- 用 `ifaceHas<&AgentxxPluginRuntimeIface::submit_async_work>` 判定成员是否在;
+  SDK 便捷层是 `submitAsyncWork` / `cancelAsyncWork` /
   `getAsyncWorkJson` / `listAsyncWorkJson` (`AsyncWorkOptions`)。
-- **`kind=tool` (异步工具)**: `spec.kind = 1` + 追加字段 `tool_name` / `tool_args_json`
-  (SDK: `AsyncWorkOptions::toolName` / `toolArgs`, `toolName` 非空即按 tool 提交)。
-  工具在**插件这个根**上按名字查: 内置/中间件工具经
-  `AgentContext::builtinToolIndex` (对象归图引擎, 任务期间锁住 `AgentContext::engine`),
-  插件工具与动态注册的工具在该根的工具注册表里; 两处都找不到时任务按失败收尾;
-  参数原样转交 (执行层
-  补 `sessionId` / `tool_call_id`), `message` / 派生配置 / 工具策略 / 挂载清单都不参与。
-  `kind=1` 但读不到 `tool_name` (旧插件用旧布局) 或 `tool_args_json` 不是 JSON 对象时
-  按**未受理**同步返回 `NULL` (`error_out` 给原因)。两个追加字段的基线是
-  `offsetof(tool_name)`, 老主程序填的短结构体读不到它们。
-- `plugins_json` 的形状与 yaml `plugin.mount` 同构 (`mode` = `all`/`listed`/`none`、`list`、
-  `args`), **另多一个 `exclude`** (字符串数组, `all` 与 `listed` 都生效): 插件提交任务时
-  用它把自己排除在外。例: `{"mode":"all","exclude":["agentxx_chatbot"]}` ——
-  后台任务没有创建者的会话上下文, 依赖会话的工具 (如 `chatbot_*`) 在那边定位不到对象。
 - **结果怎么回到创建者**: 任务挂的是**内置根**的事件中心 (`creatorAgentId` 也填内置根),
   所以 `notify_delivery` 只适用于"创建者会话属于内置根"的情况; 插件给自己的根开的
   会话 (如 chatbot 的聊天会话) 拿不到这个投递 —— 那种情况下由插件在 `on_event`
@@ -2923,7 +2974,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `mcpServers` / `skills` / `memoryFiles` | 清空 | `inherit.mcp/skill/memory` 为 true 才拷贝 |
 | `enableSessionStore` | 跟随主程序 | 会话目录固定为 `{主程序会话根}/{rootId}` (每根独占) |
 | `enableSubagent` | `false` | 对外应答的根通常不需要子代理 |
-| `asyncWork` | 继承 | 后台任务开关/额度/中断策略: `enable` / `maxConcurrent` / `interruptPolicy` (bubble\|deny\|allow), 非法取值退回默认; 子代理会话写入磁盘跟随会话存储开关 `enableSessionStore` (原 `sessionStore` 键已删除) |
+| `asyncWork` | 继承 | 后台任务开关与并发额度: `enable` / `maxConcurrent`; `interruptPolicy` 仍接受 `bubble\|deny\|allow` (非法取值退回 `bubble`), 但后台工具任务没有自己的会话, 权限在提交时按目标工具判定, 该项不再起作用; 原 `sessionStore` 键已删除 |
 | `pluginMount*` | **不要给** | 插件挂载用 `spec.mount_plugins`, 两处都给 → `ERR_ARG` |
 
 `spec.mount_plugins` 与 yaml `plugin.mount` 同构:

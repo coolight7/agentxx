@@ -16,8 +16,7 @@
 
 ## 状态
 
-- 已确认方案（2026-12-31）：按用户意见重做，现状调查与 9 步方案在 [plan.md](plan.md)，§7 记录已确认
-  的 11 项决策；未改代码，未提交实现。
+- 已完成（2027-01-01）：按 [plan.md](plan.md) 的 9 步全部实施，每步单独提交，详见 [work.md](work.md)。
 
 ## 范围
 
@@ -70,4 +69,11 @@
 
 ## 结论
 
-（待实现，暂无）
+- 9 步完成：会话种类 `agent` / `subagent` 与统一创建入口（`ReqAgentRun`）；可寻址会话由
+  `SessionRuntime` 驱动（关注 / 同步 / 增量 / 取消 / 中断 / 查询 / 列表 / 回收）；一次性子代理
+  只在内存跑一轮；后台任务只剩工具任务、运行超时按取消收尾；工具带启动方式，
+  `agentxx_agent_run` 只能经 `agentxx_async_run` 启动；旧会话数据与旧索引报不兼容；
+  插件会话表追加 7 个会话控制成员（表尾追加，`VERSION` 2→3）；文档同步。
+- 验证：各步 `windows_debug_build.bat --quick` 通过，测试模块见 [work.md](work.md) 各步；
+  第 9 步 `boundaries` / `config_keys` 通过。
+- 遗留：`async_work.interrupt_policy` 配置键已无使用方（仍能加载），待决定是否删除。

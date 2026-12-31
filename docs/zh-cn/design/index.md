@@ -100,13 +100,13 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `agentxx_codegraph_path` | 查找两符号间的调用流程径 |
 | | 实际注册 5 工具 (search/context/callers/callees/path; 日志 `loaded (6 tools)` 中的第 6 个是 client 侧 Info 段, 非 agent 工具); 仅当该插件经 yaml `plugin.list` 段配置加载且编译启用 `AGENTXX_ENABLE_PLUGIN_CODEGRAPH` 时注册 |
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
-| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (内置默认 `agentxx.agent_task`; 模板来自 `AgentTypeRegistry`, 内置/代码注册名 `agentxx.<名字>`, 插件注册名 `plugin.<插件名>.<名字>`); `attachments` 随消息带媒体附件 (文件路径或 URL, 最多 5 个); 等包含这条消息的轮次跑完后返回结果, 末尾附 `[agent session: <id>]`; 会话由主程序的会话登记表持有, 空闲 5 分钟回收、最多保留 5 个 |
+| **agent 会话** | `agentxx_agent_run` | 新建或在既有 agent 会话上跑一条 user 消息 (`agentSessionId` 空 = 新建, 非空 = 在该会话上继续, 内存里没有则从会话库加载); `agent_type` 选模板 (内置默认 `agentxx.agent_task`; 模板来自 `AgentTypeRegistry`, 内置/代码注册名 `agentxx.<名字>`, 插件注册名 `plugin.<插件名>.<名字>`); `attachments` 随消息带媒体附件 (文件路径或 URL, 最多 5 个); **只能经 `agentxx_async_run` 启动** (启动方式 `asynchronous_only`, 模型直接调用按失败结果交回); 会话由 `SessionRuntime` 驱动, 关注它的连接拿到同步与增量; 等包含这条消息的轮次跑完后返回结果, 会话有自己的会话库时末尾附 `[agent session: <id>]` (再传回 `agentSessionId` 续跑); 空闲超时与数量上限按 `AgentHost::Config::agentSessionIdleTimeout` / `maxAgentSessions` 回收 (默认 5 分钟 / 5 个) |
 | | `agentxx_agent_cancel` | 取消 agent 会话当前正在跑的轮次 (只取消当前轮, 队列置为暂停不清空, 下一次 `run` 解除暂停) |
 | | `agentxx_agent_query` | 查询 agent 会话 (`opt` = info / interrupt / result): 状态、待处理中断列表、最近一轮结果 |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
 | **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入 / `event:` 事件值与后台任务结果), 各命名空间的 id 在同一会话里独立编号; 存储只属于会话 |
 | **事件/后台** | `agentxx_async_emit` | 发布值 / 结束事件流 (`value` + `end`)；能不能发由事件创建时声明的发布者决定 |
-| | `agentxx_async_run` | 把**一次工具调用**放后台跑 (`agentxx_agent_run` 也一样按普通工具提交), `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
+| | `agentxx_async_run` | 把**一次工具调用**放后台跑 (`agentxx_agent_run` 也一样按普通工具提交; `synchronous_only` 的工具 (包括它自己) 不能放后台, 按参数错误拒), `notify` 默认 true，开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限 (运行超时到点按取消收尾); 后台任务只有工具任务一种; 只在 `async_work.enable` 时注册 |
 | | `agentxx_async_query` | 查本会话的后台任务 (`group` 六档 / `id` 单条, 含结果正文; 延时中的项开头 `*`) |
 | | `agentxx_async_await` | 阻塞本轮等某条任务 (`timeoutMs` 默认 30s, 上限 5min) |
 | | `agentxx_async_manager` | `opt`=`cancel` 取消任务, `opt`=`delay` 改起跑延时, `0` = 去掉; `id` 是 id 数组 |
@@ -124,7 +124,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 - **自动压缩**: 工具输出超过阈值 (`toolcallSummaryLimitOutputLength`, 默认 2K) 且该 tool 启用 `autoSummaryOutput` 时压缩摘要 (经 share_store 卸载原文); 自带分页参数的工具不启用 (例如 `agentxx_filesystem_read` 的 `offset`/`limit`: 读多少行由调用方决定, 结果原样返回); 自带裁剪的工具也不启用 (命令执行类按 stdout/stderr 分别裁剪到 30k 字符, 保留 `[ExitCode]`/`[StdOut]`/`[StdErr]` 三段结构)
 - **延迟加载**: 插件工具按需注册；`XXToolBase::canDelayLoad` 标记可延迟工具 (默认 true), 初始仅名称注入 system prompt
 - **名字兼容**: 模型给出的工具名先精确匹配, 未命中时忽略大小写找唯一一个 (`Read_File` 能找到 `read_file`; 工具名只忽略大小写, 不忽略下划线; 只差大小写的两个名字同时存在时不猜, 按未找到处理)。查找经 `agentxx::util::findByNameIgnoreCase`, 覆盖 `ToolRegistry` (`find`/`contains`/`parametersOf`)、`ToolcallWrapNode` 的静态工具列表与 `AgentContext::builtinToolIndex` (前台调用、后台工具任务、控制面 `tool.call`); 解析出执行体后结果消息与工具事件的 `tool_name` 用工具自己的写法。注册时只差大小写的名字直接拒绝, 避免查找出现歧义
-- **参数自愈**: `agentxx::util::autoFixToolArgsTypes` 按 JSON Schema 自动修正参数名与类型, 提高模型兼容性。参数名忽略大小写与下划线: 声明 `delayMs`/`TIMEOUT`/`target_ARGS` 而传入 `delayms`/`timeout`/`targetArgs` 时改成声明写法 (只在声明名未精确传入、且比较写法唯一命中一个传入键时改; 只改 schema 顶层的 `properties`, 执行层注入的 `sessionId`/`tool_call_id` 不参与)。类型改正: string↔数组/数值/布尔互转, 单对象↔对象数组, 枚举大小写。数值收紧: 字符串必须是**整串**数值才转 (`"100 lines"` 不转), 小数写法与浮点值按“相近整数”取整 (与向上取整相差不超过 1e-6 时向上取整, 否则向下取整: `3.7` → 3、`4.999999999` → 5、`-3.7` → -4); 布尔字符串忽略首尾空白与大小写, `true`/`yes`/`y`/`on`/`enable`/`enabled`/`1` 为真、`false`/`no`/`n`/`off`/`disable`/`disabled`/`0` 为假 (其它文本保持原样)。**凡是把参数交给工具的地方都走这一份实现**: 前台工具调用 (`ToolcallWrapNode::autoFixArgsType` 在工具拿到参数前)、后台跑的工具任务 (`AsyncWorkManager` 的 `kind=tool` 提交后、执行前)、控制面 `tool.call`; 展示历史里的工具行参数文本 (实时写入 / 历史加载 / 分页读取) 也按同一规则自愈 —— 内置工具与插件工具一视同仁, 特化渲染器与展开体看到的参数名与形态就是工具实际收到的, 渲染器不需要再写兼容分支 (schema 取自工具自己的定义; 展示侧经 `ToolRegistry::parametersOf`: 静态工具登记表 + 插件工具定义)
+- **参数自愈**: `agentxx::util::autoFixToolArgsTypes` 按 JSON Schema 自动修正参数名与类型, 提高模型兼容性。参数名忽略大小写与下划线: 声明 `delayMs`/`TIMEOUT`/`target_ARGS` 而传入 `delayms`/`timeout`/`targetArgs` 时改成声明写法 (只在声明名未精确传入、且比较写法唯一命中一个传入键时改; 只改 schema 顶层的 `properties`, 执行层注入的 `sessionId`/`tool_call_id` 不参与)。类型改正: string↔数组/数值/布尔互转, 单对象↔对象数组, 枚举大小写。数值收紧: 字符串必须是**整串**数值才转 (`"100 lines"` 不转), 小数写法与浮点值按“相近整数”取整 (与向上取整相差不超过 1e-6 时向上取整, 否则向下取整: `3.7` → 3、`4.999999999` → 5、`-3.7` → -4); 布尔字符串忽略首尾空白与大小写, `true`/`yes`/`y`/`on`/`enable`/`enabled`/`1` 为真、`false`/`no`/`n`/`off`/`disable`/`disabled`/`0` 为假 (其它文本保持原样)。**凡是把参数交给工具的地方都走这一份实现**: 前台工具调用 (`ToolcallWrapNode::autoFixArgsType` 在工具拿到参数前)、后台跑的工具任务 (`AsyncWorkManager` 在任务提交后、执行前)、控制面 `tool.call`; 展示历史里的工具行参数文本 (实时写入 / 历史加载 / 分页读取) 也按同一规则自愈 —— 内置工具与插件工具一视同仁, 特化渲染器与展开体看到的参数名与形态就是工具实际收到的, 渲染器不需要再写兼容分支 (schema 取自工具自己的定义; 展示侧经 `ToolRegistry::parametersOf`: 静态工具登记表 + 插件工具定义)
 - **重复调用检查**: 启用检查的 tool 在同一 llm↔tool 链内连续同名同参调用达阈值 (`toolcallRepeatCheckThreshold`, 默认 5, 0=禁用) 时经中断询问通道让用户确认，防止模型陷入死循环；重置轮次时自愈。内置工具用构造参数 `XXToolBase::repeatCallCheck` 开启；插件工具用注册 flags `AGENTXX_PLUGIN_TOOL_FLAG_REPEAT_CALL_CHECK` 开启 (默认关闭；当前 `agentxx_filesystem` 的 read/list/glob/grep/write、`agentxx_planning`、`agentxx_string_html_to_markdown`、`agentxx_get_current_datetime` 已开启)
 - **受限并行执行**: 同一条 assistant 消息声明的多个 tool_call 拆成三段执行 ——
   prepare (参数修正 + 权限 + 重复确认) 与 finalize (结果定稿) 按声明顺序串行，
@@ -215,31 +215,29 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 - 模型侧的工具族：`agentxx_async_run` 开始一条后台任务，参数为 `tool` + `args` + `notify` +
   `delayMs` / `queueTimeoutMs` / `runTimeoutMs`；`agentxx_async_query` / `_await` /
   `_manager` 分别用来查、阻塞等、取消与改延时，以及只管发布侧的
-  `agentxx_async_emit`，参数为 `value` / `end`；`notify` 默认 `true` —— 提交时就替会话登记一条
-  `next-step` 等待，值到达时空闲开新一轮、在跑则插到下一次模型调用前；
+  `agentxx_async_emit`，参数为 `value` / `end`；`notify` 默认 `true` —— 任务收尾时把结果投递回
+  会话，空闲开新一轮、在跑则插到下一次模型调用前；
 - “往会话塞一轮输入”统一经 `SessionInputSink`，由会话运行时 `SessionRuntime` 实现，
   弱引用登记在 `Session::inputSink`，保证一个会话同一时刻只有一个驱动者；
 - 内置事件源：`agentxx.agent.event.turn.start` / `.turn.end` / `.tool.end.<工具名>` /
   `.timer.<名字>`，只在有人等时发布；
 - 后台任务的结果统一发 `agentxx.agent.async.done`，它是唯一落在 `agentxx.agent.event.` 段外的
-  内置值事件，值里用 `asyncId` 区分是哪一条。
+  内置值事件，值里用 `asyncId` 区分是哪一条，没有 `kind` 字段。
 
 后台任务由 `agentxx::agent::AsyncWorkManager` 管，它由 `AgentHost` 的 `AsyncWorkService` 持有，见
 `agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`：任务表 + 每队列 FIFO + 额度，
 额度由 `async_work.max_concurrent` 控制，默认 3，队列 = 创建者 agentId；不设排队条数/嵌套深度/
-全局上限。`agentxx_async_run {tool:"agentxx_agent_run", args:{agent_type, message}}`
-把 agent 会话工具放后台: 它按普通工具 (`kind=tool`) 执行, 参数、校验与结果跟直接调用完全一致;
-`agentxx_agent_run` 自己就是同步语义；返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
-`kind=agent` 的 `asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`，
-其中 `opt` = `cancel` / `delay`，`id` 可以是数组；agent 关停走
-`AsyncWorkService::cancelByCreator`。
+全局上限。后台任务只有一种：把**一次工具调用**放到后台 (`AsyncWorkSpec` 只有工具任务字段)；
+要跑 agent 会话用 `agentxx_agent_run` (只能经 `agentxx_async_run` 启动) 或插件会话表的
+`run_agent_session`。`agentxx_async_run` 返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态。
+取消与改延时经 `agentxx_async_manager`，其中 `opt` = `cancel` / `delay`，`id` 可以是数组；agent
+关停走 `AsyncWorkService::cancelByCreator`。
 
-`kind` 两种：`agent` 起一个 agent 跑任务，`tool` 把**一次工具调用**放到后台，
-工具在创建者的**工具注册表**里查，表里有插件与动态注册的工具；参数原样转交，权限在提交时
-按目标工具问一次；插件侧走 `submit_async_work` 的
-`tool_name` / `tool_args_json`。三个时限各管一段：`queueTimeoutMs` 管延时结束到起跑，
-超时出队；`runTimeoutMs` 管起跑到结束，两种任务都算数；`agentxx_async_await` 的
-`timeoutMs` 只管这次等待。等待与取消都是通知式的，靠 `AsyncWake`，不再轮询。
+工具在创建者的**工具注册表**里查，表里有内置、中间件、插件与动态注册的工具；参数原样转交，
+权限在提交时按目标工具问一次。三个时限各管一段：`queueTimeoutMs` 管延时结束到起跑，超时出队；
+`runTimeoutMs` 管起跑到结束，到点置取消令牌并叫醒等待方，任务按取消收尾 (结果事件、回调与通知
+照发)；`agentxx_async_await` 的 `timeoutMs` 只管这次等待，不影响任务。等待与取消都是通知式的，
+靠 `AsyncWake`，不再轮询。
 **结果回到会话只有一条路径**：任务收尾时 `AsyncWorkManager::finishEntry` 直接交给
 会话，走 `makeSessionEventTarget` 的投递回调，规则同 [events.md](events.md) 第 4 节，
 `source` 仍是 `event:agentxx.agent.async.done`；`agentxx_async_await` 在任务未结束时先挂一张
@@ -284,12 +282,13 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   dataDir 由 yaml `data_dir` 指定, **未配置 dataDir 且未指定 sessionStoreDirectory 时不持久化**:
   设置/会话/codegraph 数据仅存内存, BaseAgent 初始化时输出警告)
 - 全局会话表 `{会话存储根}/list.db`: 一张 `sessions` 表记每个会话的列表信息 (会话 id / 标题 /
-  标题来源 / 最近活动时间 / 种类 / agent 类型); 会话列表、分页与检索只查这张表, 不逐个打开
-  `session.db`。种类为空是普通会话; `agent` (agent 会话) 与 `subagent` (一次性子代理会话)
-  只登记、不进会话列表与检索结果。写会话库的列表字段 (标题 / 自动标题 / 最近活动时间等) 时
-  顺带更新索引行 (失败只记日志); 索引缺失或读不了时扫描会话目录重建并尽量写回
+  标题来源 / 最近活动时间 / 种类 / agent 类型 / 创建者会话); 会话列表、分页与检索只查这张表,
+  不逐个打开 `session.db`。`kind` 取会话库 meta `session_kind`: `agent` 是根会话, `subagent` 是
+  派生会话; 默认只列根会话, `kinds` 带 `subagent` 才列派生会话; 一次性子代理不写会话库, 也不进
+  索引。写会话库的列表字段 (标题 / 自动标题 / 最近活动时间等) 时顺带更新索引行 (失败只记日志);
+  索引缺失按空列表, `PRAGMA user_version` 不符 (重构前的旧索引) 报不兼容, 不再扫描会话目录重建
 - 所有会话的库都在会话存储根下同层: `{会话存储根}/{清洗后的会话 id}/session.db`
-  (主会话、agent 会话与一次性子代理共用这个根, 不再按父会话目录嵌套)
+  (主会话与 agent 会话共用这个根, 不再按父会话目录嵌套; 一次性子代理不写会话库)
 - 分库设计 (单库 `session.db`, 启用 WAL + busy_timeout), schema 版本 `kSchemaVersion=5`:
   - `journal` 表: 会话日志 (权威记录), 每行一帧事件 (`seq` 主键 / `kind` 种类 /
     `payload` 载荷文本 / `length` 帧长 / `crc32` 校验); 每次写入在同一事务里追加一帧、
@@ -298,7 +297,8 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     只解析尾部窗口, 更早的行按 `seq` 区间查询; 窗口淘汰只删内存, 这张表一行不删)、
     `llm_context` (会话 LLM 上下文, 单行整体替换)、`session_input` (输入收件箱)、`usage` (用量记录),
     以及 `meta` 里的计数与标题 (viewSeqCounter / msgIdCounter / title / titleSource / lastActiveMs / sessionId)
-  - `meta` 其余键: schema_version / generation / writer_epoch (每次打开写连接加一)
+  - `meta` 其余键: schema_version / generation / writer_epoch (每次打开写连接加一) /
+    session_format_version (会话库格式版本, 当前 1; 缺失或版本不符的会话拒绝读写, 不做迁移)
   - `store` 表: 共享存储条目, 主键 `(ns, id)`, `ns` 取 `tool` / `call` / `input` / `event`;
     每个命名空间的 id 自增 = 该命名空间现有最大 id + 1, 重启后延续;
     读取按 id 直接查库 (内容只存一份, 不在进程内存里留副本) ——
@@ -430,9 +430,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - 不再有“一端切换会话、其它端跟着切”: 各连接各自决定关注哪些会话, 服务端不广播会话切换后的
   同步, 也没有会话绑定可跟随 (旧 `WireSyncPayload.sessionId`、`followServerSession` 已删除)
 - 新会话历史由 SessionStore 从持久化恢复 (不存在时创建空会话)
-- 会话列表数据源: 会话存储根下的列表索引 `list.db` (普通会话记 sessionId / title /
-  lastActiveMs; agent 会话与一次性子代理只登记不进列表) + 会话目录文件大小 (`storeBytes`,
-  列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些; 索引缺失时扫描会话目录重建
+- 会话列表数据源: 会话存储根下的列表索引 `list.db` (记 sessionId / title / lastActiveMs /
+  kind / agentType / creatorSessionId; 默认只列根会话, `kinds` 带 `subagent` 才列派生会话;
+  一次性子代理不写库不登记) + 会话目录文件大小 (`storeBytes`,
+  列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些; 索引缺失按空列表, 旧索引
+  (`user_version` 不符) 报不兼容
 - 模型清单一律由服务端按根推送 `model_list` (含各模型多模态能力 `capabilities`), 会话当前模型
   由 `model_info` 推送: 客户端据此判断输入框右侧 [ @︎ ] 按钮是否展示; 客户端侧模型能力表
   与会话无关 (来自 agent 配置), 跨 Sync 保留不清空
@@ -466,54 +468,50 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 `EventBridge` 不建直播流式段、不推实时增量和 tps 统计，`Session::emitViewDelta` 直接返回。
 内部路径与子代理的提示行 (错误、取消、中断、轮次统计) 与 `message_tip` 通道同样写入展示历史；
 主轮次 `runTurnAsync(io=nullptr)` 的 headless 调用保持原行为，不写提示行 (用户行、助手行、
-工具行照常写入)。子代理的展示历史留在自己的会话里 (创建者开启会话存储时一并写入磁盘,
-目录在创建者会话目录下的 `agent/` 里; 已存在的子代理会话可把它作为 `agentSessionId` 续跑)，后续要做查看可直接读会话展示历史，不需要另外维护一份记录。
+工具行照常写入)。一次性子代理的展示历史只留在自己的会话里, 不写会话库; agent 会话的展示
+历史在自己的会话运行时里, 有自己的会话存储时一并写盘 (目录与主会话同层)。
 `runInternalAsync` 在核心返回后按原语义抛出取消或错误；`AgentHost::spawnOneTask` 用同一核心
 运行子代理，取消或未处理的中断按响应字段返回。
 
-#### agent 会话执行流程 (agentxx_agent_run → 会话登记表 → 独立 agent)
+#### agent 会话执行流程 (agentxx_agent_run → SessionRuntime → 会话库)
 
 模型侧的三个工具由 `SubagentManagerMiddlewareHandle` 注入 (按 `AgentConfig::enableSubagent`):
 `agentxx_agent_run` / `agentxx_agent_cancel` / `agentxx_agent_query`。它们只经本 agent 的总线
 请求主程序的 agent 会话服务 (`agentxx.agent.service.agent.run` / `.cancel` / `.query`);
-`SubAgentManagerTool` 只做 `service.subagent.execute` 的执行服务, 留给内部路径
-(上下文压缩、后台 `kind=agent` 任务等) 使用。
+`agentxx_agent_run` 的启动方式是 `asynchronous_only`, 模型直接调用由执行层返回失败结果, 只能经
+`agentxx_async_run` 启动。`SubAgentManagerTool` 只做 `service.subagent.execute` 的执行服务,
+留给内部路径 (上下文压缩等一次性子代理) 使用。
 
 `agent_type` 取自调用者上下文里的 `AgentTypeRegistry` (`agentxx/agent/agent_type.h`, 每个 agent 一份):
 构造时登记内置 `agentxx.agent_task`, 插件经 `agentxx.agent_type` 接口表在自己的挂载里登记
 `plugin.<插件名>.<名字>`。名字由注册方写全, 框架只校验不补前缀; 未知类型报错并列出可用名。
 
 ```
-父 agent LLM 发起 agentxx_agent_run {agent_type?, agentSessionId?, message, attachments?}
+父会话经 agentxx_async_run 提交: agentxx_async_run {tool:"agentxx_agent_run", args:{...}}
   → AgentRunTool::execute_async → 总线请求 agentxx.agent.service.agent.run
-  → AgentHost::runAgentSession
-      → agentSessionId 空: createAgentSession 新建登记 (派生 agent 节点 + 会话)
-      → 非空: 内存里有登记则复用; 没有则 loadAgentSession 从会话库加载 (会话不存在时返回错误)
-      → 目标空闲: 消息进 Session 队列, 解除暂停, 启动驱动循环
-      → 目标正在跑 / 等中断: 登记为 next-step 待注入输入 (下一次 modelcall 注入), 不开新轮;
-        带附件时按主会话规则进队列作为下一轮
-      → 等包含这条消息的轮次跑完 (驱动循环退出) 后返回; 正常结果末尾附 [agent session: <id>]
-  → driveAgentSession (每个会话一个驱动循环)
-      → 反复从 Session 队列取消息, 经统一轮次核心 runSessionTurnAsync 跑一轮
-      → 进度经 hostBus agent.progress 发布: 流式片段 kind 为 "token" / "thinking",
-        每轮结束发 "turn_end"
-      → 干净结束: 队列空则 Idle, 非空继续; 失败 / 取消 / 中断未处理 置 Paused
-      → 退出时唤醒等待者, 并发布一条 agent.done (parentAgentId 为创建者 agent);
-        Session::inputSink 指向容器入口, 事件投递与轮末残留
-        next-step 输入经它提升为下一轮队列条目 (与主会话同一路径)
-  → 派生配置 makeSubagentConfig(full()): 继承创建者插件 / 工具 / MCP / Skill / Memory,
-      toolWhitelist = 创建者工具, 开上下文压缩, 会话存储跟随创建者会话存储开关
-      (共用同一个会话存储根, 会话文件与主会话同层), 工作目录与 worktree 跟随创建者会话,
-      继承权限运行时状态 (记住的规则 / 完全授权 / 会话隔离), 模型按 model.use.subagent 固定
-  → 中断与权限: 会话自己的总线上注册应答器, 询问进 AgentHost 的待处理中断表
-      (与主会话同一张表: 写源会话 Tip、推全量待处理列表, 客户端按
-       agentId + sessionId + interruptId 应答; 超时 / 源会话终止时失效)
-  → 取消: 触发当前轮的取消令牌, 队列置 Paused (不清空、不自动开轮),
-      会话名下待处理中断按取消结束; 下一次 run 解除暂停
-  → 查询: info (状态 / 队列长度 / 最近结果) / interrupt (待处理中断) /
-      result (最近一轮助手正文); 冷会话 (只在会话库里) 只读会话库, 不加载 agent
-  → 回收: 空闲 5 分钟 (agentSessionIdleTimeout) 或超过上限 5 个 (maxAgentSessions)
-      时销毁最久未用的空闲会话; 正在跑的会话不回收; 创建者销毁时级联销毁它的会话
+  → AgentHost::runAgentSession(req, callerCtx)
+      → 找创建者所属根 (rootAgentIdOf) 与根端点 (HostEndpoint::findAgentEndpoint)
+      → agentSessionId 空: 由统一创建实现 createAgentSessionFromRequest 新建会话
+          (派生 agent 节点、派生配置、会话存储跟随创建者开关、权限继承、事件中心共用、
+           模型按 model.use.subagent 固定; 会话种类 subagent; 写 meta session_kind / agent_type)
+      → 非空: 内存里有登记则复用; 没有则按会话库加载 (库里没有该会话 / 旧格式则报错)
+      → 用 SessionRuntimeOptions(agent, kind, agentType, 创建者) 取/建 SessionRuntime
+          (根端点 getOrCreateSession); 登记 AgentSessionRecord (只留登记字段)
+      → 投递输入: 目标空闲按 next-turn 开新一轮; 正在跑且无附件按 next-step 注入本轮;
+          带附件按 next-turn 排队
+      → 等包含这条消息的轮次跑完 (轮次结果序号) 后组装 RespAgentRun;
+          正常结果末尾由工具附 [agent session: <id>] (会话有自己的会话库时)
+  → SessionRuntime (与根会话同一套驱动):
+      → 经统一轮次核心 runSessionTurnAsync 跑一轮
+      → 进度与结果经 SessionIO 推给关注它的连接: sync / delta / turn_result /
+          context_stats / queue_update / 中断询问 (没有 agent.progress / agent.done 总线事件)
+      → 中断与权限: 会话自己的总线上注册应答器, 询问进 AgentHost 的待处理中断表
+          (与主会话同一张表; 客户端按 agentId (所属根) + sessionId + interruptId 应答)
+      → 取消: SessionRuntime::cancelTurn() (只取消当前轮, 队列置暂停, 不自动开轮)
+      → 查询: 运行时状态 (运行中 / 排队 / 中断 / 最近一轮结果); 冷会话只读会话库, 不加载
+      → 回收: 空闲超时 (agentSessionIdleTimeout, 默认 5 分钟) 或超过上限 (maxAgentSessions,
+          默认 5 个) 时停运行时并撤登记, 历史留在会话库; 在跑、排队或有关注的会话不回收;
+          创建者销毁时级联销毁它的会话
 ```
 
 - agent 会话的会话 id 新建时为 `agent_<agent_type>_<agentId>_<seq>`; 结果末尾附
@@ -530,15 +528,15 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - agent 模板的 `system_prompt` 非空时作新建会话的系统提示词 (并要求原样保留); 为空则沿用
   调用会话的系统提示词 (内置 `agentxx.agent_task` 就是空)
 
-#### 内部委派流程 (NodeInterrupt → 总线派发 → 主程序派生独立 agent)
+#### 内部委派流程 (NodeInterrupt → 总线派发 → 一次性子代理)
 
-以下流程是内部路径 (上下文压缩等) 与旧子代理委派共用的实现: 经 `ReqSubagentBatch` /
-`service.subagent.execute` 派发独立 agent, 一次运行结束即回收节点。
+内部路径 (上下文压缩等) 经 `ReqSubagentBatch` / `service.subagent.execute` 派发一次性子代理:
+走统一创建实现, 一次性预设 (不写会话库、不接受外部输入、不建运行时也不登记), 跑一轮后回收节点。
 
 ```
 内部调用方 (上下文压缩等) 发起 ReqSubagentBatch / service.subagent.execute
   → SubAgentManagerTool (单实例, service.subagent.execute 始终注册)
-      → 校验任务参数 (subagent 名合法 + message/messages 至少其一)
+      → 校验任务参数 (agentType 合法 + message/messages 至少其一)
       → MiddlewareContext::requestInterrupt: 首次存储中断参数 ({tasks: [...]})
         到 graphData, 抛出 NodeInterrupt → engine checkpoint 暂停父图
   → AgentRunner (统一中断循环, 主 agent 与子代理共用同一实现):
@@ -549,35 +547,25 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         - 其他中断 (权限询问等 HIL): 经会话总线 service.interrupt 请求,
           超时取 IO 端点 interruptTimeout 配置; 等待与列表由待处理中断表负责
   → AgentHost::spawnBatch → spawnOneTask:
-      → 每个任务派生"独立 agent" (独立 AgentContext / engine / SessionStore /
-        中间件栈), 与主 agent 完全平等 (AgentNode); 配置由
-        `makeSubagentConfig(parentConfig, SubagentInherit)` 派生:
-        - **缺省 (inherit 全关)** = 轻量子代理: 不建 MCP 连接 / 不加载插件 /
-          RAG / CodeGraph, 不注入父级 Skill/Memory; 会话存储跟随创建者主会话的
-          `enableSessionStore`; 模型在创建时按 `model.use.subagent` 固定到子代理会话
-        - **inherit 全开** = 与主会话同一套插件 / 工具 / MCP / Skill / Memory:
-          继承 `pluginMountPolicy` / 名单 / 排除 / 挂载参数;
-          `tools: []` / `toolExecutionDisabled` 的纯文本运行即使要求继承也跳过
-          插件挂载
-      → 工作目录与权限继承: 子代理配置的 work_dir 取父会话当前生效的工作目录
-        (worktree 绑定 > 会话工作目录覆写 > agent 配置; 后台任务另用提交时的
-        快照 spec.workDir); 子代理 init 后把父代理权限中间件的运行时状态复制
-        过来 (注册过的规则历史、配置拒绝路径、默认动作、完全授权状态, 以及
-        父会话的 worktree 会话隔离边界; 见 PermissionMiddlewareHandle::
-        inheritRuntimeStateFrom)
+      → 每个任务转成 events::ReqAgentRun, 预设 enableSessionStore=false、
+        acceptExternalInput=false, 调统一创建实现 createAgentSessionFromRequest:
+        - 派生配置 makeSubagentConfig(parentConfig, SubagentInherit): 缺省 (inherit 全关)
+          = 轻量子代理 (不建 MCP 连接 / 不加载插件 / 不注入父级 Skill、Memory);
+          inherit 全开 = 与主会话同一套插件 / 工具 / MCP / Skill / Memory;
+          tools: [] / toolExecutionDisabled 的纯文本运行即使要求继承也跳过插件挂载
+        - 模型在创建时按 model.use.subagent 固定
+        - 独立 AgentNode (独立 AgentContext / engine / 中间件栈), 与主 agent 平等
+      → 工作目录与权限继承: work_dir 取父会话当前生效的工作目录 (worktree 绑定 >
+        会话工作目录覆写 > agent 配置); 权限运行时状态复制父代理 (注册过的规则历史、
+        配置拒绝路径、默认动作、完全授权状态、worktree 会话隔离边界)
       → 子代理构造完成后, 主程序在其全局总线上 serve service.subagent
         (与根 agent 总线 attachRoot 挂接对称): 嵌套委派与根委派完全同路径
       → HIL 冒泡: 子代理会话共享父会话总线 (不共享父会话 IO 端点);
         权限/中断询问经总线直达父会话 IO 端点 (主会话经 SessionRuntime 应答器
         路由到待处理中断表), HIL 超时用父 IO 端点的配置
-      → 子代理整轮经统一轮次核心 `runSessionTurnAsync` 运行; 没有 IO 端点,
-        展示历史只写入自己的会话; 同上下文模式与父会话共用 sessionId 与整段前缀
-      → 会话存储: 创建者开了会话存储时与主会话同层写到
-        `{会话存储根}/{子代理会话 id}`, 运行期间按存储根与会话 id 独占登记, 回收时释放
-      → 续跑 (resumeSessionId 非空): 先校验目标会话存在, 从会话库恢复历史后只把
-        本次 message 追加成 user 消息; 新建或续跑都在响应里带回子代理会话 id
+      → 子代理整轮经统一轮次核心 runSessionTurnAsync 运行; 没有 IO 端点,
+        展示历史只写入自己的会话 (不写会话库); 同上下文模式与父会话共用 sessionId 与整段前缀
       → 取消令牌传递: 父取消级联中止子代理
-      → 进度经 hostBus agent.progress 发布, 结束经 agent.done 通知
       → 运行结束 (成功/错误/取消) 主程序立即回收 AgentNode
   → 结果经 interruptResult channel 写回 graphData
   → AgentRunner resume_async 恢复父图, execute_async 按
@@ -585,12 +573,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (单任务返回纯文本, 多任务返回 json 数组)
 ```
 
-- 子代理会话存储跟随创建者主会话的 `enableSessionStore`: 开启时与主会话同层写到
-  `{会话存储根}/{子代理会话 id}` (agent 会话与一次性子代理共用这个存储根, 不再按父会话
-  逐层嵌套); 目录名沿用会话库的清洗规则; 没开存储时不写盘、响应里不带会话 id
-- 续跑: 任务字段 `resumeSessionId` 指定已有子代理会话, 恢复历史后只追加本次 message;
-  带 `session_id` 时必须有 message 且不能同时给 `messages`
-- 子代理是独立 agent: 与根 agent 同构 (AgentNode), 消息上下文完全隔离
+- 一次性子代理不写会话库 (没有会话 id 可带回), 也不能续跑; 需要续跑或可关注的 agent 会话用
+  `agentxx_agent_run` / `run_agent_session`
+- 子代理是独立 agent: 与根 agent 同构 (AgentNode), 消息上下文完全隔离 (同上下文模式除外)
 - 中断处理循环唯一实现 (AgentRunner): 主 agent 与子代理共用, 差异统一为
   hooks (checkpoint 持久化 / 事件回调 / resume 前后处理);
   委派超时不限制 (子代理可能长时间运行)
@@ -622,9 +607,22 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   与 host tool 桥 (`AgentHostToolBridge`)。数据归属不变：权限中间件、会话表、会话总线、
   事件中心仍留在 `AgentContext`
 - **寻址**: 会话地址是 `(agentId, sessionId)`，agent 级消息带 `agentId`，连接级消息不带地址。
-  `agentId` 取自 `AgentHost::roots()` 的 `MountedRoot::agentId`：内置根固定 `root`，插件根用
-  插件指定的 `rootId`。只有根可寻址，子代理不对外。客户端从 `hello_ack.agents` 取
-  `primary=true` 的根作为默认根；根挂载/卸载/改名后向全部连接广播 `agent_list`
+  `agentId` 是会话**所属根**的 id，取自 `AgentHost::roots()` 的 `MountedRoot::agentId`：内置根固定
+  `root`，插件根用插件指定的 `rootId`。**每个会话都属于某个根**：根会话与派生会话 (`subagent`)
+  共用同一份地址空间，派生会话的 `agentId` 也是所属根，关注、同步、增量推送、取消与中断与根
+  会话同一套路由。客户端从 `hello_ack.agents` 取 `primary=true` 的根作为默认根；根挂载/卸载/
+  改名后向全部连接广播 `agent_list`
+- **会话种类与可见性**: 会话分两种 `kind`：`agent` (根会话：主会话、插件根会话、代码建的根会话)
+  与 `subagent` (派生会话：`agentxx_agent_run`、插件或代码建的 agent 会话，带 `agentType` 与
+  `creatorSessionId`)。种类写在会话库 meta `session_kind` 里 (首次写库前先写)，列表索引按它筛选；
+  `list_sessions` 的 `kinds` 为空只列根会话，带 `subagent` 才列派生会话。一次性子代理
+  (`acceptExternalInput=false`，上下文压缩等内部路径用) 只在内存里跑一轮：不写会话库、
+  不登记、不进列表，也不能关注或注入外部输入
+- **会话回收**: 派生会话空闲超时 (`AgentHost::Config::agentSessionIdleTimeout`) 到点，或超过
+  数量上限 (`maxAgentSessions`) 时停止它的运行时，历史留在会话库：`query_session` 仍按 `idle`
+  答复，再提交输入按“不在运行”失败，续跑要经 `agentxx_agent_run` / `run_agent_session`
+  (带 `agent_session_id`)。有任一连接或插件关注该会话时不回收，超出上限时优先汰换无人关注的
+  最久未用会话；创建者销毁时级联销毁它的会话
 - **关注集合 (`session_focus` / `session_unfocus`)**: 一条连接可以同时关注多个会话，可跨根。
   `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` 把该会话
   加入关注集合，已在集合里则刷新：先回 `reply`，`data: {workDir, title}`，再只向这条连接
@@ -637,7 +635,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   替换掉。关注只决定收哪些会话消息；请求按
   地址路由，与是否关注无关，应答只回发起连接。`session_unfocus` 把会话移出关注集合，之后
   不再收该会话的推送
-- **Wire Protocol (v6)**: 双向 JSON 消息协议。**完整消息类型与字段表以
+- **Wire Protocol (v7)**: 双向 JSON 消息协议。**完整消息类型与字段表以
   [wire-protocol-fields.md](wire-protocol-fields.md) 为准**，这份表是生成物，由测试模块 `wire_schema`
   逐字节校验。约定：`{"type": "<类型>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`；
   请求必带 `reqId` 且必回一条 `reply{reqId, ok, reason?, error?, data?}`，失败原因取
@@ -665,7 +663,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   - 带数据的应答统一放 `reply.data`，编解码见 `replyData*ToJson` / `replyData*FromJson`：
     `session_focus` 回 `{workDir, title}`；`select_model` 回 `{model}`；`user_input` 回
     `{status, delivery, itemId?, reason?, detail?}`，其中 `status=rejected` 时 `ok=false`，`reason` 取
-    `InputRejectReason`；`list_sessions` 回 `{sessions[], totalCount, hasMore, totalBytes}`；
+    `InputRejectReason`；`list_sessions` 回 `{sessions[], totalCount, hasMore, totalBytes}` (请求带
+    `kinds`，列表项带 `kind` / `agentType` / `creatorSessionId`)；
     `rename_session` 回 `{title}`；`model_add` / `model_remove` 回 `{name}`；`permission_set` 回
     `{fullAuth}`；`host_tool_register` 回 `{registered[], failed[]}`；`host_tool_unregister` 回
     `{removed[]}`；`get_append_component_info` 回 `{notifications[]}`；`get_context` 回
@@ -2062,8 +2061,6 @@ auto resp = co_await rr.request(ReqPermission{.category = "filesystem_write"});
 |---|---|---|---|
 | `agent.spawn` | ReqHostSpawn / RespHostSpawn | RR | 派生子代理 (不限制嵌套深度) |
 | `agent.message` | ReqHostMessage / RespHostMessage | RR | 任意→任意 agent 消息 (mailbox / A2A 桥接) |
-| `agent.progress` | EventHostProgress | 单向 | 任意 agent 进度事件 (派生子代理与 agent 会话都发布) |
-| `agent.done` | EventHostDone | 单向 | agent 运行结束 (派生子代理结束由主程序据此回收 AgentNode; agent 会话的驱动循环退出时也发布) |
 
 #### 5. 会话隔离与无锁设计
 
@@ -2071,7 +2068,7 @@ auto resp = co_await rr.request(ReqPermission{.category = "filesystem_write"});
 AgentHost (进程级主程序)
     ├── ioCtx                (共享 io_context, 多 agent 单线程/多协程交错)
     ├── blockingPool         (共享阻塞操作线程池, 避免每 agent 一份)
-    ├── hostBus              (主程序总线: agent.spawn/message/progress/done)
+    ├── hostBus              (主程序总线: agent.spawn/message)
     └── AgentRegistry        (AgentNode 注册表: 主 agent 与子代理平等)
          ├── "root" → AgentNode (主 agent, 独立 BaseAgent)
          └── "agent_N" → AgentNode (子代理, 独立 BaseAgent)

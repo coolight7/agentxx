@@ -18,7 +18,7 @@
 - [x] 第 6 步：会话列表、线协议、旧数据不兼容与回收
 - [x] 第 7 步：client 展示
 - [x] 第 8 步：插件接口
-- [ ] 第 9 步：文档
+- [x] 第 9 步：文档
 
 ## 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
 
@@ -325,6 +325,42 @@
   - `query_session` 的 `lastOutcome` 取自会话对象的 `lastOutcome()`；有待答中断时 `state` 为
     `interrupted`
 
+## 第 9 步：文档
+
+- 改动：
+  - `docs/zh-cn/design/index.md`：远程通信一节把“只有根可寻址，子代理不对外”改为“每个会话都属于
+    某个根”，新增“会话种类与可见性”“会话回收”两条，线协议改为 v7 并补 `list_sessions` 的
+    `kinds` 与列表项新字段；同文档里与现状冲突的段落一并改：agent 会话工具行（只能经
+    `agentxx_async_run` 启动、由 `SessionRuntime` 驱动）、事件系统与后台任务段（后台任务只剩
+    工具任务、结果事件无 `kind`、运行超时按取消收尾）、会话库与列表索引两段（`session_kind`
+    取值、索引缺失按空列表、旧索引报不兼容、会话库格式版本 meta）、事件主题表删
+    `agent.progress` / `agent.done`、`agent 会话执行流程` 与 `内部委派流程` 两节按现行实现重写
+  - `docs/en/design/index.md`：同步远程通信一节（寻址 / 会话种类与可见性 / 会话回收、线协议 v7、
+    列表应答说明），文首注明未同步的章节（事件中心与后台任务、agent 会话与内部委派流程）
+  - `docs/zh-cn/design/plugins.md`：`agentxx_agent_session` 表行改为版本 3 并补 v8 七成员；
+    §8.1.1 加“会话控制成员 (v8 追加)”小节（入参、payload、各成员约定、SDK 包装）；
+    `AgentxxPluginToolSpec::flags` 表加两个启动方式位并补说明；§19.2 后台任务四成员按
+    `agent_runtime2` v4 的规格重写；§19.3 `asyncWork` 行说明 `interruptPolicy` 不再起作用
+  - `docs/en/design/plugins.md`：同步 `agentxx_agent_session`（v8 / 版本 3）与
+    `agentxx_agent_runtime2`（v4）两行
+  - `docs/zh-cn/design/events.md`：删掉所有 `kind=tool` / `kind=agent` 说法与 `kind=agent`
+    任务一段；§8 起手改为只有工具任务一种后台任务；结果值形状与事件字段删 `kind`；
+    `runTimeoutMs` 改为按取消收尾；§8.2 取消只留工具任务路径；`async_work.interrupt_policy`
+    说明改为“仍能加载、工具任务不再读它”；§13 / §14 同步
+  - `docs/zh-cn/design/configuration.md`、`docs/en/design/configuration.md`：`event.*` /
+    `async_work.*` 的说明改为开关、预算与并发额度，注明 `async_work.interrupt_policy` 不再被
+    工具任务读取
+  - `AGENTS.md` §2 关键类型：`SessionRuntimeOptions` 与会话种类、`AgentSessionRecord` 只做登记、
+    `AsyncWorkSpec` 只有工具任务、工具启动方式；§3.5 补后台任务只一种、运行超时按取消、
+    一次性子代理约定
+- 验证：`agentxx_test --log-level warn boundaries config_keys` 通过（26 / 211）；键表未改，
+  无需重新生成 `config-keys.md`
+- 说明：
+  - `async_work.interrupt_policy` 键在代码里仍能加载、也有配置字段，但第 5 步删掉
+    `AsyncWorkSpec::interruptPolicy` 之后已没有使用方；本步只在文档写明现状，未删键
+  - `docs/zh-cn/design/index.md` 里与会话统一无关的旧段落未动；英文版只同步了远程通信一节与
+    `plugins.md` 的两行表项
+
 ## 现状调查与方案规划
 
 - 阅读：`agent/lib/include/agentxx/agent/agent_host.h`、`agent/lib/src/agent/agent_host.cpp`
@@ -415,4 +451,6 @@
 
 ## 遗留事项
 
-- 方案已确认，无待确认项；下一步按 plan.md 第 1 步开工。
+- 9 步已完成，无未完成的计划项。
+- `async_work.interrupt_policy` 配置键在第 5 步之后已无使用方（仍能加载、也有配置字段）；
+  待确认是否删除（删要改配置加载、`config-keys` 与测试）。

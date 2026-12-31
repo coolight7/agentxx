@@ -98,11 +98,18 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - `AgentHost`，见 `agentxx/agent/agent_host.h`：进程级管理对象，持有插件管理器、模型注册表、
   后台任务管理器，并管理多个根 agent。
 - `HostEndpoint` / `AgentEndpoint` / `SessionRuntime`，见 `agentxx/agent/io/host_endpoint.h`：
-  服务端端点，挂在 `AgentHost` 上；一条连接按 `(agentId, sessionId)` 寻址，连接表（角色、能力、
-  关注集合、广播订阅、host tool 名表）在 `HostEndpoint` 里，`SessionRuntime` 按会话负责
-  delta 缓冲、关注状态与重连重放，并实现 `SessionIO`。
+  服务端端点，挂在 `AgentHost` 上；一条连接按 `(agentId, sessionId)` 寻址，每个会话都属于某个根
+  （`agentId` 是所属根 id）；连接表（角色、能力、关注集合、广播订阅、host tool 名表）在
+  `HostEndpoint` 里，`SessionRuntime` 按会话负责 delta 缓冲、关注状态与重连重放，并实现
+  `SessionIO`。`SessionRuntimeOptions` 可给会话指定自己的 agent、会话种类（`agent` 根会话 /
+  `subagent` 派生会话，见 `agentxx/base/session_kind.h`）与 `agentType`；派生会话与根会话同一套
+  驱动，`AgentSessionRecord` 只做登记，回收见 `AgentHost::sweepAgentSessions`。
 - `EventHub`，见 `agentxx/event/hub.h`：事件中心；`AsyncWorkManager`，见
-  `agentxx/agent/async_work.h`：后台任务。
+  `agentxx/agent/async_work.h`：后台任务，`AsyncWorkSpec` 只有工具任务一种（`toolName` /
+  `toolArgs` 加队列、时限、回调）。
+- 工具启动方式：`XXToolBase` 的 `LaunchMode`（`Both` / `SynchronousOnly` / `AsynchronousOnly`，
+  `extra["launchMode"]`，见 `agentxx/tools/tool.h`）与插件 `AgentxxPluginToolSpec::flags` 的两个
+  位；`agentxx_agent_run` 只能经 `agentxx_async_run` 启动，直接调用被拒。
 - `AgentIOBase` / `ClientAgentIOBase`，见 `agentxx/agent/io/agent_io.h`：端点基类只管连接处理
   （收包循环与按连接发送）；client 端点（TUI / CLI / 嵌入式）继承 `ClientAgentIOBase`。两端点经
   transport 双向通信，可以是进程内 channel 或远程 WebSocket。
@@ -177,7 +184,9 @@ agentxx.client.* 的 ui / session / wire / self / timer / keybind。增删接口
   插件 `plugin.<插件名>.*`；框架只校验、不补前缀。
 - 事件中心负责记录、等待与投递；总线只做通知。插件面没有事件中心表，发值/收值走广播。
 - 后台任务结果默认自动投递给创建者会话，`notify` 默认开；有人 `agentxx_async_await`
-  等着时只交给等待方，不重复投递。
+  等着时只交给等待方，不重复投递。后台任务只有工具任务一种；运行超时到点按取消收尾。
+- 会话（根会话、派生会话与一次性子代理）都走同一份创建实现 `ReqAgentRun`；一次性子代理
+  不写会话库、不登记、不进列表，也不能关注或注入外部输入。
 - 投递的展示消息是 `ViewMessage::Role::Event`，LLM 上下文里仍是 `user` 消息。
 
 详见 [events.md](docs/zh-cn/design/events.md)。

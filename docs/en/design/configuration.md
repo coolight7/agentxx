@@ -109,7 +109,7 @@ the **client** that only renders the UI. There is one rule:
 | server | `permission.mode`, `permission.whitelist`, `permission.blacklist` | Permission decisions happen on the agent side; the client only shows the request and mirrors "full authorization" |
 | server | `subagent.enable`, `worktree.enable` | Tool assembly |
 | server | `dev_mode` | Statistics and diagnostics collection, frozen at startup |
-| server | `event.*`, `async_work.*` | Switches, budgets and interrupt policy of the event hub and background work; the client does not take part and does not know background work exists |
+| server | `event.*`, `async_work.*` | Switches, budgets and concurrency limits of the event hub and background work (`async_work.interrupt_policy` is still accepted but tool tasks do not read it, see events.md section 8); the client does not take part and does not know background work exists |
 | server | `verify.check_level`, `verify.on_fail` | Level and failure handling of the checked-module runtime checks; see [verification.md](verification.md) §3. Only effective in builds with the compile switch on |
 | server | `plugin.mount.policy` / `.list` / `.args` | Which plugins are mounted for the session |
 | server | `work_dir` | Base for relative tool paths, child process working directory and permission lists; a remote client shows and picks files using `hello_ack.workDir` reported by the server |

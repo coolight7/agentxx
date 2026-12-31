@@ -90,7 +90,7 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 | 服务端 | `permission.mode`、`permission.whitelist`、`permission.blacklist` | 权限判定在 agent 侧；客户端只展示询问并镜像"完全授权" |
 | 服务端 | `subagent.enable`、`worktree.enable` | 工具创建 |
 | 服务端 | `dev_mode` | 统计与诊断采集，启动期冻结 |
-| 服务端 | `event.*`、`async_work.*` | 事件中心与后台任务的开关/预算/中断策略；客户端不参与，也不知道有后台任务 |
+| 服务端 | `event.*`、`async_work.*` | 事件中心与后台任务的开关、预算与并发额度（`async_work.interrupt_policy` 仍在键表里，后台工具任务不再读它，见 [events.md](events.md) 第 8 节）；客户端不参与，也不知道有后台任务 |
 | 服务端 | `verify.check_level`、`verify.on_fail` | 受检模块运行时检查的等级与处理方式，见 [verification.md](verification.md) §3；只在编译开关打开的构建里有效 |
 | 服务端 | `plugin.mount.policy` / `.list` / `.args` | 本会话挂哪些插件 |
 | 服务端 | `work_dir` | 工具相对路径、子进程工作目录、权限名单的基准；远程客户端显示与选文件用服务端回报的 `hello_ack.workDir` |
