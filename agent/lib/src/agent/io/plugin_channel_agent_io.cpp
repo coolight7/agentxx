@@ -276,53 +276,8 @@ void PluginChannelAgentIO::onPeerMessage(WireMessage msg) {
         [this](auto&& m) {
             using T = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<T, WirePendingInterrupts>) {
-                // 待处理中断全量列表: 只关心本通道会话的中断, 新增条目发询问事件,
-                // 从列表里消失的已见条目发过期事件
-                std::set<int64_t> nowPending;
-                for (const auto& item : m.items) {
-                    if (item.sessionId != sessionId()) {
-                        continue;
-                    }
-                    nowPending.insert(item.interruptId);
-                    if (seenPendingInterrupts_.contains(item.interruptId)) {
-                        continue;
-                    }
-                    const int64_t id = item.interruptId;
-                    auto ch = beginInterrupt(item.agentId, item.sessionId, id);
-                    pendingInterruptId_.store(id, std::memory_order_release);
-
-                    utilxx_base::Json payload = utilxx_base::Json::object();
-                    payload["id"]             = id;
-                    payload["node"]           = item.node;
-                    payload["handle"]         = item.handle;
-                    payload["argJson"]        = item.argJson;
-                    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT, id, {}, &payload);
-
-                    auto self = shared_from_this();
-                    asio::co_spawn(
-                        ex_,
-                        [self, id, ch]() -> asio::awaitable<void> {
-                            co_await self->awaitInterruptResponse(id, ch);
-                        },
-                        asio::detached
-                    );
-                }
-                for (const auto id : seenPendingInterrupts_) {
-                    if (nowPending.contains(id)) {
-                        continue;
-                    }
-                    expireInterrupt(id);
-                    int64_t expected = id;
-                    pendingInterruptId_.compare_exchange_strong(
-                        expected,
-                        0,
-                        std::memory_order_acq_rel
-                    );
-                    utilxx_base::Json payload = utilxx_base::Json::object();
-                    payload["id"]             = id;
-                    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, id, {}, &payload);
-                }
-                seenPendingInterrupts_ = std::move(nowPending);
+                // 待处理中断全量列表: 基类对比新旧后回调本类 (只关心本通道会话的中断)
+                handlePendingInterrupts(m);
             } else if constexpr (std::is_same_v<T, WireReply>) {
                 // user_input 的应答 (data 里带 status/delivery/itemId): 转成受理事件
                 if (m.data.is_object() && m.data.contains("status")) {
@@ -354,6 +309,44 @@ void PluginChannelAgentIO::onPeerMessage(WireMessage msg) {
         },
         std::move(msg)
     );
+}
+
+void PluginChannelAgentIO::onInterruptAppeared(const WirePendingInterrupt& item) {
+    if (item.sessionId != sessionId()) {
+        return;
+    }
+    const int64_t id = item.interruptId;
+    auto          ch = beginInterrupt(item.agentId, item.sessionId, id);
+    pendingInterruptId_.store(id, std::memory_order_release);
+
+    utilxx_base::Json payload = utilxx_base::Json::object();
+    payload["id"]             = id;
+    payload["node"]           = item.node;
+    payload["handle"]         = item.handle;
+    payload["argJson"]        = item.argJson;
+    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT, id, {}, &payload);
+
+    auto self = shared_from_this();
+    asio::co_spawn(
+        ex_,
+        [self, id, ch]() -> asio::awaitable<void> {
+            co_await self->awaitInterruptResponse(id, ch);
+        },
+        asio::detached
+    );
+}
+
+void PluginChannelAgentIO::onInterruptDisappeared(const WirePendingInterrupt& item) {
+    if (item.sessionId != sessionId()) {
+        return;
+    }
+    const int64_t id = item.interruptId;
+    expireInterrupt(id);
+    int64_t expected = id;
+    pendingInterruptId_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+    utilxx_base::Json payload = utilxx_base::Json::object();
+    payload["id"]             = id;
+    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, id, {}, &payload);
 }
 
 } // namespace agent

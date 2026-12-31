@@ -46,8 +46,6 @@ private:
     bool                           isThinking_ = false;
     /// 当前会话 sessionId (mode_runners 加载时设置; 插件代发消息用)
     std::string sessionId_;
-    /// 已经收到过 hello_ack (再次收到 = 传输层自动重连后的重新握手)
-    bool        helloAckSeen_ = false;
     /// 当前流式消息 id (空 = 没有在打印的流)
     /// - 行式输出没有消息列表: 只靠它做"同一段只打一次"的判定
     std::string streamId_;
@@ -78,8 +76,6 @@ private:
     std::shared_ptr<LineChannel> inputLines_;
     /// 正在进行的问答 (关掉 channel = 取消这次问答)
     std::shared_ptr<LineChannel> questionLines_;
-    /// 服务端最近一份待处理中断列表 (按 interruptId)
-    std::map<int64_t, PendingInterrupt> pendingInterrupts_;
     /// 等问答的中断队列 (一次问一条)
     std::deque<PendingInterrupt> interruptQueue_;
     /// 正在问的中断 id (0 = 没有在问)
@@ -90,7 +86,8 @@ private:
     asio::awaitable<void> inputPump();
 
     /// 收到待处理中断全量列表: 新出现的入队问答, 消失的结束问答
-    void updatePendingInterrupts(const agentxx::agent::WirePendingInterrupts& list);
+    void onInterruptAppeared(const agentxx::agent::WirePendingInterrupt& item) override;
+    void onInterruptDisappeared(const agentxx::agent::WirePendingInterrupt& item) override;
     /// 启动下一条问答 (没有排队或已在问时什么都不做)
     void startNextInterruptQuestion();
     /// 一次问答结束 (正常完成或取消)

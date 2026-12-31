@@ -136,6 +136,10 @@ protected:
     /// 处理对端消息: 应答分流 + 事件转换, 其余委托基类
     void onPeerMessage(agent::WireMessage msg) override;
 
+    /// 待处理中断列表: 新出现的中断发询问事件并挂起等应答, 消失的发过期事件
+    void onInterruptAppeared(const agent::WirePendingInterrupt& item) override;
+    void onInterruptDisappeared(const agent::WirePendingInterrupt& item) override;
+
     /// 关闭流程开始: 失败挂起中断 + 冲刷合批 (基类), 再把未完成的调用交给运行期
     void onRuntimeStopping() override;
 
@@ -164,9 +168,6 @@ private:
 
     /// 已下发 EVT_HOST_TOOL_CALL 但嵌入方程序尚未应答的调用 id (用于停止时上报取消)
     std::set<int64_t> pendingHostToolCalls_;
-
-    /// 上一份待处理中断列表里的中断 id (用来算新增与消失)
-    std::set<int64_t> seenPendingInterrupts_;
 
     /// 服务端推送的最近一份状态 (模型清单 / 各会话当前模型 / 权限状态)
     std::vector<std::string>              models_;

@@ -238,9 +238,10 @@ void StdIOClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) 
 void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 同上: 控制台代码页可能被工具子进程改掉 (消息/提示均为 UTF-8 文本)
     (void)consoleStateGuard_.check();
-    // 待处理中断全量列表: 新出现的中断先问用户再回送应答 (输入行由输入泵分配给问答)
+    // 待处理中断全量列表: 基类对比新旧后回调本类入队问答 / 结束问答
     if (auto* list = std::get_if<agentxx::agent::WirePendingInterrupts>(&msg)) {
-        updatePendingInterrupts(*list);
+        handlePendingInterrupts(*list);
+        startNextInterruptQuestion();
         return;
     }
     // 输入受理应答: 统计待完成的轮次 (已开始 / 已排队各对应一次 TurnEnd;
@@ -257,25 +258,10 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
             return;
         }
     }
-    // 传输层内部重连后会再收到 hello_ack: 新连接在服务端眼里是新的, 旧连接的
-    // 关注集合已随断开清掉, 这里重新关注会话 (带上次的序号续传)。
-    // 首次 hello_ack 不重发: 本地模式由运行壳发了 focus, 远程模式由连接协程发。
+    // 传输层内部重连后会再收到 hello_ack: 基类按上次的关注参数重新关注会话
+    // (带上次的序号续传); 首次 hello_ack 由基类只记下
     if (auto* ack = std::get_if<agentxx::agent::WireHelloAck>(&msg)) {
-        if (ack->ok && helloAckSeen_ && transport_ && !sessionId_.empty()) {
-            agentxx::agent::WireSessionFocus focus;
-            focus.agentId      = agentId();
-            focus.sessionId    = sessionId_;
-            focus.reqId        = nextReqId();
-            focus.lastSeq      = transport_->lastDeltaSeq();
-            focus.afterViewSeq = transport_->lastViewSeq();
-            focus.historyTail  = 0; // 命令行无滚动翻页: 完整同步
-            focus.language     = "en";
-            XX_LOGI("[stdio] hello ack after reconnect: refocus session {}", sessionId_);
-            sendToPeer(std::move(focus));
-        }
-        if (ack->ok) {
-            helloAckSeen_ = true;
-        }
+        agentxx::agent::ClientAgentIOBase::handleHelloAck(*ack);
     }
     // 拦截启动信息响应 (按请求时记下的 reqId 识别), 整批统计 MCP/Skill/Memory/Plugins
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
@@ -404,15 +390,13 @@ bool StdIOClientAgentIO::sendPluginDataUp(const std::string& topic, const std::s
 // 中断问答 (待处理中断列表驱动)
 // ---------------------------------------------------------------------------
 
-void StdIOClientAgentIO::updatePendingInterrupts(
-    const agentxx::agent::WirePendingInterrupts& list
-) {
-    std::map<int64_t, PendingInterrupt> now;
-    for (const auto& item : list.items) {
-        now[item.interruptId] = item;
-    }
+void StdIOClientAgentIO::onInterruptAppeared(const agentxx::agent::WirePendingInterrupt& item) {
+    interruptQueue_.push_back(item);
+}
+
+void StdIOClientAgentIO::onInterruptDisappeared(const agentxx::agent::WirePendingInterrupt& item) {
     // 正在问的条目没了 (超时 / 取消 / 别的客户端答了): 关掉问答 channel, 问答协程退出
-    if (askingInterruptId_ != 0 && now.find(askingInterruptId_) == now.end()) {
+    if (askingInterruptId_ == item.interruptId) {
         if (questionLines_) {
             questionLines_->close();
         }
@@ -422,20 +406,12 @@ void StdIOClientAgentIO::updatePendingInterrupts(
         std::remove_if(
             interruptQueue_.begin(),
             interruptQueue_.end(),
-            [&](const PendingInterrupt& item) {
-                return now.find(item.interruptId) == now.end();
+            [&](const PendingInterrupt& queued) {
+                return queued.interruptId == item.interruptId;
             }
         ),
         interruptQueue_.end()
     );
-    // 新出现的条目入队
-    for (const auto& item : list.items) {
-        if (pendingInterrupts_.find(item.interruptId) == pendingInterrupts_.end()) {
-            interruptQueue_.push_back(item);
-        }
-    }
-    pendingInterrupts_ = std::move(now);
-    startNextInterruptQuestion();
 }
 
 void StdIOClientAgentIO::startNextInterruptQuestion() {

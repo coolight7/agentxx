@@ -53,7 +53,7 @@ struct TUICtx {
     std::function<void()> requestMoreSessions;
 
     /// 重命名会话 (UI 线程调用)
-    /// - 实现方 (AgentIOBase::requestRenameSession) 发送 WireRenameSession;
+    /// - 实现方 (ClientAgentIOBase::requestRenameSession) 发送 WireRenameSession;
     ///   结果经 onPeerMessage 的 WireRenameSessionResult 分支写回列表与提示
     std::function<void(std::string sessionId, std::string title)> renameSession;
 

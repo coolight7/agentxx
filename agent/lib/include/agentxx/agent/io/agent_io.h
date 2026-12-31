@@ -8,6 +8,8 @@
 #include "utilxx_base/log.h"
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -79,7 +81,7 @@ protected:
     ) = 0;
 
     /// 连接已结束 (transport 不再可读; 子类清理该连接的状态)
-    virtual void onConnectionClosed(const std::shared_ptr<AgentIOTransportBase>& from) {}
+    virtual void onConnectionClosed(const std::shared_ptr<AgentIOTransportBase>& /*from*/) {}
 
     /// 请求序号: 连接上的请求共用这一套号 (定时器 / 界面 / FFI 调用), 可能跨线程分配
     std::atomic<uint64_t> reqIdSeq_{0};
@@ -267,9 +269,43 @@ protected:
         WireMessage                                  msg
     ) override;
 
+    // -----------------------------------------------------------------------
+    // 握手与待处理中断 (子类收到对应消息时调这两个入口; 对比新旧与重发在这里)
+    // -----------------------------------------------------------------------
+
+    /// 收到一次握手应答 (子类在处理 WireHelloAck 时调用)
+    /// - 首次只记下; 传输层重连后再收到时, 按上次关注的参数给每个会话重发关注
+    ///   (带 transport 记着的 delta / 展示历史序号续传)
+    void handleHelloAck(const WireHelloAck& ack);
+
+    /// 收到待处理中断全量列表 (子类在处理 WirePendingInterrupts 时调用)
+    /// - 与上一份比较: 新出现的条目调 onInterruptAppeared, 消失的调 onInterruptDisappeared
+    void handlePendingInterrupts(const WirePendingInterrupts& list);
+
+    /// 新出现一条待处理中断 (子类实现怎么问用户; 默认不处理)
+    virtual void onInterruptAppeared(const WirePendingInterrupt& /*item*/) {}
+
+    /// 一条待处理中断已消失 (超时 / 取消 / 别的连接答了; 默认不处理)
+    virtual void onInterruptDisappeared(const WirePendingInterrupt& /*item*/) {}
+
     std::string                           agentId_ = "root";
     std::shared_ptr<AgentIOTransportBase> transport_;
     std::shared_ptr<ClientEventSink>      eventSink_;
+
+private:
+
+    /// 关注过的会话及当时的关注参数 (重连后按它重新关注)
+    struct FocusRequest {
+        int32_t     historyTail = -1;
+        std::string language;
+    };
+
+    /// 已经收到过成功的 hello_ack (再次收到 = 传输层自动重连后的重新握手)
+    bool helloAckSeen_ = false;
+    /// 关注过的会话 (会话 id -> 关注参数)
+    std::map<std::string, FocusRequest, std::less<>> focusRequests_;
+    /// 最近一份待处理中断全量列表 (按 interruptId; 用来对比新增与消失)
+    std::map<int64_t, WirePendingInterrupt> pendingInterrupts_;
 };
 
 } // namespace agent

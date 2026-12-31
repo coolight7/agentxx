@@ -79,6 +79,11 @@ uint64_t ClientAgentIOBase::requestSessionFocus(
     uint64_t    afterViewSeq
 ) {
     const uint64_t reqId = nextReqId();
+    const std::string usedLanguage = language.empty() ? std::string{"en"} : std::move(language);
+    // 记下这次的关注参数: 传输层重连后再收到 hello_ack 时按它重新关注
+    if (!sessionId.empty()) {
+        focusRequests_[sessionId] = FocusRequest{historyTail, usedLanguage};
+    }
     sendToPeer(WireSessionFocus{
         .agentId      = agentId_,
         .sessionId    = std::move(sessionId),
@@ -86,13 +91,14 @@ uint64_t ClientAgentIOBase::requestSessionFocus(
         .lastSeq      = lastSeq,
         .afterViewSeq = afterViewSeq,
         .historyTail  = historyTail,
-        .language     = language.empty() ? std::string{"en"} : std::move(language),
+        .language     = usedLanguage,
     });
     return reqId;
 }
 
 uint64_t ClientAgentIOBase::requestSessionUnfocus(std::string sessionId) {
     const uint64_t reqId = nextReqId();
+    focusRequests_.erase(sessionId);
     sendToPeer(WireSessionUnfocus{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
@@ -194,6 +200,63 @@ void ClientAgentIOBase::onServerReady() {
     emitEventSink([&](ClientEventSink& sink) {
         sink.onReady();
     });
+}
+
+// ---------------------------------------------------------------------------
+// 握手与待处理中断
+// ---------------------------------------------------------------------------
+
+void ClientAgentIOBase::handleHelloAck(const WireHelloAck& ack) {
+    if (!ack.ok) {
+        return;
+    }
+    // 首次握手: 关注由调用方发起 (本地模式运行壳 / 远程模式连接协程), 这里只记下
+    if (!helloAckSeen_) {
+        helloAckSeen_ = true;
+        return;
+    }
+    // 传输层重连后再收到 hello_ack: 新连接在服务端眼里是新的, 旧连接的关注
+    // 已随断开清掉, 按上次的关注参数重新关注 (带上次收到的序号续传)
+    if (!transport_ || focusRequests_.empty()) {
+        return;
+    }
+    const uint64_t lastSeq      = transport_->lastDeltaSeq();
+    const uint64_t afterViewSeq = transport_->lastViewSeq();
+    for (const auto& [sessionId, record] : focusRequests_) {
+        XX_LOGI(
+            "[io] hello ack after reconnect: refocus session {} (lastSeq={}, afterViewSeq={})",
+            sessionId,
+            lastSeq,
+            afterViewSeq
+        );
+        (void)requestSessionFocus(
+            sessionId,
+            record.historyTail,
+            record.language,
+            lastSeq,
+            afterViewSeq
+        );
+    }
+}
+
+void ClientAgentIOBase::handlePendingInterrupts(const WirePendingInterrupts& list) {
+    std::map<int64_t, WirePendingInterrupt> now;
+    for (const auto& item : list.items) {
+        now[item.interruptId] = item;
+    }
+    // 新出现的先报: 子类据此开始问用户 (或发询问事件)
+    for (const auto& [id, item] : now) {
+        if (pendingInterrupts_.find(id) == pendingInterrupts_.end()) {
+            onInterruptAppeared(item);
+        }
+    }
+    // 再报消失的: 子类据此结束问答 / 发过期事件
+    for (const auto& [id, item] : pendingInterrupts_) {
+        if (now.find(id) == now.end()) {
+            onInterruptDisappeared(item);
+        }
+    }
+    pendingInterrupts_ = std::move(now);
 }
 
 // ---------------------------------------------------------------------------
