@@ -63,23 +63,19 @@ std::vector<InterruptUiOption> jsonOptions(const Json& j, std::string_view key) 
 ///
 /// 描述层没有"缩进"字段 (终端专有概念, 见 plan §3.5): 缩进由容器表达,
 /// 客户端渲染时按能力段把 u 换算成列/行。
-///
-/// 参数按右值引用传: `Item` 带手势回调字段后有 14 KB, 按值传时调用方要为每个
-/// 调用点各留一份参数临时对象; [itemOf] 有十几个分支, 实测栈帧会涨到 600 KB 以上,
-/// 直接栈溢出 (见 agent/test/core/test_ui_items.cpp)。
-pluginxx::ui::Item withIndentColumns(pluginxx::ui::Item&& item, int indentCols) {
+pluginxx::ui::ItemPtr withIndentColumns(pluginxx::ui::ItemPtr item, int indentCols) {
     if (indentCols <= 0) {
-        return std::move(item);
+        return item;
     }
-    pluginxx::ui::Item padding = pluginxx::ui::build::node("Padding");
-    padding.padding            = pluginxx::ui::Edges{
+    auto padding       = std::make_unique<pluginxx::ui::PaddingItem>();
+    padding->padding   = pluginxx::ui::Edges{
         static_cast<double>(indentCols) * pluginxx::ui::gen::kDefaultCellWidth,
         0.0,
         0.0,
         0.0,
     };
-    padding.hasPadding = true;
-    padding.children.push_back(std::move(item));
+    padding->hasPadding = true;
+    padding->children.push_back(std::move(item));
     return padding;
 }
 
@@ -620,8 +616,7 @@ std::string diffPlainText(const std::string& path, const std::string& oldStr, co
     return out;
 }
 
-std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
-    using pluginxx::ui::Item;
+pluginxx::ui::ItemPtr itemOf(const InterruptUiBlock& block) {
     using pluginxx::ui::TextValue;
 
     // 文案: i18n 键优先, 字面文本作回退 (描述层统一用 TextValue 表达)
@@ -640,36 +635,35 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
 
     const int indentCols = std::max(0, block.indent);
 
-    Item item;
-    item.color = block.color;
-    item.bold = block.bold;
-    item.dim  = block.dim;
-    item.wrap = block.wrap;
-
     if (block.kind == "text") {
-        item.kind = "Text";
-        item.text = textOf(block.textKey, block.text);
+        auto item    = std::make_unique<pluginxx::ui::TextItem>();
+        item->text   = textOf(block.textKey, block.text);
+        item->color  = block.color;
+        item->bold   = block.bold;
+        item->dim    = block.dim;
+        item->wrap   = block.wrap;
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "markdown") {
-        item.kind     = "Markdown";
-        item.markdown = block.text;
+        auto item  = std::make_unique<pluginxx::ui::MarkdownItem>();
+        item->text = block.text;
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "diff") {
         // 差异对比是客户端的专属块（`agentxx.Diff`），字段按客户端定义写在 client 容器里；
-        // 纯文本与别的客户端的降级靠 `fallback`（库不认识这个块的字段含义）
-        item.kind = "agentxx.Diff";
-        item.setClientString("path", block.path);
-        item.setClientString("oldStr", block.oldStr);
-        item.setClientString("newStr", block.newStr);
-        item.fallback = diffPlainText(block.path, block.oldStr, block.newStr);
+        // 纯文本与别的客户端的降级靠 `fallback`（库不认识这个块的字段含义）。
+        // 直接建 ClientItem，不依赖进程里有没有装客户端定义。
+        auto item       = std::make_unique<pluginxx::ui::ClientItem>();
+        item->kindText  = "agentxx.Diff";
+        item->setClientString("path", block.path);
+        item->setClientString("oldStr", block.oldStr);
+        item->setClientString("newStr", block.newStr);
+        item->fallback = diffPlainText(block.path, block.oldStr, block.newStr);
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "image") {
         // 组件层没有"图片"元素: 降级为一行文本 —— 优先替代文本, 其次路径, 最后数据源
         // (都没有时输出占位, 不静默丢内容)
-        item.kind          = "Text";
         std::string detail = block.alt;
         if (detail.empty()) {
             detail = block.path;
@@ -680,14 +674,15 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         if (detail.empty() && !block.fallback.empty()) {
             detail = block.fallback;
         }
-        item.text = textOf(
+        auto item  = std::make_unique<pluginxx::ui::TextItem>();
+        item->text = textOf(
             "",
             detail.empty() ? std::string{"[图片]"} : fmt::format("[图片: {}]", detail)
         );
+        item->color = block.color;
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "progress") {
-        item.kind = "Text";
         std::string lbl
             = block.label.empty() ? (block.text.empty() ? "" : block.text) : block.label;
         std::string textStr;
@@ -709,23 +704,24 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
                 textStr = fmt::format("[进度: {}]", block.progressValue);
             }
         }
-        item.text = textOf(block.labelKey.empty() ? block.textKey : block.labelKey, textStr);
+        auto item   = std::make_unique<pluginxx::ui::TextItem>();
+        item->text  = textOf(block.labelKey.empty() ? block.textKey : block.labelKey, textStr);
+        item->color = block.color;
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "separator") {
-        item.kind = "Divider";
-        return withIndentColumns(std::move(item), indentCols);
+        return withIndentColumns(std::make_unique<pluginxx::ui::DividerItem>(), indentCols);
     }
     if (block.kind == "gap") {
-        item.kind = "Gap";
-        item.size = gapSizeOf(block.lines);
+        auto item  = std::make_unique<pluginxx::ui::GapItem>();
+        item->size = gapSizeOf(block.lines);
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "control") {
         if (block.control == "path") {
-            item.kind          = "Text";
             std::string prompt = block.label.empty() ? block.id : block.label;
-            item.text          = textOf(
+            auto        item   = std::make_unique<pluginxx::ui::TextItem>();
+            item->text         = textOf(
                 "",
                 fmt::format(
                     "{}: [路径输入 ({})]",
@@ -733,29 +729,30 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
                     block.pathMode.empty() ? "file" : block.pathMode
                 )
             );
+            item->color = block.color;
             return withIndentColumns(std::move(item), indentCols);
         }
-        item.kind      = "Control";
-        item.id        = block.id;
-        item.control   = block.control;
-        item.label     = textOf(block.labelKey, block.label);
-        item.help      = textOf(block.helpKey, block.help);
-        item.valueJson = block.defaultValue.is_null() ? std::string{} : block.defaultValue.dump();
-        item.integer   = block.integer;
-        item.multiline = block.multiline;
-        item.hasMin    = block.hasMin;
-        item.minValue  = block.minValue;
-        item.hasMax    = block.hasMax;
-        item.maxValue  = block.maxValue;
-        item.hasStep   = block.step > 0.0;
-        item.step      = block.step;
+        auto item      = std::make_unique<pluginxx::ui::ControlItem>();
+        item->id        = block.id;
+        item->control   = block.control;
+        item->label     = textOf(block.labelKey, block.label);
+        item->help      = textOf(block.helpKey, block.help);
+        item->value     = block.defaultValue.is_null() ? std::string{} : block.defaultValue.dump();
+        item->integer   = block.integer;
+        item->multiline = block.multiline;
+        item->hasMin    = block.hasMin;
+        item->min       = block.minValue;
+        item->hasMax    = block.hasMax;
+        item->max       = block.maxValue;
+        item->hasStep   = block.step > 0.0;
+        item->step      = block.step;
         for (const auto& opt : block.options) {
             pluginxx::ui::ControlOption out;
             out.valueJson = opt.value.is_null() ? std::string{} : opt.value.dump();
             out.label
                 = textOf(opt.labelKey, opt.label.empty() ? jsonValueText(opt.value) : opt.label);
             out.color = opt.color;
-            item.options.push_back(std::move(out));
+            item->options.push_back(std::move(out));
         }
         // 注: `commitOnPick` 不进描述层 —— 它是"点击候选项即提交整份表单"的
         // **域内约定** (中断表单提交整份表单; 描述层只表达"值变化即派发")
@@ -766,15 +763,15 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         // (见 plan §3.4), 点击后经动作通道回传 __submit / __cancel, 由中断表单处理
         const auto makeButton =
             [](pluginxx::ui::TextValue label, std::string_view actionId, std::string_view variant) {
-                Item out = pluginxx::ui::build::button(
+                auto out = pluginxx::ui::build::button(
                     std::string_view{},
                     pluginxx::ui::build::call(std::string{actionId}),
                     variant
                 );
-                out.label = std::move(label);
+                pluginxx::ui::as<pluginxx::ui::ButtonItem>(*out)->label = std::move(label);
                 return out;
             };
-        Item confirm = makeButton(
+        auto confirm = makeButton(
             textOf(
                 block.labelKey.empty() ? std::string{"interrupt.confirm"} : block.labelKey,
                 block.label
@@ -782,7 +779,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
             kInterruptSubmitActionId,
             "normal"
         );
-        Item cancel = makeButton(
+        auto cancel = makeButton(
             textOf(
                 block.cancelLabelKey.empty() ? std::string{"interrupt.cancel"}
                                              : block.cancelLabelKey,
@@ -791,10 +788,11 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
             kInterruptCancelActionId,
             "simple"
         );
-        Item row   = pluginxx::ui::build::row({std::move(confirm), std::move(cancel)});
-        row.hasGap = true;
-        row.gap    = pluginxx::ui::SizeValue::of(pluginxx::ui::gen::kDefaultCellWidth * 2.0);
-        row.main   = "start";
+        auto row          = pluginxx::ui::build::row(std::move(confirm), std::move(cancel));
+        auto* rowItem     = pluginxx::ui::as<pluginxx::ui::RowItem>(*row);
+        rowItem->hasGap   = true;
+        rowItem->gap      = pluginxx::ui::SizeValue::of(pluginxx::ui::gen::kDefaultCellWidth * 2.0);
+        rowItem->main     = "start";
         return withIndentColumns(std::move(row), indentCols);
     }
     if (block.kind == "custom") {
@@ -802,24 +800,24 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         if (block.props.is_object() && block.props.contains("items")) {
             auto parsed = pluginxx::ui::parseBlocks(block.props["items"]);
             if (!parsed.empty()) {
-                Item row     = pluginxx::ui::build::column({});
-                row.children = std::move(parsed);
-                return withIndentColumns(std::move(row), indentCols);
+                auto column      = std::make_unique<pluginxx::ui::ColumnItem>();
+                column->children = std::move(parsed);
+                return withIndentColumns(std::move(column), indentCols);
             }
         }
         if (!block.fallback.empty()) {
             return withIndentColumns(pluginxx::ui::build::caption(block.fallback), indentCols);
         }
-        return std::nullopt;
+        return nullptr;
     }
     // 扩展组件 (表格/树/横排/分组/趋势图等): 块描述即组件描述, 按原始 JSON 解析
     if (block.raw.is_object() && block.raw.contains("kind")) {
         auto parsed = pluginxx::ui::parseBlock(block.raw);
-        if (parsed.known) {
+        if (parsed != nullptr && parsed->isKnown()) {
             return parsed;
         }
     }
-    return std::nullopt;
+    return nullptr;
 }
 
 InterruptUiBlock blockOf(const pluginxx::ui::Item& item) {
@@ -829,13 +827,15 @@ InterruptUiBlock blockOf(const pluginxx::ui::Item& item) {
     // 这里解包还原成域的 `indent` 列数, 否则本函数会把带缩进的块当成"未知组件"
     // 原样放进 raw, 域的 text/color 等字段全部丢失 (往返与纯文本降级都会受影响)
     // - 只解包"纯左缩进"的容器 (withIndentColumns 的产物); 其余边有留白时按普通容器保留
-    if (item.kind == "Padding" && item.children.size() == 1) {
+    if (const auto* padding = pluginxx::ui::as<pluginxx::ui::PaddingItem>(item);
+        padding != nullptr && item.children.size() == 1) {
         constexpr double kCellWidth = pluginxx::ui::gen::kDefaultCellWidth;
-        const double     left       = item.hasPadding ? item.padding.left : 0.0;
-        const bool pureIndent = left > 0.0 && item.padding.top <= 0.0 && item.padding.right <= 0.0
-                                && item.padding.bottom <= 0.0;
+        const double     left       = padding->hasPadding ? padding->padding.left : 0.0;
+        const bool pureIndent = left > 0.0 && padding->padding.top <= 0.0
+                                && padding->padding.right <= 0.0
+                                && padding->padding.bottom <= 0.0;
         if (pureIndent && kCellWidth > 0.0) {
-            InterruptUiBlock out  = blockOf(item.children.front());
+            InterruptUiBlock out  = blockOf(*item.children.front());
             out.indent           += static_cast<int>(std::lround(left / kCellWidth));
             return out;
         }
@@ -847,48 +847,61 @@ InterruptUiBlock blockOf(const pluginxx::ui::Item& item) {
         text = value.fallback;
     };
 
-    InterruptUiBlock b;
-    b.kind  = item.kind.empty() ? std::string{"text"} : item.kind;
-    b.color = item.color;
-    b.bold  = item.bold;
-    b.dim   = item.dim;
-    b.wrap  = item.wrap;
+    const std::string_view kindName = item.kindName();
+    InterruptUiBlock       b;
+    // 未识别的空 kind 按文本块处理 (与旧模型 "kind 为空 → 当 text" 一致)
+    const bool blankKind = item.kind == pluginxx::ui::BlockKind::Unknown && kindName.empty();
+    b.kind = blankKind ? std::string{"text"} : std::string{kindName};
 
-    if (item.kind == "Text" || item.kind.empty()) {
+    if (item.kind == pluginxx::ui::BlockKind::Text || blankKind) {
         b.kind = "text";
-        splitText(item.text, b.textKey, b.text);
-    } else if (item.kind == "Markdown") {
+        if (const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(item)) {
+            splitText(text->text, b.textKey, b.text);
+            b.color = text->color;
+            b.bold  = text->bold;
+            b.dim   = text->dim;
+            b.wrap  = text->wrap;
+        }
+    } else if (item.kind == pluginxx::ui::BlockKind::Markdown) {
         b.kind = "markdown";
-        b.text = item.markdown;
-    } else if (item.kind == "agentxx.Diff") {
-        b.kind   = "diff";
-        b.path   = std::string{item.clientString("path")};
-        b.oldStr = std::string{item.clientString("oldStr")};
-        b.newStr = std::string{item.clientString("newStr")};
-    } else if (item.kind == "Divider") {
+        if (const auto* markdown = pluginxx::ui::as<pluginxx::ui::MarkdownItem>(item)) {
+            b.text = markdown->text;
+        }
+    } else if (item.kind == pluginxx::ui::BlockKind::Client && kindName == "agentxx.Diff") {
+        b.kind = "diff";
+        if (const auto* diff = pluginxx::ui::as<pluginxx::ui::ClientItem>(item)) {
+            b.path   = std::string{diff->clientString("path")};
+            b.oldStr = std::string{diff->clientString("oldStr")};
+            b.newStr = std::string{diff->clientString("newStr")};
+        }
+    } else if (item.kind == pluginxx::ui::BlockKind::Divider) {
         b.kind = "separator";
-    } else if (item.kind == "Gap") {
-        b.kind  = "gap";
-        b.lines = std::max(
-            0,
-            static_cast<int>(std::lround(item.size.value / pluginxx::ui::gen::kDefaultCellHeight))
-        );
-    } else if (item.kind == "Control") {
+    } else if (item.kind == pluginxx::ui::BlockKind::Gap) {
+        b.kind = "gap";
+        if (const auto* gap = pluginxx::ui::as<pluginxx::ui::GapItem>(item)) {
+            b.lines = std::max(
+                0,
+                static_cast<int>(
+                    std::lround(gap->size.value / pluginxx::ui::gen::kDefaultCellHeight)
+                )
+            );
+        }
+    } else if (const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(item)) {
         b.kind    = "control";
         b.id      = item.id;
-        b.control = item.control;
-        splitText(item.label, b.labelKey, b.label);
-        splitText(item.help, b.helpKey, b.help);
-        b.defaultValue = item.valueJson.empty() ? Json{} : Json::parse(item.valueJson);
-        b.integer      = item.integer;
-        b.multiline    = item.multiline;
-        b.hasMin       = item.hasMin;
-        b.minValue     = item.minValue;
-        b.hasMax       = item.hasMax;
-        b.maxValue     = item.maxValue;
-        b.step         = (item.hasStep && item.step > 0.0) ? item.step : 1.0;
+        b.control = control->control;
+        splitText(control->label, b.labelKey, b.label);
+        splitText(control->help, b.helpKey, b.help);
+        b.defaultValue = control->value.empty() ? Json{} : Json::parse(control->value);
+        b.integer      = control->integer;
+        b.multiline    = control->multiline;
+        b.hasMin       = control->hasMin;
+        b.minValue     = control->min;
+        b.hasMax       = control->hasMax;
+        b.maxValue     = control->max;
+        b.step         = (control->hasStep && control->step > 0.0) ? control->step : 1.0;
         b.commitOnPick = false; // 域内约定, 不写入描述
-        for (const auto& opt : item.options) {
+        for (const auto& opt : control->options) {
             InterruptUiOption out;
             out.value = opt.valueJson.empty() ? Json{} : Json::parse(opt.valueJson);
             splitText(opt.label, out.labelKey, out.label);
@@ -908,14 +921,14 @@ InterruptUiBlock blockOf(const pluginxx::ui::Item& item) {
 
 std::string interruptUiPlainText(const InterruptUi& ui, int width) {
     // 统一走描述层的纯文本降级: 与 TUI 渲染同一套组件语义 (表格/树/图表不再被丢弃)
-    std::vector<pluginxx::ui::Item> items;
+    std::vector<pluginxx::ui::ItemPtr> items;
     items.reserve(ui.blocks.size());
     for (const auto& block : ui.blocks) {
         if (block.kind == "submit") {
             continue; // 提交行只有交互语义, 纯文本不输出
         }
         if (auto item = itemOf(block)) {
-            items.push_back(std::move(*item));
+            items.push_back(std::move(item));
             continue;
         }
         if (!block.fallback.empty()) {

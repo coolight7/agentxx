@@ -309,13 +309,13 @@ double interruptValueDouble(
 ///   `custom` 由本结构的具名字段映射 (i18n 键由调用方在此之前解析 —— 组件层
 ///   不含"文案键"概念, 见 [InterruptUiBlock])
 /// - 其余 kind 按块 `raw` (即组件描述本身) 解析
-/// - 无法映射 (未知 kind / 解析失败) 返回 `std::nullopt`, 调用方按 `fallback`
+/// - 无法映射 (未知 kind / 解析失败) 返回空指针, 调用方按 `fallback`
 ///   文本降级 (无 `fallback` 则跳过, 向前兼容)
-std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block);
+pluginxx::ui::ItemPtr itemOf(const InterruptUiBlock& block);
 
 /// 组件项 → 中断块 (反向映射)
 ///
-/// 用途: 用 `pluginxx::ui::Items` 构建器构造中断描述 (`blocksOf` 的单项版本)。
+/// 用途: 用 `pluginxx::ui::build` 构建器构造中断描述 (`blocksOf` 的单项版本)。
 /// 转换后的块以**组件原始 JSON** 作 `raw`, 因此表格/树/趋势图等扩展组件往返不丢
 /// 内容; 需要控件/文案键等中断层字段时请直接构造 [InterruptUiBlock]。
 InterruptUiBlock blockOf(const pluginxx::ui::Item& item);

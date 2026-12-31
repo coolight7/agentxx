@@ -75,21 +75,19 @@ std::pair<std::string, std::string> pickOptionLabel(
 }
 
 /// 缩进 (终端列数) 包装: 描述层没有"缩进"字段, 用 Padding (长度 u) 表达
-///
-/// 参数按右值引用收: `Item` 带手势回调字段后约 14 KB, 按值传时每个调用点各留一份临时对象
-pluginxx::ui::Item withIndent(pluginxx::ui::Item&& item, int indentCols) {
+pluginxx::ui::ItemPtr withIndent(pluginxx::ui::ItemPtr item, int indentCols) {
     if (indentCols <= 0) {
-        return std::move(item);
+        return item;
     }
-    pluginxx::ui::Item padding = pluginxx::ui::build::node("Padding");
-    padding.padding            = pluginxx::ui::Edges{
+    auto padding       = std::make_unique<pluginxx::ui::PaddingItem>();
+    padding->padding   = pluginxx::ui::Edges{
         static_cast<double>(indentCols) * pluginxx::ui::gen::kDefaultCellWidth,
         0.0,
         0.0,
         0.0,
     };
-    padding.hasPadding = true;
-    padding.children.push_back(std::move(item));
+    padding->hasPadding = true;
+    padding->children.push_back(std::move(item));
     return padding;
 }
 
@@ -99,12 +97,15 @@ pluginxx::ui::Item withIndent(pluginxx::ui::Item&& item, int indentCols) {
 // 组件桥接 (用组件构建器拼中断块)
 // ---------------------------------------------------------------------------
 
-std::vector<InterruptUiBlock> blocksOf(const std::vector<pluginxx::ui::Item>& items) {
+std::vector<InterruptUiBlock> blocksOf(const std::vector<pluginxx::ui::ItemPtr>& items) {
     std::vector<InterruptUiBlock> out;
     out.reserve(items.size());
     for (const auto& item : items) {
+        if (item == nullptr) {
+            continue;
+        }
         // 组件项 → 中断块 (blockOf 以组件原始 JSON 作 `raw`, 扩展组件字段不丢)
-        out.push_back(blockOf(item));
+        out.push_back(blockOf(*item));
     }
     return out;
 }
@@ -122,8 +123,9 @@ InterruptUiBlock tableBlock(
     using pluginxx::ui::TableColumn;
     using pluginxx::ui::TextValue;
 
-    pluginxx::ui::Item table = pluginxx::ui::build::node("Table");
-    table.header             = true;
+    pluginxx::ui::ItemPtr table = pluginxx::ui::build::node("Table");
+    auto*              tableItem = pluginxx::ui::as<pluginxx::ui::TableItem>(*table);
+    tableItem->header            = true;
     for (const auto& [title, align, width] : columns) {
         TableColumn col;
         col.title = TextValue::of(title);
@@ -134,7 +136,7 @@ InterruptUiBlock tableBlock(
         if (width > 0) {
             col.width = SizeValue::of(static_cast<double>(width));
         }
-        table.columns.push_back(std::move(col));
+        tableItem->columns.push_back(std::move(col));
     }
     for (const auto& row : rows) {
         std::vector<TableCell> cells;
@@ -144,15 +146,15 @@ InterruptUiBlock tableBlock(
             c.text = TextValue::of(cell);
             cells.push_back(std::move(c));
         }
-        table.rows.push_back(std::move(cells));
+        tableItem->rows.push_back(std::move(cells));
     }
-    return contentBlock(std::move(table));
+    return contentBlock(*table);
 }
 
 InterruptUiBlock treeBlock(std::vector<pluginxx::ui::TreeNode> nodes) {
-    pluginxx::ui::Item tree = pluginxx::ui::build::node("Tree");
-    tree.nodes              = std::move(nodes);
-    return contentBlock(std::move(tree));
+    pluginxx::ui::ItemPtr tree     = pluginxx::ui::build::node("Tree");
+    pluginxx::ui::as<pluginxx::ui::TreeItem>(*tree)->nodes = std::move(nodes);
+    return contentBlock(*tree);
 }
 
 InterruptUiBlock meterBlock(
@@ -161,12 +163,13 @@ InterruptUiBlock meterBlock(
     double                                      total,
     std::vector<std::pair<double, std::string>> thresholds
 ) {
-    pluginxx::ui::Item progress = pluginxx::ui::build::progress(value, total, "%");
-    progress.label              = pluginxx::ui::TextValue::of(label);
+    pluginxx::ui::ItemPtr progress = pluginxx::ui::build::progress(value, total, "%");
+    auto* progressItem = pluginxx::ui::as<pluginxx::ui::ProgressItem>(*progress);
+    progressItem->label = pluginxx::ui::TextValue::of(label);
     for (auto& [at, color] : thresholds) {
-        progress.thresholds.push_back(pluginxx::ui::Threshold{at, std::move(color)});
+        progressItem->thresholds.push_back(pluginxx::ui::Threshold{at, std::move(color)});
     }
-    return contentBlock(std::move(progress));
+    return contentBlock(*progress);
 }
 
 // ---------------------------------------------------------------------------
@@ -187,12 +190,14 @@ InterruptUiBlock
     textBlock(std::string text, std::string color, int indent, bool wrap, bool bold, bool dim) {
     // 内容块统一经组件项产出 (与插件 UI 同一套 schema): color/bold/dim/wrap/indent
     // 在描述层都有对应字段, 转换不丢信息
-    pluginxx::ui::Item item = pluginxx::ui::build::text(text);
-    item.color               = color.empty() ? std::string{"normal"} : std::move(color);
-    item.wrap               = wrap;
-    item.bold               = bold;
-    item.dim                = dim;
-    return contentBlock(withIndent(std::move(item), indent));
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::text(text);
+    auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+    textItem->color = color.empty() ? std::string{"normal"} : std::move(color);
+    textItem->wrap  = wrap;
+    textItem->bold  = bold;
+    textItem->dim   = dim;
+    auto padded     = withIndent(std::move(item), indent);
+    return contentBlock(*padded);
 }
 
 InterruptUiBlock textBlockKey(
@@ -218,30 +223,34 @@ InterruptUiBlock textBlockKey(
 }
 
 InterruptUiBlock markdownBlock(std::string markdown, int indent) {
-    pluginxx::ui::Item item = pluginxx::ui::build::markdown(markdown);
-    return contentBlock(withIndent(std::move(item), indent));
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::markdown(markdown);
+    auto padded = withIndent(std::move(item), indent);
+    return contentBlock(*padded);
 }
 
 InterruptUiBlock diffBlock(std::string path, std::string oldStr, std::string newStr) {
-    // 差异对比是客户端专属块（`agentxx.Diff`），字段写进 client 容器
-    pluginxx::ui::Item item = pluginxx::ui::build::node("agentxx.Diff");
-    item.setClientString("path", std::move(path));
-    item.setClientString("oldStr", std::move(oldStr));
-    item.setClientString("newStr", std::move(newStr));
-    return contentBlock(std::move(item));
+    // 差异对比是客户端专属块（`agentxx.Diff`），字段写进 client 容器；
+    // 直接建 ClientItem，不依赖进程里有没有装客户端定义
+    auto item      = std::make_unique<pluginxx::ui::ClientItem>();
+    item->kindText = "agentxx.Diff";
+    item->setClientString("path", std::move(path));
+    item->setClientString("oldStr", std::move(oldStr));
+    item->setClientString("newStr", std::move(newStr));
+    return contentBlock(*item);
 }
 
 InterruptUiBlock separatorBlock(int indent) {
-    pluginxx::ui::Item item = pluginxx::ui::build::divider();
-    return contentBlock(withIndent(std::move(item), indent));
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::divider();
+    auto padded = withIndent(std::move(item), indent);
+    return contentBlock(*padded);
 }
 
 InterruptUiBlock gapBlock(int lines) {
     // 中断描述的空行数按终端行算, 换算成描述层的长度 u (一行 ≈ 格高)
-    pluginxx::ui::Item item = pluginxx::ui::build::gap(
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::gap(
         static_cast<double>(std::max(0, lines)) * pluginxx::ui::gen::kDefaultCellHeight
     );
-    return contentBlock(std::move(item));
+    return contentBlock(*item);
 }
 
 InterruptUiBlock

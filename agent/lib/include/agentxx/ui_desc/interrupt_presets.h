@@ -55,11 +55,9 @@ InterruptUiOption
 /// - 结果块的 `raw` 为组件原始 JSON, 渲染/纯文本降级按描述层解释
 /// - 需要控件 (带 i18n 键) 或中断层专有字段时, 直接构造 [InterruptUiBlock] 与本
 ///   函数产出的块混排即可
-std::vector<InterruptUiBlock> blocksOf(const std::vector<pluginxx::ui::Item>& items);
+std::vector<InterruptUiBlock> blocksOf(const std::vector<pluginxx::ui::ItemPtr>& items);
 
 /// 内容块 (任意组件项; 与 [blocksOf] 的单项等价)
-///
-/// 参数按引用收: `Item` 约 14 KB, 按值传会让每个调用点多留一份临时对象
 InterruptUiBlock contentBlock(const pluginxx::ui::Item& item);
 
 /// 表格块 (中断里的路径/候选项清单等; 表头为字面文本)

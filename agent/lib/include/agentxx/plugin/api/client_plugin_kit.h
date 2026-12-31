@@ -963,8 +963,8 @@ inline asio::awaitable<bool> clientUnregisterContentAsync(Ctx& ctx, std::string_
 /// - dispatch 为 C 回调 (填入 bind_action_handler), 空指针守卫 + 参数解析失败给 {}
 ///   + handler 异常也被忽略并记日志, 不外泄 C 边界
 ///
-/// 按钮是**界面描述层**的组件项 (`pluginxx::ui::Item`, 见 [makeButton]): 动作以
-/// dispatch 形式写进 `item.action`, 客户端按动作通道派发回本控制器的 handler。
+/// 按钮是**界面描述层**的组件项 (`pluginxx::ui::ItemPtr`, 见 [makeButton]): 动作以
+/// dispatch 形式写进 `item->action`, 客户端按动作通道派发回本控制器的 handler。
 /// 组件加载走 kit: 基础 kit 在 `pluginxx::ui::kit`, 本客户端的常用组合在
 /// `agentxx::ui::kit`(生成的 `agentxx/plugin/api/agentxx_ui_kit.g.h`, 自包含)。
  */
@@ -992,7 +992,7 @@ public:
     /// - `color`: 语义色 (空 = 按钮默认色; "accent" / "error" / "hint" 等)
     /// - `variant`: 按钮样式 ("normal" / "full" / "simple"; 空 = normal)
     /// - `args`: 派发时回传给 handler 的参数 (客户端在动作参数里原样带上)
-    pluginxx::ui::Item makeButton(
+    pluginxx::ui::ItemPtr makeButton(
         std::string       label,
         Handler           onClick = nullptr,
         std::string       color    = {},
@@ -1015,9 +1015,11 @@ public:
         params["label"]        = std::move(label);
         params["variant"]      = variant.empty() ? std::string{"normal"} : std::move(variant);
         params["action"]       = pluginxx::ui::dumpAction(action);
-        pluginxx::ui::Item btn = agentxx::ui::kit::button(params);
+        pluginxx::ui::ItemPtr btn = agentxx::ui::kit::button(params);
         if (!color.empty()) {
-            btn.color = std::move(color);
+            if (auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*btn)) {
+                button->color = std::move(color);
+            }
         }
         return btn;
     }
@@ -1261,8 +1263,8 @@ public:
     ///
     /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字，可空
     static std::string blocksJson(
-        const std::vector<pluginxx::ui::Item>& items,
-        const std::string_view                 broadcastsJson = {}
+        const std::vector<pluginxx::ui::ItemPtr>& items,
+        const std::string_view                    broadcastsJson = {}
     ) {
         utilxx_base::Json j     = utilxx_base::Json::object();
         auto              table = detail::objectJsonOf(broadcastsJson);
@@ -1279,11 +1281,11 @@ public:
     /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字，可空
     /// - `dataJson`：插件给这份界面的常量数据，表达式里是 `data`，作用域 `scope:agentxx.data`，可空
     int32_t showItemsOverlay(
-        std::string_view                       title,
-        const std::vector<pluginxx::ui::Item>& items,
-        std::string_view                       optionsJson    = {},
-        std::string_view                       broadcastsJson = {},
-        std::string_view                       dataJson       = {}
+        std::string_view                          title,
+        const std::vector<pluginxx::ui::ItemPtr>& items,
+        std::string_view                          optionsJson    = {},
+        std::string_view                          broadcastsJson = {},
+        std::string_view                          dataJson       = {}
     ) const {
         utilxx_base::Json payload = utilxx_base::Json::object();
         auto              table   = detail::objectJsonOf(broadcastsJson);
@@ -1350,9 +1352,9 @@ public:
 
     /// 工具消息装饰参数 (折叠头标题/摘要 + 展开体组件树)
     struct DecorSpec {
-        std::string                     title;   ///< 折叠头标题 (空 = 原始工具名)
-        std::string                     summary; ///< 折叠头一行摘要 (空 = 参数预览)
-        std::vector<pluginxx::ui::Item> items;       ///< 展开体组件树
+        std::string                          title;   ///< 折叠头标题 (空 = 原始工具名)
+        std::string                          summary; ///< 折叠头一行摘要 (空 = 参数预览)
+        std::vector<pluginxx::ui::ItemPtr>   items;   ///< 展开体组件树
         /// 展开体里 `$bind` 用的名字 (`{"名字": "广播 id"}`，可空)
         utilxx_base::Json               broadcasts = utilxx_base::Json::object();
         /// 这份装饰自己的常量数据 (表达式里是 `data`，作用域 `scope:agentxx.data`，可空)
