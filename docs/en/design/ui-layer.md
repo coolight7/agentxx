@@ -40,15 +40,18 @@ Library CMake targets: `cxx_pluginxx_ui` (headers only) and `cxx_pluginxx_ui_sta
 `agent/plugins` (standalone dynamic library plugins) link the static variant, so plugins can use the
 description layer and kit directly instead of hand-writing component JSON.
 
-> **`Item` is large now (about 14 KB)**: after the gesture callbacks were added, every `Item`
-> carries close to a hundred `Action` fields. Pass it by reference or rvalue reference, never by
-> value — MSVC reserves one parameter temporary per by-value call site, so a function with many
-> branches ends up with a stack frame of 600 KB or more and overflows the stack
-> (`withIndentColumns` in `interrupt_ui.cpp` did exactly that). Rebuild the plugin dynamic libraries
-> after upgrading the library (`agent/script/build_plugins`): a plugin links the description layer
-> statically into its DLL, so its headers and that static library must be the same version — when an
-> incremental build skips the recompile the two get mixed (`agentxx_ggml` read the wrong memory
-> in `Action::empty()` because of that).
+> **Component items are split into subclasses by kind and owned through `ItemPtr`
+> (`std::unique_ptr<Item>`)**: `Item` only keeps the common fields (`kind` / `id` / `fallback` /
+> `foreign` / `visible` / `action` / `children` / `binds` / `valueNodes`), and each kind's own fields
+> live in its `XxxItem` subclass in `gen/model.g.h` (member names = JSON field names). Parsing,
+> builders and kit all hand back `ItemPtr`; read fields through `as<XxxItem>(item)`, `item.kind` is
+> the `BlockKind` enum and `kindName()` gives the canonical name. Component items are never passed or
+> stored by value.
+> Rebuild the plugin dynamic libraries after upgrading the library
+> (`agent/script/build_plugins`): a plugin links the description layer statically into its DLL, so
+> its headers and that static library must be the same version — when an incremental build skips the
+> recompile the two get mixed (`agentxx_ggml` read the wrong memory in `Action::empty()` because of
+> that).
 
 ---
 
@@ -97,10 +100,15 @@ start one. The plugin only states "is it running", never pushes content per fram
 
 `uiApiVersion` 6 adds three optional gesture and pointer blocks (`GestureDetector` /
 `GestureListener` / `MouseRegion`): single tap, double tap, long press, secondary tap, drag, pan,
-scale, pressure and hover callbacks are all `action`s, which is why `Item` gained many fields. A
-terminal does not handle pointer events, so the adapt rule is `flatten` — all three blocks only
-expand their child and the callbacks have no effect, and `kTuiBlockNames` stays unchanged. The
-library has no builders for them; a plugin sets `Item.kind` directly.
+scale, pressure and hover callbacks are all `action`s. A terminal does not handle pointer events,
+so the adapt rule is `flatten` — all three blocks only expand their child and the callbacks have no
+effect, and `kTuiBlockNames` stays unchanged. The library has no builders for them; a plugin builds
+one with `build::node("GestureDetector")` and then writes its fields.
+
+`uiApiVersion` 7 splits the component model into subclasses by kind (see §1) and adds the optional
+`ValueScope` block (declares a set of named values for a subtree, adapt rule `flatten`: the
+terminal only expands the children, so `kTuiBlockNames` stays unchanged); the default of
+`Spinner.color` becomes `hint`.
 
 How the terminal draws list blocks (`renderListBlock`; all GUI differences are here):
 
@@ -153,8 +161,10 @@ its client definition:
   base table first, then the installed definition); the renderer only maps strings
   (`uiRoleColor()` / `itemColor()` / `buttonRoleOf()`) and does not validate them.
 
-When building content, write client-only block fields through `Item::setClientString()` and
-friends; read them through `item.clientString("path")` — do not assemble `ClientField` by hand.
+When building content, client-only blocks are `ClientItem` (build one with
+`build::node("agentxx.Diff")`, or construct `ClientItem` directly); write their fields through
+`setClientString()` and friends; read them through `as<ClientItem>(item)->clientString("path")` —
+do not assemble `ClientField` by hand.
 
 Another client's blocks (`<client>.<name>`) are ignored as a whole: no `fallback`, no child blocks,
 and they are not part of the capability list. Only unknown blocks inside our own namespace are
@@ -206,7 +216,7 @@ The TUI reports capabilities (`tuiUiCapabilities()`) from the same source used b
 
 ```jsonc
 {
-  "apiVersion": 6,
+  "apiVersion": 7,
   "kind": "tui",
   "blocks": ["Text", "Divider", "…"],     // actually supported (<= kTuiBlockNames)
   "controls": ["buttons", "select", "checkbox", "switch", "text", "number", "password"],
@@ -254,7 +264,7 @@ resolves to the node's own `fallback`.
 
 ```c++
 // ui_components.cpp: adapt before rendering (the result only contains supported components)
-std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>& items);
+std::vector<pluginxx::ui::ItemPtr> adaptItems(const std::vector<pluginxx::ui::ItemPtr>& items);
 ```
 
 - The adaptation rules live in the `adapt` section of the library's `schema/ui.def.json` and are
@@ -272,9 +282,9 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 | Base kit (library) | `pluginxx::ui::kit` | `title` / `hint` / `text` / `badge` / `icon` / `gap` / `divider` / `button` / `themeScope` / `actionsRow` / `card` / `listRow` / `section` / `kv` / `table` / `tree` / `sparkline` / `progressRow` / `slot` / `textVar` / `varValue` + `cols` / `rows` |
 | Extension kit (this project) | `agentxx::ui::kit` | everything above plus agentxx styling and common combinations: `card` / `listRow` (tighter terminal spacing), `progressRow` (percent by default), `toolCallRow`, `thinkingBlock`, `sessionStats`, `pathDiffRow`, `diagramBlock`, `interruptRow` |
 
-- Plugins use `agentxx::ui::Item` / `agentxx::ui::build::button` / `agentxx::ui::kit::toolCallRow`
-  (`agentxx::ui` exposes the same names as `pluginxx::ui`; the extension kit lives in
-  `agentxx::ui::kit`).
+- Plugins use `agentxx::ui::ItemPtr` / `agentxx::ui::build::button` / `agentxx::ui::kit::toolCallRow`
+  (builders and kit all return `ItemPtr`; `agentxx::ui` exposes the same names as `pluginxx::ui`; the
+  extension kit lives in `agentxx::ui::kit`).
 - The kit only loads definitions and contains no logic. Parameters are passed as
   `utilxx_base::Json` objects, keys are parameter names.
 - Passing `env` (capability summary) lets the kit pick a better variant (for example `pathDiffRow`
@@ -411,8 +421,8 @@ cannot drift apart.
 On the C++ side the builders can produce bindings instead of hand-written JSON:
 
 ```c++
-pluginxx::ui::Item header = build::collapse("model:qwen", "qwen · running", {}, false);
-header.binds.push_back(
+pluginxx::ui::ItemPtr header = build::collapse("model:qwen", "qwen · running", nullptr, false);
+header->binds.push_back(
     build::bind("loading", {}, "lookup(m.models, \"name\", \"qwen\").running")
 );
 ```

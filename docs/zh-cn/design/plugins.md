@@ -1181,7 +1181,7 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
 
   ```c++
   using namespace pluginxx::ui;
-  std::vector<Item> items;
+  std::vector<ItemPtr> items;
   items.push_back(build::title("System"));
   items.push_back(agentxx::ui::kit::sessionStats({{"columns", columns}, {"rows", rows}}));
   items.push_back(agentxx::ui::kit::toolCallRow({{"name", "grep"},
@@ -1414,7 +1414,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
          ctx, "agentxx_filesystem_edit", "Edit",
          {
              .summary = [](const ToolRowInput& in) { ... },   // 折叠头一行 (空 = 默认渲染)
-             .body    = [](const ToolRowInput& in, std::vector<pluginxx::ui::Item>& items) { ... },
+             .body    = [](const ToolRowInput& in, utilxx_base::Json& blocks) { ... },
          }));
      ```
      两条表调用都要等, 所以写在 client `start` 的协程里 (`finishLater` + `ctx.spawn`);
@@ -1483,7 +1483,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 5. **items 渲染与中断内容的复用边界 (重构后)**：
    - **同一份描述层**：插件的 `items` (面板/Info 段/工具装饰/overlay) 与中断描述
      的内容块 (`agent/lib/include/agentxx/ui_desc/interrupt_ui.h`) 都是
-     `cxx_pluginxx_ui` 的组件项 `pluginxx::ui::Item`，在 TUI 侧共用同一套渲染实现
+     `cxx_pluginxx_ui` 的组件项（`pluginxx::ui::ItemPtr`，按 kind 拆分的子类见 `ui-layer.md` §1），在 TUI 侧共用同一套渲染实现
      [ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)，
      渲染产出"行模型"，渲染与高度估算同源；`color` 取色 / 按钮配色 / `Diff` 渲染
      在客户端自己的映射表里，见 [plugin_ui_items.h](/agent/client/include/agentxx-client/io/tui/plugin_ui_items.h)。

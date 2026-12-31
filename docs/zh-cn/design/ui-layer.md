@@ -33,10 +33,12 @@
 `agent/lib`、`agent/client`、`agent/test` 与 `agent/plugins` 下的独立动态库插件都已链接静态变体，
 插件可以直接用描述层与 kit，不必手写组件 JSON。
 
-> **`Item` 已经很大（约 14 KB）**：补齐手势回调后每个 `Item` 带近百个 `Action` 字段。
-> 函数的参数与返回值一律用引用或右值引用，不要按值传——按值传时 MSVC 会为每个调用点各留一份
-> 参数临时对象，分支多的函数栈帧会涨到 600 KB 以上并直接栈溢出，`interrupt_ui.cpp` 的
-> `withIndentColumns` 就是这样。库升级后插件动态库要用 `agent/script/build_plugins` 重新编译：
+> **组件项按 kind 拆成子类，由 `ItemPtr`（`std::unique_ptr<Item>`）持有**：`Item` 只留公共字段
+> （`kind` / `id` / `fallback` / `foreign` / `visible` / `action` / `children` / `binds` /
+> `valueNodes`），各 kind 自己的字段在 `gen/model.g.h` 的 `XxxItem` 子类里（成员名 = JSON 字段名）；
+> 解析、构建器与 kit 一律交回 `ItemPtr`，读字段先用 `as<XxxItem>(item)` 取子类，`item.kind` 是
+> `BlockKind` 枚举，规范名用 `kindName()`。组件项不再按值传递或存放。
+> 库升级后插件动态库要用 `agent/script/build_plugins` 重新编译：
 > 插件把描述层静态链接进自己的 DLL，头文件与静态库必须是同一个版本，增量编译漏掉重编时两者会
 > 混在一起，`agentxx_ggml` 就因此在 `Action::empty()` 上读到错位内存。
 
@@ -78,9 +80,13 @@
 插件只说"是否在运行"，不按帧推内容。
 
 `uiApiVersion` 6 补了手势与指针相关的三个可选块：`GestureDetector` / `GestureListener` /
-`MouseRegion`。单击、双击、长按、右键、拖动、平移、缩放、压感与悬停的回调都写成 `action`，
-`Item` 的字段因此变多。终端不处理指针事件，适配规则是 `flatten`——三个块只展开子块，
-回调不生效，`kTuiBlockNames` 不用改；库没有对应的构建器，插件直接写 `Item.kind`。
+`MouseRegion`。单击、双击、长按、右键、拖动、平移、缩放、压感与悬停的回调都写成 `action`。
+终端不处理指针事件，适配规则是 `flatten`——三个块只展开子块，回调不生效，`kTuiBlockNames`
+不用改；库没有对应的构建器，插件用 `build::node("GestureDetector")` 建出来再写字段。
+
+`uiApiVersion` 7 按 kind 把组件模型拆成子类（见 §1），并新增可选块 `ValueScope`（在子树里声明一组
+具名值，适配规则 `flatten`：终端只展开子块，`kTuiBlockNames` 不用改）；`Spinner.color` 的缺省值
+改为 `hint`。
 
 `ListViewBase` / `ListView` 两个列表块在终端的方式见 `renderListBlock`，与 GUI 的差别都在这里：
 
@@ -123,8 +129,9 @@
 别的客户端的块，也就是 `<客户端>.<名字>` 这类名字，整块忽略：不走 `fallback`、不展开子块，也不进能力段；
 本客户端命名空间里不认识的块才按“未识别组件”处理，有 `fallback` 就画它。
 
-拼内容时写专属块的字段用 `Item::setClientString()` 这类方法，字段名与类型按定义表；渲染层
-取值用 `item.clientString("path")`，不要自己拼 `ClientField`。
+拼内容时专属块是 `ClientItem`（`build::node("agentxx.Diff")` 建出来，或直接建 `ClientItem`），
+写字段用它的 `setClientString()` 这类方法，字段名与类型按定义表；渲染层取值用
+`as<ClientItem>(item)->clientString("path")`，不要自己拼 `ClientField`。
 
 ### 2.2 声明了但终端不生效的字段
 
@@ -166,7 +173,7 @@ TUI 客户端上报的能力由 `tuiUiCapabilities()` 给出，与渲染前 `ada
 
 ```jsonc
 {
-  "apiVersion": 6,
+  "apiVersion": 7,
   "kind": "tui",
   "blocks": ["Text", "Divider", "…"],     // 实际支持（<= kTuiBlockNames）
   "controls": ["buttons", "select", "checkbox", "switch", "text", "number", "password"],
@@ -211,7 +218,7 @@ items.push_back(agentxx::ui::kit::listRow({{"title", "切歌次数"}}, ctx.kitEn
 
 ```c++
 // ui_components.cpp: 渲染前统一适配（结果只含本客户端支持的组件）
-std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>& items);
+std::vector<pluginxx::ui::ItemPtr> adaptItems(const std::vector<pluginxx::ui::ItemPtr>& items);
 ```
 
 - 适配规则表在库的 `schema/ui.def.json` 的 `adapt` 段，由生成器产出，两个绑定同一份；
@@ -226,8 +233,8 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 | 基础 kit（库） | `pluginxx::ui::kit` | `title` / `hint` / `text` / `badge` / `icon` / `gap` / `divider` / `button` / `themeScope` / `actionsRow` / `card` / `listRow` / `section` / `kv` / `table` / `tree` / `sparkline` / `progressRow` / `slot` / `textVar` / `varValue` + `cols` / `rows` |
 | 扩展 kit（本项目） | `agentxx::ui::kit` | 上面全部 + agentxx 风格的覆盖与常用组合：`card` / `listRow`（终端留白更紧）、`progressRow`（默认按百分比）、`toolCallRow`、`thinkingBlock`、`sessionStats`、`pathDiffRow`、`diagramBlock`、`interruptRow` |
 
-- 插件写 `agentxx::ui::Item` / `agentxx::ui::build::button` / `agentxx::ui::kit::toolCallRow`：
-  `agentxx::ui` 与 `pluginxx::ui` 是同一批名字，扩展 kit 在 `agentxx::ui::kit`；
+- 插件写 `agentxx::ui::ItemPtr` / `agentxx::ui::build::button` / `agentxx::ui::kit::toolCallRow`：
+  构建器与 kit 各处返回 `ItemPtr`，`agentxx::ui` 与 `pluginxx::ui` 是同一批名字，扩展 kit 在 `agentxx::ui::kit`；
 - kit 只加载、不含逻辑；参数用 `utilxx_base::Json` 对象传，键即参数名；
 - 传 `env`（能力摘要）时 kit 会挑更合适的变体，例如目标不支持 `Diff` 时
   `pathDiffRow` 退化成等宽文本；不传就是中立描述，由客户端 `adapt` 统一处理；
@@ -345,8 +352,8 @@ kit 里用 `detail::inputIdsOfTable(表)` 从同一张“短名 → 广播 id”
 C++ 侧用构建器拼绑定，不必手写 JSON：
 
 ```c++
-pluginxx::ui::Item header = build::collapse("model:qwen", "qwen · 运行中", {}, false);
-header.binds.push_back(
+pluginxx::ui::ItemPtr header = build::collapse("model:qwen", "qwen · 运行中", nullptr, false);
+header->binds.push_back(
     build::bind("loading", {}, "lookup(m.models, \"name\", \"qwen\").running")
 );
 ```
