@@ -27,6 +27,8 @@
 #include "utilxx_base/env.h"
 #include "utilxx_base/string_util.h"
 
+#include "pluginxx/ui.h"
+
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -1573,22 +1575,28 @@ void testRouterQuota() {
 
 /// 组件树里全部可见文本 (面板断言用; 递归)
 void collectTexts(const pluginxx::ui::Item& item, std::vector<std::string>& out) {
-    if (item.kind == "Text") {
-        const std::string text = item.text.resolve();
+    if (const auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(item)) {
+        const std::string text = textItem->text.resolve();
         if (!text.empty()) {
             out.push_back(text);
         }
     }
     for (const auto& child : item.children) {
-        collectTexts(child, out);
+        if (child != nullptr) {
+            collectTexts(*child, out);
+        }
     }
 }
 
 /// 组件树里有没有包含某段文字的文本
-bool anyTextContains(const std::vector<pluginxx::ui::Item>& items, std::string_view needle) {
+bool anyTextContains(
+    const std::vector<pluginxx::ui::ItemPtr>& items, std::string_view needle
+) {
     std::vector<std::string> texts;
     for (const auto& item : items) {
-        collectTexts(item, texts);
+        if (item != nullptr) {
+            collectTexts(*item, texts);
+        }
     }
     for (const auto& text : texts) {
         if (contains(text, needle)) {
@@ -1600,20 +1608,20 @@ bool anyTextContains(const std::vector<pluginxx::ui::Item>& items, std::string_v
 
 /// 组件树里有没有某种组件 (面板样式断言用; 递归)
 bool anyKindOf(const pluginxx::ui::Item& item, std::string_view kind) {
-    if (item.kind == kind) {
+    if (item.kindName() == kind) {
         return true;
     }
     for (const auto& child : item.children) {
-        if (anyKindOf(child, kind)) {
+        if (child != nullptr && anyKindOf(*child, kind)) {
             return true;
         }
     }
     return false;
 }
 
-bool anyKindOf(const std::vector<pluginxx::ui::Item>& items, std::string_view kind) {
+bool anyKindOf(const std::vector<pluginxx::ui::ItemPtr>& items, std::string_view kind) {
     for (const auto& item : items) {
-        if (anyKindOf(item, kind)) {
+        if (item != nullptr && anyKindOf(*item, kind)) {
             return true;
         }
     }
@@ -1621,24 +1629,34 @@ bool anyKindOf(const std::vector<pluginxx::ui::Item>& items, std::string_view ki
 }
 
 /// 文本完全等于 `text` 的文本项 (没找到返回 nullptr)
-const pluginxx::ui::Item* findTextEqual(const pluginxx::ui::Item& item, std::string_view text) {
-    if (item.kind == "Text" && item.text.resolve() == text) {
-        return &item;
+const pluginxx::ui::TextItem* findTextEqual(
+    const pluginxx::ui::Item& item, std::string_view text
+) {
+    if (const auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(item)) {
+        if (textItem->text.resolve() == text) {
+            return textItem;
+        }
     }
     for (const auto& child : item.children) {
-        if (const auto* hit = findTextEqual(child, text)) {
+        if (child == nullptr) {
+            continue;
+        }
+        if (const auto* hit = findTextEqual(*child, text)) {
             return hit;
         }
     }
     return nullptr;
 }
 
-const pluginxx::ui::Item* findTextEqual(
-    const std::vector<pluginxx::ui::Item>& items,
-    std::string_view                       text
+const pluginxx::ui::TextItem* findTextEqual(
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    std::string_view                          text
 ) {
     for (const auto& item : items) {
-        if (const auto* hit = findTextEqual(item, text)) {
+        if (item == nullptr) {
+            continue;
+        }
+        if (const auto* hit = findTextEqual(*item, text)) {
             return hit;
         }
     }
@@ -1646,27 +1664,35 @@ const pluginxx::ui::Item* findTextEqual(
 }
 
 /// 包含某段文字的文本项 (没找到返回 nullptr; 指针指向传入的组件树)
-const pluginxx::ui::Item* findTextContaining(
+const pluginxx::ui::TextItem* findTextContaining(
     const pluginxx::ui::Item& item,
     std::string_view          needle
 ) {
-    if (item.kind == "Text" && contains(item.text.resolve(), needle)) {
-        return &item;
+    if (const auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(item)) {
+        if (contains(textItem->text.resolve(), needle)) {
+            return textItem;
+        }
     }
     for (const auto& child : item.children) {
-        if (const auto* hit = findTextContaining(child, needle)) {
+        if (child == nullptr) {
+            continue;
+        }
+        if (const auto* hit = findTextContaining(*child, needle)) {
             return hit;
         }
     }
     return nullptr;
 }
 
-const pluginxx::ui::Item* findTextContaining(
-    const std::vector<pluginxx::ui::Item>& items,
-    std::string_view                       needle
+const pluginxx::ui::TextItem* findTextContaining(
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    std::string_view                          needle
 ) {
     for (const auto& item : items) {
-        if (const auto* hit = findTextContaining(item, needle)) {
+        if (item == nullptr) {
+            continue;
+        }
+        if (const auto* hit = findTextContaining(*item, needle)) {
             return hit;
         }
     }
@@ -1917,7 +1943,7 @@ void testPanelItems() {
     if (subtitleItem != nullptr) {
         XX_TEST_EXPECT_EQ(subtitleItem->color, std::string{"hint"});
         // 只 hint 色, 不再叠加 dim —— caption 会让副标题比 `|- ` 前缀还暗一档
-        XX_TEST_EXPECT_TRUE(subtitleItem->textType != std::string{"caption"});
+        XX_TEST_EXPECT_TRUE(subtitleItem->type != std::string{"caption"});
     }
     // 会话 id 独占一行: hint 色且允许折行 (窄栏里按两行显示, 不能截成半截)
     const auto* idItem = findTextEqual(items, "id G1");
@@ -1944,13 +1970,13 @@ void testPanelItems() {
     XX_TEST_EXPECT_TRUE(personaDetail != nullptr);
     if (personaDetail != nullptr) {
         XX_TEST_EXPECT_EQ(personaDetail->color, std::string{"hint"});
-        XX_TEST_EXPECT_TRUE(personaDetail->textType != std::string{"caption"});
+        XX_TEST_EXPECT_TRUE(personaDetail->type != std::string{"caption"});
     }
     const auto* promptItem = findTextContaining(items, "你是 QQ 群里的助手");
     XX_TEST_EXPECT_TRUE(promptItem != nullptr);
     if (promptItem != nullptr) {
         XX_TEST_EXPECT_EQ(promptItem->color, std::string{"hint"});
-        XX_TEST_EXPECT_TRUE(promptItem->textType != std::string{"caption"});
+        XX_TEST_EXPECT_TRUE(promptItem->type != std::string{"caption"});
     }
 
     // 账号段: 每行一个账号, 标题同样是 `标题: 数量`
@@ -1963,7 +1989,7 @@ void testPanelItems() {
     XX_TEST_EXPECT_TRUE(statsItem != nullptr);
     if (statsItem != nullptr) {
         XX_TEST_EXPECT_EQ(statsItem->color, std::string{"hint"});
-        XX_TEST_EXPECT_TRUE(statsItem->textType != std::string{"caption"});
+        XX_TEST_EXPECT_TRUE(statsItem->type != std::string{"caption"});
     }
 
     // 空闲会话不转圈: 左侧用占位点, 右侧排队数为 0

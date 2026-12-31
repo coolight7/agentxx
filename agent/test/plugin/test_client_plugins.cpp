@@ -66,7 +66,12 @@ int g_client_plugin_failed = 0;
 ///
 /// 值位置求值后保留原类型（`{"var": …}` 是数字就写成数字），断言不想关心 JSON 类型时用它。
 static std::string uiTextOf(const utilxx_base::Json& node) {
-    return pluginxx::ui::parseBlock(node).text.fallback;
+    const auto item = pluginxx::ui::parseBlock(node);
+    if (item == nullptr) {
+        return {};
+    }
+    const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+    return text == nullptr ? std::string{} : text->text.fallback;
 }
 
 /// 等待若干毫秒 (工具语义渲染请求投递到 io 线程后等待其完成)
@@ -1584,7 +1589,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             return false;
         }
         const auto& first = info->document->blocks.front();
-        return first.kind == "Text" && first.text.fallback == "Turns: 1";
+        if (first == nullptr) {
+            return false;
+        }
+        const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*first);
+        return text != nullptr && text->text.fallback == "Turns: 1";
     }));
     XX_TEST_EXPECT_TRUE(adapter->contentUpdated() >= 1);
 
@@ -3776,13 +3785,20 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         );
         XX_TEST_EXPECT_TRUE(!ctl.empty());
         XX_TEST_EXPECT_EQ(ctl.size(), 2U);
-        XX_TEST_EXPECT_EQ(btn.kind, std::string{"Button"});
-        XX_TEST_EXPECT_EQ(btn.label.fallback, std::string{"Go"});
-        XX_TEST_EXPECT_EQ(btn.color, std::string{"accent"});
-        XX_TEST_EXPECT_EQ(btn.variant, std::string{"normal"});
-        XX_TEST_EXPECT_TRUE(btn.action.kind == pluginxx::ui::Action::Kind::Call);
-        XX_TEST_EXPECT_TRUE(btn.action.name.rfind("act_", 0) == 0);
-        XX_TEST_EXPECT_EQ(btn.action.argsJson, std::string{R"({"k":1})"});
+        XX_TEST_EXPECT_TRUE(btn != nullptr);
+        if (btn != nullptr) {
+            const auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*btn);
+            XX_TEST_EXPECT_TRUE(button != nullptr);
+            if (button != nullptr) {
+                XX_TEST_EXPECT_EQ(std::string{btn->kindName()}, std::string{"Button"});
+                XX_TEST_EXPECT_EQ(button->label.fallback, std::string{"Go"});
+                XX_TEST_EXPECT_EQ(button->color, std::string{"accent"});
+                XX_TEST_EXPECT_EQ(button->variant, std::string{"normal"});
+                XX_TEST_EXPECT_TRUE(btn->action.kind == pluginxx::ui::Action::Kind::Call);
+                XX_TEST_EXPECT_TRUE(btn->action.name.rfind("act_", 0) == 0);
+                XX_TEST_EXPECT_EQ(btn->action.argsJson, std::string{R"({"k":1})"});
+            }
+        }
         // dispatch 固定 id
         AgentxxUiActionContext ctxA{};
         ctxA.version     = 1;
@@ -3795,8 +3811,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         // dispatch 自增 id (args 原样转发)
         AgentxxUiActionContext ctxB{};
         ctxB.version         = 1;
-        std::string bIdStr   = btn.action.name;
-        std::string bArgsStr = btn.action.argsJson;
+        std::string bIdStr   = btn->action.name;
+        std::string bArgsStr = btn->action.argsJson;
         auto        bIdSv = agentxx::plugin::PluginStringView::from(bIdStr.data(), bIdStr.size());
         auto bArgsSv   = agentxx::plugin::PluginStringView::from(bArgsStr.data(), bArgsStr.size());
         ctxB.action_id = bIdSv;

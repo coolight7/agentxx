@@ -29,7 +29,7 @@ int g_ui_items_failed = 0;
 namespace agentxx {
 namespace test {
 
-using pluginxx::ui::Item;
+using pluginxx::ui::ItemPtr;
 using pluginxx::ui::SizeValue;
 using pluginxx::ui::TableCell;
 using pluginxx::ui::TableColumn;
@@ -44,13 +44,17 @@ bool has(std::string_view haystack, std::string_view needle) {
 }
 
 /// 一个两列一行的表格组件项
-Item sampleTable() {
-    Item table   = pluginxx::ui::build::node("Table");
-    table.header = true;
-    table.columns.push_back(TableColumn{TextValue::of("Path"), "start", SizeValue::autoValue(), {}}
+ItemPtr sampleTable() {
+    auto  table      = pluginxx::ui::build::node("Table");
+    auto* tableItem  = pluginxx::ui::as<pluginxx::ui::TableItem>(*table);
+    tableItem->header = true;
+    tableItem->columns.push_back(
+        TableColumn{TextValue::of("Path"), "start", SizeValue::autoValue(), {}}
     );
-    table.columns.push_back(TableColumn{TextValue::of("Scope"), "end", SizeValue::of(6), {}});
-    table.rows.push_back({
+    tableItem->columns.push_back(
+        TableColumn{TextValue::of("Scope"), "end", SizeValue::of(6), {}}
+    );
+    tableItem->rows.push_back({
         TableCell{TextValue::of("a.txt"), {}, {}},
         TableCell{TextValue::of("write"), {}, {}},
     });
@@ -68,122 +72,144 @@ TestResult testUiItems() {
     // ---------------- 块 → 组件项 (itemOf) ----------------
     {
         InterruptUiBlock b;
-        b.kind          = "text";
-        b.text          = "hello";
-        b.color         = "accent";
-        b.bold          = true;
-        b.wrap          = true;
+        b.kind  = "text";
+        b.text  = "hello";
+        b.color = "accent";
+        b.bold  = true;
+        b.wrap  = true;
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Text"});
-            XX_TEST_EXPECT_EQ(item->text.fallback, std::string{"hello"});
-            XX_TEST_EXPECT_EQ(item->color, std::string{"accent"});
-            XX_TEST_EXPECT_TRUE(item->bold);
-            XX_TEST_EXPECT_TRUE(item->wrap);
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Text"});
+            const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+            XX_TEST_EXPECT_TRUE(text != nullptr);
+            if (text) {
+                XX_TEST_EXPECT_EQ(text->text.fallback, std::string{"hello"});
+                XX_TEST_EXPECT_EQ(text->color, std::string{"accent"});
+                XX_TEST_EXPECT_TRUE(text->bold);
+                XX_TEST_EXPECT_TRUE(text->wrap);
+            }
         }
     }
     {
         // i18n 键: 文本块带 textKey 时用 TextValue 的 key 保存 (客户端词表解析)
         InterruptUiBlock b;
-        b.kind          = "text";
-        b.textKey       = "interrupt.header";
-        b.text          = "Header";
+        b.kind    = "text";
+        b.textKey = "interrupt.header";
+        b.text    = "Header";
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->text.key, std::string{"interrupt.header"});
-            XX_TEST_EXPECT_EQ(item->text.fallback, std::string{"Header"});
+            const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+            XX_TEST_EXPECT_TRUE(text != nullptr);
+            if (text) {
+                XX_TEST_EXPECT_EQ(text->text.key, std::string{"interrupt.header"});
+                XX_TEST_EXPECT_EQ(text->text.fallback, std::string{"Header"});
+            }
         }
     }
     {
         // 缩进: 描述层没有 indent 字段, 用 Padding 容器表达 (u 由客户端换算)
         InterruptUiBlock b;
-        b.kind          = "text";
-        b.text          = "indented";
-        b.indent        = 2;
+        b.kind   = "text";
+        b.text   = "indented";
+        b.indent = 2;
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Padding"});
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Padding"});
             XX_TEST_EXPECT_EQ(item->children.size(), size_t{1});
-            XX_TEST_EXPECT_TRUE(item->padding.left > 0.0);
+            const auto* padding = pluginxx::ui::as<pluginxx::ui::PaddingItem>(*item);
+            XX_TEST_EXPECT_TRUE(padding != nullptr && padding->padding.left > 0.0);
         }
     }
     {
         InterruptUiBlock b;
-        b.kind          = "gap";
-        b.lines         = 2;
+        b.kind  = "gap";
+        b.lines = 2;
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Gap"});
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Gap"});
+            const auto* gap = pluginxx::ui::as<pluginxx::ui::GapItem>(*item);
             // 两行 → 两个格高 (默认 20u)
-            XX_TEST_EXPECT_TRUE(item->size.value >= 2.0 * pluginxx::ui::gen::kDefaultCellHeight);
+            XX_TEST_EXPECT_TRUE(
+                gap != nullptr
+                && gap->size.value >= 2.0 * pluginxx::ui::gen::kDefaultCellHeight
+            );
         }
     }
     {
         InterruptUiBlock b;
-        b.kind          = "separator";
+        b.kind  = "separator";
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value() && item->kind == "Divider");
+        XX_TEST_EXPECT_TRUE(item != nullptr && item->kind == pluginxx::ui::BlockKind::Divider);
     }
     {
         InterruptUiBlock b;
-        b.kind          = "diff";
-        b.path          = "a.cpp";
-        b.oldStr        = "x";
-        b.newStr        = "y";
+        b.kind   = "diff";
+        b.path   = "a.cpp";
+        b.oldStr = "x";
+        b.newStr = "y";
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"agentxx.Diff"});
-            XX_TEST_EXPECT_EQ(item->clientString("path"), std::string_view{"a.cpp"});
-            XX_TEST_EXPECT_EQ(item->clientString("oldStr"), std::string_view{"x"});
-            XX_TEST_EXPECT_EQ(item->clientString("newStr"), std::string_view{"y"});
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"agentxx.Diff"});
+            const auto* diff = pluginxx::ui::as<pluginxx::ui::ClientItem>(*item);
+            XX_TEST_EXPECT_TRUE(diff != nullptr);
+            if (diff) {
+                XX_TEST_EXPECT_EQ(diff->clientString("path"), std::string_view{"a.cpp"});
+                XX_TEST_EXPECT_EQ(diff->clientString("oldStr"), std::string_view{"x"});
+                XX_TEST_EXPECT_EQ(diff->clientString("newStr"), std::string_view{"y"});
+            }
         }
     }
     {
         // markdown 块
         InterruptUiBlock b;
-        b.kind          = "markdown";
-        b.text          = "# title";
+        b.kind  = "markdown";
+        b.text  = "# title";
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Markdown"});
-            XX_TEST_EXPECT_EQ(item->markdown, std::string{"# title"});
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Markdown"});
+            const auto* markdown = pluginxx::ui::as<pluginxx::ui::MarkdownItem>(*item);
+            XX_TEST_EXPECT_TRUE(markdown != nullptr && markdown->text == "# title");
         }
     }
     {
         // 控件: 形态/标签/说明/候选项原值/缺省值/数值范围都进描述层
         InterruptUiBlock b;
-        b.kind          = "control";
-        b.id            = "level";
-        b.control       = "number";
-        b.label         = "Level";
-        b.help          = "1..5";
-        b.defaultValue  = 3;
-        b.integer       = true;
-        b.hasMin        = true;
-        b.minValue      = 1.0;
-        b.hasMax        = true;
-        b.maxValue      = 5.0;
-        b.step          = 2.0;
+        b.kind         = "control";
+        b.id           = "level";
+        b.control      = "number";
+        b.label        = "Level";
+        b.help         = "1..5";
+        b.defaultValue = 3;
+        b.integer      = true;
+        b.hasMin       = true;
+        b.minValue     = 1.0;
+        b.hasMax       = true;
+        b.maxValue     = 5.0;
+        b.step         = 2.0;
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Control"});
-            XX_TEST_EXPECT_EQ(item->id, std::string{"level"});
-            XX_TEST_EXPECT_EQ(item->control, std::string{"number"});
-            XX_TEST_EXPECT_EQ(item->label.fallback, std::string{"Level"});
-            XX_TEST_EXPECT_EQ(item->help.fallback, std::string{"1..5"});
-            XX_TEST_EXPECT_EQ(item->valueJson, std::string{"3"});
-            XX_TEST_EXPECT_TRUE(item->integer);
-            XX_TEST_EXPECT_TRUE(item->hasMin && item->hasMax);
-            XX_TEST_EXPECT_EQ(item->minValue, 1.0);
-            XX_TEST_EXPECT_EQ(item->maxValue, 5.0);
-            XX_TEST_EXPECT_EQ(item->step, 2.0);
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Control"});
+            const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+            XX_TEST_EXPECT_TRUE(control != nullptr);
+            if (control) {
+                XX_TEST_EXPECT_EQ(item->id, std::string{"level"});
+                XX_TEST_EXPECT_EQ(control->control, std::string{"number"});
+                XX_TEST_EXPECT_EQ(control->label.fallback, std::string{"Level"});
+                XX_TEST_EXPECT_EQ(control->help.fallback, std::string{"1..5"});
+                XX_TEST_EXPECT_EQ(control->value, std::string{"3"});
+                XX_TEST_EXPECT_TRUE(control->integer);
+                XX_TEST_EXPECT_TRUE(control->hasMin && control->hasMax);
+                XX_TEST_EXPECT_EQ(control->min, 1.0);
+                XX_TEST_EXPECT_EQ(control->max, 5.0);
+                XX_TEST_EXPECT_EQ(control->step, 2.0);
+            }
         }
     }
     {
@@ -195,55 +221,79 @@ TestResult testUiItems() {
         b.options.push_back(InterruptUiOption{Json("true"), {}, "interrupt.yes", {}});
         b.options.push_back(InterruptUiOption{Json(false), "No", {}, "error"});
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->options.size(), size_t{2});
-            // 候选项原值是"紧凑 JSON 文本": 存字符串就带引号, 存布尔就不带
-            XX_TEST_EXPECT_EQ(item->options[0].valueJson, std::string{R"("true")"});
-            XX_TEST_EXPECT_EQ(item->options[0].label.key, std::string{"interrupt.yes"});
-            XX_TEST_EXPECT_EQ(item->options[1].valueJson, std::string{"false"});
-            XX_TEST_EXPECT_EQ(item->options[1].label.fallback, std::string{"No"});
-            XX_TEST_EXPECT_EQ(item->options[1].color, std::string{"error"});
+            const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+            XX_TEST_EXPECT_TRUE(control != nullptr);
+            if (control) {
+                XX_TEST_EXPECT_EQ(control->options.size(), size_t{2});
+                // 候选项原值是"紧凑 JSON 文本": 存字符串就带引号, 存布尔就不带
+                XX_TEST_EXPECT_EQ(control->options[0].valueJson, std::string{R"("true")"});
+                XX_TEST_EXPECT_EQ(control->options[0].label.key, std::string{"interrupt.yes"});
+                XX_TEST_EXPECT_EQ(control->options[1].valueJson, std::string{"false"});
+                XX_TEST_EXPECT_EQ(control->options[1].label.fallback, std::string{"No"});
+                XX_TEST_EXPECT_EQ(control->options[1].color, std::string{"error"});
+            }
         }
     }
     {
         // 提交行: 确认/取消是域内两个按钮 (动作 id 为域内提交约定)
         InterruptUiBlock b;
-        b.kind          = "submit";
+        b.kind  = "submit";
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Row"});
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Row"});
             XX_TEST_EXPECT_EQ(item->children.size(), size_t{2});
-            XX_TEST_EXPECT_EQ(item->children[0].action.name, std::string{kInterruptSubmitActionId});
-            XX_TEST_EXPECT_EQ(item->children[1].action.name, std::string{kInterruptCancelActionId});
-            // 文案只给键 (字面文本由客户端词表提供)
-            XX_TEST_EXPECT_EQ(item->children[0].label.key, std::string{"interrupt.confirm"});
+            if (item->children.size() == 2) {
+                const auto* confirm
+                    = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*item->children[0]);
+                const auto* cancel
+                    = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*item->children[1]);
+                XX_TEST_EXPECT_TRUE(confirm != nullptr && cancel != nullptr);
+                if (confirm && cancel) {
+                    XX_TEST_EXPECT_EQ(
+                        confirm->action.name, std::string{kInterruptSubmitActionId}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        cancel->action.name, std::string{kInterruptCancelActionId}
+                    );
+                    // 文案只给键 (字面文本由客户端词表提供)
+                    XX_TEST_EXPECT_EQ(confirm->label.key, std::string{"interrupt.confirm"});
+                }
+            }
         }
     }
     {
         // 扩展组件: 块描述即组件描述 (按 raw 解析)
         InterruptUiBlock b;
-        b.kind          = "Table";
-        b.raw           = pluginxx::ui::dumpItem(sampleTable());
+        b.kind  = "Table";
+        b.raw   = pluginxx::ui::dumpItem(*sampleTable());
         const auto item = itemOf(b);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Table"});
-            XX_TEST_EXPECT_EQ(item->columns.size(), size_t{2});
-            XX_TEST_EXPECT_EQ(item->rows.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(std::string{item->kindName()}, std::string{"Table"});
+            const auto* table = pluginxx::ui::as<pluginxx::ui::TableItem>(*item);
+            XX_TEST_EXPECT_TRUE(table != nullptr);
+            if (table) {
+                XX_TEST_EXPECT_EQ(table->columns.size(), size_t{2});
+                XX_TEST_EXPECT_EQ(table->rows.size(), size_t{1});
+            }
         }
     }
     {
         // 未知块: 无内容可映射 → 空 (调用方按 fallback 处理)
         InterruptUiBlock b;
-        b.kind = "unknown_kind";
-        XX_TEST_EXPECT_TRUE(!itemOf(b).has_value());
+        b.kind          = "unknown_kind";
+        XX_TEST_EXPECT_TRUE(itemOf(b) == nullptr);
     }
 
     // ---------------- 组件项 ↔ 块 (blocksOf / blockOf) ----------------
     {
-        auto blocks = preset::blocksOf({pluginxx::ui::build::title("标题"), sampleTable()});
+        std::vector<ItemPtr> items;
+        items.push_back(pluginxx::ui::build::title("标题"));
+        items.push_back(sampleTable());
+        auto blocks = preset::blocksOf(items);
         XX_TEST_EXPECT_EQ(blocks.size(), size_t{2});
         // 中断层有自己的块词汇 (text/markdown/diff/separator/gap/control; 见 blockOf)
         XX_TEST_EXPECT_EQ(blocks[0].kind, std::string{"text"});
@@ -253,28 +303,36 @@ TestResult testUiItems() {
 
         // 往返: 块 → 项 → 块, 内容字段保持
         const auto item = itemOf(blocks[1]);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
             const auto back = blockOf(*item);
             XX_TEST_EXPECT_EQ(back.kind, std::string{"Table"});
             const auto again = itemOf(back);
-            XX_TEST_EXPECT_TRUE(again.has_value());
+            XX_TEST_EXPECT_TRUE(again != nullptr);
             if (again) {
-                XX_TEST_EXPECT_EQ(again->rows.size(), size_t{1});
-                XX_TEST_EXPECT_EQ(again->rows[0][0].text.fallback, std::string{"a.txt"});
-                XX_TEST_EXPECT_EQ(again->columns[1].align, std::string{"end"});
+                const auto* table = pluginxx::ui::as<pluginxx::ui::TableItem>(*again);
+                XX_TEST_EXPECT_TRUE(table != nullptr);
+                if (table) {
+                    XX_TEST_EXPECT_EQ(table->rows.size(), size_t{1});
+                    XX_TEST_EXPECT_EQ(table->rows[0][0].text.fallback, std::string{"a.txt"});
+                    XX_TEST_EXPECT_EQ(table->columns[1].align, std::string{"end"});
+                }
             }
         }
     }
     {
         // 单块内容 (contentBlock) 与空输入
-        const auto block = preset::contentBlock(pluginxx::ui::build::badge("3", "accent"));
+        const auto block = preset::contentBlock(*pluginxx::ui::build::badge("3", "accent"));
         XX_TEST_EXPECT_EQ(block.kind, std::string{"Badge"});
         const auto item = itemOf(block);
-        XX_TEST_EXPECT_TRUE(item.has_value());
+        XX_TEST_EXPECT_TRUE(item != nullptr);
         if (item) {
-            XX_TEST_EXPECT_EQ(item->text.fallback, std::string{"3"});
-            XX_TEST_EXPECT_EQ(item->color, std::string{"accent"});
+            const auto* badge = pluginxx::ui::as<pluginxx::ui::BadgeItem>(*item);
+            XX_TEST_EXPECT_TRUE(badge != nullptr);
+            if (badge) {
+                XX_TEST_EXPECT_EQ(badge->text.fallback, std::string{"3"});
+                XX_TEST_EXPECT_EQ(badge->color, std::string{"accent"});
+            }
         }
     }
 
@@ -330,12 +388,12 @@ TestResult testUiItems() {
     {
         // 确认卡片: 控件 id 可指定, 默认选中"否"(安全语义), 记住项可选
         preset::ConfirmCardOptions opts;
-        opts.title             = "继续?";
-        opts.text              = "**说明**";
-        opts.controlId         = "allow";
-        opts.remember          = true;
-        opts.defaultValue      = false;
-        const auto ui          = preset::confirmCard(opts);
+        opts.title        = "继续?";
+        opts.text         = "**说明**";
+        opts.controlId    = "allow";
+        opts.remember     = true;
+        opts.defaultValue = false;
+        const auto ui     = preset::confirmCard(opts);
         bool       hasRemember = false;
         bool       hasAllow    = false;
         for (const auto& b : ui.blocks) {
@@ -359,11 +417,13 @@ TestResult testUiItems() {
         // 权限卡片: 头行分段 (文案只给键) + 目录目标提示 + 两个勾选项 + 一键取值
         const auto ui = preset::permissionCard("write_file", "write", "D:/dir/");
         XX_TEST_EXPECT_EQ(ui.header.segments.size(), size_t{3});
-        XX_TEST_EXPECT_EQ(ui.header.segments[0].labelKey, std::string{"interrupt.permissionBadge"});
-        bool hasRemember = false;
-        bool hasFullAuth = false;
-        bool hasDecision = false;
-        bool hasDirTip   = false;
+        XX_TEST_EXPECT_EQ(
+            ui.header.segments[0].labelKey, std::string{"interrupt.permissionBadge"}
+        );
+        bool hasRemember  = false;
+        bool hasFullAuth  = false;
+        bool hasDecision  = false;
+        bool hasDirTip    = false;
         for (const auto& b : ui.blocks) {
             if (b.kind == "control") {
                 hasRemember = hasRemember || b.id == "remember";
@@ -396,7 +456,7 @@ TestResult testUiItems() {
     }
     {
         InterruptUi desc;
-        desc.blocks.push_back(preset::contentBlock(sampleTable()));
+        desc.blocks.push_back(preset::contentBlock(*sampleTable()));
         desc.blocks.push_back(preset::meterBlock(
             "CPU",
             72,

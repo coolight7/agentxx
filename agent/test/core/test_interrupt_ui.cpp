@@ -850,10 +850,13 @@ void test_ui_image_progress_bridge() {
             {"alt",     "预览图"                 },
     });
     const auto imageItem = itemOf(image);
-    XX_TEST_EXPECT_TRUE(imageItem.has_value());
+    XX_TEST_EXPECT_TRUE(imageItem != nullptr);
     if (imageItem) {
-        XX_TEST_EXPECT_EQ(imageItem->kind, std::string{"Text"});
-        XX_TEST_EXPECT_TRUE(imageItem->text.fallback.find("预览图") != std::string::npos);
+        XX_TEST_EXPECT_EQ(imageItem->kind, pluginxx::ui::BlockKind::Text);
+        const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*imageItem);
+        XX_TEST_EXPECT_TRUE(
+            text != nullptr && text->text.fallback.find("预览图") != std::string::npos
+        );
     }
 
     // 进度块: 桥接为 "value/total" 文本行
@@ -863,10 +866,11 @@ void test_ui_image_progress_bridge() {
             {"total", 8         },
     });
     const auto progressItem = itemOf(progress);
-    XX_TEST_EXPECT_TRUE(progressItem.has_value());
+    XX_TEST_EXPECT_TRUE(progressItem != nullptr);
     if (progressItem) {
-        XX_TEST_EXPECT_EQ(progressItem->kind, std::string{"Text"});
-        XX_TEST_EXPECT_TRUE(progressItem->text.fallback.find("5/8") != std::string::npos);
+        XX_TEST_EXPECT_EQ(progressItem->kind, pluginxx::ui::BlockKind::Text);
+        const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*progressItem);
+        XX_TEST_EXPECT_TRUE(text != nullptr && text->text.fallback.find("5/8") != std::string::npos);
     }
 
     // 路径控件: 非交互主程序按 "标签: [路径输入 (mode)]" 降级
@@ -878,10 +882,11 @@ void test_ui_image_progress_bridge() {
         {"mode",    "multi"  },
     });
     const auto pathItem    = itemOf(pathControl);
-    XX_TEST_EXPECT_TRUE(pathItem.has_value());
+    XX_TEST_EXPECT_TRUE(pathItem != nullptr);
     if (pathItem) {
-        XX_TEST_EXPECT_EQ(pathItem->kind, std::string{"Text"});
-        XX_TEST_EXPECT_TRUE(pathItem->text.fallback.find("multi") != std::string::npos);
+        XX_TEST_EXPECT_EQ(pathItem->kind, pluginxx::ui::BlockKind::Text);
+        const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*pathItem);
+        XX_TEST_EXPECT_TRUE(text != nullptr && text->text.fallback.find("multi") != std::string::npos);
     }
 
     // 其余控件形态不受影响 (buttons 仍走 Control)
@@ -894,10 +899,11 @@ void test_ui_image_progress_bridge() {
         true        // commitOnPick
     );
     const auto buttonsItem = itemOf(buttons);
-    XX_TEST_EXPECT_TRUE(buttonsItem.has_value());
+    XX_TEST_EXPECT_TRUE(buttonsItem != nullptr);
     if (buttonsItem) {
-        XX_TEST_EXPECT_EQ(buttonsItem->kind, std::string{"Control"});
-        XX_TEST_EXPECT_EQ(buttonsItem->control, std::string{"buttons"});
+        XX_TEST_EXPECT_EQ(buttonsItem->kind, pluginxx::ui::BlockKind::Control);
+        const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*buttonsItem);
+        XX_TEST_EXPECT_TRUE(control != nullptr && control->control == "buttons");
     }
 }
 
@@ -947,26 +953,34 @@ void test_interrupt_handle_arg_serialization() {
 /// 之间的往返不丢内容 (渲染层与纯文本降级都按 raw 走组件层)。
 void test_component_bridge() {
     using namespace agentxx::middleware;
-    using pluginxx::ui::Item;
+    using pluginxx::ui::ItemPtr;
     using pluginxx::ui::SizeValue;
     using pluginxx::ui::TableCell;
     using pluginxx::ui::TableColumn;
     using pluginxx::ui::TextValue;
 
     // 1) 组件项 → 中断块 (块只保留描述层的 JSON 原文, 内容不丢)
-    Item table   = pluginxx::ui::build::node("Table");
-    table.header = true;
-    table.columns.push_back(TableColumn{TextValue::of("Path"), "start", SizeValue::autoValue(), {}}
+    auto  table       = pluginxx::ui::build::node("Table");
+    auto* tableFields = pluginxx::ui::as<pluginxx::ui::TableItem>(*table);
+    tableFields->header = true;
+    tableFields->columns.push_back(
+        TableColumn{TextValue::of("Path"), "start", SizeValue::autoValue(), {}}
     );
-    table.columns.push_back(TableColumn{TextValue::of("Scope"), "end", SizeValue::of(6), {}});
-    table.rows.push_back({
+    tableFields->columns.push_back(
+        TableColumn{TextValue::of("Scope"), "end", SizeValue::of(6), {}}
+    );
+    tableFields->rows.push_back({
         TableCell{TextValue::of("a.txt"), {}, {}}
     });
 
-    Item progress  = pluginxx::ui::build::progress(72, 100, "%");
-    progress.label = TextValue::of("CPU");
+    auto progress = pluginxx::ui::build::progress(72, 100, "%");
+    pluginxx::ui::as<pluginxx::ui::ProgressItem>(*progress)->label = TextValue::of("CPU");
 
-    auto blocks = preset::blocksOf({pluginxx::ui::build::title("标题"), table, progress});
+    std::vector<ItemPtr> builtItems;
+    builtItems.push_back(pluginxx::ui::build::title("标题"));
+    builtItems.push_back(std::move(table));
+    builtItems.push_back(std::move(progress));
+    auto blocks = preset::blocksOf(builtItems);
     XX_TEST_EXPECT_EQ(blocks.size(), size_t{3});
     // 域的块词汇: 文本块是 "text" (见 blockOf); 其余组件按原始 JSON 带走
     XX_TEST_EXPECT_EQ(blocks[0].kind, std::string{"text"});
@@ -976,13 +990,17 @@ void test_component_bridge() {
 
     // 2) 块 → 组件项 (唯一映射): 扩展组件按 raw 解析
     const auto tableItem = itemOf(blocks[1]);
-    XX_TEST_EXPECT_TRUE(tableItem.has_value());
+    XX_TEST_EXPECT_TRUE(tableItem != nullptr);
     if (tableItem) {
-        XX_TEST_EXPECT_EQ(tableItem->kind, std::string{"Table"});
-        XX_TEST_EXPECT_EQ(tableItem->columns.size(), size_t{2});
-        XX_TEST_EXPECT_EQ(tableItem->columns[1].align, std::string{"end"});
-        XX_TEST_EXPECT_EQ(tableItem->rows.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(tableItem->rows[0][0].text.fallback, std::string{"a.txt"});
+        XX_TEST_EXPECT_EQ(tableItem->kind, pluginxx::ui::BlockKind::Table);
+        const auto* parsed = pluginxx::ui::as<pluginxx::ui::TableItem>(*tableItem);
+        XX_TEST_EXPECT_TRUE(parsed != nullptr);
+        if (parsed != nullptr) {
+            XX_TEST_EXPECT_EQ(parsed->columns.size(), size_t{2});
+            XX_TEST_EXPECT_EQ(parsed->columns[1].align, std::string{"end"});
+            XX_TEST_EXPECT_EQ(parsed->rows.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(parsed->rows[0][0].text.fallback, std::string{"a.txt"});
+        }
     }
 
     // 3) 全流程: 含扩展组件的中断描述在行式前端 (CLI/日志) 上也有内容
@@ -1003,26 +1021,38 @@ void test_component_bridge() {
     XX_TEST_EXPECT_EQ(indented.indent, 2);
     XX_TEST_EXPECT_TRUE(indented.bold);
     const auto indentedItem = itemOf(indented);
-    XX_TEST_EXPECT_TRUE(indentedItem.has_value());
+    XX_TEST_EXPECT_TRUE(indentedItem != nullptr);
     if (indentedItem) {
-        XX_TEST_EXPECT_EQ(indentedItem->kind, std::string{"Padding"});
+        XX_TEST_EXPECT_EQ(indentedItem->kind, pluginxx::ui::BlockKind::Padding);
         XX_TEST_EXPECT_EQ(indentedItem->children.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(indentedItem->children[0].kind, std::string{"Text"});
-        XX_TEST_EXPECT_EQ(indentedItem->children[0].text.fallback, std::string{"缩进行"});
-        XX_TEST_EXPECT_EQ(indentedItem->children[0].color, std::string{"accent"});
-        XX_TEST_EXPECT_TRUE(indentedItem->padding.left > 0.0);
+        if (indentedItem->children.size() == 1) {
+            XX_TEST_EXPECT_EQ(indentedItem->children[0]->kind, pluginxx::ui::BlockKind::Text);
+            const auto* childText
+                = pluginxx::ui::as<pluginxx::ui::TextItem>(*indentedItem->children[0]);
+            XX_TEST_EXPECT_TRUE(childText != nullptr);
+            if (childText != nullptr) {
+                XX_TEST_EXPECT_EQ(childText->text.fallback, std::string{"缩进行"});
+                XX_TEST_EXPECT_EQ(childText->color, std::string{"accent"});
+            }
+        }
+        const auto* padding = pluginxx::ui::as<pluginxx::ui::PaddingItem>(*indentedItem);
+        XX_TEST_EXPECT_TRUE(padding != nullptr && padding->padding.left > 0.0);
     }
 
     // 5) 控件: 块 ↔ 组件项往返 (id/形态/标签/步进/整数/缺省值)
     const auto numberBlock = preset::numberControl("n", "N", {}, 3.0, true, 2.0);
     const auto numberItem  = itemOf(numberBlock);
-    XX_TEST_EXPECT_TRUE(numberItem.has_value());
+    XX_TEST_EXPECT_TRUE(numberItem != nullptr);
     if (numberItem) {
-        XX_TEST_EXPECT_EQ(numberItem->kind, std::string{"Control"});
-        XX_TEST_EXPECT_EQ(numberItem->control, std::string{"number"});
-        XX_TEST_EXPECT_EQ(numberItem->label.fallback, std::string{"N"});
-        XX_TEST_EXPECT_EQ(numberItem->step, 2.0);
-        XX_TEST_EXPECT_TRUE(numberItem->integer);
+        XX_TEST_EXPECT_EQ(numberItem->kind, pluginxx::ui::BlockKind::Control);
+        const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*numberItem);
+        XX_TEST_EXPECT_TRUE(control != nullptr);
+        if (control != nullptr) {
+            XX_TEST_EXPECT_EQ(control->control, std::string{"number"});
+            XX_TEST_EXPECT_EQ(control->label.fallback, std::string{"N"});
+            XX_TEST_EXPECT_EQ(control->step, 2.0);
+            XX_TEST_EXPECT_TRUE(control->integer);
+        }
         const auto back = blockOf(*numberItem);
         XX_TEST_EXPECT_EQ(back.kind, std::string{"control"});
         XX_TEST_EXPECT_EQ(back.control, std::string{"number"});
@@ -1034,24 +1064,29 @@ void test_component_bridge() {
 
     // 6) 提交行: 域内映射成"确认 / 取消"两个按钮 (描述层没有表单提交这一层)
     const auto submitRow = itemOf(preset::submitBlock("APPLY", {}, {}, {}));
-    XX_TEST_EXPECT_TRUE(submitRow.has_value());
+    XX_TEST_EXPECT_TRUE(submitRow != nullptr);
     if (submitRow) {
-        XX_TEST_EXPECT_EQ(submitRow->kind, std::string{"Row"});
+        XX_TEST_EXPECT_EQ(submitRow->kind, pluginxx::ui::BlockKind::Row);
         XX_TEST_EXPECT_EQ(submitRow->children.size(), size_t{2});
-        XX_TEST_EXPECT_EQ(submitRow->children[0].kind, std::string{"Button"});
-        XX_TEST_EXPECT_EQ(submitRow->children[1].kind, std::string{"Button"});
-        XX_TEST_EXPECT_TRUE(
-            submitRow->children[0].action.kind == pluginxx::ui::Action::Kind::Call
-        );
-        XX_TEST_EXPECT_EQ(
-            submitRow->children[0].action.name,
-            std::string{kInterruptSubmitActionId}
-        );
-        XX_TEST_EXPECT_EQ(
-            submitRow->children[1].action.name,
-            std::string{kInterruptCancelActionId}
-        );
-        XX_TEST_EXPECT_EQ(submitRow->children[0].label.fallback, std::string{"APPLY"});
+        if (submitRow->children.size() == 2) {
+            XX_TEST_EXPECT_EQ(submitRow->children[0]->kind, pluginxx::ui::BlockKind::Button);
+            XX_TEST_EXPECT_EQ(submitRow->children[1]->kind, pluginxx::ui::BlockKind::Button);
+            const auto* confirm
+                = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*submitRow->children[0]);
+            const auto* cancel
+                = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*submitRow->children[1]);
+            XX_TEST_EXPECT_TRUE(confirm != nullptr && cancel != nullptr);
+            if (confirm != nullptr && cancel != nullptr) {
+                XX_TEST_EXPECT_TRUE(confirm->action.kind == pluginxx::ui::Action::Kind::Call);
+                XX_TEST_EXPECT_EQ(
+                    confirm->action.name, std::string{kInterruptSubmitActionId}
+                );
+                XX_TEST_EXPECT_EQ(
+                    cancel->action.name, std::string{kInterruptCancelActionId}
+                );
+                XX_TEST_EXPECT_EQ(confirm->label.fallback, std::string{"APPLY"});
+            }
+        }
     }
 
     // 7) 预设 helper: 树 / 表格块
@@ -1063,11 +1098,17 @@ void test_component_bridge() {
     const auto tree = preset::treeBlock({root});
     XX_TEST_EXPECT_EQ(tree.kind, std::string{"Tree"});
     const auto treeItem = itemOf(tree);
-    XX_TEST_EXPECT_TRUE(treeItem.has_value());
+    XX_TEST_EXPECT_TRUE(treeItem != nullptr);
     if (treeItem) {
-        XX_TEST_EXPECT_EQ(treeItem->nodes.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(treeItem->nodes[0].children.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(treeItem->nodes[0].children[0].label.fallback, std::string{"main.cpp"});
+        const auto* parsed = pluginxx::ui::as<pluginxx::ui::TreeItem>(*treeItem);
+        XX_TEST_EXPECT_TRUE(parsed != nullptr);
+        if (parsed != nullptr) {
+            XX_TEST_EXPECT_EQ(parsed->nodes.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(parsed->nodes[0].children.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(
+                parsed->nodes[0].children[0].label.fallback, std::string{"main.cpp"}
+            );
+        }
     }
 
     const auto tableBlock = preset::tableBlock(
@@ -1078,10 +1119,14 @@ void test_component_bridge() {
     );
     XX_TEST_EXPECT_EQ(tableBlock.kind, std::string{"Table"});
     const auto tableBlockItem = itemOf(tableBlock);
-    XX_TEST_EXPECT_TRUE(tableBlockItem.has_value());
+    XX_TEST_EXPECT_TRUE(tableBlockItem != nullptr);
     if (tableBlockItem) {
-        XX_TEST_EXPECT_EQ(tableBlockItem->columns[0].align, std::string{"start"});
-        XX_TEST_EXPECT_EQ(tableBlockItem->rows[0][0].text.fallback, std::string{"x.cpp"});
+        const auto* parsed = pluginxx::ui::as<pluginxx::ui::TableItem>(*tableBlockItem);
+        XX_TEST_EXPECT_TRUE(parsed != nullptr);
+        if (parsed != nullptr) {
+            XX_TEST_EXPECT_EQ(parsed->columns[0].align, std::string{"start"});
+            XX_TEST_EXPECT_EQ(parsed->rows[0][0].text.fallback, std::string{"x.cpp"});
+        }
     }
 }
 

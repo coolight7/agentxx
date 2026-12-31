@@ -18,6 +18,8 @@
 
 #include "utilxx_base/json.h"
 
+#include "pluginxx/ui.h"
+
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -568,17 +570,23 @@ void testPanel() {
     const auto items = panelItemsOf(snapshot);
     bool       hasSection = false;
     for (const auto& item : items) {
+        if (item == nullptr) {
+            continue;
+        }
         // 段标题是 Text 组件; 递归找一次
-        std::vector<const pluginxx::ui::Item*> stack{&item};
+        std::vector<const pluginxx::ui::Item*> stack{item.get()};
         while (!stack.empty()) {
             const auto* node = stack.back();
             stack.pop_back();
-            if (node->kind == "Text" && node->text.resolve().rfind("后台任务", 0) == 0) {
+            const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*node);
+            if (text != nullptr && text->text.resolve().rfind("后台任务", 0) == 0) {
                 hasSection = true;
                 break;
             }
             for (const auto& child : node->children) {
-                stack.push_back(&child);
+                if (child != nullptr) {
+                    stack.push_back(child.get());
+                }
             }
         }
         if (hasSection) {

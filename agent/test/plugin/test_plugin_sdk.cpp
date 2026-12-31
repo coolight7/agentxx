@@ -1208,7 +1208,7 @@ TestResult testPluginSdk() {
         XX_TEST_EXPECT_TRUE(client.iface.clientUi == &g_fakeClientUi);
 
         // 一份内容: 声明项 (位置/标题) 由主程序另存, 这里只验证内容文档的提交
-        auto publishPanel = [&](std::vector<pluginxx::ui::Item> items) {
+        auto publishPanel = [&](std::vector<pluginxx::ui::ItemPtr> items) {
             agentxx::plugin::ContentSpec spec;
             spec.slot  = "panel";
             spec.id    = "demo";
@@ -1220,26 +1220,27 @@ TestResult testPluginSdk() {
         // 1) 组件项 → 内容文档 → push_content
         g_clientUiCapture = ClientUiCapture{};
         {
-            std::vector<pluginxx::ui::Item> items;
-            pluginxx::ui::Item              table = pluginxx::ui::build::node("Table");
-            table.header                          = true;
-            table.columns.push_back(pluginxx::ui::TableColumn{
+            std::vector<pluginxx::ui::ItemPtr> items;
+            auto tableItem = pluginxx::ui::build::node("Table");
+            auto* table    = pluginxx::ui::as<pluginxx::ui::TableItem>(*tableItem);
+            table->header  = true;
+            table->columns.push_back(pluginxx::ui::TableColumn{
                 pluginxx::ui::TextValue::of("Path"),
                 "start",
                 pluginxx::ui::SizeValue::autoValue(),
                 {},
             });
-            table.columns.push_back(pluginxx::ui::TableColumn{
+            table->columns.push_back(pluginxx::ui::TableColumn{
                 pluginxx::ui::TextValue::of("Scope"),
                 "end",
                 pluginxx::ui::SizeValue::of(6),
                 {},
             });
-            table.rows.push_back({
+            table->rows.push_back({
                 pluginxx::ui::TableCell{pluginxx::ui::TextValue::of("a.txt"), {}, {}},
                 pluginxx::ui::TableCell{pluginxx::ui::TextValue::of("write"), {}, {}},
             });
-            items.push_back(std::move(table));
+            items.push_back(std::move(tableItem));
             items.push_back(pluginxx::ui::build::progress(72, 100, "%"));
             XX_TEST_EXPECT_EQ(publishPanel(std::move(items)), 0);
         }
@@ -1254,7 +1255,7 @@ TestResult testPluginSdk() {
 
         // 2) 内容块 + 控件 + 提交按钮 (描述层没有 form() 组合器: 由插件自己组合)
         {
-            pluginxx::ui::Item block = pluginxx::ui::build::card(
+            auto block = pluginxx::ui::build::card(
                 pluginxx::ui::build::control(
                     "checkbox",
                     "detail",
@@ -1264,12 +1265,15 @@ TestResult testPluginSdk() {
                 ),
                 "Options"
             );
-            pluginxx::ui::Item apply = pluginxx::ui::build::button(
+            auto apply = pluginxx::ui::build::button(
                 "APPLY",
                 pluginxx::ui::build::call("apply"),
                 "normal"
             );
-            XX_TEST_EXPECT_EQ(publishPanel({block, apply}), 0);
+            std::vector<pluginxx::ui::ItemPtr> blockItems;
+            blockItems.push_back(std::move(block));
+            blockItems.push_back(std::move(apply));
+            XX_TEST_EXPECT_EQ(publishPanel(std::move(blockItems)), 0);
         }
         XX_TEST_EXPECT_EQ(g_clientUiCapture.contentPushes, 2);
         XX_TEST_EXPECT_TRUE(g_clientUiCapture.contentJson.find("\"Block\"") != std::string::npos);
@@ -1281,16 +1285,17 @@ TestResult testPluginSdk() {
             ClientPluginBase::DecorSpec spec;
             spec.title                   = "Plan";
             spec.summary                 = "[~] a; [ ] b";
-            pluginxx::ui::Item stepTable = pluginxx::ui::build::node("Table");
-            stepTable.header             = true;
-            stepTable.columns.push_back(pluginxx::ui::TableColumn{
+            auto  stepTable = pluginxx::ui::build::node("Table");
+            auto* stepItem  = pluginxx::ui::as<pluginxx::ui::TableItem>(*stepTable);
+            stepItem->header = true;
+            stepItem->columns.push_back(pluginxx::ui::TableColumn{
                 pluginxx::ui::TextValue::of("Step"),
                 "start",
                 pluginxx::ui::SizeValue::autoValue(),
                 {},
             });
             for (const auto& step : {"a", "b"}) {
-                stepTable.rows.push_back({
+                stepItem->rows.push_back({
                     pluginxx::ui::TableCell{pluginxx::ui::TextValue::of(step), {}, {}}
                 });
             }
@@ -1310,20 +1315,23 @@ TestResult testPluginSdk() {
 
         // 4) overlay: 组件树作为 payload + 尺寸选项原样转发
         {
-            g_clientUiCapture               = ClientUiCapture{};
-            pluginxx::ui::Item overlayTable = pluginxx::ui::build::node("Table");
-            overlayTable.header             = true;
-            overlayTable.columns.push_back(pluginxx::ui::TableColumn{
+            g_clientUiCapture          = ClientUiCapture{};
+            auto  overlayTable         = pluginxx::ui::build::node("Table");
+            auto* overlayItem          = pluginxx::ui::as<pluginxx::ui::TableItem>(*overlayTable);
+            overlayItem->header        = true;
+            overlayItem->columns.push_back(pluginxx::ui::TableColumn{
                 pluginxx::ui::TextValue::of("P"),
                 "start",
                 pluginxx::ui::SizeValue::autoValue(),
                 {},
             });
-            overlayTable.rows.push_back({
+            overlayItem->rows.push_back({
                 pluginxx::ui::TableCell{pluginxx::ui::TextValue::of("x"), {}, {}}
             });
+            std::vector<pluginxx::ui::ItemPtr> overlayItems;
+            overlayItems.push_back(std::move(overlayTable));
             XX_TEST_EXPECT_EQ(
-                client.showItemsOverlay("Files", {std::move(overlayTable)}, "{\"size\":\"large\"}"),
+                client.showItemsOverlay("Files", overlayItems, "{\"size\":\"large\"}"),
                 0
             );
             XX_TEST_EXPECT_EQ(g_clientUiCapture.overlays, 1);
@@ -1335,9 +1343,11 @@ TestResult testPluginSdk() {
 
         // 5) 未知 kind 原样转发 (老主程序忽略, 数据层向前兼容)
         {
-            pluginxx::ui::Item future = pluginxx::ui::build::node("future_widget");
-            future.fallback           = "n/a";
-            XX_TEST_EXPECT_EQ(publishPanel({std::move(future)}), 0);
+            auto future  = pluginxx::ui::build::node("future_widget");
+            future->fallback = "n/a";
+            std::vector<pluginxx::ui::ItemPtr> futureItems;
+            futureItems.push_back(std::move(future));
+            XX_TEST_EXPECT_EQ(publishPanel(std::move(futureItems)), 0);
             XX_TEST_EXPECT_TRUE(
                 g_clientUiCapture.contentJson.find("future_widget") != std::string::npos
             );
@@ -1353,7 +1363,8 @@ TestResult testPluginSdk() {
         client.iface = ClientIfaces::query(&legacyHost);
         XX_TEST_EXPECT_TRUE(client.iface.ui == nullptr);
 
-        std::vector<pluginxx::ui::Item> items{pluginxx::ui::build::text("x")};
+        std::vector<pluginxx::ui::ItemPtr> items;
+        items.push_back(pluginxx::ui::build::text("x"));
         // 没有 ui 表时推内容直接失败 (插件据此降级为不画)
         agentxx::plugin::ContentSpec spec;
         spec.slot = "panel";

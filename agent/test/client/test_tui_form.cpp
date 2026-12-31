@@ -52,7 +52,7 @@ TUITheme& theme() {
 }
 
 /// 解析组件描述 (表单用例统一入口)
-std::vector<pluginxx::ui::Item> formItems(const char* json) {
+std::vector<pluginxx::ui::ItemPtr> formItems(const char* json) {
     return pluginxx::ui::parseBlocks(Json::parse(json));
 }
 

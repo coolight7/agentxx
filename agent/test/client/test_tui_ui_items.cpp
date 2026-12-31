@@ -308,9 +308,22 @@ TestResult testTuiUiItems() {
                 {"kind":"Text","text":"未知","color":"nope"}])"
         ));
         XX_TEST_EXPECT_EQ(parsed.size(), size_t{3});
-        XX_TEST_EXPECT_EQ(parsed[0].color, std::string{"tool"});
-        XX_TEST_EXPECT_EQ(parsed[1].color, std::string{"thinking"}); // 写法按定义统一
-        XX_TEST_EXPECT_EQ(parsed[2].color, std::string{"normal"});  // 未知色退回默认
+        for (size_t i = 0; i < parsed.size(); ++i) {
+            XX_TEST_EXPECT_TRUE(
+                parsed[i] != nullptr && parsed[i]->kind == pluginxx::ui::BlockKind::Text
+            );
+        }
+        if (parsed.size() == 3) {
+            const auto* first  = pluginxx::ui::as<pluginxx::ui::TextItem>(*parsed[0]);
+            const auto* second = pluginxx::ui::as<pluginxx::ui::TextItem>(*parsed[1]);
+            const auto* third  = pluginxx::ui::as<pluginxx::ui::TextItem>(*parsed[2]);
+            XX_TEST_EXPECT_TRUE(first != nullptr && second != nullptr && third != nullptr);
+            if (first != nullptr && second != nullptr && third != nullptr) {
+                XX_TEST_EXPECT_EQ(first->color, std::string{"tool"});
+                XX_TEST_EXPECT_EQ(second->color, std::string{"thinking"}); // 写法按定义统一
+                XX_TEST_EXPECT_EQ(third->color, std::string{"normal"});    // 未知色退回默认
+            }
+        }
 
         // 渲染时按角色取主题色，与消息列表用的是同一套角色色
         auto       res    = renderJson(R"([{"kind":"Text","text":"工具行","color":"tool"}])", ctxFor(20));
@@ -1225,10 +1238,8 @@ TestResult testTuiUiItems() {
         // 20 个单行子项, 每项一个可命中区域 (标识 = item-N)
         auto items = std::make_shared<std::vector<ScrollItem>>();
         for (int i = 0; i < 20; ++i) {
-            pluginxx::ui::Item item;
-            item.kind          = "Text";
-            item.text          = pluginxx::ui::TextValue::of("row-" + std::to_string(i));
-            UiRenderCtx    ctx = ctxFor(20);
+            auto           item = pluginxx::ui::build::text("row-" + std::to_string(i));
+            UiRenderCtx    ctx  = ctxFor(20);
             UiRenderResult res;
             agentxx::client::renderItem(item, ctx, res);
 
@@ -1633,13 +1644,17 @@ TestResult testTuiUiItems() {
                  "from":0,"to":100,"repeat":"loop"}}])"
         ));
         XX_TEST_EXPECT_EQ(items.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(items[0].valueNodes.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(items[0]->valueNodes.size(), size_t{1});
+        const auto progressValue = [&]() {
+            const auto* progress = pluginxx::ui::as<pluginxx::ui::ProgressItem>(*items[0]);
+            return progress == nullptr ? -1.0 : progress->value;
+        };
         rt.applyFrame(items, 0);
-        XX_TEST_EXPECT_EQ(items[0].value, 0.0);
+        XX_TEST_EXPECT_EQ(progressValue(), 0.0);
         rt.applyFrame(items, 500);
-        XX_TEST_EXPECT_TRUE(std::abs(items[0].value - 50.0) < 0.5);
+        XX_TEST_EXPECT_TRUE(std::abs(progressValue() - 50.0) < 0.5);
         rt.applyFrame(items, 1000);
-        XX_TEST_EXPECT_EQ(items[0].value, 0.0);
+        XX_TEST_EXPECT_EQ(progressValue(), 0.0);
     }
     {
         // 每帧值写在子块里也算; 开关按 0 / 1 处理
@@ -1648,10 +1663,10 @@ TestResult testTuiUiItems() {
             R"([{"kind":"Column","children":[
                  {"kind":"Text","text":"隐藏","visible":{"kind":"const","value":0}}]}])"
         ));
-        XX_TEST_EXPECT_EQ(items[0].children.size(), size_t{1});
-        XX_TEST_EXPECT_TRUE(items[0].children[0].visible); // 未求值前按声明的默认值
+        XX_TEST_EXPECT_EQ(items[0]->children.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(items[0]->children[0]->visible); // 未求值前按声明的默认值
         rt.applyFrame(items, 0);
-        XX_TEST_EXPECT_TRUE(!items[0].children[0].visible);
+        XX_TEST_EXPECT_TRUE(!items[0]->children[0]->visible);
     }
     {
         // `smooth` 按帧间隔追目标: 目标走了一半时输出在起点与目标之间
@@ -1660,11 +1675,15 @@ TestResult testTuiUiItems() {
             R"([{"kind":"Progress","value":{"kind":"smooth","ms":100,
                  "of":{"kind":"tween","durationMs":1000,"from":0,"to":100}}}])"
         ));
+        const auto smoothValue = [&]() {
+            const auto* progress = pluginxx::ui::as<pluginxx::ui::ProgressItem>(*items[0]);
+            return progress == nullptr ? -1.0 : progress->value;
+        };
         rt.applyFrame(items, 0);
-        XX_TEST_EXPECT_EQ(items[0].value, 0.0);
+        XX_TEST_EXPECT_EQ(smoothValue(), 0.0);
         rt.applyFrame(items, 500);
-        XX_TEST_EXPECT_TRUE(items[0].value > 0.0);
-        XX_TEST_EXPECT_TRUE(items[0].value < 50.0);
+        XX_TEST_EXPECT_TRUE(smoothValue() > 0.0);
+        XX_TEST_EXPECT_TRUE(smoothValue() < 50.0);
     }
     {
         // 文本节点把 `TextValue::rawJson` 的原文换成算出的值: 画面上不能出现节点原文

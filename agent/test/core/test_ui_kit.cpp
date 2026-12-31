@@ -37,33 +37,43 @@ namespace test {
 using pluginxx::ui::Action;
 using pluginxx::ui::Capabilities;
 using pluginxx::ui::Item;
+using pluginxx::ui::ItemPtr;
 using utilxx_base::Json;
 
 namespace {
 
-/// 文本字面值 (kit 参数里的字符串)
+/// 文本字面值 (kit 参数里的字符串; 非文本块返回空串)
 std::string textOf(const Item& item) {
-    return item.text.fallback;
+    const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(item);
+    return text == nullptr ? std::string{} : text->text.fallback;
 }
 
 /// 深度优先查第一个指定种类的节点 (找不到返回 nullptr)
 const Item* findItem(const Item& node, std::string_view kind) {
-    if (node.kind == kind) {
+    if (node.kindName() == kind) {
         return &node;
     }
     for (const auto& child : node.children) {
-        if (const Item* hit = findItem(child, kind)) {
+        if (child == nullptr) {
+            continue;
+        }
+        if (const Item* hit = findItem(*child, kind)) {
             return hit;
         }
     }
     return nullptr;
 }
 
+/// 同上 (按所有权指针取)
+const Item* findItem(const ItemPtr& node, std::string_view kind) {
+    return node == nullptr ? nullptr : findItem(*node, kind);
+}
+
 /// 统计直接子节点里指定种类的个数
 int countChildren(const Item& node, std::string_view kind) {
     int n = 0;
     for (const auto& child : node.children) {
-        if (child.kind == kind) {
+        if (child != nullptr && child->kindName() == kind) {
             ++n;
         }
     }
@@ -72,11 +82,15 @@ int countChildren(const Item& node, std::string_view kind) {
 
 /// 深度优先查第一个文本包含指定子串的节点 (找不到返回 nullptr)
 const Item* findTextContaining(const Item& node, std::string_view needle) {
-    if (node.kind == "Text" && node.text.fallback.find(needle) != std::string::npos) {
+    const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(node);
+    if (text != nullptr && text->text.fallback.find(needle) != std::string::npos) {
         return &node;
     }
     for (const auto& child : node.children) {
-        if (const Item* hit = findTextContaining(child, needle)) {
+        if (child == nullptr) {
+            continue;
+        }
+        if (const Item* hit = findTextContaining(*child, needle)) {
             return hit;
         }
     }
@@ -84,15 +98,18 @@ const Item* findTextContaining(const Item& node, std::string_view needle) {
 }
 
 /// 一组组件项 (含嵌套子节点) 是否全在当前能力里 (适配降级的判据)
-bool allSupported(const std::vector<Item>& items, const Capabilities& caps) {
+bool allSupported(const std::vector<ItemPtr>& items, const Capabilities& caps) {
     for (const auto& item : items) {
-        if (!item.known) {
+        if (item == nullptr) {
+            continue;
+        }
+        if (!item->isKnown()) {
             continue; // 未知块保留 fallback, 由客户端决定显示或跳过
         }
-        if (!caps.supportsBlock(item.kind)) {
+        if (!caps.supportsBlock(item->kindName())) {
             return false;
         }
-        if (!allSupported(item.children, caps)) {
+        if (!allSupported(item->children, caps)) {
             return false;
         }
     }
@@ -250,7 +267,8 @@ void checkGeneratedKitConsistency() {
             XX_TEST_EXPECT_EQ(newlines, cppTemplates.size());
             const auto closeBrace = blockEnd + 3; // `\n  }`
             try {
-                jsTemplates = Json::parse(std::string_view{jsText}.substr(begin, closeBrace - begin + 1));
+                jsTemplates
+                    = Json::parse(std::string_view{jsText}.substr(begin, closeBrace - begin + 1));
             } catch (const std::exception&) {
                 XX_TEST_EXPECT_TRUE(false);
             }
@@ -280,110 +298,151 @@ TestResult testUiKit() {
 
     // ---------------- 基础 kit 的 agentxx 覆盖 ----------------
     {
-        const Item title = agentxx::ui::kit::title({
+        const ItemPtr title = agentxx::ui::kit::title({
             {"text", "会话统计"}
         });
-        XX_TEST_EXPECT_EQ(title.kind, std::string{"Text"});
-        XX_TEST_EXPECT_EQ(title.textType, std::string{"title"});
-        XX_TEST_EXPECT_EQ(textOf(title), std::string{"会话统计"});
+        XX_TEST_EXPECT_EQ(std::string{title->kindName()}, std::string{"Text"});
+        const auto* titleText = pluginxx::ui::as<pluginxx::ui::TextItem>(*title);
+        XX_TEST_EXPECT_TRUE(titleText != nullptr);
+        if (titleText != nullptr) {
+            XX_TEST_EXPECT_EQ(titleText->type, std::string{"title"});
+        }
+        XX_TEST_EXPECT_EQ(textOf(*title), std::string{"会话统计"});
 
-        const Item divider = agentxx::ui::kit::divider({});
-        XX_TEST_EXPECT_EQ(divider.kind, std::string{"Divider"});
+        const ItemPtr divider = agentxx::ui::kit::divider({});
+        XX_TEST_EXPECT_EQ(std::string{divider->kindName()}, std::string{"Divider"});
 
         // 缺省留白: kit 只表达"用客户端默认行距" (SizeValue 为 auto)
-        const Item gap = agentxx::ui::kit::gap({});
-        XX_TEST_EXPECT_EQ(gap.kind, std::string{"Gap"});
-        XX_TEST_EXPECT_TRUE(gap.size.isAuto());
+        const ItemPtr gap    = agentxx::ui::kit::gap({});
+        const auto*   gapItem = pluginxx::ui::as<pluginxx::ui::GapItem>(*gap);
+        XX_TEST_EXPECT_EQ(std::string{gap->kindName()}, std::string{"Gap"});
+        XX_TEST_EXPECT_TRUE(gapItem != nullptr && gapItem->size.isAuto());
     }
     {
         // card 覆盖: 终端卡片留白更紧 (横向 8u / 纵向 4u)
-        const Item card = agentxx::ui::kit::card({
+        const ItemPtr card = agentxx::ui::kit::card({
             {"title", "索引"                                              },
             {"child", Json::parse(R"({"kind":"Text","text":"inner"})")}
         });
-        XX_TEST_EXPECT_EQ(card.kind, std::string{"Block"});
-        XX_TEST_EXPECT_EQ(card.variant, std::string{"card"});
-        XX_TEST_EXPECT_TRUE(card.hasPadding);
-        XX_TEST_EXPECT_EQ(card.padding.left, 8.0);
-        XX_TEST_EXPECT_EQ(card.padding.right, 8.0);
-        XX_TEST_EXPECT_EQ(card.padding.top, 4.0);
-        XX_TEST_EXPECT_EQ(card.padding.bottom, 4.0);
-        XX_TEST_EXPECT_EQ(card.children.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(card.children.front().kind, std::string{"Text"});
+        XX_TEST_EXPECT_EQ(std::string{card->kindName()}, std::string{"Block"});
+        const auto* cardItem = pluginxx::ui::as<pluginxx::ui::BlockItem>(*card);
+        XX_TEST_EXPECT_TRUE(cardItem != nullptr);
+        if (cardItem != nullptr) {
+            XX_TEST_EXPECT_EQ(cardItem->variant, std::string{"card"});
+            XX_TEST_EXPECT_TRUE(cardItem->hasPadding);
+            XX_TEST_EXPECT_EQ(cardItem->padding.left, 8.0);
+            XX_TEST_EXPECT_EQ(cardItem->padding.right, 8.0);
+            XX_TEST_EXPECT_EQ(cardItem->padding.top, 4.0);
+            XX_TEST_EXPECT_EQ(cardItem->padding.bottom, 4.0);
+            XX_TEST_EXPECT_EQ(cardItem->children.size(), size_t{1});
+            XX_TEST_EXPECT_TRUE(
+                cardItem->children.front() != nullptr
+                && cardItem->children.front()->kindName() == "Text"
+            );
+        }
     }
     {
         // listRow 覆盖: inset 行 + 8u 间距; 副标题 / 右侧文字缺省时不产出空节点
-        const Item row = agentxx::ui::kit::listRow({
+        const ItemPtr row = agentxx::ui::kit::listRow({
             {"title",    "切歌次数"},
             {"trailing", "3"           }
         });
-        XX_TEST_EXPECT_EQ(row.kind, std::string{"Block"});
-        XX_TEST_EXPECT_EQ(row.variant, std::string{"inset"});
-        XX_TEST_EXPECT_TRUE(row.hasPadding);
-        XX_TEST_EXPECT_EQ(row.padding.left, 8.0);
-        XX_TEST_EXPECT_EQ(row.padding.top, 4.0);
-        XX_TEST_EXPECT_EQ(row.children.size(), size_t{1}); // Block 里只有一个 Row
+        XX_TEST_EXPECT_EQ(std::string{row->kindName()}, std::string{"Block"});
+        const auto* rowBlock = pluginxx::ui::as<pluginxx::ui::BlockItem>(*row);
+        XX_TEST_EXPECT_TRUE(rowBlock != nullptr);
+        if (rowBlock != nullptr) {
+            XX_TEST_EXPECT_EQ(rowBlock->variant, std::string{"inset"});
+            XX_TEST_EXPECT_TRUE(rowBlock->hasPadding);
+            XX_TEST_EXPECT_EQ(rowBlock->padding.left, 8.0);
+            XX_TEST_EXPECT_EQ(rowBlock->padding.top, 4.0);
+            XX_TEST_EXPECT_EQ(rowBlock->children.size(), size_t{1}); // Block 里只有一个 Row
+        }
 
-        const Item& line = row.children.front();
-        XX_TEST_EXPECT_EQ(line.kind, std::string{"Row"});
-        XX_TEST_EXPECT_TRUE(line.hasGap);
-        XX_TEST_EXPECT_EQ(line.gap.value, 8.0);
-        XX_TEST_EXPECT_EQ(line.cross, std::string{"center"});
-        XX_TEST_EXPECT_EQ(line.children.size(), size_t{2}); // 左侧内容 + 右侧文字
-        XX_TEST_EXPECT_EQ(line.children.back().color, std::string{"hint"});
-        XX_TEST_EXPECT_EQ(textOf(line.children.back()), std::string{"3"});
+        XX_TEST_EXPECT_EQ(row->children.size(), size_t{1});
+        const ItemPtr& line = row->children.front();
+        XX_TEST_EXPECT_EQ(std::string{line->kindName()}, std::string{"Row"});
+        const auto* lineItem = pluginxx::ui::as<pluginxx::ui::RowItem>(*line);
+        XX_TEST_EXPECT_TRUE(lineItem != nullptr);
+        if (lineItem != nullptr) {
+            XX_TEST_EXPECT_TRUE(lineItem->hasGap);
+            XX_TEST_EXPECT_EQ(lineItem->gap.value, 8.0);
+            XX_TEST_EXPECT_EQ(lineItem->cross, std::string{"center"});
+            XX_TEST_EXPECT_EQ(lineItem->children.size(), size_t{2}); // 左侧内容 + 右侧文字
+            const auto* trailing
+                = lineItem->children.back() == nullptr
+                      ? nullptr
+                      : pluginxx::ui::as<pluginxx::ui::TextItem>(*lineItem->children.back());
+            XX_TEST_EXPECT_TRUE(trailing != nullptr);
+            if (trailing != nullptr) {
+                XX_TEST_EXPECT_EQ(trailing->color, std::string{"hint"});
+                XX_TEST_EXPECT_EQ(trailing->text.fallback, std::string{"3"});
+            }
+        }
 
-        const Item* col = findItem(line, "Column");
+        const Item* col = findItem(*line, "Column");
         XX_TEST_EXPECT_TRUE(col != nullptr);
         if (col != nullptr) {
             XX_TEST_EXPECT_EQ(col->children.size(), size_t{1}); // 无副标题
-            XX_TEST_EXPECT_EQ(textOf(col->children.front()), std::string{"切歌次数"});
+            XX_TEST_EXPECT_EQ(textOf(*col->children.front()), std::string{"切歌次数"});
         }
 
         // 不带右侧文字时 Row 只有左侧一份内容
-        const Item plain = agentxx::ui::kit::listRow({
+        const ItemPtr plain = agentxx::ui::kit::listRow({
             {"title", "A"}
         });
-        XX_TEST_EXPECT_EQ(plain.children.front().children.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(plain->children.front()->children.size(), size_t{1});
 
         // 带副标题: 左侧多一行 caption
-        const Item  row2 = agentxx::ui::kit::listRow({
+        const ItemPtr row2 = agentxx::ui::kit::listRow({
             {"title",    "A"},
             {"subtitle", "B"},
             {"trailing", "C"}
         });
-        const Item* col2 = findItem(row2, "Column");
+        const Item* col2 = findItem(*row2, "Column");
         XX_TEST_EXPECT_TRUE(col2 != nullptr);
         if (col2 != nullptr) {
             XX_TEST_EXPECT_EQ(col2->children.size(), size_t{2});
-            XX_TEST_EXPECT_EQ(col2->children[1].textType, std::string{"caption"});
-            XX_TEST_EXPECT_EQ(textOf(col2->children[1]), std::string{"B"});
+            const auto* subtitle
+                = pluginxx::ui::as<pluginxx::ui::TextItem>(*col2->children[1]);
+            XX_TEST_EXPECT_TRUE(subtitle != nullptr);
+            if (subtitle != nullptr) {
+                XX_TEST_EXPECT_EQ(subtitle->type, std::string{"caption"});
+                XX_TEST_EXPECT_EQ(subtitle->text.fallback, std::string{"B"});
+            }
         }
     }
     {
         // progressRow 覆盖: agentxx 默认按百分比显示
-        const Item row = agentxx::ui::kit::progressRow({
+        const ItemPtr row = agentxx::ui::kit::progressRow({
             {"label", "CPU"},
             {"value", 42   }
         });
-        XX_TEST_EXPECT_EQ(row.kind, std::string{"Row"});
-        const Item* bar = findItem(row, "Progress");
+        XX_TEST_EXPECT_EQ(std::string{row->kindName()}, std::string{"Row"});
+        const Item* bar = findItem(*row, "Progress");
         XX_TEST_EXPECT_TRUE(bar != nullptr);
         if (bar != nullptr) {
-            XX_TEST_EXPECT_EQ(bar->value, 42.0);
-            XX_TEST_EXPECT_EQ(bar->total, 100.0);
-            XX_TEST_EXPECT_EQ(bar->unit, std::string{"%"});
+            const auto* progress = pluginxx::ui::as<pluginxx::ui::ProgressItem>(*bar);
+            XX_TEST_EXPECT_TRUE(progress != nullptr);
+            if (progress != nullptr) {
+                XX_TEST_EXPECT_EQ(progress->value, 42.0);
+                XX_TEST_EXPECT_EQ(progress->total, 100.0);
+                XX_TEST_EXPECT_EQ(progress->unit, std::string{"%"});
+            }
         }
-        const Item  custom = agentxx::ui::kit::progressRow({
+        const ItemPtr custom = agentxx::ui::kit::progressRow({
             {"value", 3   },
             {"total", 10  },
             {"unit",  "MB"}
         });
-        const Item* bar2   = findItem(custom, "Progress");
+        const Item* bar2 = findItem(*custom, "Progress");
         XX_TEST_EXPECT_TRUE(bar2 != nullptr);
         if (bar2 != nullptr) {
-            XX_TEST_EXPECT_EQ(bar2->unit, std::string{"MB"});
-            XX_TEST_EXPECT_EQ(bar2->total, 10.0);
+            const auto* progress = pluginxx::ui::as<pluginxx::ui::ProgressItem>(*bar2);
+            XX_TEST_EXPECT_TRUE(progress != nullptr);
+            if (progress != nullptr) {
+                XX_TEST_EXPECT_EQ(progress->unit, std::string{"MB"});
+                XX_TEST_EXPECT_EQ(progress->total, 10.0);
+            }
         }
     }
     {
@@ -398,105 +457,130 @@ TestResult testUiKit() {
     // ---------------- agentxx 常用组合 ----------------
     {
         // toolCallRow: 工具名 + 摘要 + 状态标签; 没给状态就不产标签
-        const Item row = agentxx::ui::kit::toolCallRow({
-            {"name",       "grep"                  },
-            {"depict",     "在 src 下搜索 TODO"},
-            {"status",     "完成"                },
+        const ItemPtr row = agentxx::ui::kit::toolCallRow({
+            {"name",        "grep"                  },
+            {"depict",      "在 src 下搜索 TODO"},
+            {"status",      "完成"                },
             {"statusColor", "success"               },
-            {"action",     "open:grep"             }
+            {"action",      "open:grep"             }
         });
-        XX_TEST_EXPECT_EQ(row.kind, std::string{"Block"});
-        XX_TEST_EXPECT_EQ(row.variant, std::string{"inset"});
-        XX_TEST_EXPECT_EQ(row.action.kind, Action::Kind::Call);
-        XX_TEST_EXPECT_EQ(row.action.name, std::string{"open:grep"});
-        const Item* badge = findItem(row, "Badge");
+        XX_TEST_EXPECT_EQ(std::string{row->kindName()}, std::string{"Block"});
+        const auto* rowBlock = pluginxx::ui::as<pluginxx::ui::BlockItem>(*row);
+        XX_TEST_EXPECT_TRUE(rowBlock != nullptr);
+        if (rowBlock != nullptr) {
+            XX_TEST_EXPECT_EQ(rowBlock->variant, std::string{"inset"});
+        }
+        XX_TEST_EXPECT_EQ(row->action.kind, Action::Kind::Call);
+        XX_TEST_EXPECT_EQ(row->action.name, std::string{"open:grep"});
+        const Item* badge = findItem(*row, "Badge");
         XX_TEST_EXPECT_TRUE(badge != nullptr);
         if (badge != nullptr) {
-            XX_TEST_EXPECT_EQ(textOf(*badge), std::string{"完成"});
-            XX_TEST_EXPECT_EQ(badge->color, std::string{"success"});
+            const auto* badgeItem = pluginxx::ui::as<pluginxx::ui::BadgeItem>(*badge);
+            XX_TEST_EXPECT_TRUE(badgeItem != nullptr);
+            if (badgeItem != nullptr) {
+                XX_TEST_EXPECT_EQ(badgeItem->text.fallback, std::string{"完成"});
+                XX_TEST_EXPECT_EQ(badgeItem->color, std::string{"success"});
+            }
         }
-        const Item* col = findItem(row, "Column");
+        const Item* col = findItem(*row, "Column");
         XX_TEST_EXPECT_TRUE(col != nullptr);
         if (col != nullptr) {
             XX_TEST_EXPECT_EQ(col->children.size(), size_t{2}); // 名称 + 摘要
         }
 
-        const Item plain = agentxx::ui::kit::toolCallRow({
+        const ItemPtr plain = agentxx::ui::kit::toolCallRow({
             {"name", "grep"}
         });
-        XX_TEST_EXPECT_TRUE(findItem(plain, "Badge") == nullptr);
-        XX_TEST_EXPECT_EQ(findItem(plain, "Column")->children.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(findItem(*plain, "Badge") == nullptr);
+        const Item* plainCol = findItem(*plain, "Column");
+        XX_TEST_EXPECT_TRUE(plainCol != nullptr && plainCol->children.size() == 1);
     }
     {
         // thinkingBlock: 正文用 thinking 色调; label 可选
-        const Item block = agentxx::ui::kit::thinkingBlock({
+        const ItemPtr block = agentxx::ui::kit::thinkingBlock({
             {"content", "先看索引再取内容"}
         });
-        XX_TEST_EXPECT_EQ(block.kind, std::string{"Block"});
-        XX_TEST_EXPECT_EQ(block.variant, std::string{"inset"});
-        XX_TEST_EXPECT_EQ(countChildren(block, "Column"), 1);
-        const Item* col = findItem(block, "Column");
+        XX_TEST_EXPECT_EQ(std::string{block->kindName()}, std::string{"Block"});
+        const auto* blockItem = pluginxx::ui::as<pluginxx::ui::BlockItem>(*block);
+        XX_TEST_EXPECT_TRUE(blockItem != nullptr);
+        if (blockItem != nullptr) {
+            XX_TEST_EXPECT_EQ(blockItem->variant, std::string{"inset"});
+        }
+        XX_TEST_EXPECT_EQ(countChildren(*block, "Column"), 1);
+        const Item* col = findItem(*block, "Column");
         XX_TEST_EXPECT_TRUE(col != nullptr);
         if (col != nullptr) {
             XX_TEST_EXPECT_EQ(col->children.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(col->children.front().color, std::string{"thinking"});
+            const auto* body = pluginxx::ui::as<pluginxx::ui::TextItem>(*col->children.front());
+            XX_TEST_EXPECT_TRUE(body != nullptr && body->color == "thinking");
         }
-        const Item  withLabel = agentxx::ui::kit::thinkingBlock({
+        const ItemPtr withLabel = agentxx::ui::kit::thinkingBlock({
             {"content", "正文"},
             {"label",   "思考"}
         });
-        const Item* col2      = findItem(withLabel, "Column");
+        const Item* col2 = findItem(*withLabel, "Column");
         XX_TEST_EXPECT_TRUE(col2 != nullptr);
         if (col2 != nullptr) {
             XX_TEST_EXPECT_EQ(col2->children.size(), size_t{2});
-            XX_TEST_EXPECT_EQ(col2->children.front().textType, std::string{"caption"});
+            const auto* label = pluginxx::ui::as<pluginxx::ui::TextItem>(*col2->children.front());
+            XX_TEST_EXPECT_TRUE(label != nullptr && label->type == "caption");
         }
     }
     {
         // sessionStats: 可选标题 + 表格 (列宽交给客户端自动分配)
         const Json columns
             = Json::parse(R"([{"title":"指标","width":"auto"},{"title":"数值","align":"end"}])");
-        const Json  rows  = Json::parse(R"([["命中","12"],["未命中","3"]])");
-        const Item  stats = agentxx::ui::kit::sessionStats({
+        const Json    rows  = Json::parse(R"([["命中","12"],["未命中","3"]])");
+        const ItemPtr stats = agentxx::ui::kit::sessionStats({
             {"columns", columns},
             {"rows",    rows   }
         });
-        const Item* table = findItem(stats, "Table");
+        const Item* table = findItem(*stats, "Table");
         XX_TEST_EXPECT_TRUE(table != nullptr);
         if (table != nullptr) {
-            XX_TEST_EXPECT_TRUE(table->header);
-            XX_TEST_EXPECT_EQ(table->columns.size(), size_t{2});
-            XX_TEST_EXPECT_EQ(table->rows.size(), size_t{2});
-            XX_TEST_EXPECT_TRUE(table->columns.front().width.isAuto());
-            XX_TEST_EXPECT_EQ(table->columns[1].align, std::string{"end"});
-            XX_TEST_EXPECT_EQ(table->rows.front().front().text.fallback, std::string{"命中"});
+            const auto* tableItem = pluginxx::ui::as<pluginxx::ui::TableItem>(*table);
+            XX_TEST_EXPECT_TRUE(tableItem != nullptr);
+            if (tableItem != nullptr) {
+                XX_TEST_EXPECT_TRUE(tableItem->header);
+                XX_TEST_EXPECT_EQ(tableItem->columns.size(), size_t{2});
+                XX_TEST_EXPECT_EQ(tableItem->rows.size(), size_t{2});
+                XX_TEST_EXPECT_TRUE(tableItem->columns.front().width.isAuto());
+                XX_TEST_EXPECT_EQ(tableItem->columns[1].align, std::string{"end"});
+                XX_TEST_EXPECT_EQ(
+                    tableItem->rows.front().front().text.fallback, std::string{"命中"}
+                );
+            }
         }
         // 没给标题时不产出标题行
-        XX_TEST_EXPECT_TRUE(findItem(stats, "Text") == nullptr);
-        const Item titled = agentxx::ui::kit::sessionStats({
+        XX_TEST_EXPECT_TRUE(findItem(*stats, "Text") == nullptr);
+        const ItemPtr titled = agentxx::ui::kit::sessionStats({
             {"title",   "本轮统计"},
             {"columns", columns       },
             {"rows",    rows          }
         });
-        XX_TEST_EXPECT_TRUE(findItem(titled, "Text") != nullptr);
+        XX_TEST_EXPECT_TRUE(findItem(*titled, "Text") != nullptr);
     }
     {
         // pathDiffRow: 目标未知 → 第一个变体 (agentxx.Diff); 目标不支持 → 等宽文本回退
-        const Item  diff     = agentxx::ui::kit::pathDiffRow({
+        const ItemPtr diff = agentxx::ui::kit::pathDiffRow({
             {"path",   "src/main.cpp"},
             {"oldStr", "old"         },
             {"newStr", "new"         }
         });
-        const Item* diffNode = findItem(diff, "agentxx.Diff");
+        const Item* diffNode = findItem(*diff, "agentxx.Diff");
         XX_TEST_EXPECT_TRUE(diffNode != nullptr);
         if (diffNode != nullptr) {
-            XX_TEST_EXPECT_EQ(diffNode->clientString("path"), std::string_view{"src/main.cpp"});
-            XX_TEST_EXPECT_EQ(diffNode->clientString("oldStr"), std::string_view{"old"});
-            XX_TEST_EXPECT_EQ(diffNode->clientString("newStr"), std::string_view{"new"});
+            const auto* client = pluginxx::ui::as<pluginxx::ui::ClientItem>(*diffNode);
+            XX_TEST_EXPECT_TRUE(client != nullptr);
+            if (client != nullptr) {
+                XX_TEST_EXPECT_EQ(client->clientString("path"), std::string_view{"src/main.cpp"});
+                XX_TEST_EXPECT_EQ(client->clientString("oldStr"), std::string_view{"old"});
+                XX_TEST_EXPECT_EQ(client->clientString("newStr"), std::string_view{"new"});
+            }
         }
 
         const Capabilities noDiff   = capsWithout("agentxx.Diff");
-        const Item         degraded = agentxx::ui::kit::pathDiffRow(
+        const ItemPtr      degraded = agentxx::ui::kit::pathDiffRow(
             {
                 {"path",   "src/main.cpp"},
                 {"oldStr", "old"         },
@@ -504,74 +588,103 @@ TestResult testUiKit() {
         },
             &noDiff
         );
-        XX_TEST_EXPECT_TRUE(findItem(degraded, "agentxx.Diff") == nullptr);
-        const Item* text = findTextContaining(degraded, "old");
+        XX_TEST_EXPECT_TRUE(findItem(*degraded, "agentxx.Diff") == nullptr);
+        const Item* text = findTextContaining(*degraded, "old");
         XX_TEST_EXPECT_TRUE(text != nullptr);
         if (text != nullptr) {
-            XX_TEST_EXPECT_TRUE(text->mono);
-            XX_TEST_EXPECT_TRUE(text->text.fallback.find("new") != std::string::npos);
+            const auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(*text);
+            XX_TEST_EXPECT_TRUE(textItem != nullptr);
+            if (textItem != nullptr) {
+                XX_TEST_EXPECT_TRUE(textItem->mono);
+                XX_TEST_EXPECT_TRUE(
+                    textItem->text.fallback.find("new") != std::string::npos
+                );
+            }
         }
     }
     {
         // diagramBlock: 支持 agentxx.Diagram 时给图; 不支持时退化成等宽源码
-        const Item diagram = agentxx::ui::kit::diagramBlock({
+        const ItemPtr diagram = agentxx::ui::kit::diagramBlock({
             {"mermaid", "stateDiagram-v2\n  [*] --> A"}
         });
-        XX_TEST_EXPECT_TRUE(findItem(diagram, "agentxx.Diagram") != nullptr);
+        XX_TEST_EXPECT_TRUE(findItem(*diagram, "agentxx.Diagram") != nullptr);
 
         const Capabilities noDiagram = capsWithout("agentxx.Diagram");
-        const Item         degraded  = agentxx::ui::kit::diagramBlock(
+        const ItemPtr      degraded  = agentxx::ui::kit::diagramBlock(
             {
                 {"mermaid", "stateDiagram-v2\n  [*] --> A"}
         },
             &noDiagram
         );
-        XX_TEST_EXPECT_TRUE(findItem(degraded, "agentxx.Diagram") == nullptr);
-        const Item* text = findItem(degraded, "Text");
+        XX_TEST_EXPECT_TRUE(findItem(*degraded, "agentxx.Diagram") == nullptr);
+        const Item* text = findItem(*degraded, "Text");
         XX_TEST_EXPECT_TRUE(text != nullptr);
         if (text != nullptr) {
-            XX_TEST_EXPECT_TRUE(text->mono);
-            XX_TEST_EXPECT_TRUE(text->text.fallback.find("stateDiagram-v2") != std::string::npos);
+            const auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(*text);
+            XX_TEST_EXPECT_TRUE(textItem != nullptr);
+            if (textItem != nullptr) {
+                XX_TEST_EXPECT_TRUE(textItem->mono);
+                XX_TEST_EXPECT_TRUE(
+                    textItem->text.fallback.find("stateDiagram-v2") != std::string::npos
+                );
+            }
         }
     }
     {
         // interruptRow: 确认 / 取消两个等份按钮; 动作名缺省用中断域内约定
-        const Item row = agentxx::ui::kit::interruptRow({
+        const ItemPtr row = agentxx::ui::kit::interruptRow({
             {"confirmLabel", "确认"},
             {"cancelLabel",  "取消"}
         });
-        XX_TEST_EXPECT_EQ(row.kind, std::string{"Row"});
-        XX_TEST_EXPECT_EQ(row.main, std::string{"end"});
-        XX_TEST_EXPECT_EQ(row.children.size(), size_t{2});
-        XX_TEST_EXPECT_EQ(countChildren(row, "Expanded"), 2);
-        const Item* confirm = findItem(row, "Button");
+        XX_TEST_EXPECT_EQ(std::string{row->kindName()}, std::string{"Row"});
+        const auto* rowItem = pluginxx::ui::as<pluginxx::ui::RowItem>(*row);
+        XX_TEST_EXPECT_TRUE(rowItem != nullptr);
+        if (rowItem != nullptr) {
+            XX_TEST_EXPECT_EQ(rowItem->main, std::string{"end"});
+        }
+        XX_TEST_EXPECT_EQ(row->children.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(countChildren(*row, "Expanded"), 2);
+        const Item* confirm = findItem(*row, "Button");
         XX_TEST_EXPECT_TRUE(confirm != nullptr);
         if (confirm != nullptr) {
-            XX_TEST_EXPECT_EQ(confirm->label.fallback, std::string{"确认"});
-            XX_TEST_EXPECT_EQ(confirm->variant, std::string{"normal"});
-            XX_TEST_EXPECT_EQ(confirm->action.kind, Action::Kind::Call);
-            XX_TEST_EXPECT_EQ(confirm->action.name, std::string{"__submit"});
+            const auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*confirm);
+            XX_TEST_EXPECT_TRUE(button != nullptr);
+            if (button != nullptr) {
+                XX_TEST_EXPECT_EQ(button->label.fallback, std::string{"确认"});
+                XX_TEST_EXPECT_EQ(button->variant, std::string{"normal"});
+                XX_TEST_EXPECT_EQ(button->action.kind, Action::Kind::Call);
+                XX_TEST_EXPECT_EQ(button->action.name, std::string{"__submit"});
+            }
         }
 
         // 自定义动作名: 两个按钮各用给定的动作
-        const Item custom = agentxx::ui::kit::interruptRow({
+        const ItemPtr custom = agentxx::ui::kit::interruptRow({
             {"confirmLabel",  "是"},
             {"cancelLabel",   "否"},
             {"confirmAction", "yes"},
             {"cancelAction",  "no" }
         });
-        XX_TEST_EXPECT_EQ(custom.children.size(), size_t{2});
-        const Item* btnYes = findItem(custom.children[0], "Button");
+        XX_TEST_EXPECT_EQ(custom->children.size(), size_t{2});
+        const Item* btnYes = custom->children.size() > 0
+                                 ? findItem(*custom->children[0], "Button")
+                                 : nullptr;
         XX_TEST_EXPECT_TRUE(btnYes != nullptr);
         if (btnYes != nullptr) {
-            XX_TEST_EXPECT_EQ(btnYes->action.name, std::string{"yes"});
+            const auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*btnYes);
+            XX_TEST_EXPECT_TRUE(button != nullptr && button->action.name == "yes");
         }
-        const Item* btnNo = findItem(custom.children[1], "Button");
+        const Item* btnNo = custom->children.size() > 1
+                                ? findItem(*custom->children[1], "Button")
+                                : nullptr;
         XX_TEST_EXPECT_TRUE(btnNo != nullptr);
         if (btnNo != nullptr) {
-            XX_TEST_EXPECT_EQ(btnNo->label.fallback, std::string{"否"});
-            XX_TEST_EXPECT_EQ(btnNo->variant, std::string{"simple"});
-            XX_TEST_EXPECT_EQ(btnNo->action.name, std::string{"no"});
+            const auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*btnNo);
+            XX_TEST_EXPECT_TRUE(button != nullptr);
+            if (button != nullptr) {
+                XX_TEST_EXPECT_EQ(button->label.fallback, std::string{"否"});
+                XX_TEST_EXPECT_EQ(button->variant, std::string{"simple"});
+                XX_TEST_EXPECT_EQ(button->action.name, std::string{"no"});
+            }
         }
     }
 
@@ -586,7 +699,7 @@ TestResult testUiKit() {
             {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2\n  [*] --> A"},
             {"kind":"other.Shader","bundle":"bg.bundle"}
         ])");
-        const auto origin      = pluginxx::ui::parseBlocks(description);
+        const auto origin = pluginxx::ui::parseBlocks(description);
         XX_TEST_EXPECT_EQ(origin.size(), size_t{7});
 
         // 完整能力: 降级规则一条都不命中 (外来块照样忽略)
@@ -594,8 +707,8 @@ TestResult testUiKit() {
         const auto         fullOut = pluginxx::ui::adaptBlocks(origin, full);
         XX_TEST_EXPECT_EQ(fullOut.size(), size_t{6});
         XX_TEST_EXPECT_TRUE(allSupported(fullOut, full));
-        XX_TEST_EXPECT_EQ(fullOut[1].kind, std::string{"Image"});
-        XX_TEST_EXPECT_EQ(fullOut[2].kind, std::string{"Stack"});
+        XX_TEST_EXPECT_EQ(std::string{fullOut[1]->kindName()}, std::string{"Image"});
+        XX_TEST_EXPECT_EQ(std::string{fullOut[2]->kindName()}, std::string{"Stack"});
 
         // 终端常用集: Image → alt 文本, Stack → 最后一个子节点;
         // agentxx.Diagram 本端支持, 保持原样
@@ -606,16 +719,17 @@ TestResult testUiKit() {
         bool sawTopChild = false;
         bool sawDiagram  = false;
         for (const auto& item : tuiOut) {
-            XX_TEST_EXPECT_FALSE(item.kind == "other.Shader");
-            XX_TEST_EXPECT_FALSE(item.kind == "Image");
-            XX_TEST_EXPECT_FALSE(item.kind == "Stack");
-            if (item.kind == "Text" && item.text.fallback == "无封面") {
+            XX_TEST_EXPECT_FALSE(item->kindName() == "other.Shader");
+            XX_TEST_EXPECT_FALSE(item->kindName() == "Image");
+            XX_TEST_EXPECT_FALSE(item->kindName() == "Stack");
+            const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+            if (text != nullptr && text->text.fallback == "无封面") {
                 sawAltText = true; // Image 的降级形态
             }
-            if (item.kind == "Text" && item.text.fallback == "顶层") {
+            if (text != nullptr && text->text.fallback == "顶层") {
                 sawTopChild = true; // Stack 降级后保留最后一个子节点
             }
-            if (item.kind == "agentxx.Diagram") {
+            if (item->kindName() == "agentxx.Diagram") {
                 sawDiagram = true;
             }
         }
@@ -629,7 +743,7 @@ TestResult testUiKit() {
         const auto         noDiagramOut = pluginxx::ui::adaptBlocks(origin, noDiagram);
         XX_TEST_EXPECT_TRUE(allSupported(noDiagramOut, noDiagram));
         for (const auto& item : noDiagramOut) {
-            XX_TEST_EXPECT_FALSE(item.kind == "agentxx.Diagram");
+            XX_TEST_EXPECT_FALSE(item->kindName() == "agentxx.Diagram");
         }
         // 写了 fallback 就降成等宽文本，插件要跨客户端可见时按这个写
         const auto withFallback = pluginxx::ui::parseBlocks(Json::parse(R"([
@@ -637,16 +751,25 @@ TestResult testUiKit() {
         ])"));
         const auto fallbackOut = pluginxx::ui::adaptBlocks(withFallback, noDiagram);
         XX_TEST_EXPECT_EQ(fallbackOut.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(fallbackOut.front().kind, std::string{"Text"});
-        XX_TEST_EXPECT_TRUE(fallbackOut.front().mono);
-        XX_TEST_EXPECT_EQ(fallbackOut.front().text.fallback, std::string{"stateDiagram-v2 图"});
+        if (fallbackOut.size() == 1 && fallbackOut.front() != nullptr) {
+            XX_TEST_EXPECT_EQ(std::string{fallbackOut.front()->kindName()}, std::string{"Text"});
+            const auto* fallbackText
+                = pluginxx::ui::as<pluginxx::ui::TextItem>(*fallbackOut.front());
+            XX_TEST_EXPECT_TRUE(fallbackText != nullptr);
+            if (fallbackText != nullptr) {
+                XX_TEST_EXPECT_TRUE(fallbackText->mono);
+                XX_TEST_EXPECT_EQ(
+                    fallbackText->text.fallback, std::string{"stateDiagram-v2 图"}
+                );
+            }
+        }
 
         // 最小能力: 只留 Text
         const Capabilities minimal = pluginxx::ui::minimalCapabilities();
         const auto         minOut  = pluginxx::ui::adaptBlocks(origin, minimal);
         XX_TEST_EXPECT_TRUE(allSupported(minOut, minimal));
         for (const auto& item : minOut) {
-            XX_TEST_EXPECT_EQ(item.kind, std::string{"Text"});
+            XX_TEST_EXPECT_EQ(item->kind, pluginxx::ui::BlockKind::Text);
         }
 
         // 适配是纯函数: 同一输入 + 同一能力 → 同一输出
@@ -668,68 +791,95 @@ TestResult testUiKit() {
         const auto origin = pluginxx::ui::parseBlocks(listDesc);
         XX_TEST_EXPECT_EQ(origin.size(), size_t{1});
         if (origin.size() == 1) {
-            XX_TEST_EXPECT_EQ(origin.front().headerBlocks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(origin.front().footerBlocks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(origin.front().toolbar.size(), size_t{1});
+            const auto* list = pluginxx::ui::as<pluginxx::ui::ListViewItem>(*origin.front());
+            XX_TEST_EXPECT_TRUE(list != nullptr);
+            if (list != nullptr) {
+                XX_TEST_EXPECT_EQ(list->header.size(), size_t{1});
+                XX_TEST_EXPECT_EQ(list->footer.size(), size_t{1});
+                XX_TEST_EXPECT_EQ(list->toolbar.size(), size_t{1});
+            }
         }
         const Capabilities tui = tuiCaps();
         const auto         out = pluginxx::ui::adaptBlocks(origin, tui);
         XX_TEST_EXPECT_EQ(out.size(), size_t{1});
         if (out.size() == 1) {
-            const auto& node = out.front();
-            XX_TEST_EXPECT_EQ(node.headerBlocks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(node.footerBlocks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(node.toolbar.size(), size_t{1});
-            if (node.headerBlocks.size() == 1 && node.footerBlocks.size() == 1
-                && node.toolbar.size() == 1) {
-                XX_TEST_EXPECT_EQ(node.headerBlocks.front().kind, std::string{"Text"});
-                XX_TEST_EXPECT_EQ(node.headerBlocks.front().text.resolve(), std::string{"头"});
-                XX_TEST_EXPECT_EQ(node.footerBlocks.front().kind, std::string{"Text"});
-                XX_TEST_EXPECT_EQ(node.footerBlocks.front().text.resolve(), std::string{"尾"});
-                XX_TEST_EXPECT_EQ(node.toolbar.front().kind, std::string{"Text"});
-                XX_TEST_EXPECT_EQ(node.toolbar.front().text.resolve(), std::string{"工具"});
+            const auto* node = pluginxx::ui::as<pluginxx::ui::ListViewItem>(*out.front());
+            XX_TEST_EXPECT_TRUE(node != nullptr);
+            if (node != nullptr) {
+                XX_TEST_EXPECT_EQ(node->header.size(), size_t{1});
+                XX_TEST_EXPECT_EQ(node->footer.size(), size_t{1});
+                XX_TEST_EXPECT_EQ(node->toolbar.size(), size_t{1});
+                if (node->header.size() == 1 && node->footer.size() == 1
+                    && node->toolbar.size() == 1) {
+                    const auto* headerText
+                        = pluginxx::ui::as<pluginxx::ui::TextItem>(*node->header.front());
+                    const auto* footerText
+                        = pluginxx::ui::as<pluginxx::ui::TextItem>(*node->footer.front());
+                    const auto* toolbarText
+                        = pluginxx::ui::as<pluginxx::ui::TextItem>(*node->toolbar.front());
+                    XX_TEST_EXPECT_TRUE(
+                        headerText != nullptr && footerText != nullptr && toolbarText != nullptr
+                    );
+                    if (headerText != nullptr && footerText != nullptr && toolbarText != nullptr) {
+                        XX_TEST_EXPECT_EQ(headerText->text.resolve(), std::string{"头"});
+                        XX_TEST_EXPECT_EQ(footerText->text.resolve(), std::string{"尾"});
+                        XX_TEST_EXPECT_EQ(toolbarText->text.resolve(), std::string{"工具"});
+                    }
+                }
+                XX_TEST_EXPECT_TRUE(allSupported(node->header, tui));
+                XX_TEST_EXPECT_TRUE(allSupported(node->footer, tui));
+                XX_TEST_EXPECT_TRUE(allSupported(node->toolbar, tui));
             }
-            XX_TEST_EXPECT_TRUE(allSupported(node.headerBlocks, tui));
-            XX_TEST_EXPECT_TRUE(allSupported(node.footerBlocks, tui));
-            XX_TEST_EXPECT_TRUE(allSupported(node.toolbar, tui));
         }
     }
 
     // ---------------- kit 产出 → dump → parse 往返 ----------------
     {
-        const Item row  = agentxx::ui::kit::toolCallRow({
-            {"name",       "grep"   },
-            {"depict",     "搜索" },
-            {"status",     "完成" },
+        const ItemPtr row = agentxx::ui::kit::toolCallRow({
+            {"name",        "grep"   },
+            {"depict",      "搜索" },
+            {"status",      "完成" },
             {"statusColor", "success"}
         });
-        const Item back = pluginxx::ui::parseBlock(pluginxx::ui::dumpItem(row));
-        XX_TEST_EXPECT_EQ(back.kind, row.kind);
-        XX_TEST_EXPECT_EQ(back.variant, row.variant);
-        XX_TEST_EXPECT_EQ(back.children.size(), row.children.size());
-        XX_TEST_EXPECT_EQ(back.padding.left, row.padding.left);
-        XX_TEST_EXPECT_EQ(back.padding.top, row.padding.top);
-        XX_TEST_EXPECT_EQ(pluginxx::ui::dumpItem(back).dump(), pluginxx::ui::dumpItem(row).dump());
+        const auto back = pluginxx::ui::parseBlock(pluginxx::ui::dumpItem(*row));
+        XX_TEST_EXPECT_TRUE(back != nullptr);
+        if (back != nullptr) {
+            XX_TEST_EXPECT_EQ(back->kindName(), row->kindName());
+            const auto* backBlock = pluginxx::ui::as<pluginxx::ui::BlockItem>(*back);
+            const auto* rowBlock  = pluginxx::ui::as<pluginxx::ui::BlockItem>(*row);
+            XX_TEST_EXPECT_TRUE(backBlock != nullptr && rowBlock != nullptr);
+            if (backBlock != nullptr && rowBlock != nullptr) {
+                XX_TEST_EXPECT_EQ(backBlock->variant, rowBlock->variant);
+                XX_TEST_EXPECT_EQ(backBlock->padding.left, rowBlock->padding.left);
+                XX_TEST_EXPECT_EQ(backBlock->padding.top, rowBlock->padding.top);
+            }
+            XX_TEST_EXPECT_EQ(back->children.size(), row->children.size());
+            XX_TEST_EXPECT_EQ(
+                pluginxx::ui::dumpItem(*back).dump(), pluginxx::ui::dumpItem(*row).dump()
+            );
+        }
 
         // 每个扩展 kit 组件都能被解析回来 (kind 不丢)
-        const std::vector<Item> samples = {
-            agentxx::ui::kit::listRow({{"title", "A"}}
-            ),
-            agentxx::ui::kit::thinkingBlock({{"content", "B"}}
-            ),
-            agentxx::ui::kit::sessionStats(
-                {{"columns", Json::parse(R"([{"title":"C"}])")}, {"rows", Json::parse(R"([["1"]])")}
-                }
-            ),
-            agentxx::ui::kit::diagramBlock({{"mermaid", "stateDiagram-v2"}}
-            ),
-            agentxx::ui::kit::interruptRow({{"confirmLabel", "好"}, {"cancelLabel", "算了"}}
-            ),
-        };
+        std::vector<ItemPtr> samples;
+        samples.push_back(agentxx::ui::kit::listRow({{"title", "A"}}
+        ));
+        samples.push_back(agentxx::ui::kit::thinkingBlock({{"content", "B"}}
+        ));
+        samples.push_back(agentxx::ui::kit::sessionStats(
+            {{"columns", Json::parse(R"([{"title":"C"}])")}, {"rows", Json::parse(R"([["1"]])")}
+            }
+        ));
+        samples.push_back(agentxx::ui::kit::diagramBlock({{"mermaid", "stateDiagram-v2"}}
+        ));
+        samples.push_back(agentxx::ui::kit::interruptRow({{"confirmLabel", "好"}, {"cancelLabel", "算了"}}
+        ));
         for (const auto& sample : samples) {
-            const Item parsed = pluginxx::ui::parseBlock(pluginxx::ui::dumpItem(sample));
-            XX_TEST_EXPECT_EQ(parsed.kind, sample.kind);
-            XX_TEST_EXPECT_TRUE(parsed.known);
+            const auto parsed = pluginxx::ui::parseBlock(pluginxx::ui::dumpItem(*sample));
+            XX_TEST_EXPECT_TRUE(parsed != nullptr);
+            if (parsed != nullptr) {
+                XX_TEST_EXPECT_EQ(parsed->kindName(), sample->kindName());
+                XX_TEST_EXPECT_TRUE(parsed->isKnown());
+            }
         }
     }
 
@@ -785,7 +935,8 @@ TestResult testUiKit() {
             }
         })");
         const Json listValues = Json::parse(R"({"rows": [["a", "b"], ["c"]]})");
-        const Json listOut = pluginxx::ui::detail::expandKitTemplate(listTmpl, listValues, nullptr);
+        const Json listOut
+            = pluginxx::ui::detail::expandKitTemplate(listTmpl, listValues, nullptr);
         const Json& listRows = listOut["children"];
         XX_TEST_EXPECT_EQ(listRows.size(), size_t{2});
         if (listRows.size() == 2) {
@@ -807,7 +958,8 @@ TestResult testUiKit() {
             {"kind": "Text", "text": "$left"}
         ]})");
         const Json literalValues = Json::parse(R"({"left": "左"})");
-        const Json literalOut = pluginxx::ui::detail::expandKitTemplate(literalTmpl, literalValues, nullptr);
+        const Json literalOut
+            = pluginxx::ui::detail::expandKitTemplate(literalTmpl, literalValues, nullptr);
         const Json& literals = literalOut["children"];
         XX_TEST_EXPECT_EQ(literals.size(), size_t{3});
         if (literals.size() == 3) {
