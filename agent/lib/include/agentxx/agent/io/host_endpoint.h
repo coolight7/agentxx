@@ -33,6 +33,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace neograph::graph {
@@ -59,6 +60,29 @@ class AgentHost;
 class HostEndpoint;
 class AgentEndpoint;
 class SessionRuntime;
+
+/// 会话种类: 根会话 (主会话 / 插件根会话 / 代码建的根会话) 与派生会话
+/// - 取值文本与列表索引 (SessionListDb) 和会话库 meta 里的 `session_kind` 一致
+enum class SessionKind : uint8_t { Agent = 0, Subagent = 1 };
+
+/// 会话种类文本 (`agent` / `subagent`)
+std::string_view sessionKindText(SessionKind kind) noexcept;
+
+/// 文本 -> 会话种类; 认不出返回 false
+bool parseSessionKind(std::string_view text, SessionKind* out) noexcept;
+
+/// 会话运行时的附加属性 (根会话用默认值: 没有自己的 agent, 种类 agent)
+struct SessionRuntimeOptions {
+    /// 本会话自己的 agent (空 = 用 AgentEndpoint 的根 agent)
+    std::shared_ptr<BaseAgent> agent;
+    /// 会话种类
+    SessionKind sessionKind = SessionKind::Agent;
+    /// agent 类型名 (派生会话的模板名; 根会话为空)
+    std::string agentType;
+    /// 创建者 (派生会话的记录用; 根会话为空)
+    std::string creatorAgentId;
+    std::string creatorSessionId;
+};
 
 /// host 端点的配置 (连接级与每会话运行时共用的默认值)
 struct EndpointConfig {
@@ -98,11 +122,12 @@ public:
     using Config = EndpointConfig;
 
     SessionRuntime(
-        asio::any_io_executor    ex,
+        asio::any_io_executor        ex,
         std::weak_ptr<AgentEndpoint> agentEndpoint,
-        std::string              agentId,
-        std::string              sessionId,
-        Config                   config
+        std::string                  agentId,
+        std::string                  sessionId,
+        Config                       config,
+        SessionRuntimeOptions        options = {}
     );
 
     ~SessionRuntime() override;
@@ -115,6 +140,34 @@ public:
 
     const std::string& sessionId() const noexcept {
         return sessionId_;
+    }
+
+    /// 会话种类 (agent = 根会话; subagent = 派生会话)
+    SessionKind sessionKind() const noexcept {
+        return sessionKind_;
+    }
+
+    /// 是否根会话 (根会话用端点根的 agent; 派生会话自带 agent)
+    bool isRootSession() const noexcept {
+        return sessionKind_ == SessionKind::Agent;
+    }
+
+    /// agent 类型名 (派生会话的模板名; 根会话为空)
+    const std::string& agentType() const noexcept {
+        return agentType_;
+    }
+
+    /// 创建者 (派生会话的记录用; 根会话为空)
+    const std::string& creatorAgentId() const noexcept {
+        return creatorAgentId_;
+    }
+    const std::string& creatorSessionId() const noexcept {
+        return creatorSessionId_;
+    }
+
+    /// 本会话自带的 agent (根会话为空)
+    std::shared_ptr<BaseAgent> ownAgent() const noexcept {
+        return ownAgent_;
     }
 
     /// 中断等待超时 (供 BaseAgent 中断请求显式传递)
@@ -133,6 +186,19 @@ public:
     /// 驱动循环是否仍在运行
     bool running() const noexcept {
         return running_.load(std::memory_order_acquire);
+    }
+
+    /// 运行时是否空闲: 没有轮次在跑也没有排队输入 (回收判定用)
+    bool idle() const;
+
+    /// 最近一次活动时刻 (轮次开始/结束与输入受理时更新; 回收计时用)
+    std::chrono::steady_clock::time_point lastActiveAt() const noexcept {
+        return lastActiveAt_;
+    }
+
+    /// 刷新最近活动时刻
+    void touchActive() noexcept {
+        lastActiveAt_ = std::chrono::steady_clock::now();
     }
 
     /// 端点已停止 (不再受理输入)
@@ -454,6 +520,17 @@ private:
     std::string                  sessionId_;
     Config                       config_;
 
+    /// 本会话自带的 agent (空 = 用 AgentEndpoint 的根 agent)
+    std::shared_ptr<BaseAgent> ownAgent_;
+    /// 会话种类
+    SessionKind sessionKind_ = SessionKind::Agent;
+    /// agent 类型名 (派生会话的模板名)
+    std::string agentType_;
+    /// 创建者 (派生会话)
+    std::string creatorAgentId_;
+    std::string creatorSessionId_;
+    /// 最近一次活动时刻 (回收计时用)
+    std::chrono::steady_clock::time_point lastActiveAt_{std::chrono::steady_clock::now()};
     /// 最近一次推给客户端的会话标题 (自动标题变化时据此只推一次; 改名与关注应答也会更新)
     std::string lastPublishedTitle_;
 
@@ -544,8 +621,14 @@ public:
 
     std::shared_ptr<BaseAgent> agent() const;
 
-    /// 取/建一个会话运行时 (同一 sessionId 只有一个)
+    /// 取/建一个会话运行时 (同一 sessionId 只有一个; 根会话属性)
     std::shared_ptr<SessionRuntime> getOrCreateSession(const std::string& sessionId);
+
+    /// 取/建一个会话运行时, 带会话属性 (自带 agent / 种类 / 类型 / 创建者)
+    std::shared_ptr<SessionRuntime> getOrCreateSession(
+        const std::string&          sessionId,
+        const SessionRuntimeOptions& options
+    );
 
     /// 按 sessionId 找会话运行时 (没有则空)
     std::shared_ptr<SessionRuntime> findSession(const std::string& sessionId) const;
@@ -559,6 +642,13 @@ public:
 
     /// 停止一个会话运行时并从登记表移除 (下一次取会话会新建)
     void stopSession(const std::string& sessionId);
+
+    /// 会话运行时是否忙 (有轮次在跑或有排队输入; 没有运行时算空闲)
+    bool sessionBusy(const std::string& sessionId) const;
+
+    /// 会话运行时最近一次活动时刻 (没有运行时为空)
+    std::optional<std::chrono::steady_clock::time_point>
+        sessionLastActiveAt(const std::string& sessionId) const;
 
     /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
     bool hasActiveWork() const;

@@ -71,6 +71,30 @@ void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std
 } // namespace
 
 // ---------------------------------------------------------------------------
+// 会话种类
+// ---------------------------------------------------------------------------
+
+std::string_view sessionKindText(SessionKind kind) noexcept {
+    return kind == SessionKind::Subagent ? std::string_view{"subagent"}
+                                         : std::string_view{"agent"};
+}
+
+bool parseSessionKind(std::string_view text, SessionKind* out) noexcept {
+    if (out == nullptr) {
+        return false;
+    }
+    if (text == "agent") {
+        *out = SessionKind::Agent;
+        return true;
+    }
+    if (text == "subagent") {
+        *out = SessionKind::Subagent;
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // SessionRuntime
 // ---------------------------------------------------------------------------
 
@@ -79,13 +103,19 @@ SessionRuntime::SessionRuntime(
     std::weak_ptr<AgentEndpoint> agentEndpoint,
     std::string                  agentId,
     std::string                  sessionId,
-    Config                       config
+    Config                       config,
+    SessionRuntimeOptions        options
 ) :
     ex_(std::move(ex)),
     agentEndpoint_(std::move(agentEndpoint)),
     agentId_(std::move(agentId)),
     sessionId_(std::move(sessionId)),
     config_(config),
+    ownAgent_(std::move(options.agent)),
+    sessionKind_(options.sessionKind),
+    agentType_(std::move(options.agentType)),
+    creatorAgentId_(std::move(options.creatorAgentId)),
+    creatorSessionId_(std::move(options.creatorSessionId)),
     deltaBuffer_(config_.deltaBufferCap),
     inbox_(sessionId_, config_.collectWindow, *this),
     graceTimer_(ex_, [this]() {
@@ -112,8 +142,16 @@ SessionRuntime::~SessionRuntime() {
 }
 
 std::shared_ptr<BaseAgent> SessionRuntime::agent() const {
+    // 派生会话用自带的 agent; 根会话用端点上的根 agent
+    if (ownAgent_) {
+        return ownAgent_;
+    }
     auto ep = agentEndpoint_.lock();
     return ep ? ep->agent() : nullptr;
+}
+
+bool SessionRuntime::idle() const {
+    return !turnActive_.load(std::memory_order_acquire) && inbox_.empty();
 }
 
 std::shared_ptr<Session> SessionRuntime::session() {
@@ -832,7 +870,8 @@ void SessionRuntime::sendFocusState(
         });
     }
 
-    if (firstOfAgent) {
+    // 模型清单与权限状态是根级的: 只在根会话首次关注时补发
+    if (firstOfAgent && isRootSession()) {
         ep->sendAgentState(transport);
     }
 
@@ -907,6 +946,7 @@ bool SessionRuntime::submitTurnInput(
         source,
         sessionId_
     );
+    touchActive();
     return true;
 }
 
@@ -936,6 +976,7 @@ asio::awaitable<void> SessionRuntime::runInterruptResumeTurn() {
         co_return;
     }
     turnActive_.store(true, std::memory_order_release);
+    touchActive();
     if (auto sess = session()) {
         sess->setTurnActive(true);
     }
@@ -1032,6 +1073,7 @@ asio::awaitable<void> SessionRuntime::runInterruptResumeTurn() {
         }
     }
     turnActive_.store(false, std::memory_order_release);
+    touchActive();
 }
 
 void SessionRuntime::interruptAndRunNext() {
@@ -1353,6 +1395,7 @@ void SessionRuntime::handleUserInput(
     }
 
     cancelGraceTimer();
+    touchActive();
 
     // `collect`: 进入静默合并窗口 (窗口内同一客户端的连续输入合并为一条)
     if (delivery == InputDelivery::Collect && inbox_.collectEnabled()) {
@@ -2005,8 +2048,10 @@ asio::awaitable<utilxx_base::Json> SessionRuntime::requestInterrupt(
         );
         co_return utilxx_base::Json::array();
     }
-    std::string agentType = agentId_;
-    if (agent->agentContext->agentConfig && !agent->agentContext->agentConfig->agentName.empty()) {
+    // 中断的显示类型: 派生会话用自己的 agent 类型名, 根会话用 agent 配置名
+    std::string agentType = !agentType_.empty() ? agentType_ : agentId_;
+    if (agentType_.empty() && agent->agentContext->agentConfig
+        && !agent->agentContext->agentConfig->agentName.empty()) {
         agentType = agent->agentContext->agentConfig->agentName;
     }
     auto sess = session();
@@ -2367,6 +2412,7 @@ asio::awaitable<void> SessionRuntime::run() {
         }
 
         turnActive_.store(true, std::memory_order_release);
+        touchActive();
         if (auto sess = session()) {
             sess->setTurnActive(true);
         }
@@ -2517,6 +2563,7 @@ asio::awaitable<void> SessionRuntime::run() {
             }
         }
         turnActive_.store(false, std::memory_order_release);
+        touchActive();
     }
     running_.store(false, std::memory_order_release);
 }
@@ -2628,6 +2675,10 @@ void SessionRuntime::handleModelChanged() {
 }
 
 void SessionRuntime::onUiConnectionsLost() {
+    // 宽限期只对根会话生效: 派生会话不因没有界面连接而取消轮次
+    if (!isRootSession()) {
+        return;
+    }
     if (!turnActive_.load(std::memory_order_acquire)) {
         return;
     }

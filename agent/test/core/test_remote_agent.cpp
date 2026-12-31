@@ -1156,6 +1156,82 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
 }
 
 // ---------------------------------------------------------------------------
+// 7c. 派生会话运行时 (subagent 种类): 能关注 / 收到同步与 delta /
+//     断线不进入宽限期取消
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_subagent_session_runtime() {
+    auto rootAgent = makeBareAgent();
+    co_await rootAgent->init();
+    auto fx = EndpointFixture::create(rootAgent);
+    agentxx::agent::EndpointConfig epCfg;
+    epCfg.stopWhenAllClientsDisconnected = true;
+    epCfg.gracePeriod                    = std::chrono::milliseconds{100};
+    fx->host()->setEndpointConfig(epCfg);
+
+    // 派生会话自己的 agent
+    auto subAgent = makeBareAgent();
+    co_await subAgent->init();
+
+    auto ep = fx->endpoint()->findAgentEndpointForTest("root");
+    XX_TEST_EXPECT_TRUE(ep != nullptr);
+    if (!ep) {
+        co_return;
+    }
+    agentxx::agent::SessionRuntimeOptions options;
+    options.agent              = subAgent;
+    options.sessionKind        = agentxx::agent::SessionKind::Subagent;
+    options.agentType          = "agentxx.agent_task";
+    options.creatorAgentId     = "root";
+    options.creatorSessionId   = "creator";
+    auto rt = ep->getOrCreateSession("derived-session", options);
+    XX_TEST_EXPECT_TRUE(rt != nullptr);
+    if (!rt) {
+        co_return;
+    }
+    XX_TEST_EXPECT_TRUE(rt->sessionKind() == agentxx::agent::SessionKind::Subagent);
+    XX_TEST_EXPECT_FALSE(rt->isRootSession());
+    XX_TEST_EXPECT_TRUE(rt->agentType() == "agentxx.agent_task");
+    XX_TEST_EXPECT_TRUE(rt->creatorSessionId() == "creator");
+    XX_TEST_EXPECT_TRUE(rt->ownAgent() == subAgent);
+
+    // 等会话预热完成 (历史加载)
+    co_await fx->awaitPumping<int>([rt]() -> asio::awaitable<int> {
+        co_await rt->awaitSessionLoaded();
+        co_return 1;
+    });
+
+    // 关注派生会话: 收到同步 (空会话也给一份) 与后续 delta
+    fx->hello();
+    fx->focus("derived-session", /*historyTail=*/0);
+    auto sync = co_await fx->waitFor<agentxx::agent::WireSyncPayload>(3000);
+    XX_TEST_EXPECT_HAS_VALUE(sync);
+
+    agentxx::agent::WireDelta d;
+    d.type = agentxx::agent::WireDelta::Type::TextToken;
+    d.seq  = 1;
+    d.text = "hello";
+    rt->publishFromSession(std::move(d));
+    auto got = co_await fx->waitFor<agentxx::agent::WireDelta>(
+        [](const agentxx::agent::WireDelta& item) {
+            return item.seq == 1 && item.text == "hello";
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(got);
+
+    // 断开连接: 宽限期到点也不取消派生会话的轮次 (宽限期只对根会话生效)
+    rt->setTurnActiveForTest(true);
+    fx->close();
+    XX_TEST_EXPECT_FALSE(fx->endpoint()->hasAliveUiConnection());
+    co_await fx->sleepFor(std::chrono::milliseconds{300});
+    XX_TEST_EXPECT_FALSE(rt->stopped());
+    XX_TEST_EXPECT_FALSE(rt->isQueuePausedForTest());
+    XX_TEST_EXPECT_TRUE(rt->idle() == false);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
 // 8. 客户端断线自动重连 (WsAgentIOTransport) + 重连携带 lastSeq
 // ---------------------------------------------------------------------------
 
@@ -4872,6 +4948,9 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     TEST_INFO << "  [remote] session controller disconnect keeps running..." << std::endl;
     co_await test_session_controller_disconnect_keeps_running();
+
+    TEST_INFO << "  [remote] subagent session runtime..." << std::endl;
+    co_await test_subagent_session_runtime();
 
     TEST_INFO << "  [remote] session scope validation..." << std::endl;
     co_await test_session_scope_validation();

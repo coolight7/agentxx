@@ -331,7 +331,14 @@ std::shared_ptr<BaseAgent> AgentEndpoint::agent() const {
 }
 
 std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(const std::string& sessionId) {
-    return sessions_.getOrCreate(sessionId, [this, &sessionId]() -> std::shared_ptr<SessionRuntime> {
+    return getOrCreateSession(sessionId, SessionRuntimeOptions{});
+}
+
+std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(
+    const std::string&           sessionId,
+    const SessionRuntimeOptions& options
+) {
+    return sessions_.getOrCreate(sessionId, [this, &sessionId, &options]() -> std::shared_ptr<SessionRuntime> {
         auto hostEndpoint = endpoint_.lock();
         if (!hostEndpoint) {
             return nullptr;
@@ -341,7 +348,8 @@ std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(const std::str
             weak_from_this(),
             agentId_,
             sessionId,
-            hostEndpoint->config()
+            hostEndpoint->config(),
+            options
         );
         // 会话运行时: 预热会话历史并开始驱动循环 (没有连接关注也照常运行)
         // - 驱动协程持有运行时的强引用: 端点先释放时协程仍在收尾, 运行时对象不会提前析构
@@ -1651,6 +1659,18 @@ void HostEndpoint::shutdownSession(const std::string& agentId, const std::string
 
 void AgentEndpoint::stopSession(const std::string& sessionId) {
     sessions_.stopSession(sessionId);
+}
+bool AgentEndpoint::sessionBusy(const std::string& sessionId) const {
+    auto rt = sessions_.find(sessionId);
+    return rt ? !rt->idle() : false;
+}
+std::optional<std::chrono::steady_clock::time_point>
+    AgentEndpoint::sessionLastActiveAt(const std::string& sessionId) const {
+    auto rt = sessions_.find(sessionId);
+    if (!rt) {
+        return std::nullopt;
+    }
+    return rt->lastActiveAt();
 }
 void AgentEndpoint::stopSessions() {
     sessions_.stopAll();

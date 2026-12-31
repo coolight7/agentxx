@@ -10,7 +10,7 @@
 - [x] 整体核对整理任务文档（2026-12-31）：三份文件对读，补漏项与不一致的说法（第 3 步的会话
       工厂用统一创建实现、`AsyncWorkSpec` 的 `workDir` 改名、插件 `submit_async_work` 删字段列表、
       TUI 种类筛选、会话库格式版本 meta 写具体值、范围里的文件路径）
-- [ ] 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
+- [x] 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
 - [ ] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
 - [ ] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
 - [ ] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
@@ -19,6 +19,25 @@
 - [ ] 第 7 步：client 展示
 - [ ] 第 8 步：插件接口
 - [ ] 第 9 步：文档
+
+## 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
+
+- 改动：
+  - `agent/lib/include/agentxx/agent/io/host_endpoint.h`：新增 `SessionKind`（`Agent` / `Subagent`）、
+    `sessionKindText` / `parseSessionKind`、`SessionRuntimeOptions`；`SessionRuntime` 构造参数加
+    `SessionRuntimeOptions`；新增 `sessionKind()` / `isRootSession()` / `agentType()` /
+    `creatorAgentId()` / `creatorSessionId()` / `ownAgent()` / `idle()` / `lastActiveAt()` /
+    `touchActive()`；`AgentEndpoint` 加 `getOrCreateSession(sessionId, options)`、
+    `sessionBusy()`、`sessionLastActiveAt()`
+  - `agent/lib/src/agent/io/session_endpoint.cpp`：构造时接住选项；`agent()` 优先返回自带 agent；
+    宽限期（`onUiConnectionsLost`）只对根会话生效；`sendFocusState` 只在根会话首次关注时补发
+    模型清单与权限状态；`requestInterrupt` 的 agentType 优先用会话的 agent 类型名；轮次开始/结束、
+    输入受理时刷新最近活动时刻
+  - `agent/lib/src/agent/io/host_endpoint.cpp`：带选项的 `getOrCreateSession` 重载；空闲与最近
+    活动时间查询
+  - `agent/test/core/test_remote_agent.cpp`：新增用例 `test_subagent_session_runtime`
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test remote_agent agent_host
+  agent_session local_host_runtime session_sync` 全部通过（1152 项）
 
 ## 现状调查与方案规划
 
