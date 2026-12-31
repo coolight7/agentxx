@@ -98,12 +98,16 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - `AgentHost`，见 `agentxx/agent/agent_host.h`：进程级管理对象，持有插件管理器、模型注册表、
   后台任务管理器，并管理多个根 agent。
 - `HostEndpoint` / `AgentEndpoint` / `SessionRuntime`，见 `agentxx/agent/io/host_endpoint.h`：
-  服务端端点，挂在 `AgentHost` 上；一条连接按 `(agentId, sessionId)` 寻址，`SessionRuntime`
-  按会话负责 delta 缓冲、关注状态与重连重放。
+  服务端端点，挂在 `AgentHost` 上；一条连接按 `(agentId, sessionId)` 寻址，连接表（角色、能力、
+  关注集合、广播订阅、host tool 名表）在 `HostEndpoint` 里，`SessionRuntime` 按会话负责
+  delta 缓冲、关注状态与重连重放，并实现 `SessionIO`。
 - `EventHub`，见 `agentxx/event/hub.h`：事件中心；`AsyncWorkManager`，见
   `agentxx/agent/async_work.h`：后台任务。
-- `AgentIOBase`，见 `agentxx/agent/io/agent_io.h`：端点基类；client / server 两个端点经
+- `AgentIOBase` / `ClientAgentIOBase`，见 `agentxx/agent/io/agent_io.h`：端点基类只管连接处理
+  （收包循环与按连接发送）；client 端点（TUI / CLI / 嵌入式）继承 `ClientAgentIOBase`。两端点经
   transport 双向通信，可以是进程内 channel 或远程 WebSocket。
+- `SessionIO`，见 `agentxx/agent/io/session_io.h`：交给 `BaseAgent` 的会话输出口（发布消息、
+  中断询问、会话总线绑定），由 `SessionRuntime` 实现。
 
 细节见 [design/index.md](docs/zh-cn/design/index.md) 的代码结构一节。
 

@@ -54,7 +54,7 @@
 │                                                             │
 │  ┌─────────────────────────┐  ┌───────────────────────────┐ │
 │  │ Client-IO 线程          │  │ FfiClientAgentIO          │ │
-│  │ (专属 clientIoCtx_)     │◄─┤ (AgentIOBase client 端点)  │ │
+│  │ (专属 clientIoCtx_)     │◄─┤ (ClientAgentIOBase 端点)   │ │
 │  │                         │  │  按 reqId 分流应答         │ │
 │  │ - 事件分发 & C 回调     │  │  中断挂起 / 合批冲刷       │ │
 │  │ - 超时检查 (共享定时器)  │  │  日志搬运 (1s pump)        │ │

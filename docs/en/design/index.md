@@ -441,7 +441,7 @@ Internal caller (context compaction, ...) sends ReqSubagentBatch / service.subag
 ### Remote Communication
 
 - **WebSocket Service**: the control plane's HTTP server carries the `/agent` WS route (`control/agent_ws.*`, present in every form that enables HTTP with token authentication); after the token is accepted the connection is handed to `host->endpoint()->serveTransport(transport)` (in-process connections take the same path).
-- **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (turn driver, publishing and focus state; its parts live in `SessionInbox` for the message queue and collect window, `DeltaReplayBuffer` for delta replay, `sync_builder` for sync payloads, `InterruptBroker` for interrupts and compact acks, `GraceTimer` for the disconnect grace period and `InputLedger` for input records). The endpoint keeps its state in member objects: `HostEndpoint` owns the connection table (`ConnectionTable`), focus set (`FocusTable`), broadcast subscriptions (`BroadcastWatchTable`) and outbound dispatch / session observers (`SessionEventFanout`); `AgentEndpoint` owns the session directory (`AgentSessionDirectory`), model and permission state (`AgentModelPermissions`) and host tool bridge (`AgentHostToolBridge`). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
+- **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (turn driver, publishing and focus state; its parts live in `SessionInbox` for the message queue and collect window, `DeltaReplayBuffer` for delta replay, `sync_builder` for sync payloads, `InterruptBroker` for interrupts and compact acks, `GraceTimer` for the disconnect grace period and `InputLedger` for input records). The endpoint keeps its state in member objects: `HostEndpoint` owns the connection table (`ConnectionTable`, each connection's focus set and broadcast subscriptions live on that record) and outbound dispatch / session observers (`SessionEventFanout`); `AgentEndpoint` owns the session directory (`AgentSessionDirectory`), model and permission state (`AgentModelPermissions`) and host tool bridge (`AgentHostToolBridge`). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
 - **Addressing**: a session address is `(agentId, sessionId)`; agent-level messages carry `agentId`, connection-level messages carry no address. `agentId` comes from `MountedRoot::agentId` in `AgentHost::roots()` (the built-in root is `root`, plugin roots use the `rootId` given by the plugin); only roots are addressable, subagents are internal. The client takes the root with `primary=true` from `hello_ack.agents` as its default root; mounting, unmounting or renaming a root broadcasts `agent_list` to every connection.
 - **Focus set (`session_focus` / `session_unfocus`)**: one connection can focus several sessions at once (across roots). `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` adds the session to the focus set (or refreshes its parameters): it replies `reply` (`data: {workDir, title}`) first, then pushes this session's state to that connection only — `sync` (full / tail window / incremental backfill / delta replay), `model_info`, `context_stats`, `async_works` and `queue_update` (when the capability is declared); pending interrupts are not re-sent per focus (the full list arrives after the handshake and every change broadcasts a new list from the host); when this is the first session of the root that this connection focuses, `model_list` and `permission_state` are sent as well. A session whose object is not loaded yet is loaded from the session store first and its state is pushed after that ("not read yet" must not pass for an empty session). A session with no view history yet (a new session, or one that has not written any message) still gets a full sync with zero messages: a client switching sessions uses it to replace the previous session's view history as a whole. Focus only decides which session messages are received; requests are routed by address regardless of focus (the reply goes to the requesting connection). `session_unfocus` removes the session from the focus set; its pushes stop.
 - **Wire Protocol (v6)**: bidirectional JSON message protocol. **The full message catalogue and field table live in [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)** (generated; the `wire_schema` test compares it byte for byte). Conventions: `{"type": "<type>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`; every request carries a `reqId` and always gets exactly one `reply{reqId, ok, reason?, error?, data?}` (failure reasons come from `WireReplyReason`, e.g. `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`; connection-level errors use `error{code, message}`); pushes carry no `reqId`. Message groups:
@@ -559,7 +559,7 @@ Internal caller (context compaction, ...) sends ReqSubagentBatch / service.subag
     item reports through a modal (new version) or a toast (already latest / failed).
   - Paginated history loading: Restoring long sessions initially renders only the server's trailing window (100 items locally). Scrolling upward automatically paginates older history via `get_view_messages`, anchoring scroll position stably until reaching session beginning (`historyWindowStart=0`).
   - Connection status banner: Displays connection states (Connecting / Failed with clickable [Retry] button / Connected). Local mode is set ready by `LocalHostRuntime` (server-ready callback / `onServerReady`); remote mode is driven via `mode_runners` connection coroutines (`TUIRenderState::connState`).
-  - Step-by-step startup progress banner: Initialization phases of `agent init()` (model registry, middlewares, loading MCP/RAG/plugins — plugin loading includes runtime environment probing for python/node and PowerShell) report via `AgentContext::initNotifier` → `AgentIOBase::onServerProgress`. The banner dynamically reflects the active startup task, switching to keyboard shortcuts once ready.
+  - Step-by-step startup progress banner: Initialization phases of `agent init()` (model registry, middlewares, loading MCP/RAG/plugins — plugin loading includes runtime environment probing for python/node and PowerShell) report via `AgentContext::initNotifier` → `ClientAgentIOBase::onServerProgress`. The banner dynamically reflects the active startup task, switching to keyboard shortcuts once ready.
   - Top-of-screen toast notifications.
   - Mouse drag-selection copying: Left-click drag and release copies text to the system clipboard (Win32 API on Windows, OSC 52 escape sequences on Linux/macOS subject to terminal support, confirmed via toast).
   - Auto-scroll lock to bottom (`Scrollable` component).
@@ -1078,9 +1078,9 @@ agent.ioCtx->run();
 │            │                       │                      │            │
 │            └───────────────────────┼──────────────────────┘            │
 │                                    ▼                                   │
-│                               AgentIOBase                              │
+│                        ClientAgentIOBase                          │
 │                     (sendToPeer / onPeerMessage /                      │
-│                      getInput / handleInterrupt)                       │
+│                      onDelta / requestSessionFocus)                   │
 ├────────────────────────────────────┬───────────────────────────────────┤
 │                     Transport Layer (AgentIOTransportBase)             │
 │  ┌─────────────────────────────────┴────────────────────────────────┐  │
@@ -1160,17 +1160,17 @@ agent.ioCtx->run();
 
 ```
 User Input → TUIClientAgentIO / StdIOClientAgentIO
-    → AgentIOBase.sendUserInput() (WireUserInput with agentId + sessionId + reqId)
+    → ClientAgentIOBase.sendUserInput() (WireUserInput with agentId + sessionId + reqId)
     → ChannelAgentIOTransport::send() (client side, zero serialization)
     → ChannelAgentIOTransport::recv() (server side)
-    → HostEndpoint::serveTransport → dispatchMessage (routed by address)
+    → HostEndpoint::serveTransport → onConnectionMessage (routed by address)
     → AgentEndpoint::routeSessionMessage → SessionRuntime::handleUserInput
-    → SessionRuntime::run() → BaseAgent.runTurnAsync(…, io = SessionIOAdapter)
+    → SessionRuntime::run() → BaseAgent.runTurnAsync(…, io = the session runtime itself, which implements SessionIO)
         → GraphEngine (ReAct Loop)
             → ModelCallWrapNode → OpenAI/Anthropic Provider → LLM API
             → ToolcallWrapNode → Tools (filesystem/command/web/...)
         → Delta Event Stream
-    → SessionIOAdapter::sendToPeer() → SessionRuntime::publishFromSession()
+    → SessionIO::publish() → SessionRuntime::publishFromSession()
         (new deltas are recorded to the replay buffer, then HostEndpoint::publishSession sends them
          only to connections focusing this session)
     → ChannelAgentIOTransport::send() (server side)
@@ -1183,12 +1183,12 @@ User Input → TUIClientAgentIO / StdIOClientAgentIO
 
 ```
 User Input → TUIClientAgentIO / StdIOClientAgentIO
-    → AgentIOBase.sendUserInput()
+    → ClientAgentIOBase.sendUserInput()
     → WsAgentIOTransport::send() (client, JSON serialization)
     → WebSocket Network Transmission
     → control plane /agent WS route → auth → serveTransport (connection goes to the host endpoint)
     → HostEndpoint::serveTransport (WsAgentIOTransport, JSON deserialization)
-    → dispatchMessage → AgentEndpoint → SessionRuntime (same as local mode)
+    → onConnectionMessage → AgentEndpoint → SessionRuntime (same as local mode)
     → HostEndpoint::publishSession (new deltas recorded to replay buffer and forwarded)
     → WsAgentIOTransport::send() (server, JSON serialization)
     → WebSocket Network Transmission
@@ -1255,58 +1255,61 @@ Boundary conversion rules (`exception.h` `isCancelAbort` / `wrap_handle.h`):
 
 Critical cleanup/persistence phases must explicitly guard against cancellations using `asio::this_coro::reset_cancellation_state` or `catch(neograph::graph::CancelledException) -> finalize -> rethrow`.
 
-#### 3. AgentIOBase Endpoint Model + Transport Layer
+#### 3. AgentIOBase / ClientAgentIOBase Endpoint Model + Transport Layer
 
-Both Client and Server inherit from `AgentIOBase`, communicating via `AgentIOTransportBase`. Communication between endpoints is symmetrical: **Outbound via `sendToPeer()` (sole outbound entry), Inbound via `runTransportLoop()` → `onPeerMessage()` dispatching to protected passive callbacks**.
+Both endpoints communicate via `AgentIOTransportBase`: the server endpoint is `HostEndpoint` (inherits `AgentIOBase`), a client endpoint is a subclass of `ClientAgentIOBase` (`TUIClientAgentIO` / `StdIOClientAgentIO` / `EmbeddedClientAgentIO`). `AgentIOBase` only covers the connection handling between one endpoint and its peer (receive loop and per-connection send); connection state belongs to the subclass: a client endpoint talks to a single peer, the server endpoint keeps its connection table in `HostEndpoint`. Communication between endpoints is symmetrical: **Outbound via `sendToPeer()` (sole outbound entry), Inbound via `runTransportLoop()` → `onPeerMessage()` dispatching to protected passive callbacks**.
 Interface methods categorized by role: [Bidirectional] / [Client] / [Server]:
 
 ```
-AgentIOBase (Public Contract)
-    ├── sendToPeer() [Bidirectional]   → Sends WireMessage to peer (virtual, sole outbound port;
+AgentIOBase (connection handling: receive loop and per-connection send)
+    ├── nextReqId() [Bidirectional]    → Allocates a request seq (requests carry reqId and get one reply)
+    ├── sendOnConnection() [Bidirectional] → Sends a WireMessage over one connection (static; checks empty,
+    │                                       alive and send status)
+    ├── serveConnection() [Bidirectional] → Receive loop: reads messages and hands them to
+    │                                       onConnectionMessage, calls onConnectionClosed when done
+    │                                       (awaited by subclasses)
+    └── (protected)
+        ├── onConnectionMessage() [Bidirectional] → One message received (subclasses dispatch per connection)
+        └── onConnectionClosed() [Bidirectional]  → Connection ended (subclasses clean up its state)
+
+ClientAgentIOBase : AgentIOBase (client endpoints: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedClientAgentIO)
+    ├── sendToPeer() [Client]          → Sends WireMessage to peer (virtual, sole outbound port;
     │                                     requires configured transport, otherwise logs error and drops)
-    ├── nextReqId() [Client]           → Allocates a request seq (requests carry reqId and get one reply)
+    ├── setTransport() / transport() / setEventSink() [Client] → transport and event sink injection
+    ├── runTransportLoop() [Client]    → Receive loop: reads via serveConnection and hands to onPeerMessage
     ├── requestCancel() [Client]       → Requests cancellation (returns reqId)
     ├── requestSessionFocus() / requestSessionUnfocus() [Client] → Focus / unfocus a session
+    │                                     (the focus parameters are remembered per session for refocus after reconnect)
     ├── requestSelectModel() [Client]  → Switches the session model
     ├── requestAppendComponentInfo() [Client] → Queries startup info (Plugin/MCP/Skill/Memory)
     ├── requestViewMessagesPage() / requestSessionListPage() / requestRenameSession() [Client]
+    ├── requestPluginDataUp() [Client] → Plugin data uplink
     ├── sendUserInput() [Client]       → Sends user input
-    ├── getInput() [Bidirectional]     → Supplies user input (polled by the local input loop on client;
-    │                                     the session runtime always returns nullopt, input is routed by the host endpoint)
-    ├── handleInterrupt() [Bidirectional] → Handles HITL interactions (invoked by BaseAgent via the session bus,
-    │                                     the server registers it in the pending interrupt table and waits for a reply)
-    ├── registerOnBus() [Server]       → Binds to session EventBus (registers interrupt/permission handlers)
-    ├── setTransport()/runTransportLoop() [Bidirectional] → Transport configuration & receive loop
+    ├── setAgentId() / agentId() [Client] → Default root id (the primary root from hello_ack)
+    ├── onServerReady() / onRuntimeStopping() / onServerProgress() [Client] → Runtime shell notifications
     └── (protected)
-        ├── onPeerMessage() [Bidirectional] → Inbound dispatch (routes to 4 callbacks below; overrideable)
-        ├── onDelta() [Client]         ← Incremental event (dispatched only by onPeerMessage)
-        ├── onSync() [Client]          ← Full sync calibration
-        ├── onTurnResult() [Client]    ← Turn completion notification
-        └── onContextStats() [Client]  ← Context token stats update
+        ├── onPeerMessage() [Client]   → Inbound dispatch (routes to the callbacks below; overrideable)
+        ├── onDelta() / onSync() [Client] → Incremental event / full sync (dispatched only by onPeerMessage)
+        ├── onTurnResult() / onContextStats() [Client] → Turn completion / context token stats update
+        ├── handleHelloAck() [Client]  → Records the first ack; on a later ack (transport reconnect) it
+        │                                  refocuses every remembered session with the last received seqs
+        ├── handlePendingInterrupts() [Client] → Compares the new pending interrupt list with the previous
+        │                                  one and calls the two callbacks below
+        └── onInterruptAppeared() / onInterruptDisappeared() [Client] → One interrupt appeared / disappeared
+                                           (subclasses decide how to ask the user: dialog, CLI Q&A, plugin event)
 
-AgentIOBase (Client Endpoints: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedClientAgentIO)
-    ├── onDelta/onSync/onTurnResult/onContextStats (protected) ← Receives peer events → Render
-    ├── getInput()         → Reads input from stdin / FTXUI
-    ├── handleInterrupt()  → the TUI endpoint registers no session bus; this keeps the base contract
-    │                        (HIL answering goes through the server pending interrupt table: the
-    │                        list dialog submits and submitInterruptResponse sends
-    │                        WireInterruptResponse); CLI: item-by-item Q&A
-    └── onPeerMessage()    → Overridden: additionally handles pending_interrupts / log / model_list /
-                              model_info / permission_state / session_title / async_works /
-                              reply / hello_ack, etc.
-
-SessionRuntime + SessionIOAdapter (session runtime and the turn output port handed to BaseAgent)
-    ├── SessionIOAdapter::sendToPeer() → SessionRuntime::publishFromSession():
+SessionRuntime implements SessionIO (session runtime and the output port handed to BaseAgent)
+    ├── SessionIO::publish() → SessionRuntime::publishFromSession():
     │      newly produced deltas (monotonic seq guard) are written to the replay buffer first, then
     │      HostEndpoint::publishSession sends them only to connections focusing this session;
     │      replayed deltas (seq <= buffer tail) are not buffered again; the buffer is trimmed by
     │      count (deltaBufferCap=4096), dropping the oldest -> clients fall back to a full sync
-    ├── onDelta/onSync (SessionIOAdapter) → protected no-op (server never receives them from a client)
-    ├── getInput() (SessionIOAdapter) → always nullopt (input is routed by HostEndpoint into SessionRuntime's queue)
-    ├── handleInterrupt() → registers in the host pending interrupt table (writes the Tip in the
+    ├── SessionIO::requestInterrupt() → registers in the host pending interrupt table (writes the Tip in the
     │                        source session, pushes the full list to every connection and waits
     │                        for a WireInterruptResponse; timeout or session end settles it as
     │                        invalid/canceled)
+    ├── SessionIO::interruptTimeout() / onViewMessagesReplaced() / hasConfirmedValues()
+    ├── SessionIO::registerSessionBus() / unregisterSessionBus() → bind / unbind the session EventBus
     ├── SessionRuntime::run() → driver loop: take input → execute turn → push results
     ├── SessionRuntime::stop() → stops the driver loop (closes the input channel / cancels the turn / fails pending)
     └── SessionRuntime::handleGetViewMessages() → history page request: slices [before-count, before)
@@ -1316,10 +1319,10 @@ SessionRuntime + SessionIOAdapter (session runtime and the turn output port hand
            page, count=0 uses the default page size 100)
 
 HostEndpoint / AgentEndpoint (server connections and routing; one endpoint per AgentHost)
-    ├── connections_ (ConnectionTable) → per-connection state: role (Ui / Control), capabilities,
-    │                    handshaken, timeout/buffer overrides, host tool names
-    ├── focuses_ (FocusTable) → per-connection focus set SessionKey{agentId, sessionId} → FocusState{historyTail}
-    ├── broadcastWatch_ (BroadcastWatchTable) → per-connection process broadcast subscriptions
+    ├── connections_ (ConnectionTable) → one record per connection: role (Ui / Control), capabilities,
+    │                    handshaken, timeout/buffer overrides, host tool names, focus set
+    │                    (SessionKey{agentId, sessionId} → FocusState{historyTail}) and process broadcast
+    │                    subscriptions (tokens / pending); dropping the record on disconnect clears all of it
     ├── fanout_ (SessionEventFanout) → outbound dispatch (publishSession / publishAll / replyOk / replyFail)
     │                    and session event observers
     ├── agents_ → agentId → AgentEndpoint
@@ -1329,7 +1332,7 @@ HostEndpoint / AgentEndpoint (server connections and routing; one endpoint per A
     │      └── routeSessionMessage() → finds/creates SessionRuntime by sessionId and forwards;
     │             handleListSessions / RenameSession / ModelAdd / ModelRemove / PermissionSet /
     │             HostToolRegister / HostToolUnregister / GetAppendComponentInfo / PluginDataUp
-    ├── dispatchMessage(): hello / broadcast_watch / reply are handled at host level;
+    ├── onConnectionMessage(): hello / broadcast_watch / reply are handled at host level;
     │      agent-level messages look up AgentEndpoint by agentId; session-level messages go
     │      to SessionRuntime by (agentId, sessionId)
     ├── outbound: publishSession (only connections focusing the session) / publishAgent / publishHost
@@ -1346,7 +1349,7 @@ AgentIOTransportBase (Transport Layer Abstraction)
                                            refocus after a reconnect (session_focus.lastSeq / afterViewSeq)
 ```
 
-Event Emission Flow: `BaseAgent` invokes its turn output port (`SessionIOAdapter`) in-process — incremental events push via `io->sendToPeer(delta)` (the session runtime buffers them and the host endpoint forwards them to the connections focusing the session), context stats push via `io->sendToPeer(context_stats)`; `BaseAgent` remains agnostic of transport specifics. Headless `runTurnAsync(io=nullptr)` produces no live deltas; view history and turn statistics are still written to the session. Internal paths (`runInternalAsync`) and subagents also have no IO endpoint and go through the same unified turn core.
+Event Emission Flow: `BaseAgent` invokes its turn output port (`SessionIO`, implemented by `SessionRuntime`) in-process — incremental events push via `io->publish(delta)` (the session runtime buffers them and the host endpoint forwards them to the connections focusing the session), context stats push via `io->publish(context_stats)`; `BaseAgent` remains agnostic of transport specifics. Headless `runTurnAsync(io=nullptr)` produces no live deltas; view history and turn statistics are still written to the session. Internal paths (`runInternalAsync`) and subagents also have no IO endpoint and go through the same unified turn core.
 
 ##### EventBridge: GraphEvent → Incremental Delta + EventBus Adapter
 
@@ -1378,7 +1381,7 @@ NeoGraph GraphEngine (run_stream_async)
                 │     ├── NODE_START/END → Node timing + Delta::NodeStart/NodeEnd
                 │     └── ERROR          → publishError (bus event; reported via WireTurnResult)
                 └── emitDelta: Allocates monotonic seq per session (via Session::nextDeltaSeq,
-                       shared by EventBridge and SessionRuntime), pushing via io->sendToPeer
+                       shared by EventBridge and SessionRuntime), pushing via io->publish
 ```
 
 - Stateful: Tracks active chunk types (content/thinking transitions) and node start timestamps.
@@ -1460,7 +1463,7 @@ AgentContext
     ├── host                 (Host reference injected during attachRoot or spawning)
     └── sessions (SessionsManager)
          ├── "session_1" → Session (aggregation facade)
-         │     ├── io                    (AgentIOBase)
+         │     ├── io                    (SessionIO)
          │     ├── bus                   (Session-level event bus)
          │     ├── contextStats          (std::atomic fields, cross-thread safe)
          │     ├── activity              (Activity)
@@ -1502,7 +1505,7 @@ Client (WsAgentIOTransport)
       and the snapshot arrives, yet the screen never refreshes again
 ```
 
-- Write and read queues use bounded `concurrent_channel` buffers: `send` returns `TransportSendStatus` (`Sent` / `QueueFull` / `Closed`), counts and rate-limits a warning when full or closed, and reports the failure to callers (`AgentIOBase::sendToPeer` and endpoint publish helpers return false). Closing channels causes pending `async_receive` calls to throw exceptions, terminating loops cleanly.
+- Write and read queues use bounded `concurrent_channel` buffers: `send` returns `TransportSendStatus` (`Sent` / `QueueFull` / `Closed`), counts and rate-limits a warning when full or closed, and reports the failure to callers (`ClientAgentIOBase::sendToPeer` and endpoint publish helpers return false). Closing channels causes pending `async_receive` calls to throw exceptions, terminating loops cleanly.
 - `hello_ack` is consumed during the `connect()` handshake and does not enter the `runTransportLoop` message stream; the `hello_ack` that arrives after an internal auto-reconnect does enter the stream, and the client endpoint refocuses the session from it.
 - Server mode (WsClient injected by the control plane `/agent` WS route): does not send `hello` or initiate reconnects; the handshake is completed by the host endpoint (`HostEndpoint::serveTransport` reads `hello`).
 
@@ -1737,12 +1740,12 @@ agent/
 │   │   │   │   ├── event_bridge_tps.h  # TPS statistics (window + turn average)
 │   │   │   │   └── event_bridge_publisher.h  # bus event publisher
 │   │   │   └── io/               # Remote Communication
-│   │   │       ├── host_endpoint.h   # HostEndpoint (host-level connection endpoint: connections / focus set / routing) +
+│   │   │       ├── host_endpoint.h   # HostEndpoint (host-level connection endpoint: connections / routing) +
 │   │   │       │                    #   AgentEndpoint (per root) + SessionRuntime (per session: turn driver, publishing,
-│   │   │       │                    #   focus state; its parts are listed below) + SessionIOAdapter (turn io port for BaseAgent)
-│   │   │       ├── connection_table.h    # ConnectionTable (connection / role / capabilities / handshake / overrides / host tools)
-│   │   │       ├── focus_table.h         # FocusTable (per-connection focus set and history tail)
-│   │   │       ├── broadcast_watch_table.h # BroadcastWatchTable (process broadcast subscription state and handling)
+│   │   │       │                    #   focus state, implements SessionIO; its parts are listed below)
+│   │   │       ├── connection_table.h    # ConnectionTable (one record per connection: connection / role / capabilities /
+│   │   │       │                         #   handshake / overrides / host tools / focus set / broadcast subscriptions)
+│   │   │       ├── session_io.h      # SessionIO (the session output port handed to BaseAgent)
 │   │   │       ├── session_event_fanout.h  # SessionEventFanout (outbound dispatch and session event observers)
 │   │   │       ├── agent_session_directory.h # AgentSessionDirectory (per-root session runtimes and retired list)
 │   │   │       ├── agent_model_permissions.h # AgentModelPermissions (per-root model configuration and permission state)
@@ -1755,7 +1758,7 @@ agent/
 │   │   │       ├── input_ledger.h    # InputLedger (input record persistence: session_input table)
 │   │   │       ├── local_host_runtime.h # LocalHostRuntime (local run shell: host + channel connection + lifecycle)
 │   │   │       ├── wire_protocol.h   # Wire Protocol message types and serialization
-│   │   │       ├── agent_io.h        # AgentIOBase endpoint base class (client/server operational contract)
+│   │   │       ├── agent_io.h        # AgentIOBase (connection handling) and ClientAgentIOBase (client endpoint contract)
 │   │   │       ├── client_event_sink.h # Client event sink (forwards endpoint events to client plugin system)
 │   │   │       ├── plugin_channel_agent_io.h # Client endpoint of a plugin channel (turns server events into channel callbacks)
 │   │   │       ├── wire_messages.h   # Wire protocol data structures (WireMessage and Wire* messages)
@@ -2165,8 +2168,8 @@ CodeAgent (Inherits BaseAgent)
       (planning/worktree exist as plugins + tools rather than middlewares)
 
 HostEndpoint / AgentEndpoint / SessionRuntime (Remote session endpoint; one endpoint per AgentHost)
-  ├── HostEndpoint: connection table (ConnectionTable) / focus set (FocusTable) / broadcast subscriptions
-  │     (BroadcastWatchTable) / outbound dispatch and session observers (SessionEventFanout)
+  ├── HostEndpoint: connection table (ConnectionTable: connections / focus set / broadcast subscriptions) /
+  │     outbound dispatch and session observers (SessionEventFanout)
   ├── AgentEndpoint: session directory (AgentSessionDirectory) / model and permission state
   │     (AgentModelPermissions) / host tool bridge (AgentHostToolBridge)
   ├── SessionRuntime: per session (turn driver, publishing, focus state)
@@ -2174,11 +2177,11 @@ HostEndpoint / AgentEndpoint / SessionRuntime (Remote session endpoint; one endp
   │     ├── deltaBuffer_ (DeltaReplayBuffer: replay ring, capped by message count)
   │     ├── interruptBroker_ (pending interrupts / timeout + compact acks)
   │     └── graceTimer_ (disconnect grace timer) / ledger_ (InputLedger: input record persistence)
-  ├── BaseAgent.runTurnAsync() (through SessionIOAdapter)
+  ├── BaseAgent.runTurnAsync() (through SessionIO, implemented by SessionRuntime itself)
   └── AgentIOTransportBase (Supplied from the control plane /agent route or the local runtime; optional)
 
 Client (agentxx)
-  ├── TUIClientAgentIO / StdIOClientAgentIO → AgentIOBase
+  ├── TUIClientAgentIO / StdIOClientAgentIO → ClientAgentIOBase
   ├── ChannelAgentIOTransport / WsAgentIOTransport → AgentIOTransportBase
   ├── ConfigLoader → YAML + .env
   └── ModeRunners → local/remote × tui/cli combinations

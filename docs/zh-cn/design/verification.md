@@ -119,7 +119,7 @@ Lean 里已证明的性质，见 `Tool.lean`：
 - 应答回来后如果取消令牌已置位，先 `cancel()`，推进代次并清掉中断位置，再
   `resolve_interrupt(reqId, epoch)`；判定码不是 `Ok` 时只记日志，这种情况是取消后的迟到
   应答，不写回 resume 值；
-- `RespInterrupt` 新增 `reqId` / `epoch`，应答者原样回显；`AgentIOBase::registerOnBus` 与
+- `RespInterrupt` 新增 `reqId` / `epoch`，应答者原样回显；`SessionIO::registerSessionBus` 与
   `installAsyncInterruptResponders` 已同步回显；
 - 请求方按自己的 `reqId` / `epoch` 调 `resolve_interrupt`，不要求应答者回显；
   测试里直接 `registerServer` 的应答者回显为 0 也照常受理。

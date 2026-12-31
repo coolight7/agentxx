@@ -131,7 +131,7 @@ call; cancel and interrupt are rethrown as usual.
   generation and clears the interrupt slot), then `resolve_interrupt(reqId, epoch)`; a code
   other than `Ok` (a late answer after cancel) only logs, the resume value is not written back;
 - `RespInterrupt` gains `reqId` / `epoch` (the responder echoes them back unchanged);
-  `AgentIOBase::registerOnBus` and `installAsyncInterruptResponders` echo them as well;
+  `SessionIO::registerSessionBus` and `installAsyncInterruptResponders` echo them as well;
 - the runner calls `resolve_interrupt` with the request's own id and epoch, so a responder
   that leaves the echo at 0 (a server registered directly in tests) is accepted too.
 

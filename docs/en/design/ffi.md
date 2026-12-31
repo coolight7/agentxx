@@ -63,7 +63,7 @@ Each `FfiAgentRuntime` instance is self-contained and strongly isolated:
 │                                                             │
 │  ┌─────────────────────────┐  ┌───────────────────────────┐ │
 │  │ Client-IO Thread        │  │ FfiClientAgentIO          │ │
-│  │ (dedicated clientIoCtx_)│◄─┤ (AgentIOBase client endpt)│ │
+│  │ (dedicated clientIoCtx_)│◄─┤ (ClientAgentIOBase endpt) │ │
 │  │                         │  │  reply routing by reqId   │ │
 │  │ - Event dispatch & C cb │  │  interrupt parking/batch  │ │
 │  │ - Timeout check (1 tmr) │  │  log pump (1s)            │ │
