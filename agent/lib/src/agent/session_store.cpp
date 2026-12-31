@@ -113,6 +113,10 @@ std::string SessionStore::lastWriteError(std::string_view sessionId) const {
     return impl_->db.lastWriteError(sessionId);
 }
 
+std::string SessionStore::sessionFormatError(std::string_view sessionId) {
+    return impl_->db.sessionFormatError(sessionId);
+}
+
 SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId, size_t tailCount) {
     LoadedSession out;
     // 只读路径: 用临时连接直接读文件, 不获取写租约
@@ -311,13 +315,21 @@ std::vector<ViewMessage> SessionStore::loadViewMessagesPage(
     return impl_->viewMessages.loadPage(sessionId, startIndex, count);
 }
 
-std::vector<SessionInfo> SessionStore::listSessions() {
-    return impl_->catalog.listSessions();
+std::vector<SessionInfo> SessionStore::listSessions(
+    const std::vector<std::string>& kinds,
+    std::string*                    error
+) {
+    return impl_->catalog.listSessions(kinds, error);
 }
 
-SessionStore::SessionListPage
-    SessionStore::listSessionsPage(int64_t beforeMs, std::string_view beforeId, uint32_t limit) {
-    return impl_->catalog.listSessionsPage(beforeMs, beforeId, limit);
+SessionStore::SessionListPage SessionStore::listSessionsPage(
+    int64_t                         beforeMs,
+    std::string_view                beforeId,
+    uint32_t                        limit,
+    const std::vector<std::string>& kinds,
+    std::string*                    error
+) {
+    return impl_->catalog.listSessionsPage(beforeMs, beforeId, limit, kinds, error);
 }
 
 bool SessionStore::appendViewMessage(
@@ -507,9 +519,10 @@ bool SessionStore::setMetaText(
             while (stmt.step()) {
             }
         }
-        // 种类与 agent 类型决定会话列表的分类, 写后同步索引行
+        // 种类 / agent 类型 / 创建者会话决定会话列表的分类与字段, 写后同步索引行
         if (key == session_store_detail::kMetaAgentType
-            || key == session_store_detail::kMetaSessionKind) {
+            || key == session_store_detail::kMetaSessionKind
+            || key == session_store_detail::kMetaCreatorSessionId) {
             syncSessionListRow(impl_->listDb, sessionId, db);
         }
     });
@@ -543,8 +556,13 @@ void SessionStore::noteWriterEpoch(std::string_view sessionId, uint64_t epoch) {
 }
 
 std::vector<SessionStore::SessionSearchHit>
-    SessionStore::searchSessions(std::string_view keyword, size_t limit) {
-    return impl_->catalog.searchSessions(keyword, limit);
+    SessionStore::searchSessions(
+        std::string_view                keyword,
+        size_t                          limit,
+        const std::vector<std::string>& kinds,
+        std::string*                    error
+    ) {
+    return impl_->catalog.searchSessions(keyword, limit, kinds, error);
 }
 
 std::optional<std::string>

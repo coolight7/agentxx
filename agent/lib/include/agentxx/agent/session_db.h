@@ -42,10 +42,16 @@ inline constexpr std::string_view kMetaProjectionSeq  = "projection_seq";
 inline constexpr std::string_view kMetaGeneration     = "generation";
 /// 写入方代次（每次打开写连接加一）
 inline constexpr std::string_view kMetaWriterEpoch    = "writer_epoch";
-/// agent 会话的模板名（非空 = 该会话是 agent 会话；列表索引按它记种类）
-inline constexpr std::string_view kMetaAgentType      = "agent_type";
-/// 会话种类（一次性子代理会话写 `subagent`；空 = 普通会话）
-inline constexpr std::string_view kMetaSessionKind    = "session_kind";
+/// 会话库数据格式版本 (重构过的会话数据写 1; 加载时缺失或不等于它 = 不兼容, 不迁移)
+inline constexpr int kFormatVersion = 1;
+/// 数据格式版本 meta 键
+inline constexpr std::string_view kMetaFormatVersion   = "session_format_version";
+/// agent 会话的模板名（非空 = 该会话是 agent 会话）
+inline constexpr std::string_view kMetaAgentType       = "agent_type";
+/// 会话种类（根会话写 `agent`, 派生会话写 `subagent`）
+inline constexpr std::string_view kMetaSessionKind     = "session_kind";
+/// 派生会话的创建者会话 id（根会话为空）
+inline constexpr std::string_view kMetaCreatorSessionId = "creator_session_id";
 
 } // namespace session_store_detail
 
@@ -84,6 +90,10 @@ public:
 
     /// 该会话是否已存在数据目录 (未创建过 = 无数据)
     bool sessionDataDirExists(std::string_view sessionId) const;
+
+    /// 会话存在但数据格式不是当前版本时返回不兼容原因 (可直接展示给用户)
+    /// - 会话不存在或格式正常时返回空串
+    std::string sessionFormatError(std::string_view sessionId) const;
 
     /// 打开指定会话的临时只读连接
     /// - 文件不存在 / 打开失败 / schema 版本高于本程序支持时返回 nullopt

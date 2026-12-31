@@ -2384,8 +2384,8 @@ asio::awaitable<void> test_agent_session_flat_store_and_list() {
                         }
                     }
                     auto rows = agentxx::agent::SessionListDb{storeRoot}.loadAll();
-                    if (rows) {
-                        for (const auto& row : *rows) {
+                    if (rows.status == agentxx::agent::SessionListDb::LoadStatus::Ok) {
+                        for (const auto& row : rows.rows) {
                             if (row.sessionId == *firstId && row.kind == "subagent"
                                 && row.agentType == "agentxx.agent_task") {
                                 indexHasAgentRow = true;
@@ -2439,8 +2439,8 @@ asio::awaitable<void> test_agent_session_flat_store_and_list() {
                         }
                     }
                     auto rows = agentxx::agent::SessionListDb{storeRoot}.loadAll();
-                    if (rows) {
-                        for (const auto& row : *rows) {
+                    if (rows.status == agentxx::agent::SessionListDb::LoadStatus::Ok) {
+                        for (const auto& row : rows.rows) {
                             if (row.sessionId == *nestedId && row.kind == "subagent") {
                                 nestedIndexHasRow = true;
                             }

@@ -710,11 +710,13 @@ public:
     // ----- 直接服务接口 (控制面命令用; 直接调用, 不经连接与线协议) -----
 
     /// 持久化会话列表 (分页/关键词检索; 有线程池时在其上查库)
+    /// - [kinds] 会话种类过滤; 空 = 只列根会话 (`agent`)
     asio::awaitable<ServiceResult> listSessions(
-        const std::string& keyword,
-        int64_t            beforeMs,
-        const std::string& beforeId,
-        uint32_t           limit
+        const std::string&              keyword,
+        int64_t                         beforeMs,
+        const std::string&              beforeId,
+        uint32_t                        limit,
+        const std::vector<std::string>& kinds = {}
     );
 
     /// 重命名会话 (写会话库并推送标题变化)

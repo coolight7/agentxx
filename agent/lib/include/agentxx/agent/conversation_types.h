@@ -221,6 +221,12 @@ struct SessionInfo {
     std::string sessionId;
     std::string title;
     int64_t     lastActiveMs = 0;
+    /// 会话种类 (会话库 meta session_kind: `agent` 根会话 / `subagent` 派生会话)
+    std::string kind;
+    /// 派生会话的 agent 类型名 (根会话为空)
+    std::string agentType;
+    /// 派生会话的创建者会话 id (根会话为空)
+    std::string creatorSessionId;
     /// 会话占用磁盘字节数 (目录下全部文件之和; 内存会话为 0)
     /// - 界面用它决定要不要清理, 不参与排序或过滤
     uint64_t storeBytes = 0;

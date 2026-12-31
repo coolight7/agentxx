@@ -508,6 +508,15 @@ inline utilxx_base::Json sessionInfoToJson(const SessionInfo& s) {
         {"title",        s.title       },
         {"lastActiveMs", s.lastActiveMs},
     };
+    if (!s.kind.empty()) {
+        j["kind"] = s.kind;
+    }
+    if (!s.agentType.empty()) {
+        j["agentType"] = s.agentType;
+    }
+    if (!s.creatorSessionId.empty()) {
+        j["creatorSessionId"] = s.creatorSessionId;
+    }
     if (s.storeBytes > 0) {
         j["storeBytes"] = s.storeBytes;
     }
@@ -519,11 +528,14 @@ inline utilxx_base::Json sessionInfoToJson(const SessionInfo& s) {
 
 inline SessionInfo sessionInfoFromJson(const utilxx_base::Json& j) {
     SessionInfo s;
-    s.sessionId    = j.value("sessionId", std::string{});
-    s.title        = j.value("title", std::string{});
-    s.lastActiveMs = j.value("lastActiveMs", int64_t{0});
-    s.storeBytes   = j.value("storeBytes", uint64_t{0});
-    s.snippet      = j.value("snippet", std::string{});
+    s.sessionId        = j.value("sessionId", std::string{});
+    s.title            = j.value("title", std::string{});
+    s.lastActiveMs     = j.value("lastActiveMs", int64_t{0});
+    s.kind             = j.value("kind", std::string{});
+    s.agentType        = j.value("agentType", std::string{});
+    s.creatorSessionId = j.value("creatorSessionId", std::string{});
+    s.storeBytes       = j.value("storeBytes", uint64_t{0});
+    s.snippet          = j.value("snippet", std::string{});
     return s;
 }
 

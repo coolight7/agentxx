@@ -267,6 +267,9 @@ utilxx_base::Json toJson(const WireListSessions& msg) {
     if (!msg.keyword.empty()) {
         j["keyword"] = msg.keyword;
     }
+    if (!msg.kinds.empty()) {
+        j["kinds"] = msg.kinds;
+    }
     return withReqId(std::move(j), msg);
 }
 
@@ -277,6 +280,13 @@ WireListSessions listSessionsFromJson(const utilxx_base::Json& j) {
     req.beforeId = j.value("beforeId", std::string{});
     req.limit    = static_cast<uint32_t>(j.value("limit", uint64_t{0}));
     req.keyword  = j.value("keyword", std::string{});
+    if (j.contains("kinds") && j["kinds"].is_array()) {
+        for (const auto& item : j["kinds"]) {
+            if (item.is_string()) {
+                req.kinds.push_back(item.get<std::string>());
+            }
+        }
+    }
     return req;
 }
 

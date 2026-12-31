@@ -8,7 +8,7 @@
 >
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-协议版本: `6` · 消息类型数: 43
+协议版本: `7` · 消息类型数: 43
 
 字段类型按序列化后的 JSON 取值推导 (`array<T>` 表示数组, `object{...}` 展开一层
 字段); 省略的字段表示该字段可缺省 (取零值/默认值), 老对端不认识的新字段会被忽略。
@@ -25,7 +25,7 @@
 | 7 | agent_list | `agent_list` | `type` string, `agents` array<object{agentId:string, name:string, primary:boolean}> |
 | 8 | session_focus | `session_focus` | `type` string, `agentId` string, `sessionId` string, `lastSeq` integer, `afterViewSeq` integer, `historyTail` integer, `language` string, `reqId` integer |
 | 9 | session_unfocus | `session_unfocus` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
-| 10 | list_sessions | `list_sessions` | `type` string, `agentId` string, `beforeMs` integer, `beforeId` string, `limit` integer, `keyword` string, `reqId` integer |
+| 10 | list_sessions | `list_sessions` | `type` string, `agentId` string, `beforeMs` integer, `beforeId` string, `limit` integer, `keyword` string, `kinds` array<string>, `reqId` integer |
 | 11 | rename_session | `rename_session` | `type` string, `agentId` string, `sessionId` string, `title` string, `reqId` integer |
 | 12 | model_add | `model_add` | `type` string, `agentId` string, `sessionId` string, `name` string, `modelType` string, `baseUrl` string, `apiPath` string, `apiKey` string, `modelName` string, `modelContextMaxToken` integer, `maxConcurrentConnections` integer, `connectTimeoutSeconds` integer, `readChunkTimeoutSeconds` integer, `sslVerify` integer, `sendThinking` boolean, `requestReasoningSummary` boolean, `imageInput` boolean, `audioInput` boolean, `videoInput` boolean, `extraApiConfig` object{k:integer}, `extraHeaders` object{H:string}, `reqId` integer |
 | 13 | model_remove | `model_remove` | `type` string, `agentId` string, `sessionId` string, `name` string, `reqId` integer |

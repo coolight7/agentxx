@@ -254,6 +254,7 @@ std::vector<WireSample> wireSamples() {
         m.beforeId = "s10";
         m.limit    = 20;
         m.keyword  = "重构 计划";
+        m.kinds    = {"agent", "subagent"};
         m.reqId    = 5;
         out.push_back({"list_sessions", WireMessage{std::move(m)}});
     }

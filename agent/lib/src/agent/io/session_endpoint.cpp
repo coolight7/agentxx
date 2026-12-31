@@ -2400,8 +2400,14 @@ asio::awaitable<void> SessionRuntime::run() {
     }
     // 会话种类写进会话库 meta: 列表索引按它区分根会话与派生会话
     // - 已有会话库时补上 (还没有会话库的新会话不在这里建库, 等首次输入写库前再写)
+    // - 旧程序写的会话数据不兼容: 记错误, 之后的读写都按不兼容处理 (不迁移)
     if (auto store = sessionStore(); store && store->sessionDataDirExists(sessionId_)) {
-        ensureSessionKindMeta();
+        const auto formatError = store->sessionFormatError(sessionId_);
+        if (!formatError.empty()) {
+            XX_LOGE("[session] {} is not usable: {}", sessionId_, formatError);
+        } else {
+            ensureSessionKindMeta();
+        }
     }
     // 重启恢复: 会话库里留着上次未完的待处理中断记录时恢复回表 (按原截止时间计时)
     // - Tip 消息已在展示历史里; 答完由 submitInterruptResume 驱动一轮恢复轮次

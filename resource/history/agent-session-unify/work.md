@@ -15,7 +15,7 @@
 - [x] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
 - [x] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
 - [x] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
-- [ ] 第 6 步：会话列表、线协议、旧数据不兼容与回收
+- [x] 第 6 步：会话列表、线协议、旧数据不兼容与回收
 - [ ] 第 7 步：client 展示
 - [ ] 第 8 步：插件接口
 - [ ] 第 9 步：文档
@@ -217,6 +217,48 @@
   boundaries` 通过
 - 说明：插件 ABI 的换 IID 与字段删除归在本步完成；chatbot 的多轮会话入口（第 8 步的
   `agentxx.agent.session` 追加成员）留待第 8 步，届时可再迁移到会话表
+
+## 第 6 步：会话列表、线协议、旧数据不兼容与回收
+
+- 改动：
+  - 会话库数据格式版本：`session_db.h` 加 `kFormatVersion = 1`、meta 键 `session_format_version` 与
+    `creator_session_id`；`session_db.cpp` 新建库时写格式版本，写连接打开（`ensureSchema`）
+    与只读打开（`openRead`）对缺失或版本不符的库报不兼容并拒绝；新增 `sessionFormatError(sessionId)`
+    返回可展示的原因（不存在或正常时为空）；`SessionStore` 同名转发
+  - 会话种类与创建者写入：`agent_host.cpp` 的 `createAgentSessionFromRequest` 在写 `agent_type`
+    的同一处写 `session_kind` 与 `creator_session_id`；`session_endpoint.cpp` 的 `run()` 预热后先查
+    `sessionFormatError`（不兼容时只记错误日志，不补写种类），再调 `ensureSessionKindMeta`
+  - 列表索引 `SessionListDb`：表加 `creator_session_id`；`openOrCreate` 新建时写
+    `PRAGMA user_version = 1`，已有文件版本不符时抛错不升级；`loadAll()` 改返 `LoadResult`
+    （`Ok` / `Missing` / `Incompatible` + 原因）；`syncSessionListRow` 去 `agent_type` 推种类的回退，
+    读 `creator_session_id`；删除 `replaceAll`；`SessionStore::setMetaText` 写
+    `session_kind` / `agent_type` / `creator_session_id` 后都同步索引行
+  - 会话目录 `SessionCatalog`：不再扫描会话目录重建（删 `scanListRows` / `readSessionDirRow` /
+    目录时间回退），索引缺失按空列表，索引不兼容把原因交给调用方；`listSessions` /
+    `listSessionsPage` / `searchSessions` 加 `kinds` 过滤（空 = 只列 `agent`）与 `error` 出参；
+    `SessionInfo` 加 `kind` / `agentType` / `creatorSessionId`，`fillInfo` 统一填写；
+    `SessionStore` 同名转发与 `loadSession` 等不变
+  - 线协议：`WireListSessions` 加 `kinds`（`toJson` / `fromJson` 同步）；`sessionInfoToJson` /
+    `sessionInfoFromJson` 加 `kind` / `agentType` / `creatorSessionId`；`WireProtocol::kVersion` /
+    `kMinVersion` 6 → 7；`WirePendingInterrupt.agentId` 注释改成所属根 id（运行时 `agentId_`
+    本就取根端点 id，无需改逻辑）；重新生成 `wire-schema.json` 与 `wire-protocol-fields.md`
+  - `host_endpoint.h/.cpp`：`AgentEndpoint::listSessions` 加 `kinds` 参数；`listSessionsFor` 改返
+    bool + 错误原因，索引不兼容时报失败并回原因；`handleListSessions` 传 `req.kinds`
+  - 查询不兼容：`AgentHost::queryAgentSession` 对存在但不兼容的冷会话回 `ok=false` 与原因；
+    `createAgentSessionFromRequest` 对指定的旧格式会话 id 直接报错
+  - 回收：现有 `sweepAgentSessions` 已满足“有关注不回收、LRU 先汰无关注的”，未改代码
+  - 测试：`test_session_persistence.cpp` 重写 `testSessionListIndex`（种类只读 meta、`kinds`
+    过滤、索引删除不重建、旧索引报不兼容），新增 `testSessionFormatVersionIncompatible`
+    （缺格式版本与版本不符的会话拒绝读写）；`test_session_admin.cpp` 新增
+    `test_list_sessions_kinds`（默认只列根会话、带 `subagent` 时列派生会话及其类型与创建者），
+    原有用例补 `session_kind` meta；`test_session_schema.cpp` 检索用例补种类 meta；
+    `test_agent_session.cpp` 改 `loadAll` 返回类型；`test_wire_roundtrip.cpp` /
+    `test_wire_schema.cpp` 改协议版本与 `kinds` / 列表项新字段样例
+- 验证：`windows_debug_build.bat --quick` 通过；在 `agent/build/windows-debug/exec` 下运行
+  `agentxx_test --log-level warn session_persistence session_schema session_admin session_sync
+  wire_roundtrip wire_schema` 与 `remote_agent agent_host agent_session control_commands
+  tui_settings tui_interrupt tui_lazy_view tui_input input_delivery local_host_runtime` 与
+  `boundaries config_keys persist_semantics` 全部通过
 
 ## 现状调查与方案规划
 

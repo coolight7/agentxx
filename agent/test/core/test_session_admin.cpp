@@ -196,6 +196,9 @@ asio::awaitable<void> test_rename_and_search() {
     XX_TEST_EXPECT_TRUE(persisted);
     XX_TEST_EXPECT_TRUE(sessionExists(fx, "alpha"));
     XX_TEST_EXPECT_TRUE(sessionExists(fx, "beta"));
+    // 直接跑轮次不会写会话种类 (生产路径由会话运行时写): 测试里补上根会话标记
+    XX_TEST_EXPECT_TRUE(fx->store()->setMetaText("alpha", "session_kind", "agent"));
+    XX_TEST_EXPECT_TRUE(fx->store()->setMetaText("beta", "session_kind", "agent"));
 
     // ---- 1) 改名成功: 标题与来源都写入数据库 ----
     auto renameReply = co_await fx->call(agentxx::agent::WireRenameSession{
@@ -304,6 +307,65 @@ asio::awaitable<void> test_rename_and_search() {
     removeTempRoot(fx->root);
 }
 
+/// 用例: 会话列表按种类过滤 (默认只列根会话, kinds 带 subagent 时一并列出派生会话)
+asio::awaitable<void> test_list_sessions_kinds() {
+    auto fx = co_await makeFixture();
+    XX_TEST_EXPECT_TRUE(fx->store() != nullptr);
+
+    g_da_sim_response_content = "kind reply";
+    (void)co_await fx->agent->runTurnAsync("root-a", "根会话提问", nullptr);
+    (void)co_await fx->agent->runTurnAsync("child-a", "派生会话提问", nullptr);
+    const bool persisted = co_await waitFor(
+        [&] {
+            return sessionExists(fx, "root-a") && sessionExists(fx, "child-a");
+        },
+        std::chrono::seconds{5}
+    );
+    XX_TEST_EXPECT_TRUE(persisted);
+    // 直接跑轮次不会写会话种类 (生产路径由会话运行时写): 测试里补上
+    XX_TEST_EXPECT_TRUE(fx->store()->setMetaText("root-a", "session_kind", "agent"));
+    XX_TEST_EXPECT_TRUE(fx->store()->setMetaText("child-a", "session_kind", "subagent"));
+    XX_TEST_EXPECT_TRUE(fx->store()->setMetaText("child-a", "agent_type", "agentxx.agent_task"));
+    XX_TEST_EXPECT_TRUE(fx->store()->setMetaText("child-a", "creator_session_id", "root-a"));
+
+    // 默认 (不传 kinds): 只列根会话
+    auto rootReply = co_await fx->call(agentxx::agent::WireListSessions{
+        .agentId = "root",
+        .limit   = 50,
+    });
+    XX_TEST_EXPECT_HAS_VALUE(rootReply);
+    if (rootReply) {
+        XX_TEST_EXPECT_TRUE(rootReply->ok);
+        auto list = agentxx::agent::io::replyDataSessionListFromJson(rootReply->data);
+        XX_TEST_EXPECT_EQ(list.sessions.size(), size_t{1});
+        if (list.sessions.size() == 1) {
+            XX_TEST_EXPECT_EQ(list.sessions[0].sessionId, std::string{"root-a"});
+            XX_TEST_EXPECT_EQ(list.sessions[0].kind, std::string{"agent"});
+            XX_TEST_EXPECT_TRUE(list.sessions[0].agentType.empty());
+            XX_TEST_EXPECT_TRUE(list.sessions[0].creatorSessionId.empty());
+        }
+    }
+    // kinds 带 subagent: 列出派生会话及其类型与创建者
+    auto subReply = co_await fx->call(agentxx::agent::WireListSessions{
+        .agentId = "root",
+        .limit   = 50,
+        .kinds   = {"subagent"},
+    });
+    XX_TEST_EXPECT_HAS_VALUE(subReply);
+    if (subReply) {
+        XX_TEST_EXPECT_TRUE(subReply->ok);
+        auto list = agentxx::agent::io::replyDataSessionListFromJson(subReply->data);
+        XX_TEST_EXPECT_EQ(list.sessions.size(), size_t{1});
+        if (list.sessions.size() == 1) {
+            XX_TEST_EXPECT_EQ(list.sessions[0].sessionId, std::string{"child-a"});
+            XX_TEST_EXPECT_EQ(list.sessions[0].kind, std::string{"subagent"});
+            XX_TEST_EXPECT_EQ(list.sessions[0].agentType, std::string{"agentxx.agent_task"});
+            XX_TEST_EXPECT_EQ(list.sessions[0].creatorSessionId, std::string{"root-a"});
+        }
+    }
+    removeTempRoot(fx->root);
+}
+
 /// 用例: 无持久化 (内存模式) 时改名明确失败, 而不是静默成功
 asio::awaitable<void> test_rename_without_persistence() {
     auto fx = co_await makeFixture(/*persist=*/false);
@@ -402,6 +464,7 @@ asio::awaitable<TestResult> run_session_admin_tests() {
 
     EndpointIoScope endpointIoScope;
     co_await test_rename_and_search();
+    co_await test_list_sessions_kinds();
     co_await test_rename_without_persistence();
     co_await test_rename_broadcast_to_other_clients();
     co_return TestResult{g_sa_passed, g_sa_failed};

@@ -15,11 +15,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-using session_store_detail::kMetaAgentType;
 using session_store_detail::kMetaLastActiveMs;
 using session_store_detail::kMetaMsgIdCounter;
-using session_store_detail::kMetaSessionId;
-using session_store_detail::kMetaSessionKind;
 using session_store_detail::kMetaTitle;
 using session_store_detail::kMetaTitleSource;
 using session_store_detail::kMetaViewSeqCounter;
@@ -41,6 +38,20 @@ bool rowNewerFirst(const SessionListDb::Row& a, const SessionListDb::Row& b) {
     return a.sessionId < b.sessionId;
 }
 
+/// 会话种类过滤: 列表项是否属于请求的种类集合
+/// - 空集合 = 默认只列根会话 (`agent`); 要列派生会话就在集合里带上 `subagent`
+bool kindAllowed(std::string_view kind, const std::vector<std::string>& kinds) {
+    if (kinds.empty()) {
+        return kind == SessionListDb::kKindAgent;
+    }
+    for (const auto& wanted : kinds) {
+        if (wanted == kind) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// ASCII 转小写 (关键词检索的大小写不敏感规则: 与 SQLite LIKE 一致, 只处理 ASCII)
 std::string asciiLower(std::string_view text) {
     std::string out{text};
@@ -50,39 +61,6 @@ std::string asciiLower(std::string_view text) {
         }
     }
     return out;
-}
-
-/// file_clock 时间戳 → unix 毫秒
-/// - 以"两时钟当前时刻差"运行期锚定一次换算偏移, 避免依赖 clock_cast
-///   (部分 libstdc++ 版本未实现); 偏移在进程生命周期内恒定 (NTP 微调可忽略)
-/// - 供文件修改时间与 meta 中存储的 unix 毫秒时间戳比较/展示使用同一套规则
-int64_t fileTimeToUnixMs(fs::file_time_type tp) {
-    static const int64_t anchorDelta = [] {
-        const auto fNow = fs::file_time_type::clock::now().time_since_epoch();
-        const auto sNow = std::chrono::system_clock::now().time_since_epoch();
-        return std::chrono::duration_cast<std::chrono::milliseconds>(sNow).count()
-               - std::chrono::duration_cast<std::chrono::milliseconds>(fNow).count();
-    }();
-    return std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count()
-           + anchorDelta;
-}
-
-/// 目录最近写入时刻启发式 (unix 毫秒): max(session.db, session.db-wal) 的修改时间。
-/// SQLite 为 WAL 模式 (见 [sqlite.h](/agent/lib/include/agentxx/util/sqlite.h)),
-/// 最近提交可能仍在 -wal 文件中未合并回主库, 仅 stat 主库会低估活动时间;
-/// 取两者最大值近似最近写入时刻。
-/// - 两个文件都不存在/不可读时返回 0 (排序时自然落在最后)
-int64_t sessionDirActivityHintMs(const fs::path& dir) {
-    int64_t best = 0;
-    for (const char* name : {"session.db", "session.db-wal"}) {
-        std::error_code ec;
-        const auto      t = fs::last_write_time(dir / name, ec);
-        if (ec) {
-            continue;
-        }
-        best = std::max(best, fileTimeToUnixMs(t));
-    }
-    return best;
 }
 
 /// 会话目录占用的字节数 (目录下全部文件之和)
@@ -108,97 +86,6 @@ uint64_t sessionDirBytes(const fs::path& dir) {
         total += static_cast<uint64_t>(size);
     }
     return total;
-}
-
-/// 读单个会话目录的 meta 成列表行 (只读; 独立临时连接, 不复用写连接缓存, 也不创建目录):
-/// sessionId 优先取 meta 中的原始值 (目录名经 sanitize 后可能失真),
-/// 老数据无 meta.sessionId 时保留预填的目录名
-/// - lastActiveMs 缺失时: 取最新一条展示消息的开始时间戳, 仍为 0 时取目录文件修改时间
-/// - 种类: session_kind 优先; 空的再看 agent_type (非空 = agent 会话)
-/// - 打开/读取失败返回 false (row 保持回退值)
-bool readSessionDirRow(const fs::path& dir, SessionListDb::Row& row) {
-    return agentxx::util::catchError<bool>(
-        [&]() -> bool {
-            agentxx::util::SqliteDb db;
-            db.open((dir / "session.db").string());
-            auto stmt = db.prepare("SELECT key, value FROM meta");
-            while (stmt.step()) {
-                const auto key = stmt.columnText(0);
-                if (key == kMetaSessionId) {
-                    const auto tid = stmt.columnText(1);
-                    if (!tid.empty()) {
-                        row.sessionId = tid;
-                    }
-                } else if (key == kMetaTitle) {
-                    row.title = stmt.columnText(1);
-                } else if (key == kMetaTitleSource) {
-                    row.titleSource = stmt.columnText(1);
-                } else if (key == kMetaLastActiveMs) {
-                    row.lastActiveMs = stmt.columnInt64(1);
-                } else if (key == kMetaAgentType) {
-                    row.agentType = stmt.columnText(1);
-                } else if (key == kMetaSessionKind) {
-                    row.kind = stmt.columnText(1);
-                }
-            }
-            // 回退: 老数据无 lastActiveMs meta 时, 取最新一条
-            // view_message 的开始时间戳 (json1 json_extract); 仍为 0
-            // (历史消息均无时间戳) 时回退 session.db 文件修改时间,
-            // 保证会话列表时间列不为空 (展示端对 0 显示 "-")
-            if (row.lastActiveMs <= 0) {
-                auto lastStmt = db.prepare(
-                    "SELECT COALESCE(json_extract(json, '$.startTimeMs'), "
-                    "json_extract(json, '$.start_time_ms')) FROM view_message "
-                    "ORDER BY seq DESC LIMIT 1"
-                );
-                if (lastStmt.step() && !lastStmt.columnIsNull(0)) {
-                    row.lastActiveMs = lastStmt.columnInt64(0);
-                }
-            }
-            if (row.lastActiveMs <= 0) {
-                row.lastActiveMs = sessionDirActivityHintMs(dir);
-            }
-            if (row.kind.empty() && !row.agentType.empty()) {
-                row.kind = std::string{SessionListDb::kKindAgent};
-            }
-            return true;
-        },
-        [&](std::string errmsg) -> bool {
-            XX_LOGD(
-                "SessionStore: read session meta {} failed: {}",
-                dir.filename().string(),
-                errmsg
-            );
-            return false;
-        }
-    );
-}
-
-/// 取一份会话目录快照 (只读目录项, 不打开数据库; 不加锁)
-std::vector<fs::path> snapshotSessionDirs(const SessionDb& db) {
-    std::vector<fs::path> dirs;
-    std::error_code       ec;
-    fs::path              root{db.rootDir()};
-    if (!fs::exists(root, ec)) {
-        // 根目录不存在 = 从未持久化过任何会话
-        return dirs;
-    }
-    agentxx::util::catchError<bool>(
-        [&]() -> bool {
-            for (const auto& entry : fs::directory_iterator(root, ec)) {
-                if (ec || !entry.is_directory(ec)) {
-                    continue;
-                }
-                dirs.push_back(entry.path());
-            }
-            return true;
-        },
-        [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: scan session directories failed: {}", errmsg);
-            return false;
-        }
-    );
-    return dirs;
 }
 
 /// 转义 LIKE 关键词中的通配符 (`\` `%` `_`), 使子串匹配语义严格
@@ -247,30 +134,20 @@ std::string makeSearchSnippet(std::string_view text, std::string_view keyword) {
 
 } // namespace
 
-std::vector<SessionListDb::Row> SessionCatalog::listRows() {
-    if (listDb_.exists()) {
-        if (auto rows = listDb_.loadAll()) {
-            return *rows;
-        }
+bool SessionCatalog::listRows(std::vector<SessionListDb::Row>& out, std::string& error) const {
+    out.clear();
+    const auto result = listDb_.loadAll();
+    if (result.status == SessionListDb::LoadStatus::Ok) {
+        out = result.rows;
+        return true;
     }
-    // 索引不存在 (旧数据) 或读不了: 扫描会话目录重建, 并尽量写回索引
-    // (写不进去也没关系, 下次仍走扫描; 根目录不存在时不建文件)
-    auto rows = scanListRows();
-    if (!rows.empty()) {
-        (void)listDb_.replaceAll(rows);
+    if (result.status == SessionListDb::LoadStatus::Missing) {
+        // 索引还没建过 = 从未持久化过会话
+        return true;
     }
-    return rows;
-}
-
-std::vector<SessionListDb::Row> SessionCatalog::scanListRows() const {
-    std::vector<SessionListDb::Row> out;
-    for (const auto& dir : snapshotSessionDirs(db_)) {
-        SessionListDb::Row row;
-        row.sessionId = dir.filename().string();
-        readSessionDirRow(dir, row);
-        out.push_back(std::move(row));
-    }
-    return out;
+    // 旧索引不兼容或读不了: 不扫描会话目录重建, 把原因交给调用方
+    error = result.error;
+    return false;
 }
 
 void SessionCatalog::fillStoreBytes(const SessionListDb::Row& row, SessionInfo& info) const {
@@ -279,30 +156,52 @@ void SessionCatalog::fillStoreBytes(const SessionListDb::Row& row, SessionInfo& 
     );
 }
 
-std::vector<SessionInfo> SessionCatalog::listSessions() {
+void SessionCatalog::fillInfo(const SessionListDb::Row& row, SessionInfo& info) const {
+    info.sessionId        = row.sessionId;
+    info.title            = row.title;
+    info.lastActiveMs     = row.lastActiveMs;
+    info.kind             = row.kind;
+    info.agentType        = row.agentType;
+    info.creatorSessionId = row.creatorSessionId;
+    fillStoreBytes(row, info);
+}
+
+std::vector<SessionInfo> SessionCatalog::listSessions(
+    const std::vector<std::string>& kinds,
+    std::string*                    error
+) {
     std::vector<SessionInfo> out;
-    for (const auto& row : listRows()) {
-        if (row.kind == SessionListDb::kKindSubagent) {
-            // 派生会话 (subagent) 只登记在索引里, 不进默认会话列表
+    std::vector<SessionListDb::Row> rows;
+    std::string                     err;
+    if (!listRows(rows, err)) {
+        if (error) {
+            *error = std::move(err);
+        }
+        return out;
+    }
+    for (const auto& row : rows) {
+        if (!kindAllowed(row.kind, kinds)) {
             continue;
         }
         SessionInfo info;
-        info.sessionId    = row.sessionId;
-        info.title        = row.title;
-        info.lastActiveMs = row.lastActiveMs;
-        fillStoreBytes(row, info);
+        fillInfo(row, info);
         out.push_back(std::move(info));
     }
     std::sort(out.begin(), out.end(), sessionNewerFirst);
     return out;
 }
 
-SessionStore::SessionListPage
-    SessionCatalog::listSessionsPage(int64_t beforeMs, std::string_view beforeId, uint32_t limit) {
+SessionStore::SessionListPage SessionCatalog::listSessionsPage(
+    int64_t                         beforeMs,
+    std::string_view                beforeId,
+    uint32_t                        limit,
+    const std::vector<std::string>& kinds,
+    std::string*                    error
+) {
     // limit == 0 全部返回: 直接走完整列表
     if (limit == 0) {
         SessionStore::SessionListPage page;
-        page.sessions   = listSessions();
+        page.sessions   = listSessions(kinds, error);
         page.totalCount = page.sessions.size();
         page.hasMore    = false;
         return page;
@@ -310,13 +209,21 @@ SessionStore::SessionListPage
 
     SessionStore::SessionListPage page;
     std::vector<SessionListDb::Row> rows;
-    for (auto& row : listRows()) {
-        if (row.kind != SessionListDb::kKindSubagent) {
-            rows.push_back(std::move(row));
+    std::string                     err;
+    if (!listRows(rows, err)) {
+        if (error) {
+            *error = std::move(err);
+        }
+        return page;
+    }
+    std::vector<SessionListDb::Row> matched;
+    for (auto& row : rows) {
+        if (kindAllowed(row.kind, kinds)) {
+            matched.push_back(std::move(row));
         }
     }
-    std::sort(rows.begin(), rows.end(), rowNewerFirst);
-    page.totalCount = rows.size();
+    std::sort(matched.begin(), matched.end(), rowNewerFirst);
+    page.totalCount = matched.size();
 
     // 游标过滤: 排序位置严格位于游标之后 (与 sessionNewerFirst 的降序全序
     // 一致: lastActiveMs 更小, 或同毫秒时 sessionId 更大)
@@ -329,7 +236,7 @@ SessionStore::SessionListPage
         }
         return sid > beforeId;
     };
-    for (const auto& row : rows) {
+    for (const auto& row : matched) {
         if (!qualifies(row.lastActiveMs, row.sessionId)) {
             continue;
         }
@@ -339,19 +246,28 @@ SessionStore::SessionListPage
             break;
         }
         SessionInfo info;
-        info.sessionId    = row.sessionId;
-        info.title        = row.title;
-        info.lastActiveMs = row.lastActiveMs;
-        fillStoreBytes(row, info);
+        fillInfo(row, info);
         page.sessions.push_back(std::move(info));
     }
     return page;
 }
 
-std::vector<SessionStore::SessionSearchHit>
-    SessionCatalog::searchSessions(std::string_view keyword, size_t limit) {
+std::vector<SessionStore::SessionSearchHit> SessionCatalog::searchSessions(
+    std::string_view                keyword,
+    size_t                          limit,
+    const std::vector<std::string>& kinds,
+    std::string*                    error
+) {
     std::vector<SessionStore::SessionSearchHit> out;
     if (keyword.empty()) {
+        return out;
+    }
+    std::vector<SessionListDb::Row> rows;
+    std::string                     err;
+    if (!listRows(rows, err)) {
+        if (error) {
+            *error = std::move(err);
+        }
         return out;
     }
     const auto pattern = "%" + escapeLikeKeyword(keyword) + "%";
@@ -360,15 +276,17 @@ std::vector<SessionStore::SessionSearchHit>
     }
     const auto loweredKey = asciiLower(keyword);
 
-    for (const auto& row : listRows()) {
-        if (row.kind == SessionListDb::kKindSubagent) {
-            // 只在根会话里检索 (派生会话不进会话列表)
+    for (const auto& row : rows) {
+        if (!kindAllowed(row.kind, kinds)) {
             continue;
         }
         SessionStore::SessionSearchHit hit;
-        hit.info.sessionId    = row.sessionId;
-        hit.info.title        = row.title;
-        hit.info.lastActiveMs = row.lastActiveMs;
+        hit.info.sessionId        = row.sessionId;
+        hit.info.title            = row.title;
+        hit.info.lastActiveMs     = row.lastActiveMs;
+        hit.info.kind             = row.kind;
+        hit.info.agentType        = row.agentType;
+        hit.info.creatorSessionId = row.creatorSessionId;
 
         // 标题命中: ASCII 大小写不敏感子串 (与 SQLite LIKE 一致)
         if (!row.title.empty() && asciiLower(row.title).find(loweredKey) != std::string::npos) {

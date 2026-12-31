@@ -155,10 +155,14 @@ public:
 
     /// 列举全部持久化会话的摘要 (供会话选择弹窗), 按最近活动时间降序
     /// - 读会话列表索引 `{存储根}/list.db` (SessionListDb), 不逐个打开会话库;
-    ///   索引缺失 (旧数据) 或读不了时扫描根目录下各会话目录重建并尽量写回
-    /// - 索引里种类非空的会话 (agent 会话 / 一次性子代理) 不进列表
+    ///   索引不存在按空列表, 索引版本不符返回不兼容错误 (不扫描会话目录重建)
+    /// - [kinds] 会话种类过滤; 空 = 只列根会话 (`agent`)
+    /// - [error] 非空时写入失败原因 (旧索引不兼容等)
     /// - storeBytes 按会话目录现算
-    std::vector<SessionInfo> listSessions();
+    std::vector<SessionInfo> listSessions(
+        const std::vector<std::string>& kinds = {},
+        std::string*                    error = nullptr
+    );
 
     /// 分页列举持久化会话摘要 (keyset 游标分页, 按最近活动时间降序, 最新在前)
     ///
@@ -169,14 +173,20 @@ public:
     ///   即把游标视为"上一页最后一条", 天然规避服务端活跃会话位移导致的
     ///   offset 分页重复/遗漏问题
     /// - beforeMs <= 0 表示从最新开始 (首页); limit == 0 等价 listSessions 全部
-    /// - totalCount 是普通会话总数; hasMore 表示本页之后还有会话
+    /// - totalCount 是本种类筛选下的会话总数; hasMore 表示本页之后还有会话
     struct SessionListPage {
         std::vector<SessionInfo> sessions;       ///< 本页条目 (已按序排列)
         uint64_t                 totalCount = 0; ///< 当前持久化会话总数 (供 x/y 展示)
         bool                     hasMore    = false; ///< 是否可能还有未加载的更早会话
     };
 
-    SessionListPage listSessionsPage(int64_t beforeMs, std::string_view beforeId, uint32_t limit);
+    SessionListPage listSessionsPage(
+        int64_t                         beforeMs,
+        std::string_view                beforeId,
+        uint32_t                        limit,
+        const std::vector<std::string>& kinds = {},
+        std::string*                    error = nullptr
+    );
 
     /// 追加一条展示历史消息 (事务: 日志帧 + 消息 + 计数一起提交)
     /// - msgIdCounter 为追加后会话的计数 (新消息 id 序号), 供重启恢复
@@ -324,6 +334,10 @@ public:
     /// 会话标题来源: "user" (用户改名) / "auto" (首条用户消息预览) / 空 (未知)
     std::string sessionTitleSource(std::string_view sessionId);
 
+    /// 会话存在但数据格式不是当前版本时返回不兼容原因 (可直接展示给用户)
+    /// - 会话不存在或格式正常时返回空串; 旧会话数据不迁移
+    std::string sessionFormatError(std::string_view sessionId);
+
     /// 读一条会话库 meta 键值 (不存在 / 读取失败返回空串)
     /// - 供 agent 会话类型、待处理中断记录、图 checkpoint 这类会话级小状态使用
     std::string metaText(std::string_view sessionId, std::string_view key);
@@ -346,7 +360,13 @@ public:
     ///   需要更强检索能力时再考虑 FTS5
     /// - 结果按最近活动时间降序; [limit] 为 0 时用 [kSearchDefaultLimit];
     ///   空关键词返回空结果
-    std::vector<SessionSearchHit> searchSessions(std::string_view keyword, size_t limit = 0);
+    /// - [kinds] 会话种类过滤; 空 = 只检索根会话 (`agent`)
+    std::vector<SessionSearchHit> searchSessions(
+        std::string_view                keyword,
+        size_t                          limit = 0,
+        const std::vector<std::string>& kinds = {},
+        std::string*                    error = nullptr
+    );
 
     // ---- share store (session.db store 表) ----
 

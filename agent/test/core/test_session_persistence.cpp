@@ -973,6 +973,8 @@ static TestResult testSessionListPagination() {
         // 保证排序/分页不依赖目录迭代序。"t5"/"t6" 同为 400ms 平局对,
         // 按 sessionId 升序稳定排列 (t5 在前)
         auto addSession = [&store](std::string_view sid, int64_t tsMs) {
+            // 根会话要先写 meta session_kind=agent 才进默认列表
+            store.setMetaText(sid, "session_kind", "agent");
             auto msg        = V::makeText(V::Role::User, fmt::format("msg-{}", sid));
             msg.startTimeMs = tsMs;
             store.appendViewMessage(sid, msg, 1);
@@ -1099,7 +1101,7 @@ static TestResult testSessionListPagination() {
 }
 
 // ---------------------------------------------------------------------------
-// 全局会话表 (list.db): 列表行同步、隐藏种类、索引缺失时重建
+// 全局会话表 (list.db): 列表行同步、种类过滤、索引版本不兼容
 // ---------------------------------------------------------------------------
 
 static TestResult testSessionListIndex() {
@@ -1116,6 +1118,8 @@ static TestResult testSessionListIndex() {
             msg.startTimeMs = tsMs;
             store.appendViewMessage(sid, msg, 1);
         };
+        // 根会话: meta session_kind=agent, 进默认列表
+        XX_TEST_EXPECT_TRUE(store.setMetaText("main-1", "session_kind", "agent"));
         addMsg("main-1", "第一条 普通会话", 500);
         // 写会话库的列表字段时同步建索引
         XX_TEST_EXPECT_TRUE(fs::exists(listDb));
@@ -1123,32 +1127,46 @@ static TestResult testSessionListIndex() {
         // 改名: 索引行跟着变
         XX_TEST_EXPECT_TRUE(store.setSessionTitle("main-1", "改过的标题"));
 
-        // 派生会话 (meta session_kind=subagent) 只登记在索引里, 不进默认会话列表;
-        // 根会话 (meta session_kind=agent) 照常列出
-        addMsg("sub-1", "子代理消息 needle-hidden", 600);
+        // 派生会话 (meta session_kind=subagent) 只在 kinds 带 subagent 时列出
         XX_TEST_EXPECT_TRUE(store.setMetaText("sub-1", "session_kind", "subagent"));
-        addMsg("agent-1", "agent 会话消息 needle-hidden", 700);
-        XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "session_kind", "agent"));
+        addMsg("sub-1", "子代理消息 needle-hidden", 600);
+        // 只有 agent_type、没有 session_kind 的会话不进列表 (不再按 agent_type 猜种类)
+        XX_TEST_EXPECT_TRUE(store.setMetaText("plain-1", "agent_type", "agentxx.agent_task"));
+        addMsg("plain-1", "无种类消息 needle-hidden", 650);
+        // 派生会话的 agent 类型与创建者会话 id 跟着 meta 进列表
+        XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "session_kind", "subagent"));
         XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "agent_type", "agentxx.agent_task"));
+        XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "creator_session_id", "main-1"));
+        addMsg("agent-1", "agent 会话消息 needle-hidden", 700);
 
         auto all = store.listSessions();
-        XX_TEST_EXPECT_EQ(all.size(), size_t{2});
-        if (all.size() == 2) {
-            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"agent-1"});
-            XX_TEST_EXPECT_EQ(all[1].sessionId, std::string{"main-1"});
-            XX_TEST_EXPECT_EQ(all[1].title, std::string{"改过的标题"});
-            XX_TEST_EXPECT_EQ(all[1].lastActiveMs, int64_t{500});
+        XX_TEST_EXPECT_EQ(all.size(), size_t{1});
+        if (all.size() == 1) {
+            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"main-1"});
+            XX_TEST_EXPECT_EQ(all[0].title, std::string{"改过的标题"});
+            XX_TEST_EXPECT_EQ(all[0].lastActiveMs, int64_t{500});
+            XX_TEST_EXPECT_EQ(all[0].kind, std::string{"agent"});
         }
+        // kinds 带上 subagent: 派生会话也列出, 带种类 / 类型 / 创建者字段
+        auto withSub = store.listSessions({"agent", "subagent"});
+        XX_TEST_EXPECT_EQ(withSub.size(), size_t{3});
+        bool sawAgent = false;
+        for (const auto& item : withSub) {
+            if (item.sessionId == "agent-1") {
+                sawAgent = item.kind == "subagent" && item.agentType == "agentxx.agent_task"
+                           && item.creatorSessionId == "main-1";
+            }
+        }
+        XX_TEST_EXPECT_TRUE(sawAgent);
         auto page = store.listSessionsPage(0, "", 10);
-        XX_TEST_EXPECT_EQ(page.totalCount, uint64_t{2});
-        XX_TEST_EXPECT_EQ(page.sessions.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(page.totalCount, uint64_t{1});
+        XX_TEST_EXPECT_EQ(page.sessions.size(), size_t{1});
         XX_TEST_EXPECT_FALSE(page.hasMore);
-        // 子代理会话不参与列表检索; 根会话照常命中
+        // 只在根会话里检索: 派生会话与没有种类的行都不命中
         auto hiddenHits = store.searchSessions("needle-hidden");
-        XX_TEST_EXPECT_EQ(hiddenHits.size(), size_t{1});
-        if (hiddenHits.size() == 1) {
-            XX_TEST_EXPECT_EQ(hiddenHits[0].info.sessionId, std::string{"agent-1"});
-        }
+        XX_TEST_EXPECT_EQ(hiddenHits.size(), size_t{0});
+        auto subHits = store.searchSessions("needle-hidden", 10, {"subagent"});
+        XX_TEST_EXPECT_EQ(subHits.size(), size_t{2});
         {
             auto hits = store.searchSessions("改过的标题");
             XX_TEST_EXPECT_EQ(hits.size(), size_t{1});
@@ -1157,47 +1175,118 @@ static TestResult testSessionListIndex() {
             }
         }
 
-        // 索引里三种会话各一行, 种类与 agent 类型对得上
+        // 索引里四行, 种类与 agent 类型对得上
         auto rows = SessionListDb{root}.loadAll();
-        XX_TEST_EXPECT_TRUE(rows.has_value());
-        if (rows) {
-            XX_TEST_EXPECT_EQ(rows->size(), size_t{3});
-            bool sawSub   = false;
-            bool sawAgent = false;
-            for (const auto& row : *rows) {
-                if (row.sessionId == "sub-1") {
-                    sawSub = row.kind == "subagent";
-                } else if (row.sessionId == "agent-1") {
-                    sawAgent = row.kind == "agent" && row.agentType == "agentxx.agent_task";
-                }
+        XX_TEST_EXPECT_TRUE(rows.status == SessionListDb::LoadStatus::Ok);
+        XX_TEST_EXPECT_EQ(rows.rows.size(), size_t{4});
+        bool sawSub   = false;
+        bool sawAgentRow = false;
+        for (const auto& row : rows.rows) {
+            if (row.sessionId == "sub-1") {
+                sawSub = row.kind == "subagent";
+            } else if (row.sessionId == "agent-1") {
+                sawAgentRow = row.kind == "subagent" && row.agentType == "agentxx.agent_task"
+                              && row.creatorSessionId == "main-1";
             }
-            XX_TEST_EXPECT_TRUE(sawSub);
-            XX_TEST_EXPECT_TRUE(sawAgent);
         }
+        XX_TEST_EXPECT_TRUE(sawSub);
+        XX_TEST_EXPECT_TRUE(sawAgentRow);
     }
-    // 删掉索引 (模拟旧数据): 扫描会话目录重建, 并把索引写回来
+    // 删掉索引: 不再扫描会话目录重建, 列表按空处理且不建文件
     {
         std::error_code ec;
         fs::remove(listDb, ec);
         XX_TEST_EXPECT_FALSE(fs::exists(listDb));
         SessionStore store(root);
-        auto         all = store.listSessions();
-        XX_TEST_EXPECT_EQ(all.size(), size_t{2});
-        bool sawMainRebuilt = false;
-        for (const auto& item : all) {
-            if (item.sessionId == "main-1" && item.title == "改过的标题"
-                && item.lastActiveMs == 500) {
-                sawMainRebuilt = true;
-            }
+        std::string  err;
+        auto         all = store.listSessions({}, &err);
+        XX_TEST_EXPECT_TRUE(all.empty());
+        XX_TEST_EXPECT_TRUE(err.empty());
+        XX_TEST_EXPECT_FALSE(fs::exists(listDb));
+    }
+    // 旧索引 (PRAGMA user_version 不是当前版本): 列表查询报不兼容, 不升级也不重建
+    {
+        std::error_code ec;
+        fs::remove(listDb, ec);
+        {
+            agentxx::util::SqliteDb db;
+            db.open(listDb.string());
+            db.exec("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, title TEXT)");
         }
-        XX_TEST_EXPECT_TRUE(sawMainRebuilt);
-        XX_TEST_EXPECT_TRUE(fs::exists(listDb));
-        // 重建后行数不变 (隐藏会话仍在索引里)
-        auto rows = SessionListDb{root}.loadAll();
-        XX_TEST_EXPECT_TRUE(rows.has_value());
-        if (rows) {
-            XX_TEST_EXPECT_EQ(rows->size(), size_t{3});
-        }
+        SessionStore store(root);
+        std::string  err;
+        (void)store.listSessions({}, &err);
+        XX_TEST_EXPECT_FALSE(err.empty());
+        err.clear();
+        XX_TEST_EXPECT_TRUE(store.listSessionsPage(0, "", 10, {}, &err).sessions.empty());
+        XX_TEST_EXPECT_FALSE(err.empty());
+        err.clear();
+        (void)store.searchSessions("needle", 10, {}, &err);
+        XX_TEST_EXPECT_FALSE(err.empty());
+        // 索引文件没被改写成新版本
+        auto check = SessionListDb{root}.loadAll();
+        XX_TEST_EXPECT_TRUE(check.status == SessionListDb::LoadStatus::Incompatible);
+        XX_TEST_EXPECT_FALSE(check.error.empty());
+    }
+    removeTempRoot(root);
+    return TestResult{};
+}
+
+// ---------------------------------------------------------------------------
+// 会话数据格式版本: 缺失或版本不符的旧会话库按不兼容拒绝读写
+// ---------------------------------------------------------------------------
+
+static TestResult testSessionFormatVersionIncompatible() {
+    using agentxx::agent::SessionStore;
+    using V = agentxx::agent::ViewMessage;
+
+    auto root         = makeTempRoot();
+    auto sessionDbFile = [&](std::string_view sid) {
+        return fs::path{root} / SessionStore::sanitizeSessionId(sid) / "session.db";
+    };
+    {
+        SessionStore store(root);
+        auto         msg = V::makeText(V::Role::User, "hello");
+        XX_TEST_EXPECT_TRUE(store.setMetaText("old-missing", "session_kind", "agent"));
+        XX_TEST_EXPECT_TRUE(store.appendViewMessage("old-missing", msg, 1));
+        XX_TEST_EXPECT_TRUE(store.setMetaText("old-wrong", "session_kind", "agent"));
+        XX_TEST_EXPECT_TRUE(store.appendViewMessage("old-wrong", msg, 1));
+        // 新写的会话库带当前数据格式版本; 正常会话没有不兼容原因
+        XX_TEST_EXPECT_EQ(
+            store.metaText("old-missing", "session_format_version"),
+            std::string{"1"}
+        );
+        XX_TEST_EXPECT_TRUE(store.sessionFormatError("old-missing").empty());
+        XX_TEST_EXPECT_TRUE(store.sessionFormatError("nope").empty());
+    }
+    // 抹掉一个会话的格式版本 (旧程序写的库), 把另一个改成别的版本
+    {
+        agentxx::util::SqliteDb db;
+        db.open(sessionDbFile("old-missing").string());
+        db.exec("DELETE FROM meta WHERE key = 'session_format_version'");
+    }
+    {
+        agentxx::util::SqliteDb db;
+        db.open(sessionDbFile("old-wrong").string());
+        db.exec("UPDATE meta SET value = '2' WHERE key = 'session_format_version'");
+    }
+    {
+        SessionStore store(root);
+        // 读: 不兼容原因非空, 加载按空历史返回
+        XX_TEST_EXPECT_TRUE(
+            store.sessionFormatError("old-missing").find("not compatible") != std::string::npos
+        );
+        XX_TEST_EXPECT_FALSE(store.sessionFormatError("old-wrong").empty());
+        XX_TEST_EXPECT_TRUE(store.loadSession("old-missing").viewMessages.empty());
+        // 写: 明确失败并留下原因, 不改写旧库
+        XX_TEST_EXPECT_FALSE(store.setMetaText("old-missing", "title", "x"));
+        XX_TEST_EXPECT_TRUE(
+            store.lastWriteError("old-missing").find("not compatible") != std::string::npos
+        );
+        XX_TEST_EXPECT_FALSE(store.appendViewMessage("old-wrong", V::makeText(V::Role::User, "x"), 2));
+        XX_TEST_EXPECT_TRUE(
+            store.lastWriteError("old-wrong").find("not compatible") != std::string::npos
+        );
     }
     removeTempRoot(root);
     return TestResult{};
@@ -2226,6 +2315,7 @@ asio::awaitable<TestResult> run_session_persistence_tests() {
     testSanitizeThreadId();
     testSessionListPagination();
     testSessionListIndex();
+    testSessionFormatVersionIncompatible();
     testSessionDestructorThreadSafety();
     testPersistenceResilience();
     testStoreConnectionLruEviction();

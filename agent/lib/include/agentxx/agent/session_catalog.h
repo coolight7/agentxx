@@ -13,8 +13,9 @@ namespace agent {
 
 /// 会话目录的列举、检索与标题 (会话列表索引 list.db 与会话库 meta 的读写)
 ///
-/// - 列举与检索读会话存储根下的会话列表索引 `list.db` (SessionListDb), 不逐个打开
-///   session.db; 索引缺失或读不了时扫描会话目录重建, 并尽量写回索引
+/// - 列举与检索只读会话存储根下的会话列表索引 `list.db` (SessionListDb), 不逐个打开
+///   session.db, 也不再扫描会话目录重建索引: 索引缺失按空列表, 索引版本不符按不兼容报错
+/// - 列表按种类过滤: 默认只列根会话 (`agent`), `kinds` 给定时按它列 (`subagent` 等)
 /// - 标题读写只经 meta 表的 title / titleSource 两个键
 class SessionCatalog {
 public:
@@ -24,18 +25,33 @@ public:
         listDb_(db.rootDir()) {}
 
     /// 列举全部持久化会话的摘要, 按最近活动时间降序
-    std::vector<SessionInfo> listSessions();
+    /// - [kinds] 会话种类过滤; 空 = 只列根会话 (`agent`)
+    /// - [error] 读索引失败 (旧索引不兼容等) 时写入原因, 返回空列表
+    std::vector<SessionInfo> listSessions(
+        const std::vector<std::string>& kinds = {},
+        std::string*                    error = nullptr
+    );
 
     /// 分页列举持久化会话摘要 (keyset 游标, 按最近活动时间降序)
     /// - 游标语义: 返回排序位置严格位于 (beforeMs, beforeId) 之后的至多 limit 条
     /// - beforeMs <= 0 表示从最新开始 (首页); limit == 0 等价 listSessions 全部
-    SessionStore::SessionListPage
-        listSessionsPage(int64_t beforeMs, std::string_view beforeId, uint32_t limit);
+    /// - [kinds] 会话种类过滤; 空 = 只列根会话 (`agent`)
+    /// - [error] 读索引失败 (旧索引不兼容等) 时写入原因, 返回空页
+    SessionStore::SessionListPage listSessionsPage(
+        int64_t                         beforeMs,
+        std::string_view                beforeId,
+        uint32_t                        limit,
+        const std::vector<std::string>& kinds = {},
+        std::string*                    error = nullptr
+    );
 
     /// 关键词检索会话 (标题或展示历史正文包含关键词, 大小写不敏感子串匹配)
+    /// - [kinds] 会话种类过滤; 空 = 只检索根会话 (`agent`)
     std::vector<SessionStore::SessionSearchHit> searchSessions(
-        std::string_view keyword,
-        size_t           limit = 0
+        std::string_view                keyword,
+        size_t                          limit = 0,
+        const std::vector<std::string>& kinds = {},
+        std::string*                    error = nullptr
     );
 
     /// 会话标题 (meta.title; 无记录/读取失败返回空)
@@ -58,14 +74,14 @@ public:
 
 private:
 
-    /// 列表索引的全部行; 索引缺失或读不了时扫描会话目录重建并尽量写回
-    std::vector<SessionListDb::Row> listRows();
-
-    /// 扫描会话目录读出列表行 (重建索引用; 不写文件)
-    std::vector<SessionListDb::Row> scanListRows() const;
+    /// 读索引的全部行; [error] 非空 = 索引不兼容或读不了 (不扫描目录重建)
+    bool listRows(std::vector<SessionListDb::Row>& out, std::string& error) const;
 
     /// 把一行的会话目录占用字节数填进 SessionInfo
     void fillStoreBytes(const SessionListDb::Row& row, SessionInfo& info) const;
+
+    /// 把一行索引填成列表条目 (含种类 / agent 类型 / 创建者会话 id / 存储占用)
+    void fillInfo(const SessionListDb::Row& row, SessionInfo& info) const;
 
     /// 读取 meta 表里的单个键 (只读临时连接)
     std::string readMetaValue(std::string_view sessionId, std::string_view key);

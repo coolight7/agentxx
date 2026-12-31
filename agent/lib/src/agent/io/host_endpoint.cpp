@@ -204,7 +204,13 @@ std::string normalizeSessionTitle(std::string_view raw) {
 }
 
 /// 会话列表/检索请求的统一取数实现 (阻塞 I/O, 调用方卸载到线程池)
-WireDataSessionList listSessionsFor(const WireListSessions& req, SessionStore& store) {
+/// - 返回 false 时 [error] 写失败原因 (旧索引不兼容等)
+bool listSessionsFor(
+    const WireListSessions& req,
+    SessionStore&           store,
+    WireDataSessionList&    out,
+    std::string&            error
+) {
     auto sumBytes = [](const std::vector<SessionInfo>& sessions) -> uint64_t {
         uint64_t total = 0;
         for (const auto& item : sessions) {
@@ -212,9 +218,10 @@ WireDataSessionList listSessionsFor(const WireListSessions& req, SessionStore& s
         }
         return total;
     };
-    WireDataSessionList out;
+    out            = WireDataSessionList{};
+    std::string    err;
     if (!req.keyword.empty()) {
-        auto                     hits = store.searchSessions(req.keyword, req.limit);
+        auto                     hits = store.searchSessions(req.keyword, req.limit, req.kinds, &err);
         std::vector<SessionInfo> sessions;
         sessions.reserve(hits.size());
         for (auto& hit : hits) {
@@ -226,21 +233,24 @@ WireDataSessionList listSessionsFor(const WireListSessions& req, SessionStore& s
         out.totalCount = static_cast<uint64_t>(out.sessions.size());
         out.hasMore    = false;
         out.totalBytes = sumBytes(out.sessions);
-        return out;
-    }
-    if (req.limit > 0) {
-        auto p         = store.listSessionsPage(req.beforeMs, req.beforeId, req.limit);
+    } else if (req.limit > 0) {
+        auto p         = store.listSessionsPage(req.beforeMs, req.beforeId, req.limit, req.kinds, &err);
         out.sessions   = std::move(p.sessions);
         out.totalCount = p.totalCount;
         out.hasMore    = p.hasMore;
         out.totalBytes = sumBytes(out.sessions);
-        return out;
+    } else {
+        out.sessions   = store.listSessions(req.kinds, &err);
+        out.totalBytes = sumBytes(out.sessions);
+        out.totalCount = out.sessions.size();
+        out.hasMore    = false;
     }
-    out.sessions   = store.listSessions();
-    out.totalBytes = sumBytes(out.sessions);
-    out.totalCount = out.sessions.size();
-    out.hasMore    = false;
-    return out;
+    if (!err.empty()) {
+        error = std::move(err);
+        out   = WireDataSessionList{};
+        return false;
+    }
+    return true;
 }
 
 /// 向总线发布约定事件 (异步投递到总线 executor, 不阻塞调用方; 总线为空时跳过)
@@ -493,10 +503,11 @@ void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& t
 // ---------------------------------------------------------------------------
 
 asio::awaitable<ServiceResult> AgentEndpoint::listSessions(
-    const std::string& keyword,
-    int64_t            beforeMs,
-    const std::string& beforeId,
-    uint32_t           limit
+    const std::string&              keyword,
+    int64_t                         beforeMs,
+    const std::string&              beforeId,
+    uint32_t                        limit,
+    const std::vector<std::string>& kinds
 ) {
     auto a = agent();
     if (!a || !a->agentContext) {
@@ -513,6 +524,7 @@ asio::awaitable<ServiceResult> AgentEndpoint::listSessions(
     req.beforeId       = beforeId;
     req.limit          = limit;
     req.keyword        = keyword;
+    req.kinds          = kinds;
     bool               ok = false;
     WireDataSessionList data;
     std::string        errmsg;
@@ -521,14 +533,20 @@ asio::awaitable<ServiceResult> AgentEndpoint::listSessions(
             if (a->agentContext->threadPool) {
                 data = co_await utilxx::offloadAsync<WireDataSessionList>(
                     *a->agentContext->threadPool,
-                    [sessionStore, req]() -> asio::awaitable<WireDataSessionList> {
-                        co_return listSessionsFor(req, *sessionStore);
+                    [sessionStore, req, &errmsg]() -> asio::awaitable<WireDataSessionList> {
+                        WireDataSessionList out;
+                        std::string         err;
+                        if (!listSessionsFor(req, *sessionStore, out, err)) {
+                            errmsg = std::move(err);
+                            co_return WireDataSessionList{};
+                        }
+                        co_return out;
                     }
                 );
+                ok = errmsg.empty();
             } else {
-                data = listSessionsFor(req, *sessionStore);
+                ok = listSessionsFor(req, *sessionStore, data, errmsg);
             }
-            ok = true;
             co_return;
         },
         [&](std::string err) -> asio::awaitable<void> {
@@ -562,7 +580,7 @@ void AgentEndpoint::handleListSessions(
         ep->executor(),
         [self, req, reqId, sender, ep]() -> asio::awaitable<void> {
             auto result
-                = co_await self->listSessions(req.keyword, req.beforeMs, req.beforeId, req.limit);
+                = co_await self->listSessions(req.keyword, req.beforeMs, req.beforeId, req.limit, req.kinds);
             replyServiceResult(*ep, sender, reqId, std::move(result));
             co_return;
         },

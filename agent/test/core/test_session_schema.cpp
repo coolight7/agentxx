@@ -892,6 +892,7 @@ TestResult testSessionSchema() {
     {
         SessionStore store{root};
         // 首条用户消息生成自动标题 (来源 auto)
+        XX_TEST_EXPECT_TRUE(store.setMetaText("s-title", "session_kind", "agent"));
         store.appendViewMessage("s-title", makeMsg("t1", "帮我查一下构建脚本 build script"), 1);
         XX_TEST_EXPECT_EQ(
             store.sessionTitle("s-title"),
@@ -919,6 +920,7 @@ TestResult testSessionSchema() {
     {
         SessionStore store{root};
         // 第一条消息不含关键词 (避免同时命中自动标题), 第二条才含关键词
+        XX_TEST_EXPECT_TRUE(store.setMetaText("s-body", "session_kind", "agent"));
         store.appendViewMessage("s-body", makeMsg("b1", "第一条消息 只是开场"), 1);
         store.appendViewMessage("s-body", makeMsg("b2", "正文里出现了 needle-keyword 关键词"), 2);
 
@@ -947,6 +949,7 @@ TestResult testSessionSchema() {
         XX_TEST_EXPECT_EQ(store.searchSessions("").size(), size_t{0});
 
         // limit 截断: 两个会话命中同一关键词
+        XX_TEST_EXPECT_TRUE(store.setMetaText("s-body2", "session_kind", "agent"));
         store.appendViewMessage("s-body2", makeMsg("c1", "needle-keyword 又出现一次"), 1);
         XX_TEST_EXPECT_EQ(store.searchSessions("needle-keyword").size(), size_t{2});
         XX_TEST_EXPECT_EQ(store.searchSessions("needle-keyword", 1).size(), size_t{1});

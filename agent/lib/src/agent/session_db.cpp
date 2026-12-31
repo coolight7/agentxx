@@ -84,6 +84,8 @@ CREATE TABLE IF NOT EXISTS session_input (
 CREATE INDEX IF NOT EXISTS idx_session_input_status ON session_input(status);
 )sql";
 
+using session_store_detail::kFormatVersion;
+using session_store_detail::kMetaFormatVersion;
 using session_store_detail::kMetaSchemaVersion;
 
 /// 默认数据根目录: {dataDir}/sqlite/sessions/
@@ -137,6 +139,61 @@ bool SessionDb::sessionDataDirExists(std::string_view sessionId) const {
     return fs::exists(fs::path{rootDir_} / sanitizeSessionId(sessionId), ec);
 }
 
+namespace {
+
+/// 读会话库的 meta 整数项 (缺该键或读不了按 0 处理)
+int readMetaInt(agentxx::util::SqliteDb& sessionDb, std::string_view key) {
+    return agentxx::util::catchError<int>(
+        [&]() -> int {
+            auto stmt = sessionDb.prepare("SELECT value FROM meta WHERE key = ?");
+            stmt.bindText(1, key);
+            if (!stmt.step()) {
+                return 0;
+            }
+            return static_cast<int>(stmt.columnInt64(0));
+        },
+        [&](std::string) -> int {
+            return 0;
+        }
+    );
+}
+
+} // namespace
+
+std::string SessionDb::sessionFormatError(std::string_view sessionId) const {
+    const auto      dbFile = (fs::path{rootDir_} / sanitizeSessionId(sessionId) / "session.db").string();
+    std::error_code ec;
+    if (!fs::exists(dbFile, ec)) {
+        return {};
+    }
+    std::string reason;
+    agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            agentxx::util::SqliteDb db;
+            db.open(dbFile);
+            const int schema = readMetaInt(db, kMetaSchemaVersion);
+            const int format = readMetaInt(db, kMetaFormatVersion);
+            if (schema != kSchemaVersion || format != kFormatVersion) {
+                reason = fmt::format(
+                    "session data from an older version is not compatible "
+                    "(session db schema version {}, data format {}; need {} / {}; remove the old "
+                    "session directory)",
+                    schema,
+                    format,
+                    kSchemaVersion,
+                    kFormatVersion
+                );
+            }
+            return true;
+        },
+        [&](std::string errmsg) -> bool {
+            reason = fmt::format("session db {} cannot be read: {}", dbFile, errmsg);
+            return false;
+        }
+    );
+    return reason;
+}
+
 std::optional<agentxx::util::SqliteDb>
     SessionDb::openRead(std::string_view sessionId, std::string_view opName) const {
     const auto dbFile = (fs::path{rootDir_} / sanitizeSessionId(sessionId) / "session.db").string();
@@ -160,6 +217,20 @@ std::optional<agentxx::util::SqliteDb>
                     sessionId,
                     version,
                     kSchemaVersion,
+                    dbFile
+                );
+                return true;
+            }
+            if (const int format = readMetaInt(db, kMetaFormatVersion); format != kFormatVersion) {
+                // 数据格式版本对不上 (旧程序写的会话): 不迁移、不读旧数据
+                XX_LOGE(
+                    "SessionStore: {}({}) refused: session data format version {} is not the "
+                    "current {} (session data from an older version is not compatible; remove "
+                    "the old session directory) ({})",
+                    opName,
+                    sessionId,
+                    format,
+                    kFormatVersion,
                     dbFile
                 );
                 return true;
@@ -436,6 +507,17 @@ bool sessionDbHasTables(agentxx::util::SqliteDb& sessionDb) {
 void SessionDb::ensureSchema(agentxx::util::SqliteDb& sessionDb, const std::string& dbFilePath) {
     const int current = readSchemaVersion(sessionDb);
     if (current == kSchemaVersion) {
+        // 旧程序写的当前结构库 (缺数据格式版本或版本不同) 不再支持: 不迁移
+        const int format = readMetaInt(sessionDb, kMetaFormatVersion);
+        if (format != kFormatVersion) {
+            throw std::runtime_error{fmt::format(
+                "SessionStore: session data format version {} is not the current {} ({}); "
+                "session data from an older version is not compatible and must be removed",
+                format,
+                kFormatVersion,
+                dbFilePath
+            )};
+        }
         // 已是当前版本: 建表语句是幂等的, 再执行一次补齐可能缺的索引
         sessionDb.exec(kSessionSchema);
         return;
@@ -458,6 +540,7 @@ void SessionDb::ensureSchema(agentxx::util::SqliteDb& sessionDb, const std::stri
             putMeta(session_store_detail::kMetaProjectionSeq, 0);
             putMeta(session_store_detail::kMetaGeneration, 1);
             putMeta(session_store_detail::kMetaWriterEpoch, 0);
+            putMeta(session_store_detail::kMetaFormatVersion, kFormatVersion);
         });
         XX_LOGI(
             "SessionStore: new session db schema v{} created ({})",

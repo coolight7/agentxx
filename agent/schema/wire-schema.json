@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 6,
+  "protocolVersion": 7,
   "messageCount": 43,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_WIRE_SCHEMA=1 agentxx_test wire_schema",
   "messages": [
@@ -15,7 +15,7 @@
       },
       "sample": {
         "type": "hello",
-        "protocolVersion": 6,
+        "protocolVersion": 7,
         "token": "token-abc",
         "capabilities": [
           "input.delivery",
@@ -39,7 +39,7 @@
       "sample": {
         "type": "hello_ack",
         "ok": true,
-        "protocolVersion": 6,
+        "protocolVersion": 7,
         "capabilities": [
           "input.delivery",
           "queue.snapshot",
@@ -223,6 +223,7 @@
         "beforeId": "string",
         "limit": "integer",
         "keyword": "string",
+        "kinds": "array<string>",
         "reqId": "integer"
       },
       "sample": {
@@ -232,6 +233,10 @@
         "beforeId": "s10",
         "limit": 20,
         "keyword": "重构 计划",
+        "kinds": [
+          "agent",
+          "subagent"
+        ],
         "reqId": 5
       }
     },

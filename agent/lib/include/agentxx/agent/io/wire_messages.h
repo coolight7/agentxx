@@ -65,9 +65,10 @@ struct WireProtocol {
     /// - v5: 展示历史窗口化 (删链式哈希, 新增历史尾窗声明)
     /// - v6: 连接上移到 AgentHost 级 —— 地址带 `agentId`, 连接不绑定会话 (关注集合),
     ///   请求/应答/推送三类边界固定, 应答统一为 `reply`
-    inline static constexpr int kVersion = 6;
-    /// 兼容的最低版本 (v6 起不兼容旧对端: 地址、绑定方式与应答形状都变了)
-    inline static constexpr int kMinVersion = 6;
+    /// - v7: 会话列表按种类过滤 (`list_sessions.kinds`), 列表项加种类/类型/创建者字段
+    inline static constexpr int kVersion = 7;
+    /// 兼容的最低版本 (v7 起不兼容旧对端: 会话列表筛选与种类字段变化)
+    inline static constexpr int kMinVersion = 7;
 
     /// 对端版本与本端可接受范围的关系
     enum class VersionCheck {
@@ -319,6 +320,8 @@ struct WireListSessions {
     uint32_t    limit = 0;
     /// 关键词: 非空时按标题/展示历史正文的子串检索
     std::string keyword;
+    /// 会话种类过滤: 空 = 只列根会话 (`agent`); 带 `subagent` 时一并列出派生会话
+    std::vector<std::string> kinds;
     uint64_t    reqId = 0;
 };
 
@@ -486,7 +489,7 @@ struct WireSelectModel {
 
 /// 一条待处理中断 (全量列表里的一项; 源会话产生的等待用户处理的中断)
 struct WirePendingInterrupt {
-    std::string agentId;      ///< 源会话所在 agent 的 id
+    std::string agentId;      ///< 所属根 agent 的 id
     std::string sessionId;    ///< 源会话 id
     int64_t     interruptId = 0; ///< 中断 id (全局唯一; 应答时原样带回)
     std::string agentType;    ///< agent 类型 (显示用; 空 = 未知)

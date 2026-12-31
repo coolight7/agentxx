@@ -185,10 +185,10 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_TRUE(WireProtocol::checkVersion(WireProtocol::kMinVersion - 1)
                             == WireProtocol::VersionCheck::TooOld);
         XX_TEST_EXPECT_TRUE(WireProtocol::checkVersion(0) == WireProtocol::VersionCheck::TooOld);
-        // v6 起不保留 v5 及更早的兼容路径
-        XX_TEST_EXPECT_EQ(WireProtocol::kVersion, 6);
-        XX_TEST_EXPECT_EQ(WireProtocol::kMinVersion, 6);
-        XX_TEST_EXPECT_TRUE(WireProtocol::checkVersion(5) == WireProtocol::VersionCheck::TooOld);
+        // v7 起不保留 v6 及更早的兼容路径
+        XX_TEST_EXPECT_EQ(WireProtocol::kVersion, 7);
+        XX_TEST_EXPECT_EQ(WireProtocol::kMinVersion, 7);
+        XX_TEST_EXPECT_TRUE(WireProtocol::checkVersion(6) == WireProtocol::VersionCheck::TooOld);
 
         const auto tooNew = WireProtocol::versionRejectReason(
             WireProtocol::VersionCheck::TooNew,
@@ -393,6 +393,7 @@ TestResult testWireRoundtrip() {
         req.beforeId = "s10";
         req.limit    = 20;
         req.keyword  = "重构 计划";
+        req.kinds    = {"agent", "subagent"};
         req.reqId    = 7;
         auto back    = roundTrip(req);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
@@ -400,6 +401,10 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(back.beforeId, std::string{"s10"});
         XX_TEST_EXPECT_EQ(back.limit, uint32_t{20});
         XX_TEST_EXPECT_EQ(back.keyword, std::string{"重构 计划"});
+        XX_TEST_EXPECT_EQ(back.kinds.size(), size_t{2});
+        if (back.kinds.size() == 2) {
+            XX_TEST_EXPECT_EQ(back.kinds[1], std::string{"subagent"});
+        }
         XX_TEST_EXPECT_EQ(back.reqId, uint64_t{7});
     }
     {
@@ -408,10 +413,13 @@ TestResult testWireRoundtrip() {
         list.hasMore    = true;
         list.totalBytes = 4096;
         SessionInfo info;
-        info.sessionId    = "s10";
-        info.title        = "会话标题";
-        info.lastActiveMs = 1700000000000LL;
-        info.snippet      = "...命中片段...";
+        info.sessionId        = "s10";
+        info.title            = "会话标题";
+        info.lastActiveMs     = 1700000000000LL;
+        info.kind             = "subagent";
+        info.agentType        = "agentxx.agent_task";
+        info.creatorSessionId = "main-1";
+        info.snippet          = "...命中片段...";
         list.sessions.push_back(std::move(info));
         const auto back = roundTripData(
             list,
@@ -427,6 +435,9 @@ TestResult testWireRoundtrip() {
             XX_TEST_EXPECT_EQ(back.sessions[0].title, std::string{"会话标题"});
             XX_TEST_EXPECT_EQ(back.sessions[0].snippet, std::string{"...命中片段..."});
             XX_TEST_EXPECT_EQ(back.sessions[0].lastActiveMs, int64_t{1700000000000LL});
+            XX_TEST_EXPECT_EQ(back.sessions[0].kind, std::string{"subagent"});
+            XX_TEST_EXPECT_EQ(back.sessions[0].agentType, std::string{"agentxx.agent_task"});
+            XX_TEST_EXPECT_EQ(back.sessions[0].creatorSessionId, std::string{"main-1"});
         }
     }
     {

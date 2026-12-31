@@ -1145,6 +1145,17 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
             error = fmt::format("Agent session `{}` not found", requestedSessionId);
             co_return nullptr;
         }
+        // 旧程序写的会话数据不再支持: 加载前先报不兼容
+        SessionStore probe(storeRoot, /*enableWriterLease=*/false);
+        const std::string formatError = probe.sessionFormatError(requestedSessionId);
+        if (!formatError.empty()) {
+            error = fmt::format(
+                "Agent session `{}` cannot be loaded: {}",
+                requestedSessionId,
+                formatError
+            );
+            co_return nullptr;
+        }
     }
 
     // 配置在构造实例时移动给 agent: 之后要读的字段先抄下来
@@ -1374,9 +1385,13 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
         }
     }
 
-    // 会话库 meta: 列表索引按它们记种类与模板名
+    // 会话库 meta: 列表索引按它们记种类、模板名与创建者
     if (addressable && !sameContext && enableStore) {
+        session->setMetaText(session_store_detail::kMetaSessionKind, sessionKindText(sessionKind));
         session->setMetaText(session_store_detail::kMetaAgentType, agentType);
+        if (!callerSessionId.empty()) {
+            session->setMetaText(session_store_detail::kMetaCreatorSessionId, callerSessionId);
+        }
     }
 
     // 新会话: 写入手头的系统提示词 (模板提供的优先, 其次请求指定, 否则用调用会话的),
@@ -2325,6 +2340,17 @@ events::RespAgentQuery AgentHost::queryAgentSession(
             if (!storeRoot.empty()) {
                 SessionStore store(storeRoot, /*enableWriterLease=*/false);
                 if (store.sessionDataDirExists(req.agentSessionId)) {
+                    // 旧格式的会话数据: 查询按不兼容报错
+                    const std::string formatError = store.sessionFormatError(req.agentSessionId);
+                    if (!formatError.empty()) {
+                        resp.ok           = false;
+                        resp.errorMessage = fmt::format(
+                            "Agent session `{}` cannot be loaded: {}",
+                            req.agentSessionId,
+                            formatError
+                        );
+                        return resp;
+                    }
                     cold.exists    = true;
                     cold.title     = store.sessionTitle(req.agentSessionId);
                     cold.agentType = store.metaText(req.agentSessionId, kMetaAgentType);
