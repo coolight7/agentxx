@@ -16,6 +16,7 @@
 #include "agentxx/plugin/plugin_manager.h"
 
 #include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
@@ -1072,6 +1073,11 @@ void PluginManager::releaseRuntimeOfOwner(std::string_view owner) {
         const auto count = host->asyncWork().cancelByOwner(fmt::format("plugin:{}", owner));
         if (count > 0) {
             XX_LOGI("[runtime] canceled {} background task(s) of `{}`", count, owner);
+        }
+        // 插件关注项也跟着实例走: 实例禁用/卸载后没人再管这些关注, 不清掉会话会被一直
+        // 当作有关注而不回收
+        if (auto hostEndpoint = host->endpoint()) {
+            hostEndpoint->clearPluginSessionFocus(owner);
         }
     }
     // 顺序: 触发器/定时器 → 通道 → 根。前两项都指向通道或根, 反过来会留下悬空目标。

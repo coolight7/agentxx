@@ -611,6 +611,22 @@ asio::awaitable<void> compileCheckAsyncTableHelpers(SdkCtx& ctx) {
         return static_cast<PluginxxOperatorHandle*>(nullptr);
     });
     (void)generic.accepted();
+    // 会话表追加成员 (v8): 七个会话控制入口的协程包装
+    const ScopeRef agentRef{"root", 0};
+    auto           sessions = co_await ctx.listSessions(ctx, agentRef, "{}");
+    (void)sessions.text();
+    auto focused = co_await ctx.focusSession(ctx, agentRef, "sess-1");
+    (void)focused.ok();
+    auto unfocused = co_await ctx.unfocusSession(ctx, agentRef, "sess-1");
+    (void)unfocused.ok();
+    auto submitted = co_await ctx.submitInput(ctx, agentRef, "sess-1", R"({"text":"hi"})");
+    (void)submitted.text();
+    auto cancelResult = co_await ctx.cancelSession(ctx, agentRef, "sess-1");
+    (void)cancelResult.ok();
+    auto queried = co_await ctx.querySession(ctx, agentRef, "sess-1");
+    (void)queried.text();
+    auto ran = co_await ctx.runAgentSession(ctx, agentRef, R"({"message":"hi"})");
+    (void)ran.text();
     co_return;
 }
 

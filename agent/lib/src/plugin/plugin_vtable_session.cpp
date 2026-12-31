@@ -1,8 +1,124 @@
 /// 会话接口表 (agentxx.agent.session)
 #include "plugin_vtable_common.h"
 
+#include "agentxx/util/exception.h"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
+#include <memory>
+
 namespace agentxx {
 namespace plugin {
+
+/// 需要等协程结果的表操作
+///
+/// 与 [startTableOp] 是同一套完成通道 (`OpCore`), 差别只在工作体要挂起等协程:
+/// - 受理阶段在调用线程做: 校验引用形状、取实例上下文、建 OpCore 并登记完成回调;
+/// - 之后投递到主程序 IO 线程: 复核作用域引用并启动协程 `work`;
+/// - 协程结束时用 `onDoneCore` 交回结果 (成功带 payload 文本, 异常按失败带原因)。
+///
+/// 引用指向的挂载是否存在、序号是否过期只能在 IO 线程判, 因此这两种情况按
+/// "受理后失败" 交回 (与 [asyncScopedTableCall] 一致)。
+///
+/// 协程运行期间只强引用实例与管理器 (不放 admission lease): 卸载不必等一次长
+/// 会话跑完; 完成回调仍由 `callbackOwner` 投回插件执行线程并取执行 lease。
+template<typename Work>
+PluginxxOperatorHandle* deferredScopedTableCall(
+    const PluginxxHost*      host,
+    const PluginxxScopeRef*  agent,
+    PluginxxOperatorCallback cb,
+    void*                    ud,
+    PluginxxString*          error_out,
+    std::string              label,
+    Work&&                   work
+) {
+    ScopeRefKeep scope{agent};
+    if (!scope.valid) {
+        setTableOpError(error_out, "agent reference is invalid");
+        return nullptr;
+    }
+    auto call = enterHost(host);
+    if (!call.ok()) {
+        setTableOpError(error_out, "plugin runtime is unavailable");
+        return nullptr;
+    }
+    auto ex = call.manager()->ioExecutor();
+    if (!ex) {
+        setTableOpError(error_out, "plugin runtime has no IO executor");
+        return nullptr;
+    }
+    std::shared_ptr<OpCore> core;
+    try {
+        core = OpCore::createDetached(call.manager()->runtime(), label, call.inst);
+        core->setCallback(cb, ud);
+        core->accept();
+    } catch (const std::exception& e) {
+        setTableOpError(error_out, e.what());
+        return nullptr;
+    } catch (...) {
+        setTableOpError(error_out, "plugin operation could not be accepted");
+        return nullptr;
+    }
+    auto handle = core->handle();
+    auto inst   = call.inst;
+    auto mgr    = call.mgr;
+    try {
+        call.manager()->postToIo(
+            [mgr, inst, core, scope, ex, work = std::forward<Work>(work)]() mutable {
+                auto ref = scope.ref();
+                if (!scopeOk(mgr.get(), &ref)) {
+                    core->pluginFailure("agent reference is invalid");
+                    return;
+                }
+                asio::co_spawn(
+                    ex,
+                    [mgr, inst, core, scope, work = std::move(work)]() mutable
+                        -> asio::awaitable<void> {
+                        int32_t     status = PLUGINXX_OPERATOR_OK;
+                        std::string payload;
+                        try {
+                            auto ref = scope.ref();
+                            payload  = co_await work(*mgr, ref);
+                        } catch (const std::exception& e) {
+                            status  = PLUGINXX_OPERATOR_FAILED;
+                            payload = e.what();
+                        } catch (...) {
+                            status  = PLUGINXX_OPERATOR_FAILED;
+                            payload = "plugin session operation failed unexpectedly";
+                        }
+                        const PluginxxStringView view{
+                            payload.data(),
+                            static_cast<uint64_t>(payload.size())
+                        };
+                        OpCore::onDoneCore(core.get(), status, &view);
+                        co_return;
+                    },
+                    [core](std::exception_ptr ep) {
+                        if (!ep) {
+                            return;
+                        }
+                        agentxx::util::catchError(
+                            [&]() {
+                                std::rethrow_exception(ep);
+                            },
+                            [&](std::string errmsg) {
+                                core->pluginFailure(errmsg);
+                            }
+                        );
+                    }
+                );
+            }
+        );
+    } catch (const std::exception& e) {
+        core->reject();
+        setTableOpError(error_out, e.what());
+        return nullptr;
+    } catch (...) {
+        core->reject();
+        setTableOpError(error_out, "plugin runtime IO executor is stopped");
+        return nullptr;
+    }
+    return handle;
+}
 
 static PluginxxOperatorHandle* PLUGINXX_CALL xx_get_share_store(
     const PluginxxHost*       host,
@@ -575,6 +691,229 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_update_llm_messages(
     });
 }
 
+// =====================================================================
+// 接口表: 会话控制 (agentxx.agent.session v8 追加; 读取须用 ifaceHas)
+// =====================================================================
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_list_sessions(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* params_json,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        auto params = svToStr(params_json);
+        return deferredScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.list_sessions",
+            [params = std::move(params)](
+                PluginManager&          mgr,
+                const PluginxxScopeRef& ref
+            ) -> asio::awaitable<std::string> {
+                co_return co_await mgr.sessionList(&ref, params);
+            }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_focus_session(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* session_id,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (agentxx::plugin::PluginStringView::empty(session_id)) {
+            setTableOpError(error_out, "focus_session: session id is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto sid = svToStr(session_id);
+        return asyncScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.focus_session",
+            [sid](
+                PluginInstance*         inst,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string {
+                mgr->sessionFocus(inst, &ref, sid, /*focus=*/true);
+                return std::string{};
+            }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_unfocus_session(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* session_id,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (agentxx::plugin::PluginStringView::empty(session_id)) {
+            setTableOpError(error_out, "unfocus_session: session id is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto sid = svToStr(session_id);
+        return asyncScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.unfocus_session",
+            [sid](
+                PluginInstance*         inst,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string {
+                mgr->sessionFocus(inst, &ref, sid, /*focus=*/false);
+                return std::string{};
+            }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_submit_input(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* session_id,
+    const PluginxxStringView* input_json,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (agentxx::plugin::PluginStringView::empty(session_id)) {
+            setTableOpError(error_out, "submit_input: session id is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        if (agentxx::plugin::PluginStringView::empty(input_json)) {
+            setTableOpError(error_out, "submit_input: input_json is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto sid   = svToStr(session_id);
+        auto input = svToStr(input_json);
+        return deferredScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.submit_input",
+            [sid, input = std::move(input)](
+                PluginManager&          mgr,
+                const PluginxxScopeRef& ref
+            ) -> asio::awaitable<std::string> {
+                co_return co_await mgr.sessionSubmitInput(&ref, sid, input);
+            }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_cancel_session(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* session_id,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (agentxx::plugin::PluginStringView::empty(session_id)) {
+            setTableOpError(error_out, "cancel_session: session id is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto sid = svToStr(session_id);
+        return asyncScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.cancel_session",
+            [sid](
+                PluginInstance*,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string {
+                mgr->sessionCancel(&ref, sid);
+                return std::string{};
+            }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_query_session(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* session_id,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (agentxx::plugin::PluginStringView::empty(session_id)) {
+            setTableOpError(error_out, "query_session: session id is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto sid = svToStr(session_id);
+        return asyncQueryCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.query_session",
+            [sid](
+                PluginInstance*,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string { return mgr->sessionQuery(&ref, sid); }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_run_agent_session(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* params_json,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        auto params = svToStr(params_json);
+        return deferredScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.run_agent_session",
+            [params = std::move(params)](
+                PluginManager&          mgr,
+                const PluginxxScopeRef& ref
+            ) -> asio::awaitable<std::string> {
+                co_return co_await mgr.sessionRunAgent(&ref, params);
+            }
+        );
+    });
+}
 
 static const AgentxxPluginSessionIface g_ifaceSession = {
     /* version */ AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION,
@@ -594,6 +933,13 @@ static const AgentxxPluginSessionIface g_ifaceSession = {
     /* append_llm_messages */ xx_session_append_llm_messages,
     /* update_llm_messages */ xx_session_update_llm_messages,
     /* get_session_temp_dir */ xx_session_temp_dir,
+    /* list_sessions */ xx_session_list_sessions,
+    /* focus_session */ xx_session_focus_session,
+    /* unfocus_session */ xx_session_unfocus_session,
+    /* submit_input */ xx_session_submit_input,
+    /* cancel_session */ xx_session_cancel_session,
+    /* query_session */ xx_session_query_session,
+    /* run_agent_session */ xx_session_run_agent_session,
 };
 
 const AgentxxPluginSessionIface* vtableSessionIface() {

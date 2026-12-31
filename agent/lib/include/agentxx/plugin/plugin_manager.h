@@ -745,6 +745,43 @@ public:
     std::string sessionTempDir(const PluginxxScopeRef* agent, std::string_view sessionId);
     /// 指定 agent 的会话是否已取消 (advisory 查询; 无会话/无取消令牌返回 false)
     bool isSessionCanceled(const PluginxxScopeRef* agent, std::string_view sessionId);
+
+    // ---- 会话表追加成员 (agentxx.agent.session v8) ----
+    // 全部在主程序 IO 线程执行 (vtable 层经表操作排队); 失败抛 std::runtime_error,
+    // 异常文本直接作为失败原因交回插件。
+
+    /// 列出作用域所在根的会话 (返回 JSON 数组文本)
+    /// - `paramsJson` 是参数对象文本: kinds / keyword / beforeMs / beforeId / limit
+    asio::awaitable<std::string>
+        sessionList(const PluginxxScopeRef* agent, std::string paramsJson);
+
+    /// 关注 / 取消关注一个会话 (关注期间回收跳过它)
+    /// - 按实例名记在 host 端点的关注表里; 实例禁用/卸载时清掉它名下的全部关注项
+    void sessionFocus(
+        PluginInstance*         inst,
+        const PluginxxScopeRef* agent,
+        std::string_view        sessionId,
+        bool                    focus
+    );
+
+    /// 向会话投递一条用户输入 (inputJson 形态同 user_input)
+    /// - 返回 user_input 应答数据 JSON 文本; 被拒绝时抛异常
+    asio::awaitable<std::string> sessionSubmitInput(
+        const PluginxxScopeRef* agent,
+        std::string             sessionId,
+        std::string             inputJson
+    );
+
+    /// 取消会话当前轮次 (没有在跑的轮次时抛异常)
+    void sessionCancel(const PluginxxScopeRef* agent, std::string_view sessionId);
+
+    /// 查询会话状态 (返回状态 JSON 文本; 不建运行时也不加载冷会话)
+    std::string sessionQuery(const PluginxxScopeRef* agent, std::string_view sessionId);
+
+    /// 建立并运行一个 agent 会话 (paramsJson 字段与 events::ReqAgentRun 对应)
+    /// - 等这一轮跑完后返回结果 JSON 文本; 会话失败时抛异常
+    asio::awaitable<std::string>
+        sessionRunAgent(const PluginxxScopeRef* agent, std::string paramsJson);
     /// 工具提示词配置 JSON (`{"depict": ..., "args": {...}}`; 未配置返回空串)
     std::string toolPromptJson(std::string_view toolName);
 

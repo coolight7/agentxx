@@ -970,7 +970,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
         {"AgentxxPluginResourcesIface",
          "register_skill_dir|unregister_skill_dir|register_memory_file|unregister_memory_file|register_mcp_server|unregister_mcp_server|get_own_resources"
         },
-        {"AgentxxPluginSessionIface",     "get_share_store|add_share_store|get_session_work_dir|is_canceled|get_view_messages|count_view_messages|set_view_messages|append_view_messages|update_view_messages|get_llm_messages|count_llm_messages|set_llm_messages|append_llm_messages|update_llm_messages|get_session_temp_dir" },
+        {"AgentxxPluginSessionIface",     "get_share_store|add_share_store|get_session_work_dir|is_canceled|get_view_messages|count_view_messages|set_view_messages|append_view_messages|update_view_messages|get_llm_messages|count_llm_messages|set_llm_messages|append_llm_messages|update_llm_messages|get_session_temp_dir|list_sessions|focus_session|unfocus_session|submit_input|cancel_session|query_session|run_agent_session" },
         {"AgentxxPluginToolsIface",       "register_tool|unregister_tool|call_tool"                                                                                                                                                                                                                                                                           },
         {"PluginxxCancelIface",           "op_cancel"                                                                                                                                                                                                                                                                                              },
         {"PluginxxCapabilitiesIface",

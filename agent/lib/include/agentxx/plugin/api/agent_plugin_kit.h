@@ -1329,6 +1329,188 @@ public:
         );
     }
 
+    /// 会话控制成员 (v8 追加) 的公共调用封装: 只有一个 session_id 入参
+    /// - 旧主程序没有该成员时返回未受理 (`startError` 非空), 插件可按需降级
+    template<auto Member, typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> sessionControlOp(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid
+    ) const {
+        auto ref = agent;
+        auto id  = std::string{sid};
+        co_return co_await asyncTableOp(
+            ctx,
+            co_await asio::this_coro::executor,
+            [this, ref, id = std::move(id)](auto cb, auto ud, auto err) {
+                if (!host || !iface.session || !pluginxx::ifaceHas<Member>(iface.session)) {
+                    return static_cast<PluginxxOperatorHandle*>(nullptr);
+                }
+                auto       r  = ref.raw();
+                auto       sv = PluginStringView::from(id.data(), id.size());
+                const auto fn = iface.session->*Member;
+                return fn(host, &r, &sv, cb, ud, err);
+            }
+        );
+    }
+
+    /// 会话控制成员: session_id + 一个文本入参 (submit_input 的 input_json)
+    template<auto Member, typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> sessionControlTextOp(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid,
+        std::string_view text
+    ) const {
+        auto ref = agent;
+        auto id  = std::string{sid};
+        auto arg = std::string{text};
+        co_return co_await asyncTableOp(
+            ctx,
+            co_await asio::this_coro::executor,
+            [this, ref, id = std::move(id), arg = std::move(arg)](auto cb, auto ud, auto err) {
+                if (!host || !iface.session || !pluginxx::ifaceHas<Member>(iface.session)) {
+                    return static_cast<PluginxxOperatorHandle*>(nullptr);
+                }
+                auto       r     = ref.raw();
+                auto       idSv  = PluginStringView::from(id.data(), id.size());
+                auto       argSv = PluginStringView::from(arg.data(), arg.size());
+                const auto fn    = iface.session->*Member;
+                return fn(host, &r, &idSv, &argSv, cb, ud, err);
+            }
+        );
+    }
+
+    /// 会话控制成员: 只有一个 params_json 入参 (list_sessions / run_agent_session)
+    template<auto Member, typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> sessionParamsOp(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view paramsJson
+    ) const {
+        auto ref    = agent;
+        auto params = std::string{paramsJson};
+        co_return co_await asyncTableOp(
+            ctx,
+            co_await asio::this_coro::executor,
+            [this, ref, params = std::move(params)](auto cb, auto ud, auto err) {
+                if (!host || !iface.session || !pluginxx::ifaceHas<Member>(iface.session)) {
+                    return static_cast<PluginxxOperatorHandle*>(nullptr);
+                }
+                auto       r  = ref.raw();
+                auto       sv = PluginStringView::from(params.data(), params.size());
+                const auto fn = iface.session->*Member;
+                return fn(host, &r, &sv, cb, ud, err);
+            }
+        );
+    }
+
+    /// 列出作用域所在根的会话 (**协程形态**: `.text()` 是会话条目 JSON 数组文本)
+    /// - `params_json` 见接口表 `list_sessions` 的说明 (kinds / keyword / beforeMs /
+    ///   beforeId / limit)
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> listSessions(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view params_json = {}
+    ) const {
+        co_return co_await sessionParamsOp<&AgentxxPluginSessionIface::list_sessions>(
+            ctx,
+            agent,
+            params_json
+        );
+    }
+
+    /// 关注一个会话 (**协程形态**: `.ok()` 表示主程序已登记关注)
+    /// - 关注期间回收跳过该会话; 插件禁用/卸载时自动清掉
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> focusSession(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid
+    ) const {
+        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::focus_session>(
+            ctx,
+            agent,
+            sid
+        );
+    }
+
+    /// 取消关注一个会话 (**协程形态**)
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> unfocusSession(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid
+    ) const {
+        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::unfocus_session>(
+            ctx,
+            agent,
+            sid
+        );
+    }
+
+    /// 向会话投递一条用户输入 (**协程形态**: `.text()` 是 user_input 应答数据 JSON 文本)
+    /// - `input_json` 形态同 user_input: {"text","attachments","model","delivery"}
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> submitInput(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid,
+        std::string_view input_json
+    ) const {
+        co_return co_await sessionControlTextOp<&AgentxxPluginSessionIface::submit_input>(
+            ctx,
+            agent,
+            sid,
+            input_json
+        );
+    }
+
+    /// 取消会话当前轮次 (**协程形态**: `.ok()` 表示已请求取消)
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> cancelSession(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid
+    ) const {
+        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::cancel_session>(
+            ctx,
+            agent,
+            sid
+        );
+    }
+
+    /// 查询会话状态 (**协程形态**: `.text()` 是状态 JSON 对象文本)
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> querySession(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view sid
+    ) const {
+        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::query_session>(
+            ctx,
+            agent,
+            sid
+        );
+    }
+
+    /// 建立并运行一个 agent 会话 (**协程形态**: `.text()` 是结果 JSON 文本)
+    /// - `params_json` 字段与 events::ReqAgentRun 对应 (见接口表 run_agent_session)
+    /// - 等会话这一轮跑完才返回
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> runAgentSession(
+        const Ctx&       ctx,
+        const ScopeRef&  agent,
+        std::string_view params_json
+    ) const {
+        co_return co_await sessionParamsOp<&AgentxxPluginSessionIface::run_agent_session>(
+            ctx,
+            agent,
+            params_json
+        );
+    }
+
 public:
 
     /// 轮次开始广播处理器: 清掉该会话的取消标记

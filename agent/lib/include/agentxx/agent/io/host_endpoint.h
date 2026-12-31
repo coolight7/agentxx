@@ -1038,6 +1038,21 @@ public:
     /// 是否有存活连接正在关注该根下的该会话 (回收判定用)
     bool hasSessionFocus(const std::string& agentId, const std::string& sessionId) const;
 
+    /// 插件关注项: 让回收判定把 (agentId, sessionId) 视作有关注
+    /// - `owner` 是插件实例名: 同一属主重复关注幂等, 取消没有的关注项无副作用
+    void addPluginSessionFocus(
+        const std::string& owner,
+        const std::string& agentId,
+        const std::string& sessionId
+    );
+    void removePluginSessionFocus(
+        const std::string& owner,
+        const std::string& agentId,
+        const std::string& sessionId
+    );
+    /// 清掉一个属主的全部插件关注项 (插件禁用/卸载时用)
+    void clearPluginSessionFocus(std::string_view owner);
+
     /// 连接断开: 清掉它的关注项、广播订阅与 host tool 注册
     void onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport);
 
@@ -1175,6 +1190,10 @@ private:
     /// 连接表: 每条连接的全部状态 (角色 / 能力 / 握手 / 覆盖参数 / host tool 名表 /
     /// 关注集合 / 广播订阅)
     ConnectionTable connections_;
+    /// 插件关注项: 属主 (插件实例名) -> 关注的 (根 agentId, sessionId) 集合
+    /// - 回收判定 (hasSessionFocus) 把插件关注与连接关注同样看待; 按属主整批清掉
+    std::map<std::string, std::set<std::pair<std::string, std::string>>, std::less<>>
+        pluginSessionFocus_;
     /// 出站分发与会话事件观察者
     SessionEventFanout fanout_{connections_};
     /// 根分组 (agentId -> AgentEndpoint)

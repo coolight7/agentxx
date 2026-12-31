@@ -9,8 +9,14 @@
 /// `postToWorkerThread` 例外, 它把一段阻塞工作投递到工作线程池。
 #include "agentxx/plugin/plugin_manager.h"
 
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/host_endpoint.h"
+#include "agentxx/agent/io/user_input_json.h"
+#include "agentxx/agent/session_db.h"
+#include "agentxx/agent/session_store.h"
+#include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
@@ -25,9 +31,12 @@
 #include "utilxx_base/log.h"
 
 #include <algorithm>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace agentxx {
 namespace plugin {
@@ -547,6 +556,712 @@ bool PluginManager::isSessionCanceled(const PluginxxScopeRef* agent, std::string
     // 插件线程/JS 线程直接问: 只读快照, 不同步等 IO
     auto snapshot = cancelSnapshotOf(agent);
     return snapshot != nullptr && snapshot->canceled(sessionId);
+}
+
+// =====================================================================
+// 会话表追加成员 (agentxx.agent.session v8): 列表 / 关注 / 输入 / 取消 / 查询 / 运行
+// =====================================================================
+//
+// 会话属于某个根: 作用域引用先落到它所在的根 (AgentHost::rootAgentIdOf), 会话运行时
+// 与列表接口都挂在那个根的 AgentEndpoint 上。
+// - 根会话没有登记记录: 运行时按需在端点上建 (没在跑时就是一个空运行时);
+// - 派生会话 (agent 会话) 在容器的登记表里: 运行时必须在 (没在跑就是失败)。
+
+namespace {
+
+/// 一次会话表调用的作用域: 挂载所在根与根端点
+struct SessionOpScope {
+    std::shared_ptr<agent::AgentHost>     host;
+    std::shared_ptr<agent::AgentEndpoint> endpoint;
+    std::string                           rootAgentId;
+};
+
+/// 作用域上下文 -> 根与根端点; 失败写 `error` 并返回 false
+bool resolveSessionOpScope(
+    const std::shared_ptr<agent::AgentContext>& ctx,
+    SessionOpScope&                             out,
+    std::string&                                error
+) {
+    if (!ctx) {
+        error = "agent reference is invalid";
+        return false;
+    }
+    out.host = ctx->host.lock();
+    if (!out.host) {
+        error = "agent host is unavailable";
+        return false;
+    }
+    auto hostEndpoint = out.host->endpoint();
+    if (!hostEndpoint) {
+        error = "host endpoint is unavailable";
+        return false;
+    }
+    out.rootAgentId = out.host->rootAgentIdOf(ctx->agentId);
+    out.endpoint    = out.rootAgentId.empty()
+                          ? nullptr
+                          : hostEndpoint->findAgentEndpoint(out.rootAgentId);
+    if (!out.endpoint) {
+        error = fmt::format("agent root `{}` is not mounted", out.rootAgentId);
+        return false;
+    }
+    return true;
+}
+
+/// 会话存储根 (规则同 agent_host.cpp: 打开会话存储且算得出目录时才有)
+std::string sessionStoreRootOfConfig(const agent::AgentConfig& config) {
+    if (!config.enableSessionStore) {
+        return {};
+    }
+    if (!config.sessionStoreDirectory.empty()) {
+        return config.sessionStoreDirectory;
+    }
+    if (!config.dataDir.empty()) {
+        return agent::AgentConfigStatic::getSessionsDir(config.dataDir);
+    }
+    return {};
+}
+
+/// 根端点所在根 agent 的会话存储根 (取不到返回空)
+std::string rootSessionStoreRoot(const agent::AgentEndpoint& endpoint) {
+    auto rootAgent = endpoint.agent();
+    auto rootCtx   = rootAgent ? rootAgent->getContext() : nullptr;
+    if (!rootCtx || !rootCtx->agentConfig) {
+        return {};
+    }
+    return sessionStoreRootOfConfig(*rootCtx->agentConfig);
+}
+
+/// 轮次结果名字 (与 agent 会话查询的输出一致)
+std::string_view turnOutcomeName(agent::SessionTurnOutcome outcome) noexcept {
+    switch (outcome) {
+        case agent::SessionTurnOutcome::None:
+            return "none";
+        case agent::SessionTurnOutcome::Completed:
+            return "completed";
+        case agent::SessionTurnOutcome::Canceled:
+            return "canceled";
+        case agent::SessionTurnOutcome::Failed:
+            return "failed";
+    }
+    return "none";
+}
+
+/// 运行时状态文本: running / interrupted / idle
+std::string sessionStateText(const agent::AgentHost& host, const agent::SessionRuntime& runtime) {
+    if (runtime.stopped()) {
+        return "idle";
+    }
+    const bool busy = runtime.turnInProgress()
+                      || (runtime.queueSize() > 0 && !runtime.queueHalted());
+    if (!busy) {
+        return "idle";
+    }
+    return host.interrupts().hasPendingForSession(runtime.sessionId()) ? "interrupted"
+                                                                      : "running";
+}
+
+/// 会话库里某会话的种类 (会话不在库里或取不到存储根返回空)
+std::string sessionKindInStore(const agent::AgentEndpoint& endpoint, std::string_view sessionId) {
+    const auto storeRoot = rootSessionStoreRoot(endpoint);
+    if (storeRoot.empty()) {
+        return {};
+    }
+    agent::SessionStore store(storeRoot, /*enableWriterLease=*/false);
+    if (!store.sessionDataDirExists(sessionId)) {
+        return {};
+    }
+    return store.metaText(sessionId, agent::session_store_detail::kMetaSessionKind);
+}
+
+/// 找会话运行时: 派生会话按登记记录 (必须在跑), 根会话取/建端点上的运行时
+/// - `allowCreateRoot`: 为真时根会话没有运行时就在端点上建一个 (派生会话仍要求已在跑)
+/// - 会话 id 在同一根下共用: 会话库里登记为派生会话的按派生会话处理, 不会当新的根会话打开
+std::shared_ptr<agent::SessionRuntime> findSessionRuntimeForOp(
+    SessionOpScope&    scope,
+    const std::string& sessionId,
+    bool               allowCreateRoot,
+    std::string&       error
+) {
+    if (auto rec = scope.host->findAgentSession(sessionId)) {
+        if (rec->rootAgentId != scope.rootAgentId) {
+            error = fmt::format("session `{}` belongs to another agent root", sessionId);
+            return nullptr;
+        }
+        auto runtime = scope.endpoint->findSession(sessionId);
+        if (!runtime) {
+            error = fmt::format("agent session `{}` is not running", sessionId);
+            return nullptr;
+        }
+        return runtime;
+    }
+    if (auto runtime = scope.endpoint->findSession(sessionId)) {
+        return runtime;
+    }
+    if (!allowCreateRoot) {
+        error = fmt::format("session `{}` is not running", sessionId);
+        return nullptr;
+    }
+    // 登记记录被回收掉的派生会话只剩会话库: 再提交输入按不在运行处理
+    if (sessionKindInStore(*scope.endpoint, sessionId)
+        == agent::sessionKindText(agent::SessionKind::Subagent)) {
+        error = fmt::format("agent session `{}` is not running", sessionId);
+        return nullptr;
+    }
+    auto runtime = scope.endpoint->getOrCreateSession(sessionId);
+    if (!runtime) {
+        error = fmt::format("session `{}` runtime is unavailable", sessionId);
+    }
+    return runtime;
+}
+
+/// 取对象的某个成员 (缺失或 null 返回 nullptr)
+const utilxx_base::Json* jsonField(const utilxx_base::Json& obj, std::string_view key) {
+    if (!obj.is_object()) {
+        return nullptr;
+    }
+    auto it = obj.find(key);
+    if (it == obj.end()) {
+        return nullptr;
+    }
+    const auto* value = it.operator->();
+    return (value == nullptr || value->is_null()) ? nullptr : value;
+}
+
+/// 读字符串字段 (缺省/null 不动 out); 类型不对写 error 并返回 false
+bool readStringParam(
+    const utilxx_base::Json& obj,
+    std::string_view         key,
+    std::string&             out,
+    std::string&             error
+) {
+    const auto* v = jsonField(obj, key);
+    if (v == nullptr) {
+        return true;
+    }
+    if (!v->is_string()) {
+        error = fmt::format("`{}` must be a string", key);
+        return false;
+    }
+    out = v->get<std::string>();
+    return true;
+}
+
+/// 读布尔字段到 optional (缺省/null 保持原值)
+bool readOptionalBoolParam(
+    const utilxx_base::Json& obj,
+    std::string_view         key,
+    std::optional<bool>&     out,
+    std::string&             error
+) {
+    const auto* v = jsonField(obj, key);
+    if (v == nullptr) {
+        return true;
+    }
+    if (!v->is_bool()) {
+        error = fmt::format("`{}` must be a boolean", key);
+        return false;
+    }
+    out = v->get<bool>();
+    return true;
+}
+
+/// 读布尔字段 (缺省保持原值)
+bool readBoolParam(
+    const utilxx_base::Json& obj,
+    std::string_view         key,
+    bool&                    out,
+    std::string&             error
+) {
+    std::optional<bool> value;
+    if (!readOptionalBoolParam(obj, key, value, error)) {
+        return false;
+    }
+    if (value.has_value()) {
+        out = *value;
+    }
+    return true;
+}
+
+/// 读字符串数组字段: 数组, 或内容为 JSON 数组的字符串; 缺省/null 保持原值
+bool readStringArrayParam(
+    const utilxx_base::Json&  obj,
+    std::string_view          key,
+    std::vector<std::string>& out,
+    std::string&              error
+) {
+    const auto* raw = jsonField(obj, key);
+    if (raw == nullptr) {
+        return true;
+    }
+    utilxx_base::Json        parsed;
+    const utilxx_base::Json* arr = raw;
+    if (raw->is_string()) {
+        try {
+            parsed = utilxx_base::Json::parse(raw->get<std::string>());
+        } catch (const std::exception& e) {
+            error = fmt::format("`{}` is not valid JSON text: {}", key, e.what());
+            return false;
+        }
+        arr = &parsed;
+    }
+    if (!arr->is_array()) {
+        error = fmt::format("`{}` must be a JSON array (or its text)", key);
+        return false;
+    }
+    for (const auto& item : *arr) {
+        if (!item.is_string()) {
+            error = fmt::format("`{}` must only contain strings", key);
+            return false;
+        }
+        out.push_back(item.get<std::string>());
+    }
+    return true;
+}
+
+/// 读 JSON 字段 (*_json): JSON 文本按内容解析, 其它形态直接取原值; 缺省/null 保持原值
+bool readJsonParam(
+    const utilxx_base::Json&          obj,
+    std::string_view                  key,
+    std::optional<utilxx_base::Json>& out,
+    std::string&                      error
+) {
+    const auto* raw = jsonField(obj, key);
+    if (raw == nullptr) {
+        return true;
+    }
+    if (raw->is_string()) {
+        try {
+            out = utilxx_base::Json::parse(raw->get<std::string>());
+        } catch (const std::exception& e) {
+            error = fmt::format("`{}` is not valid JSON text: {}", key, e.what());
+            return false;
+        }
+        return true;
+    }
+    out = *raw;
+    return true;
+}
+
+/// 解析 run_agent_session 的参数对象 -> events::ReqAgentRun
+bool parseAgentRunParams(
+    const std::string&   paramsJson,
+    events::ReqAgentRun& req,
+    std::string&         error
+) {
+    utilxx_base::Json params = utilxx_base::Json::object();
+    if (!paramsJson.empty()) {
+        try {
+            params = utilxx_base::Json::parse(paramsJson);
+        } catch (const std::exception& e) {
+            error = fmt::format("params_json is not valid JSON: {}", e.what());
+            return false;
+        }
+        if (!params.is_object()) {
+            error = "params_json must be a JSON object";
+            return false;
+        }
+    }
+    // 未知字段直接报错: 拼错的键当场暴露, 不静默按默认值跑
+    static constexpr std::string_view kKnown[] = {
+        "agent_session_id",
+        "agent_type",
+        "message",
+        "attachments",
+        "session_kind",
+        "enable_session_store",
+        "accept_external_input",
+        "messages",
+        "same_context_session_id",
+        "inherit",
+        "model",
+        "system_prompt",
+        "tools_json",
+        "enable_summarization",
+        "keep_provided_system_message",
+        "inherit_request_tools",
+        "tool_execution_disabled",
+        "plugin_mount_json",
+        "mcp_servers_json",
+        "skills_json",
+        "memory_files_json",
+        "rag_documents_json",
+        "working_directory",
+        "language",
+        "permission_allow_json",
+        "permission_deny_json",
+        "caller_session_id",
+    };
+    for (const auto& [key, value] : params.items()) {
+        (void)value;
+        const bool known = std::any_of(
+            std::begin(kKnown),
+            std::end(kKnown),
+            [&](std::string_view name) { return name == key; }
+        );
+        if (!known) {
+            error = fmt::format("unknown param `{}`", key);
+            return false;
+        }
+    }
+    if (!readStringParam(params, "agent_session_id", req.agentSessionId, error)
+        || !readStringParam(params, "agent_type", req.agentType, error)
+        || !readStringParam(params, "message", req.message, error)
+        || !readStringParam(params, "session_kind", req.sessionKind, error)
+        || !readOptionalBoolParam(params, "enable_session_store", req.enableSessionStore, error)
+        || !readOptionalBoolParam(params, "accept_external_input", req.acceptExternalInput, error)
+        || !readJsonParam(params, "messages", req.messages, error)
+        || !readStringParam(params, "same_context_session_id", req.sameContextSessionId, error)
+        || !readStringParam(params, "model", req.model, error)
+        || !readStringParam(params, "system_prompt", req.systemPrompt, error)
+        || !readJsonParam(params, "tools_json", req.tools, error)
+        || !readOptionalBoolParam(params, "enable_summarization", req.enableSummarization, error)
+        || !readJsonParam(params, "plugin_mount_json", req.pluginMount, error)
+        || !readStringParam(params, "working_directory", req.workingDirectory, error)
+        || !readStringParam(params, "language", req.language, error)
+        || !readStringParam(params, "caller_session_id", req.callerSessionId, error)) {
+        return false;
+    }
+    if (!readBoolParam(
+            params,
+            "keep_provided_system_message",
+            req.keepProvidedSystemMessage,
+            error
+        )
+        || !readBoolParam(params, "inherit_request_tools", req.inheritRequestTools, error)
+        || !readBoolParam(params, "tool_execution_disabled", req.toolExecutionDisabled, error)
+        || !readStringArrayParam(params, "mcp_servers_json", req.mcpServers, error)
+        || !readStringArrayParam(params, "skills_json", req.skills, error)
+        || !readStringArrayParam(params, "memory_files_json", req.memoryFiles, error)
+        || !readStringArrayParam(params, "rag_documents_json", req.ragDocuments, error)
+        || !readStringArrayParam(
+            params,
+            "permission_allow_json",
+            req.permissionAllowPaths,
+            error
+        )
+        || !readStringArrayParam(
+            params,
+            "permission_deny_json",
+            req.permissionDenyPaths,
+            error
+        )) {
+        return false;
+    }
+    if (const auto* inherit = jsonField(params, "inherit")) {
+        if (!inherit->is_object()) {
+            error = "`inherit` must be a JSON object";
+            return false;
+        }
+        agent::SubagentInherit inheritValue;
+        if (!readBoolParam(*inherit, "plugins", inheritValue.plugins, error)
+            || !readBoolParam(*inherit, "mcp", inheritValue.mcp, error)
+            || !readBoolParam(*inherit, "skills", inheritValue.skills, error)
+            || !readBoolParam(*inherit, "memory", inheritValue.memory, error)
+            || !readBoolParam(*inherit, "rag", inheritValue.rag, error)) {
+            return false;
+        }
+        req.inherit = inheritValue;
+    }
+    if (req.message.empty()) {
+        error = "field `message` is required";
+        return false;
+    }
+    if (req.acceptExternalInput.has_value() && !*req.acceptExternalInput) {
+        error = "`accept_external_input` cannot be false: run_agent_session creates an "
+                "addressable session";
+        return false;
+    }
+    // 附件复用 user_input 的解析: 条数与单个大小限额同一份实现
+    if (const auto* attachments = jsonField(params, "attachments")) {
+        utilxx_base::Json inputObj = utilxx_base::Json::object();
+        inputObj["text"]           = req.message;
+        inputObj["attachments"]    = *attachments;
+        auto parsed = agent::parseUserInputJsonValue(inputObj);
+        if (!parsed.has_value()) {
+            error = fmt::format("`attachments` is invalid: {}", parsed.error().message);
+            return false;
+        }
+        req.attachments = std::move(parsed->attachments);
+    }
+    return true;
+}
+
+} // namespace
+
+asio::awaitable<std::string> PluginManager::sessionList(
+    const PluginxxScopeRef* agent,
+    std::string             paramsJson
+) {
+    auto           ctx = agentContextOf(agent);
+    SessionOpScope scope;
+    std::string    error;
+    if (!resolveSessionOpScope(ctx, scope, error)) {
+        throw std::runtime_error(error);
+    }
+    utilxx_base::Json params = utilxx_base::Json::object();
+    if (!paramsJson.empty()) {
+        try {
+            params = utilxx_base::Json::parse(paramsJson);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(fmt::format("params_json is not valid JSON: {}", e.what()));
+        }
+        if (!params.is_object()) {
+            throw std::runtime_error("params_json must be a JSON object");
+        }
+    }
+    std::string              keyword;
+    std::string              beforeId;
+    std::vector<std::string> kinds;
+    if (!readStringParam(params, "keyword", keyword, error)
+        || !readStringParam(params, "beforeId", beforeId, error)
+        || !readStringArrayParam(params, "kinds", kinds, error)) {
+        throw std::runtime_error(error);
+    }
+    int64_t  beforeMs = 0;
+    uint32_t limit    = 0;
+    if (const auto* value = jsonField(params, "beforeMs")) {
+        if (!value->is_number_integer()) {
+            throw std::runtime_error("`beforeMs` must be an integer");
+        }
+        beforeMs = value->get<int64_t>();
+    }
+    if (const auto* value = jsonField(params, "limit")) {
+        if (!value->is_number_integer()) {
+            throw std::runtime_error("`limit` must be an integer");
+        }
+        const int64_t limitValue = value->get<int64_t>();
+        if (limitValue < 0) {
+            throw std::runtime_error("`limit` must not be negative");
+        }
+        limit = static_cast<uint32_t>(limitValue);
+    }
+    auto result = co_await scope.endpoint->listSessions(keyword, beforeMs, beforeId, limit, kinds);
+    if (!result.ok) {
+        throw std::runtime_error(
+            result.error.empty() ? std::string{"session list failed"} : result.error
+        );
+    }
+    utilxx_base::Json sessions = utilxx_base::Json::array();
+    if (result.data.is_object() && result.data.contains("sessions")
+        && result.data["sessions"].is_array()) {
+        sessions = result.data["sessions"];
+    }
+    co_return sessions.dump();
+}
+
+void PluginManager::sessionFocus(
+    PluginInstance*         inst,
+    const PluginxxScopeRef* agent,
+    std::string_view        sessionId,
+    bool                    focus
+) {
+    if (sessionId.empty()) {
+        throw std::runtime_error("session id is required");
+    }
+    if (inst == nullptr) {
+        throw std::runtime_error("plugin instance is unavailable");
+    }
+    auto           ctx = agentContextOf(agent);
+    SessionOpScope scope;
+    std::string    error;
+    if (!resolveSessionOpScope(ctx, scope, error)) {
+        throw std::runtime_error(error);
+    }
+    auto hostEndpoint = scope.host->endpoint();
+    if (!hostEndpoint) {
+        throw std::runtime_error("host endpoint is unavailable");
+    }
+    if (focus) {
+        hostEndpoint->addPluginSessionFocus(inst->name, scope.rootAgentId, std::string{sessionId});
+    } else {
+        hostEndpoint->removePluginSessionFocus(
+            inst->name,
+            scope.rootAgentId,
+            std::string{sessionId}
+        );
+    }
+}
+
+asio::awaitable<std::string> PluginManager::sessionSubmitInput(
+    const PluginxxScopeRef* agent,
+    std::string             sessionId,
+    std::string             inputJson
+) {
+    auto           ctx = agentContextOf(agent);
+    SessionOpScope scope;
+    std::string    error;
+    if (!resolveSessionOpScope(ctx, scope, error)) {
+        throw std::runtime_error(error);
+    }
+    if (sessionId.empty()) {
+        throw std::runtime_error("session id is required");
+    }
+    auto parsed = agent::parseUserInputJson(inputJson);
+    if (!parsed.has_value()) {
+        throw std::runtime_error(parsed.error().message);
+    }
+    auto input = std::move(*parsed);
+    if (!input.delivery.empty() && !agent::InputDelivery::known(input.delivery)) {
+        throw std::runtime_error(fmt::format(
+            "delivery 取值非法 '{}' (支持 next-turn/next-step/inject/collect)",
+            input.delivery
+        ));
+    }
+    auto runtime = findSessionRuntimeForOp(scope, sessionId, /*allowCreateRoot=*/true, error);
+    if (!runtime) {
+        throw std::runtime_error(error);
+    }
+    auto result = co_await runtime->submitUserInput(
+        std::move(input.text),
+        std::move(input.model),
+        std::move(input.delivery),
+        std::move(input.attachments)
+    );
+    if (!result.ok) {
+        throw std::runtime_error(
+            result.error.empty() ? std::string{"session rejected the input"} : result.error
+        );
+    }
+    co_return result.data.is_null() ? std::string{} : result.data.dump();
+}
+
+void PluginManager::sessionCancel(const PluginxxScopeRef* agent, std::string_view sessionId) {
+    auto           ctx = agentContextOf(agent);
+    SessionOpScope scope;
+    std::string    error;
+    if (!resolveSessionOpScope(ctx, scope, error)) {
+        throw std::runtime_error(error);
+    }
+    if (sessionId.empty()) {
+        throw std::runtime_error("session id is required");
+    }
+    auto runtime = findSessionRuntimeForOp(
+        scope,
+        std::string{sessionId},
+        /*allowCreateRoot=*/false,
+        error
+    );
+    if (!runtime) {
+        throw std::runtime_error(error);
+    }
+    if (runtime->stopped() || !runtime->turnInProgress()) {
+        throw std::runtime_error(fmt::format("session `{}` is not running", sessionId));
+    }
+    runtime->cancelTurn();
+}
+
+std::string PluginManager::sessionQuery(const PluginxxScopeRef* agent, std::string_view sessionId) {
+    auto           ctx = agentContextOf(agent);
+    SessionOpScope scope;
+    std::string    error;
+    if (!resolveSessionOpScope(ctx, scope, error)) {
+        throw std::runtime_error(error);
+    }
+    if (sessionId.empty()) {
+        throw std::runtime_error("session id is required");
+    }
+    const std::string sid{sessionId};
+
+    auto rec = scope.host->findAgentSession(sid);
+    if (rec && rec->rootAgentId != scope.rootAgentId) {
+        throw std::runtime_error(fmt::format("session `{}` belongs to another agent root", sid));
+    }
+    auto runtime = scope.endpoint->findSession(sid);
+
+    // 冷会话 (只在会话库里): 只读查一下是否存在与标题, 不加载会话
+    bool        coldExists    = false;
+    std::string coldTitle;
+    std::string coldAgentType;
+    std::string coldKind;
+    if (!runtime) {
+        const auto storeRoot = rootSessionStoreRoot(*scope.endpoint);
+        if (!storeRoot.empty()) {
+            agent::SessionStore store(storeRoot, /*enableWriterLease=*/false);
+            if (store.sessionDataDirExists(sid)) {
+                const auto formatError = store.sessionFormatError(sid);
+                if (!formatError.empty()) {
+                    throw std::runtime_error(fmt::format(
+                        "session `{}` cannot be loaded: {}",
+                        sid,
+                        formatError
+                    ));
+                }
+                coldExists    = true;
+                coldTitle     = store.sessionTitle(sid);
+                coldAgentType = store.metaText(sid, agent::session_store_detail::kMetaAgentType);
+                coldKind      = store.metaText(sid, agent::session_store_detail::kMetaSessionKind);
+            }
+        }
+    }
+
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["sessionId"]      = sid;
+    out["state"]          = "not_found";
+    out["running"]        = false;
+    out["queueSize"]      = int64_t{0};
+    out["title"]          = std::string{};
+    out["kind"]           = rec ? std::string{agent::sessionKindText(rec->sessionKind)} : std::string{};
+    out["agentType"]      = rec ? rec->agentType : std::string{};
+    out["lastOutcome"]    = "none";
+    out["lastError"]      = std::string{};
+    if (runtime) {
+        out["state"]     = sessionStateText(*scope.host, *runtime);
+        out["running"]   = runtime->turnInProgress();
+        out["queueSize"] = static_cast<int64_t>(runtime->queueSize());
+        out["title"]     = runtime->currentTitle();
+        out["kind"]      = std::string{agent::sessionKindText(runtime->sessionKind())};
+        out["agentType"] = runtime->agentType();
+        if (auto sess = runtime->currentSession()) {
+            out["lastOutcome"] = std::string{turnOutcomeName(sess->lastOutcome())};
+            out["lastError"]   = sess->lastError();
+        }
+        return out.dump();
+    }
+    if (rec) {
+        out["state"]     = "idle";
+        out["title"]     = coldTitle;
+        out["agentType"] = rec->agentType.empty() ? coldAgentType : rec->agentType;
+        return out.dump();
+    }
+    if (coldExists) {
+        out["state"]     = "idle";
+        out["title"]     = coldTitle;
+        out["kind"]      = coldKind;
+        out["agentType"] = coldAgentType;
+    }
+    return out.dump();
+}
+
+asio::awaitable<std::string> PluginManager::sessionRunAgent(
+    const PluginxxScopeRef* agent,
+    std::string             paramsJson
+) {
+    auto ctx = agentContextOf(agent);
+    if (!ctx) {
+        throw std::runtime_error("agent reference is invalid");
+    }
+    events::ReqAgentRun req;
+    std::string         error;
+    if (!parseAgentRunParams(paramsJson, req, error)) {
+        throw std::runtime_error(error);
+    }
+    auto host = ctx->host.lock();
+    if (!host) {
+        throw std::runtime_error("agent host is unavailable");
+    }
+    auto resp = co_await host->runAgentSession(req, ctx);
+    if (resp.hasError) {
+        throw std::runtime_error(
+            resp.errorMessage.empty() ? std::string{"run_agent_session failed"}
+                                      : resp.errorMessage
+        );
+    }
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["agentSessionId"] = resp.agentSessionId;
+    out["content"]        = resp.content;
+    out["canceled"]       = resp.canceled;
+    out["interrupted"]    = resp.interrupted;
+    co_return out.dump();
 }
 
 void PluginManager::retainCancelSnapshot(

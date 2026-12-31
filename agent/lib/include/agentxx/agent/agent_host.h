@@ -250,6 +250,13 @@ public:
     /// 按空闲超时与 LRU 上限回收 agent 会话 (返回销毁个数)
     size_t sweepAgentSessions();
 
+    /// 找已登记的 agent 会话记录 (不存在返回空)
+    /// - 供插件会话接口等外部入口判断一个会话 id 是不是派生会话
+    std::shared_ptr<AgentSessionRecord> findAgentSession(std::string_view agentSessionId) const;
+
+    /// 所属根的 agentId: 沿节点父链上溯到根 (空输入 = 主根)
+    std::string rootAgentIdOf(std::string_view agentId) const;
+
     /// 把一条推送消息发给所有已连接客户端 (没有端点时忽略)
     void broadcastToClients(WireMessage msg);
 
@@ -484,12 +491,6 @@ private:
         AsyncInterruptPolicy          interruptPolicy,
         std::string&                  error
     );
-
-    /// 找已登记的 agent 会话 (不存在返回空)
-    std::shared_ptr<AgentSessionRecord> findAgentSession(std::string_view agentSessionId) const;
-
-    /// 所属根的 agentId: 沿节点父链上溯到根 (空输入 = 主根)
-    std::string rootAgentIdOf(std::string_view agentId) const;
 
     /// 记录对应的会话运行时 (端点未建、根没有分组或运行时不存在时为空)
     std::shared_ptr<SessionRuntime> sessionRuntimeOf(const AgentSessionRecord& rec) const;

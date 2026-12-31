@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -418,6 +419,82 @@ utilxx_base::Json findRootJson(const utilxx_base::Json& runtime, std::string_vie
         }
     }
     return utilxx_base::Json::object();
+}
+
+/// 一次会话表调用的完成状态 (完成回调写入; 用例协程在 IO 线程上轮询等它落定)
+struct SessionCallState {
+    std::mutex  mutex;
+    bool        done   = false;
+    int32_t     status = PLUGINXX_OPERATOR_FAILED;
+    std::string payload;
+};
+
+/// 会话表成员的完成回调 (可能从插件执行线程投递过来)
+void PLUGINXX_CALL onSessionCallDone(void* ud, int32_t status, const PluginxxStringView* payload) {
+    auto* state = static_cast<SessionCallState*>(ud);
+    if (state == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->status = status;
+    if (payload != nullptr && payload->data != nullptr && payload->size > 0) {
+        state->payload.assign(payload->data, static_cast<size_t>(payload->size));
+    }
+    state->done = true;
+}
+
+/// 一次会话表调用的结论
+struct SessionCallResult {
+    bool        accepted = false;
+    bool        ok       = false;
+    std::string text;  ///< 成功时的 payload
+    std::string error; ///< 失败原因 (受理失败写 error_out; 执行期失败是 payload)
+};
+
+/// 提交一次会话表调用, 在容器 IO 线程上等它完成
+/// - 等待期间让出执行器 (定时器等下一轮): 协程型成员与模拟 LLM 都要靠它推进
+/// - 同步型成员在 IO 线程上内联完成, 完成回调当场触发 (一样等得到)
+template<typename Start>
+asio::awaitable<SessionCallResult> callSessionOp(
+    asio::any_io_executor     ex,
+    const PluginxxHost*       host,
+    Start&&                   start,
+    std::chrono::milliseconds timeout = std::chrono::seconds{90}
+) {
+    auto           state = std::make_shared<SessionCallState>();
+    PluginxxString err{};
+    auto           handle = start(&onSessionCallDone, state.get(), &err);
+    SessionCallResult result;
+    if (handle == nullptr) {
+        result.accepted = false;
+        result.error    = takeString(host, err);
+        co_return result;
+    }
+    result.accepted = true;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->done) {
+                result.ok = state->status == PLUGINXX_OPERATOR_OK;
+                if (result.ok) {
+                    result.text = state->payload;
+                } else {
+                    result.error = state->payload;
+                }
+                break;
+            }
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            result.error = "test: session table call did not complete in time";
+            break;
+        }
+        asio::steady_timer timer(ex);
+        timer.expires_after(std::chrono::milliseconds{5});
+        utilxx_base::AsioErrorCode ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    co_return result;
 }
 
 // ===========================================================================
@@ -1716,6 +1793,606 @@ asio::awaitable<void> runBody(
                 .ok
         );
         XX_TEST_EXPECT_EQ(host->rootCount(), size_t{0});
+    }
+
+    // ===================== 14b. 会话表追加成员 (v8) =====================
+    // 会话表作用域是插件挂载: 建一个真根 (非内置, 用完可卸) 并为它建挂载
+    {
+        auto sessionIface = static_cast<const AgentxxPluginSessionIface*>(
+            queryTable(hostView, AGENTXX_PLUGIN_IFACE_AGENT_SESSION)
+        );
+        XX_TEST_EXPECT_TRUE(sessionIface != nullptr);
+        if (sessionIface != nullptr) {
+            XX_TEST_EXPECT_EQ(sessionIface->version, AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION);
+            XX_TEST_EXPECT_TRUE(sessionIface->list_sessions != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionIface->focus_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionIface->unfocus_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionIface->submit_input != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionIface->cancel_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionIface->query_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionIface->run_agent_session != nullptr);
+
+            auto pause = [&](int ms) -> asio::awaitable<void> {
+                asio::steady_timer timer(ex);
+                timer.expires_after(std::chrono::milliseconds{ms});
+                utilxx_base::AsioErrorCode ec;
+                co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+                co_return;
+            };
+            auto parseJson = [](const std::string& text) -> utilxx_base::Json {
+                try {
+                    return utilxx_base::Json::parse(text);
+                } catch (...) {
+                    return utilxx_base::Json{};
+                }
+            };
+
+            // 带会话库的真根 (会话列表要有列表索引可读)
+            const auto sessionRootDir
+                = std::filesystem::temp_directory_path()
+                  / fmt::format(
+                      "agentxx_rt_sessions_{}",
+                      std::chrono::steady_clock::now().time_since_epoch().count()
+                  );
+            std::error_code ecDir;
+            std::filesystem::create_directories(sessionRootDir, ecDir);
+            auto rootCfg                 = makeConfig(baseUrl, "session root prompt");
+            rootCfg->enableSessionStore  = true;
+            rootCfg->dataDir             = sessionRootDir.string();
+            auto sessionRoot             = host->createAgent(rootCfg);
+            XX_TEST_EXPECT_TRUE(sessionRoot != nullptr);
+            co_await sessionRoot->init();
+            agentxx::agent::MountSpec mountSpec;
+            mountSpec.agentId            = "sess_root";
+            mountSpec.owner              = "runtime_probe";
+            const std::string rootId     = host->mountRoot(sessionRoot, mountSpec);
+            XX_TEST_EXPECT_EQ(rootId, std::string{"sess_root"});
+            auto sessionRootCtx          = sessionRoot->getContext();
+            XX_TEST_EXPECT_TRUE(sessionRootCtx != nullptr);
+            sessionRootCtx->pluginMount = co_await mgr->mountAgentAsync(sessionRootCtx);
+            XX_TEST_EXPECT_TRUE(sessionRootCtx->pluginMount != nullptr);
+            agentxx::plugin::ScopeRef sessionScope{
+                sessionRootCtx->pluginMount->agentId(),
+                sessionRootCtx->pluginMount->mountSeq()
+            };
+            auto sessionScopeRaw = sessionScope.raw();
+
+            // ---- 会话表成员的调用封装 (作用域由参数给: 扫回收用例用另一个根) ----
+            auto callRun = [&](const PluginxxScopeRef& scope,
+                               std::string             params) -> asio::awaitable<SessionCallResult> {
+                co_return co_await callSessionOp(
+                    ex,
+                    hostView,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        auto sv = PluginStringView::from(params.data(), params.size());
+                        return sessionIface->run_agent_session(
+                            hostView,
+                            &scope,
+                            &sv,
+                            cb,
+                            ud,
+                            err
+                        );
+                    }
+                );
+            };
+            auto callList = [&](const PluginxxScopeRef& scope,
+                                std::string             params) -> asio::awaitable<SessionCallResult> {
+                co_return co_await callSessionOp(
+                    ex,
+                    hostView,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        auto sv = PluginStringView::from(params.data(), params.size());
+                        return sessionIface->list_sessions(hostView, &scope, &sv, cb, ud, err);
+                    }
+                );
+            };
+            auto callQuery = [&](const PluginxxScopeRef& scope,
+                                 std::string             sid) -> asio::awaitable<SessionCallResult> {
+                co_return co_await callSessionOp(
+                    ex,
+                    hostView,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        auto sv = PluginStringView::from(sid.data(), sid.size());
+                        return sessionIface->query_session(hostView, &scope, &sv, cb, ud, err);
+                    }
+                );
+            };
+            auto callSubmit = [&](const PluginxxScopeRef& scope,
+                                  std::string             sid,
+                                  std::string input) -> asio::awaitable<SessionCallResult> {
+                co_return co_await callSessionOp(
+                    ex,
+                    hostView,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        auto sidSv = PluginStringView::from(sid.data(), sid.size());
+                        auto inSv  = PluginStringView::from(input.data(), input.size());
+                        return sessionIface
+                            ->submit_input(hostView, &scope, &sidSv, &inSv, cb, ud, err);
+                    }
+                );
+            };
+            auto callCancel = [&](const PluginxxScopeRef& scope,
+                                  std::string             sid) -> asio::awaitable<SessionCallResult> {
+                co_return co_await callSessionOp(
+                    ex,
+                    hostView,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        auto sv = PluginStringView::from(sid.data(), sid.size());
+                        return sessionIface->cancel_session(hostView, &scope, &sv, cb, ud, err);
+                    }
+                );
+            };
+            auto callFocus = [&](const PluginxxScopeRef& scope,
+                                  std::string             sid,
+                                  bool                    on) -> asio::awaitable<SessionCallResult> {
+                co_return co_await callSessionOp(
+                    ex,
+                    hostView,
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        auto sv = PluginStringView::from(sid.data(), sid.size());
+                        if (on) {
+                            return sessionIface->focus_session(
+                                hostView,
+                                &scope,
+                                &sv,
+                                cb,
+                                ud,
+                                err
+                            );
+                        }
+                        return sessionIface->unfocus_session(
+                            hostView,
+                            &scope,
+                            &sv,
+                            cb,
+                            ud,
+                            err
+                        );
+                    }
+                );
+            };
+            auto queryState = [&](const std::string& sid) -> asio::awaitable<utilxx_base::Json> {
+                auto res = co_await callQuery(sessionScopeRaw, sid);
+                if (!res.ok) {
+                    co_return utilxx_base::Json{};
+                }
+                co_return parseJson(res.text);
+            };
+            auto waitState = [&](std::string                       sid,
+                                 std::function<bool(const utilxx_base::Json&)> cond,
+                                 int                               timeoutMs) -> asio::awaitable<bool> {
+                const auto deadline
+                    = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
+                while (std::chrono::steady_clock::now() < deadline) {
+                    auto info = co_await queryState(sid);
+                    if (info.is_object() && cond(info)) {
+                        co_return true;
+                    }
+                    co_await pause(10);
+                }
+                co_return false;
+            };
+
+            // 1) 插件建一个派生会话并跑完一轮 (写会话库)
+            auto createRes = co_await callRun(
+                sessionScopeRaw,
+                R"({"message":"hello from plugin","enable_session_store":true})"
+            );
+            XX_TEST_EXPECT_TRUE(createRes.accepted);
+            XX_TEST_EXPECT_TRUE(createRes.ok);
+            std::string subSessionId;
+            if (createRes.ok) {
+                auto out       = parseJson(createRes.text);
+                subSessionId   = out.value("agentSessionId", std::string{});
+                const auto txt = out.value("content", std::string{});
+                XX_TEST_EXPECT_TRUE(txt.find("runtime answer") != std::string::npos);
+            }
+            XX_TEST_EXPECT_FALSE(subSessionId.empty());
+            if (!subSessionId.empty()) {
+                auto rec = host->findAgentSession(subSessionId);
+                XX_TEST_EXPECT_TRUE(rec != nullptr);
+                if (rec) {
+                    XX_TEST_EXPECT_EQ(rec->rootAgentId, rootId);
+                    XX_TEST_EXPECT_EQ(
+                        std::string{agentxx::agent::sessionKindText(rec->sessionKind)},
+                        std::string{"subagent"}
+                    );
+                }
+            }
+
+            // 2) 参数校验: 未知字段 / 一次性预设 (accept_external_input=false)
+            {
+                auto unknownRes
+                    = co_await callRun(sessionScopeRaw, R"({"message":"x","bogus":1})");
+                XX_TEST_EXPECT_TRUE(unknownRes.accepted);
+                XX_TEST_EXPECT_FALSE(unknownRes.ok);
+                XX_TEST_EXPECT_TRUE(
+                    unknownRes.error.find("unknown param") != std::string::npos
+                );
+                auto onceRes = co_await callRun(
+                    sessionScopeRaw,
+                    R"({"message":"x","accept_external_input":false})"
+                );
+                XX_TEST_EXPECT_TRUE(onceRes.accepted);
+                XX_TEST_EXPECT_FALSE(onceRes.ok);
+            }
+
+            // 3) 查询状态: 刚跑完的会话是 idle / subagent / completed
+            if (!subSessionId.empty()) {
+                auto q = co_await callQuery(sessionScopeRaw, subSessionId);
+                XX_TEST_EXPECT_TRUE(q.ok);
+                if (q.ok) {
+                    auto info = parseJson(q.text);
+                    XX_TEST_EXPECT_EQ(info.value("state", std::string{}), std::string{"idle"});
+                    XX_TEST_EXPECT_EQ(info.value("kind", std::string{}), std::string{"subagent"});
+                    XX_TEST_EXPECT_FALSE(info.value("running", false));
+                    XX_TEST_EXPECT_EQ(
+                        info.value("lastOutcome", std::string{}),
+                        std::string{"completed"}
+                    );
+                    XX_TEST_EXPECT_FALSE(info.value("agentType", std::string{}).empty());
+                }
+            }
+            {
+                auto missing = co_await callQuery(sessionScopeRaw, "sess_no_such_missing");
+                XX_TEST_EXPECT_TRUE(missing.ok);
+                if (missing.ok) {
+                    auto info = parseJson(missing.text);
+                    XX_TEST_EXPECT_EQ(
+                        info.value("state", std::string{}),
+                        std::string{"not_found"}
+                    );
+                }
+            }
+
+            // 4) submit_input: 投一条输入 -> 经过 running 再回到 idle
+            if (!subSessionId.empty()) {
+                g_da_sim_delay_ms = 200;
+                auto submitRes = co_await callSubmit(
+                    sessionScopeRaw,
+                    subSessionId,
+                    R"({"text":"second via submit"})"
+                );
+                XX_TEST_EXPECT_TRUE(submitRes.ok);
+                if (submitRes.ok) {
+                    auto ack    = parseJson(submitRes.text);
+                    const auto st = ack.value("status", std::string{});
+                    // 空闲会话上投递: 立即开轮 (started); 台词不阻塞时也接受排队的取值
+                    XX_TEST_EXPECT_TRUE(st == "started" || st == "queued" || st == "steered");
+                    XX_TEST_EXPECT_EQ(
+                        ack.value("delivery", std::string{}),
+                        std::string{"next-turn"}
+                    );
+                    XX_TEST_EXPECT_FALSE(ack.value("itemId", std::string{}).empty());
+                }
+                const bool sawRunning = co_await waitState(
+                    subSessionId,
+                    [](const utilxx_base::Json& info) {
+                        return info.value("state", std::string{}) == "running";
+                    },
+                    30000
+                );
+                XX_TEST_EXPECT_TRUE(sawRunning);
+                const bool backIdle = co_await waitState(
+                    subSessionId,
+                    [](const utilxx_base::Json& info) {
+                        return info.value("state", std::string{}) == "idle"
+                               && info.value("queueSize", int64_t{0}) == 0
+                               && info.value("lastOutcome", std::string{}) == "completed";
+                    },
+                    30000
+                );
+                XX_TEST_EXPECT_TRUE(backIdle);
+                g_da_sim_delay_ms = 0;
+                // 输入 JSON 不合法: 按失败交回
+                auto badInput = co_await callSubmit(sessionScopeRaw, subSessionId, "not-json");
+                XX_TEST_EXPECT_TRUE(badInput.accepted);
+                XX_TEST_EXPECT_FALSE(badInput.ok);
+                // 不认识的投递方式: 按失败交回
+                auto badDelivery = co_await callSubmit(
+                    sessionScopeRaw,
+                    subSessionId,
+                    R"({"text":"x","delivery":"no-such"})"
+                );
+                XX_TEST_EXPECT_TRUE(badDelivery.accepted);
+                XX_TEST_EXPECT_FALSE(badDelivery.ok);
+                XX_TEST_EXPECT_TRUE(
+                    badDelivery.error.find("delivery") != std::string::npos
+                );
+            }
+
+            // 5) 已有会话上续跑: agent_session_id 指定既有会话
+            if (!subSessionId.empty()) {
+                auto resumeParams = utilxx_base::Json{
+                    {"agent_session_id", subSessionId                      },
+                    {"message",          "resume via run_agent_session"   },
+                };
+                auto resumeRes = co_await callRun(sessionScopeRaw, resumeParams.dump());
+                XX_TEST_EXPECT_TRUE(resumeRes.accepted);
+                XX_TEST_EXPECT_TRUE(resumeRes.ok);
+                if (resumeRes.ok) {
+                    auto out = parseJson(resumeRes.text);
+                    XX_TEST_EXPECT_EQ(
+                        out.value("agentSessionId", std::string{}),
+                        subSessionId
+                    );
+                    XX_TEST_EXPECT_FALSE(out.value("content", std::string{}).empty());
+                }
+            }
+
+            // 6) list_sessions: 默认只列根会话; kinds 带 subagent 才列出派生会话
+            {
+                auto defaultList = co_await callList(sessionScopeRaw, "{}");
+                XX_TEST_EXPECT_TRUE(defaultList.ok);
+                bool foundInDefault = false;
+                if (defaultList.ok) {
+                    auto arr = parseJson(defaultList.text);
+                    XX_TEST_EXPECT_TRUE(arr.is_array());
+                    for (const auto& item : arr) {
+                        if (item.value("sessionId", std::string{}) == subSessionId) {
+                            foundInDefault = true;
+                        }
+                    }
+                }
+                XX_TEST_EXPECT_FALSE(foundInDefault);
+
+                auto subList = co_await callList(
+                    sessionScopeRaw,
+                    R"({"kinds":["subagent"]})"
+                );
+                XX_TEST_EXPECT_TRUE(subList.ok);
+                bool foundSub = false;
+                if (subList.ok) {
+                    auto arr = parseJson(subList.text);
+                    XX_TEST_EXPECT_TRUE(arr.is_array());
+                    for (const auto& item : arr) {
+                        if (item.value("sessionId", std::string{}) != subSessionId) {
+                            continue;
+                        }
+                        foundSub = true;
+                        XX_TEST_EXPECT_EQ(
+                            item.value("kind", std::string{}),
+                            std::string{"subagent"}
+                        );
+                    }
+                }
+                XX_TEST_EXPECT_TRUE(foundSub);
+
+                auto pageList = co_await callList(
+                    sessionScopeRaw,
+                    R"({"kinds":["subagent"],"limit":1})"
+                );
+                XX_TEST_EXPECT_TRUE(pageList.ok);
+                if (pageList.ok) {
+                    auto arr = parseJson(pageList.text);
+                    XX_TEST_EXPECT_TRUE(arr.is_array());
+                    XX_TEST_EXPECT_EQ(arr.size(), size_t{1});
+                }
+                auto badList = co_await callList(
+                    sessionScopeRaw,
+                    R"({"kinds":"subagent"})"
+                );
+                XX_TEST_EXPECT_TRUE(badList.accepted);
+                XX_TEST_EXPECT_FALSE(badList.ok);
+            }
+
+            // 7) 根会话: 没有登记记录, submit_input 按需在端点上建运行时
+            {
+                const std::string rootSessionId = "sess_plugin_root";
+                auto              rootSubmit    = co_await callSubmit(
+                    sessionScopeRaw,
+                    rootSessionId,
+                    R"({"text":"hello root session"})"
+                );
+                XX_TEST_EXPECT_TRUE(rootSubmit.accepted);
+                XX_TEST_EXPECT_TRUE(rootSubmit.ok);
+                // 等这一轮跑完并写进会话库的列表索引, 默认列表就能看到它
+                bool listedRoot = false;
+                const auto deadline
+                    = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+                while (std::chrono::steady_clock::now() < deadline) {
+                    auto rootQuery = co_await callQuery(sessionScopeRaw, rootSessionId);
+                    if (rootQuery.ok) {
+                        auto info = parseJson(rootQuery.text);
+                        if (info.value("state", std::string{}) == "idle"
+                            && info.value("kind", std::string{}) == "agent"
+                            && info.value("lastOutcome", std::string{}) == "completed") {
+                            break;
+                        }
+                    }
+                    co_await pause(10);
+                }
+                auto rootQuery = co_await callQuery(sessionScopeRaw, rootSessionId);
+                XX_TEST_EXPECT_TRUE(rootQuery.ok);
+                if (rootQuery.ok) {
+                    auto info = parseJson(rootQuery.text);
+                    XX_TEST_EXPECT_EQ(
+                        info.value("state", std::string{}),
+                        std::string{"idle"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        info.value("kind", std::string{}),
+                        std::string{"agent"}
+                    );
+                }
+                for (int attempt = 0; attempt < 100 && !listedRoot; ++attempt) {
+                    auto listRes = co_await callList(sessionScopeRaw, "{}");
+                    if (listRes.ok) {
+                        auto arr = parseJson(listRes.text);
+                        if (arr.is_array()) {
+                            for (const auto& item : arr) {
+                                if (item.value("sessionId", std::string{}) == rootSessionId
+                                    && item.value("kind", std::string{}) == "agent") {
+                                    listedRoot = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!listedRoot) {
+                        co_await pause(100);
+                    }
+                }
+                XX_TEST_EXPECT_TRUE(listedRoot);
+                // 取消空闲会话: 没有在跑的轮次 -> 按失败交回
+                auto cancelIdle = co_await callCancel(sessionScopeRaw, rootSessionId);
+                XX_TEST_EXPECT_TRUE(cancelIdle.accepted);
+                XX_TEST_EXPECT_FALSE(cancelIdle.ok);
+            }
+
+            // 8) cancel_session: 慢轮次跑起来后取消 -> 回到 idle, 结果是 canceled
+            if (!subSessionId.empty()) {
+                g_da_sim_delay_ms = 400;
+                auto slowSubmit  = co_await callSubmit(
+                    sessionScopeRaw,
+                    subSessionId,
+                    R"({"text":"slow turn to cancel"})"
+                );
+                XX_TEST_EXPECT_TRUE(slowSubmit.ok);
+                const bool running = co_await waitState(
+                    subSessionId,
+                    [](const utilxx_base::Json& info) {
+                        return info.value("state", std::string{}) == "running";
+                    },
+                    30000
+                );
+                XX_TEST_EXPECT_TRUE(running);
+                auto cancelRes = co_await callCancel(sessionScopeRaw, subSessionId);
+                XX_TEST_EXPECT_TRUE(cancelRes.accepted);
+                XX_TEST_EXPECT_TRUE(cancelRes.ok);
+                const bool canceled = co_await waitState(
+                    subSessionId,
+                    [](const utilxx_base::Json& info) {
+                        return info.value("state", std::string{}) == "idle"
+                               && info.value("lastOutcome", std::string{}) == "canceled";
+                    },
+                    30000
+                );
+                XX_TEST_EXPECT_TRUE(canceled);
+                g_da_sim_delay_ms = 0;
+            }
+
+            // 9) 关注 / 取消关注: 关注期间回收跳过该会话 (独立容器: 短空闲超时)
+            {
+                agentxx::agent::AgentHost::Config sweepCfg;
+                sweepCfg.ioCtx                   = io;
+                sweepCfg.agentSessionIdleTimeout = std::chrono::milliseconds{60};
+                sweepCfg.maxAgentSessions        = 0;
+                sweepCfg.agentFactory            = hostCfg.agentFactory;
+                auto sweepHost                   = agentxx::agent::AgentHost::create(sweepCfg);
+                const auto sweepDir
+                    = std::filesystem::temp_directory_path()
+                      / fmt::format(
+                          "agentxx_rt_sweep_{}",
+                          std::chrono::steady_clock::now().time_since_epoch().count()
+                      );
+                std::error_code sweepEc;
+                std::filesystem::create_directories(sweepDir, sweepEc);
+                auto sweepRootCfg                 = makeConfig(baseUrl, "sweep root prompt");
+                sweepRootCfg->enableSessionStore  = true;
+                sweepRootCfg->dataDir             = sweepDir.string();
+                auto sweepRoot                    = sweepHost->createAgent(sweepRootCfg);
+                XX_TEST_EXPECT_TRUE(sweepRoot != nullptr);
+                co_await sweepRoot->init();
+                sweepHost->attachRoot(sweepRoot);
+                auto sweepCtx          = sweepRoot->getContext();
+                sweepCtx->pluginMount = co_await mgr->mountAgentAsync(sweepCtx);
+                XX_TEST_EXPECT_TRUE(sweepCtx->pluginMount != nullptr);
+                agentxx::plugin::ScopeRef sweepScope{
+                    sweepCtx->pluginMount->agentId(),
+                    sweepCtx->pluginMount->mountSeq()
+                };
+                auto sweepScopeRaw = sweepScope.raw();
+
+                auto sweepRun = co_await callRun(
+                    sweepScopeRaw,
+                    R"({"message":"sweep me","enable_session_store":true})"
+                );
+                XX_TEST_EXPECT_TRUE(sweepRun.ok);
+                std::string sweepSid;
+                if (sweepRun.ok) {
+                    auto out = parseJson(sweepRun.text);
+                    sweepSid = out.value("agentSessionId", std::string{});
+                }
+                XX_TEST_EXPECT_FALSE(sweepSid.empty());
+                if (!sweepSid.empty()) {
+                    auto focusRes = co_await callFocus(sweepScopeRaw, sweepSid, true);
+                    XX_TEST_EXPECT_TRUE(focusRes.accepted);
+                    XX_TEST_EXPECT_TRUE(focusRes.ok);
+                    bool focusedFlag = false;
+                    const auto hostEndpoint = sweepHost->endpoint();
+                    if (hostEndpoint) {
+                        focusedFlag = hostEndpoint->hasSessionFocus("root", sweepSid);
+                    }
+                    XX_TEST_EXPECT_TRUE(focusedFlag);
+                    // 等过空闲超时与几个回收周期: 有关注不回收
+                    co_await pause(250);
+                    XX_TEST_EXPECT_EQ(sweepHost->agentSessionCount(), size_t{1});
+                    XX_TEST_EXPECT_EQ(sweepHost->sweepAgentSessions(), size_t{0});
+
+                    // 取消关注后空闲超时到点即被回收
+                    auto unfocusRes = co_await callFocus(sweepScopeRaw, sweepSid, false);
+                    XX_TEST_EXPECT_TRUE(unfocusRes.accepted);
+                    XX_TEST_EXPECT_TRUE(unfocusRes.ok);
+                    const bool swept = co_await waitUntil(
+                        ex,
+                        std::chrono::seconds{10},
+                        [&]() { return sweepHost->agentSessionCount() == 0; }
+                    );
+                    XX_TEST_EXPECT_TRUE(swept);
+                    // 回收后只剩会话库: 查询按会话库答复 idle / subagent, 不加载会话
+                    auto coldQuery = co_await callQuery(sweepScopeRaw, sweepSid);
+                    XX_TEST_EXPECT_TRUE(coldQuery.ok);
+                    if (coldQuery.ok) {
+                        auto info = parseJson(coldQuery.text);
+                        XX_TEST_EXPECT_EQ(
+                            info.value("state", std::string{}),
+                            std::string{"idle"}
+                        );
+                        XX_TEST_EXPECT_EQ(
+                            info.value("kind", std::string{}),
+                            std::string{"subagent"}
+                        );
+                        XX_TEST_EXPECT_FALSE(info.value("running", false));
+                    }
+                    // 派生会话不在运行: 不按根会话新建运行时, 按失败交回
+                    auto coldSubmit = co_await callSubmit(
+                        sweepScopeRaw,
+                        sweepSid,
+                        R"({"text":"back again"})"
+                    );
+                    XX_TEST_EXPECT_TRUE(coldSubmit.accepted);
+                    XX_TEST_EXPECT_FALSE(coldSubmit.ok);
+                    XX_TEST_EXPECT_TRUE(
+                        coldSubmit.error.find("not running") != std::string::npos
+                    );
+                }
+                co_await mgr->unmountAgentAsync(sweepCtx->pluginMount->agentId());
+                sweepCtx->pluginMount.reset();
+                for (int attempt = 0; attempt < 20; ++attempt) {
+                    std::error_code ec;
+                    std::filesystem::remove_all(sweepDir, ec);
+                    if (!ec) {
+                        break;
+                    }
+                    co_await pause(50);
+                }
+            }
+
+            // 收尾: 拆挂载、卸根, 不留根给后面的用例
+            co_await mgr->unmountAgentAsync(sessionRootCtx->pluginMount->agentId());
+            sessionRootCtx->pluginMount.reset();
+            host->unmountRoot(rootId);
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                std::error_code ec;
+                std::filesystem::remove_all(sessionRootDir, ec);
+                if (!ec) {
+                    break;
+                }
+                co_await pause(50);
+            }
+        }
     }
 
     // ===================== 15. 禁用回收 =====================

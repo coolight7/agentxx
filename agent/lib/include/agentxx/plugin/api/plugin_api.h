@@ -668,7 +668,10 @@ typedef struct AgentxxPluginPermissionIface {
 ///     参数 (改签名按规则换 IID, 基线随本代重置为完整布局)
 /// v7: 表尾追加会话临时目录查询 (`get_session_temp_dir`); 基线改为
 ///     `offsetof(第一个追加成员)`
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     2
+/// v8: 表尾追加会话控制 7 项 (`list_sessions` / `focus_session` / `unfocus_session` /
+///     `submit_input` / `cancel_session` / `query_session` / `run_agent_session`);
+///     读取这些成员须用 `ifaceHas`
+#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     3
 #define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_MIN_VERSION 1
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
 #define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_BASELINE_SIZE \
@@ -881,6 +884,131 @@ typedef struct AgentxxPluginSessionIface {
         const PluginxxHost*       host,
         const PluginxxScopeRef*   agent,
         const PluginxxStringView* session_id,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /* ---- (v8) 会话控制: 列表 / 关注 / 输入 / 取消 / 查询 / 运行 ----
+     *
+     * 七项都追加在表尾: 旧主程序按 `struct_size` 不覆盖这些成员, 插件读取前须用
+     * `ifaceHas<&AgentxxPluginSessionIface::成员>(iface)` 判定。
+     * 全部成员是异步操作约定: 受理即返回句柄, 结果经完成回调交回一个 payload;
+     * 执行期失败时 `status = PLUGINXX_OPERATOR_FAILED`, payload 是可读原因。
+     * `agent` 指向插件所挂的挂载: 会话属于该挂载所在的根。
+     */
+
+    /// 列出作用域所在根的会话 (**异步**; payload 是会话条目 JSON 数组文本)
+    /// - `params_json` 是参数对象文本 (空 = 默认参数):
+    ///   {"kinds":["agent","subagent"],"keyword":"","beforeMs":0,
+    ///    "beforeId":"","limit":0}
+    /// - `kinds` 空或缺失 = 默认列表 (只列根会话 `agent`); 带 `subagent` 才列派生会话;
+    ///   `kinds` 必须是字符串数组
+    /// - `limit` > 0 时按 `beforeMs` + `beforeId` 游标分页 (取上一页最后一条的
+    ///   `lastActiveMs` / `sessionId` 当游标); `keyword` 非空时按内容检索 (不分页)
+    /// - 条目字段与线协议会话列表一致: sessionId / title / lastActiveMs / kind /
+    ///   agentType / creatorSessionId / storeBytes / snippet
+    /// - 会话索引不兼容 (重构前的旧数据) 时按失败交回原因
+    PluginxxOperatorHandle*(PLUGINXX_CALL* list_sessions)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* params_json,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 关注一个会话 (**异步**; 成功时 payload 为空)
+    /// - 关注期间回收跳过该会话 (空闲超时与 LRU 都不会回收它); 重复关注同一会话幂等
+    /// - 只登记关注, 不要求会话已经存在 (会话出现后生效)
+    /// - 插件禁用 / 卸载时本实例的关注项自动清掉
+    PluginxxOperatorHandle*(PLUGINXX_CALL* focus_session)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* session_id,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 取消关注一个会话 (**异步**; 成功时 payload 为空)
+    /// - 取消不存在的关注项无副作用
+    PluginxxOperatorHandle*(PLUGINXX_CALL* unfocus_session)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* session_id,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 向会话投递一条用户输入 (**异步**; payload 是 user_input 应答数据 JSON 文本:
+    /// {"status":"started","delivery":"next-turn","itemId":"..."})
+    /// - `status` 取值 started / queued / steered, 含义同 user_input 应答的 status
+    /// - `input_json` 形态同 user_input 的输入: {"text","attachments","model","delivery"}
+    /// - 派生会话 (agent 会话) 必须已经在运行 (运行时不在, 或被回收后只剩会话库时按失败);
+    ///   根会话没有运行时就在这个根上建一个: 会话库里有这个会话就接着跑, 没有就是新会话
+    /// - 输入被拒绝 (队列满等) 按失败交回原因
+    PluginxxOperatorHandle*(PLUGINXX_CALL* submit_input)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* session_id,
+        const PluginxxStringView* input_json,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 取消会话当前轮次 (**异步**; 成功时 payload 为空)
+    /// - 只取消当前轮, 队列置暂停 (不会自动开下一轮), 与界面上的取消一致
+    /// - 会话没有在跑轮次时按失败交回
+    PluginxxOperatorHandle*(PLUGINXX_CALL* cancel_session)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* session_id,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 查询会话状态 (**异步**; payload 是状态 JSON 对象文本)
+    /// ```text
+    /// {"sessionId":"...","kind":"agent"|"subagent","agentType":"...",
+    ///  "state":"running"|"interrupted"|"idle"|"not_found",
+    ///  "running":true|false,"queueSize":0,"title":"...",
+    ///  "lastOutcome":"none"|"completed"|"canceled"|"failed","lastError":"..."}
+    /// ```
+    /// - 不建运行时也不加载冷会话: 只在会话库里的会话状态为 `idle`, 标题与类型取自会话库
+    PluginxxOperatorHandle*(PLUGINXX_CALL* query_session)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* session_id,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 建立并运行一个 agent 会话 (**异步**; 等这一轮跑完后交回结果 JSON):
+    /// {"agentSessionId":"...","content":"...","canceled":false,"interrupted":false}
+    /// - `params_json` 字段与 `events::ReqAgentRun` 一一对应 (全部可空):
+    ///   agent_session_id / agent_type / message / attachments / session_kind /
+    ///   enable_session_store / accept_external_input / messages / same_context_session_id /
+    ///   inherit / model / system_prompt / tools_json / enable_summarization /
+    ///   keep_provided_system_message / inherit_request_tools / tool_execution_disabled /
+    ///   plugin_mount_json / mcp_servers_json / skills_json / memory_files_json /
+    ///   rag_documents_json / working_directory / language / permission_allow_json /
+    ///   permission_deny_json / caller_session_id
+    /// - `*_json` 字段既可以是 JSON 文本, 也可以直接写 JSON 值 (数组 / 对象);
+    ///   `inherit` 是对象 {"plugins":bool,"mcp":bool,"skills":bool,"memory":bool,"rag":bool}
+    ///   或缺省 (缺省 = 全继承)
+    /// - `accept_external_input` 不能为 false: 本入口建立的会话必须可寻址
+    /// - 与模型工具 `agentxx_agent_run` 共用同一份创建实现: `agent_session_id` 非空时
+    ///   在已有会话上续跑
+    /// - 会话失败 (模型错误等) 按失败交回原因; 完成回调在整轮结束后才交回
+    PluginxxOperatorHandle*(PLUGINXX_CALL* run_agent_session)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* params_json,
         PluginxxOperatorCallback  cb,
         void*                     ud,
         PluginxxString*           error_out

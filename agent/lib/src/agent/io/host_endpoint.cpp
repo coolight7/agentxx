@@ -1272,7 +1272,50 @@ bool HostEndpoint::hasSessionFocus(const std::string& agentId, const std::string
             }
         }
     );
-    return focused;
+    if (focused) {
+        return true;
+    }
+    const auto key = std::make_pair(agentId, sessionId);
+    for (const auto& [owner, sessions] : pluginSessionFocus_) {
+        (void)owner;
+        if (sessions.contains(key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void HostEndpoint::addPluginSessionFocus(
+    const std::string& owner,
+    const std::string& agentId,
+    const std::string& sessionId
+) {
+    if (owner.empty() || agentId.empty() || sessionId.empty()) {
+        return;
+    }
+    pluginSessionFocus_[owner].emplace(agentId, sessionId);
+}
+
+void HostEndpoint::removePluginSessionFocus(
+    const std::string& owner,
+    const std::string& agentId,
+    const std::string& sessionId
+) {
+    auto it = pluginSessionFocus_.find(owner);
+    if (it == pluginSessionFocus_.end()) {
+        return;
+    }
+    it->second.erase(std::make_pair(agentId, sessionId));
+    if (it->second.empty()) {
+        pluginSessionFocus_.erase(it);
+    }
+}
+
+void HostEndpoint::clearPluginSessionFocus(std::string_view owner) {
+    if (owner.empty()) {
+        return;
+    }
+    pluginSessionFocus_.erase(owner);
 }
 // ---------------------------------------------------------------------------
 // 消息路由

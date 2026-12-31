@@ -17,7 +17,7 @@
 - [x] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
 - [x] 第 6 步：会话列表、线协议、旧数据不兼容与回收
 - [x] 第 7 步：client 展示
-- [ ] 第 8 步：插件接口
+- [x] 第 8 步：插件接口
 - [ ] 第 9 步：文档
 
 ## 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
@@ -283,6 +283,47 @@
 - 说明：关注派生会话、收到同步与增量（含取消/中断）已在第 1 步的
   `test_subagent_session_runtime` 与远程用例里覆盖；中断弹窗的 `agentId` 本就是所属根 id；
   后台任务清单已无 `kind`（第 5 步删掉），侧边栏只显示名字与状态，未改
+
+## 第 8 步：插件接口
+
+- 改动：
+  - `plugin_api.h`：`AgentxxPluginSessionIface` 表尾追加 7 个成员（`list_sessions` /
+    `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` /
+    `run_agent_session`），`AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION` 2→3；`MIN_VERSION` 与
+    `BASELINE_SIZE` 不变，读取须用 `ifaceHas`；会话表版本注释加 v8 条目；接口表数量不变
+  - `plugin_vtable_session.cpp`：新增 `deferredScopedTableCall`（受理阶段拿作用域与操作句柄，
+    IO 线程里 `co_spawn` 跑协程，结束时 `OpCore::onDoneCore` 交回结果，异常用
+    `agentxx::util::catchError` 报原因）与 7 个入口，`g_ifaceSession` 末尾追加对应项
+  - `plugin_manager.h` / `plugin_manager_domain_services.cpp`：新增 `sessionList`（转
+    `AgentEndpoint::listSessions`，参数 kinds / keyword / beforeMs / beforeId / limit）、
+    `sessionFocus`（登记或去掉关注）、`sessionSubmitInput`（`parseUserInputJson` +
+    `SessionRuntime::submitUserInput`）、`sessionCancel`（没有在跑的轮次按失败）、
+    `sessionQuery`（不建运行时、不加载冷会话，只读会话库 meta 与运行时状态）、
+    `sessionRunAgent`（`parseAgentRunParams` 后调 `AgentHost::runAgentSession`，参数名与
+    `ReqAgentRun` 字段一一对应，未知字段按失败）
+  - `host_endpoint.h/.cpp`：`HostEndpoint` 加插件关注表 `pluginSessionFocus_`（按 `(根 id, 会话 id)`
+    记，归属插件实例名），`hasSessionFocus` 也查它；加 `addPluginSessionFocus` /
+    `removePluginSessionFocus` / `clearPluginSessionFocus`
+  - `plugin_manager_runtime.cpp`：`releaseRuntimeOfOwner` 调 `clearPluginSessionFocus(owner)`，
+    插件禁用或卸载时清掉它的关注项
+  - `agent_host.h`：`findAgentSession` / `rootAgentIdOf` 改为 public
+  - `agent_plugin_kit.h`：加 7 个 kit 包装（`sessionControlOp` / `sessionControlTextOp` /
+    `sessionParamsOp` 三个模板，逐个判定 `ifaceHas` 后才调用）
+  - 测试：`test_boundaries.cpp` 会话表成员清单补 7 项；`test_plugin_sdk.cpp` 编译期实例化 7 个
+    包装；`test_plugin_agent_runtime.cpp` 第 14b 节（参数校验、建派生会话并查询、`submit_input`
+    状态经过 running 再回 idle、续跑、`list_sessions` 过滤 / 分页 / 错误参数、根会话按需建运行时
+    并从默认列表查到、空闲取消失败、慢轮次取消、关注跳过回收与取消关注后回收、回收后只剩会话库
+    时查询按 idle / subagent 答复且再提交输入按失败）
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn boundaries
+  plugin_agent_runtime plugin_sdk plugin_example_runtime` 全部通过（26 / 311 / 166 / 50）
+- 说明：
+  - 计划里第 8 步列的 `submit_async_work` 删 `kind` 与子代理字段、工具 flags 两个启动方式位
+    已在第 4、5 步做完（`AgentxxPluginAsyncWorkSpec`、`AgentxxPluginToolSpec::flags`）
+  - 会话 id 在同一根下共用：`submit_input` 对没有登记记录也没有运行时的 id，按会话库 meta
+    `session_kind` 判断；是 `subagent` 的按“派生会话不在运行”失败，其余当根会话建运行时
+    （会话库里有就接着跑，没有就是新会话）
+  - `query_session` 的 `lastOutcome` 取自会话对象的 `lastOutcome()`；有待答中断时 `state` 为
+    `interrupted`
 
 ## 现状调查与方案规划
 
