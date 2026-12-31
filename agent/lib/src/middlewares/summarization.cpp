@@ -623,9 +623,9 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
                 = agentCtxPtr->agentConfig ? agentCtxPtr->agentConfig->agentName : std::string{};
             batchReq.parentSessionId = std::string{sessionId};
             batchReq.tasks.push_back(events::SubagentBatchItem{
-                .name = std::string{agentxx::agent::kDefaultAgentType},
-                .messages = reqMsgsJson, // 结构化原样转发 (含压缩指令), 无文本转录
-                .sessionId           = std::string{sessionId},
+                .agentType = std::string{agentxx::agent::kDefaultAgentType},
+                .messages  = reqMsgsJson, // 结构化原样转发 (含压缩指令), 无文本转录
+                .sameContextSessionId = std::string{sessionId},
                 .tools               = utilxx_base::Json::array(), // []: 无工具
                 .enableSummarization = false,
                 // 前缀复用: 保留调用方给的 system 消息 + 继承父会话上一次请求的工具

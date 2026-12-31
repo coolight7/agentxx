@@ -71,30 +71,6 @@ void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std
 } // namespace
 
 // ---------------------------------------------------------------------------
-// 会话种类
-// ---------------------------------------------------------------------------
-
-std::string_view sessionKindText(SessionKind kind) noexcept {
-    return kind == SessionKind::Subagent ? std::string_view{"subagent"}
-                                         : std::string_view{"agent"};
-}
-
-bool parseSessionKind(std::string_view text, SessionKind* out) noexcept {
-    if (out == nullptr) {
-        return false;
-    }
-    if (text == "agent") {
-        *out = SessionKind::Agent;
-        return true;
-    }
-    if (text == "subagent") {
-        *out = SessionKind::Subagent;
-        return true;
-    }
-    return false;
-}
-
-// ---------------------------------------------------------------------------
 // SessionRuntime
 // ---------------------------------------------------------------------------
 
@@ -870,8 +846,8 @@ void SessionRuntime::sendFocusState(
         });
     }
 
-    // 模型清单与权限状态是根级的: 只在根会话首次关注时补发
-    if (firstOfAgent && isRootSession()) {
+    // 模型清单与权限状态是根级的: 只在没有自带 agent 的根会话首次关注时补发
+    if (firstOfAgent && !hasOwnAgent()) {
         ep->sendAgentState(transport);
     }
 
@@ -2675,8 +2651,8 @@ void SessionRuntime::handleModelChanged() {
 }
 
 void SessionRuntime::onUiConnectionsLost() {
-    // 宽限期只对根会话生效: 派生会话不因没有界面连接而取消轮次
-    if (!isRootSession()) {
+    // 宽限期只对 agent 种类的会话生效: 派生会话不因没有界面连接而取消轮次
+    if (sessionKind_ != SessionKind::Agent) {
         return;
     }
     if (!turnActive_.load(std::memory_order_acquire)) {

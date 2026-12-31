@@ -252,49 +252,6 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_TRUE(env->interruptArgs().empty());
         }
 
-        // --- E2. 续跑参数校验: 带 session_id 时必须有 message, 且不能带 messages ---
-        {
-            env->resetInterruptState();
-            bool threw = false;
-            try {
-                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
-                    {"subagent",   "agentxx.alpha"},
-                    {"session_id", "sub-1"},
-                    {"messages",
-                     utilxx_base::Json::array({utilxx_base::Json{
-                         {"role", "user"},
-                         {"content", "hi"},
-                     }})                    },
-                });
-            } catch (const std::invalid_argument& e) {
-                threw = true;
-                XX_TEST_EXPECT_TRUE(
-                    std::string_view{e.what()}.find("cannot be combined with `session_id`")
-                    != std::string::npos
-                );
-            }
-            XX_TEST_EXPECT_TRUE(threw);
-            XX_TEST_EXPECT_TRUE(env->interruptArgs().empty());
-        }
-        {
-            env->resetInterruptState();
-            bool threw = false;
-            try {
-                (void)co_await env->tool->executeInternalAsync(utilxx_base::Json{
-                    {"subagent",   "agentxx.alpha"},
-                    {"session_id", "sub-1"},
-                });
-            } catch (const std::invalid_argument& e) {
-                threw = true;
-                XX_TEST_EXPECT_TRUE(
-                    std::string_view{e.what()}.find("required when `session_id` is given")
-                    != std::string::npos
-                );
-            }
-            XX_TEST_EXPECT_TRUE(threw);
-            XX_TEST_EXPECT_TRUE(env->interruptArgs().empty());
-        }
-
         // --- F. AgentContext 失效 (weak_ptr 过期) → 抛错而非崩溃 ---
         {
             auto orphanTool = std::make_shared<agentxx::tools::SubAgentManagerTool>(
@@ -607,7 +564,6 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 {"message",              "find foo"                                       },
                 {"messages",             std::move(passthroughMsgs)                       },
                 {"sessionId",            "same-ctx-thread"                                },
-                {"session_id",           "resume-ctx-1"                                   },
                 {"tools",                utilxx_base::Json::array({"agentxx_share_store"})},
                 {"enable_summarization", false                                            },
                 {"result_id",            "parse-r1"                                       },
@@ -629,7 +585,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_EQ(batch.parentSessionId, std::string{"parent-thread"});
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
             const auto& t = batch.tasks[0];
-            XX_TEST_EXPECT_EQ(t.name, std::string{"agentxx.researcher"});
+            XX_TEST_EXPECT_EQ(t.agentType, std::string{"agentxx.researcher"});
             XX_TEST_EXPECT_EQ(t.systemPrompt, std::string{"be brief"});
             XX_TEST_EXPECT_EQ(t.message, std::string{"find foo"});
             XX_TEST_EXPECT_TRUE(t.messages.has_value());
@@ -637,8 +593,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 XX_TEST_EXPECT_TRUE(t.messages->is_array());
                 XX_TEST_EXPECT_EQ(t.messages->size(), size_t{1});
             }
-            XX_TEST_EXPECT_EQ(t.sessionId, std::string{"same-ctx-thread"});
-            XX_TEST_EXPECT_EQ(t.resumeSessionId, std::string{"resume-ctx-1"});
+            XX_TEST_EXPECT_EQ(t.sameContextSessionId, std::string{"same-ctx-thread"});
             XX_TEST_EXPECT_TRUE(t.tools.has_value());
             if (t.tools.has_value()) {
                 XX_TEST_EXPECT_EQ(t.tools->size(), size_t{1});
@@ -668,14 +623,13 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             auto batch
                 = agentxx::tools::parseSubagentBatchFromInterrupt(handleArg, "p", "t", nullptr);
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{3});
-            XX_TEST_EXPECT_EQ(batch.tasks[0].name, std::string{"a"});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].agentType, std::string{"a"});
             XX_TEST_EXPECT_EQ(batch.tasks[2].resultId, std::string{"x3"});
             // 可选字段缺省: 不设置 (nullopt)
             XX_TEST_EXPECT_FALSE(batch.tasks[0].messages.has_value());
             XX_TEST_EXPECT_FALSE(batch.tasks[0].tools.has_value());
             XX_TEST_EXPECT_FALSE(batch.tasks[0].enableSummarization.has_value());
-            XX_TEST_EXPECT_EQ(batch.tasks[0].sessionId, std::string{""});
-            XX_TEST_EXPECT_EQ(batch.tasks[0].resumeSessionId, std::string{""});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].sameContextSessionId, std::string{""});
         }
 
         // --- C. 旧单发格式兼容: 直接含 subagent 字段 → 包装为 1 个 task,
@@ -688,17 +642,17 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                      {"subagent",             "old-style"},
                      {"system_prompt",        "old-sp"   },
                      {"message",              "old-msg"  },
-                     {"session_id",           "old-sub"  },
+                     {"sessionId",            "old-sub"  },
                      {"enable_summarization", true       },
             };
             auto batch
                 = agentxx::tools::parseSubagentBatchFromInterrupt(handleArg, "p", "t", nullptr);
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
             const auto& t = batch.tasks[0];
-            XX_TEST_EXPECT_EQ(t.name, std::string{"old-style"});
+            XX_TEST_EXPECT_EQ(t.agentType, std::string{"old-style"});
             XX_TEST_EXPECT_EQ(t.systemPrompt, std::string{"old-sp"});
             XX_TEST_EXPECT_EQ(t.message, std::string{"old-msg"});
-            XX_TEST_EXPECT_EQ(t.resumeSessionId, std::string{"old-sub"});
+            XX_TEST_EXPECT_EQ(t.sameContextSessionId, std::string{"old-sub"});
             XX_TEST_EXPECT_TRUE(t.enableSummarization.has_value());
             XX_TEST_EXPECT_TRUE(t.enableSummarization.value_or(false));
             // 旧格式无任务级 result_id → 使用中断级 resultId
@@ -714,7 +668,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             auto batch
                 = agentxx::tools::parseSubagentBatchFromInterrupt(handleArg, "p", "t", nullptr);
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(batch.tasks[0].name, std::string{""});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].agentType, std::string{""});
             XX_TEST_EXPECT_EQ(batch.tasks[0].message, std::string{""});
             XX_TEST_EXPECT_EQ(batch.tasks[0].resultId, std::string{""});
         }

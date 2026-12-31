@@ -88,13 +88,11 @@ using AsyncWorkEventFn = std::function<void(AsyncWorkEventPhase, const utilxx_ba
 
 /// 提交参数: 自包含, 提交后不再回读创建者 (快照在手)
 ///
-/// 派生配置清单默认全空 (= 现状子代理: 只有内置工具), 要什么就列什么。
-/// 子代理任务参数 (名字 / 提示词 / 消息 / 工具策略 / 继承 / 结果标识 / 事件名)
-/// 继承自 [SubagentTask], 与委派请求 `events::SubagentBatchItem` 共用同一份字段定义;
-/// 这里只加后台任务自己的归属 / 队列 / 时限 / 回调 / 工具任务参数。
+/// 后台任务把一次工具调用放到后台跑; 创建者自己的派生参数 (子代理字段) 不在
+/// 这里 —— 要起带自定义配置的背景 agent 会话用统一会话入口建 `subagent` 会话并发输入。
 struct AsyncWorkSpec : SubagentTask {
-    /// 名字默认 `async` (任务表的显示名; 模型工具提交时会被换成子代理名或工具名)
-    AsyncWorkSpec() { name = "async"; }
+    /// 任务表显示名 (模型工具提交时换成工具名)
+    std::string name = "async";
 
     AsyncWorkKind kind = AsyncWorkKind::Agent;
 
@@ -123,9 +121,9 @@ struct AsyncWorkSpec : SubagentTask {
     std::vector<std::string>         mcpServers;
     std::vector<std::string>         skills;
     std::vector<std::string>         memoryFiles;
-    std::vector<std::string>         ragDocs;
-    std::string                      workDir;  ///< 空 = 跟随创建者
-    std::string                      language; ///< 空 = 跟随创建者
+    std::vector<std::string>         ragDocuments;
+    std::string                      workingDirectory; ///< 空 = 跟随创建者
+    std::string                      language;         ///< 空 = 跟随创建者
     std::vector<std::string>         permissionAllowPaths;
     std::vector<std::string>         permissionDenyPaths;
 

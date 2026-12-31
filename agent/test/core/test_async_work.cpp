@@ -908,10 +908,9 @@ asio::awaitable<void> test_interrupt_responders() {
     co_return;
 }
 
-/// 10. 子代理会话写入磁盘: 跟创建者的会话存储开关走
-/// - 创建者没开 `enableSessionStore`: 不产生会话目录, 结果不带会话 id
-/// - 创建者开了存储: 目录 = `{存储根}/{创建者会话 id}/agent/{asyncId}`,
-///   运行期间登记占用 (`存储根|asyncId`), 结束后释放; 结果末尾带会话标识行
+/// 10. 后台一次性子代理不写会话库: 创建者开了会话存储也不写入磁盘、不占存储
+/// - 创建者未开存储: 照常跑完, 结果没有会话标识行
+/// - 创建者开了存储: 存储根下没有该任务的会话目录, 运行期间也没有它的存储占用
 asio::awaitable<void> test_session_store_follows_creator() {
     // 创建者没开存储: 不写盘
     {
@@ -934,7 +933,6 @@ asio::awaitable<void> test_session_store_follows_creator() {
         }));
         const auto entry = fx->host->asyncWork().entryJson(asyncId);
         XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
-        // 没有会话库: 结果里没有会话标识行, 也没有存储占用
         XX_TEST_EXPECT_TRUE(
             entry.value("result", std::string{}).find("[agent session:") == std::string::npos
         );
@@ -953,7 +951,7 @@ asio::awaitable<void> test_session_store_follows_creator() {
     const std::string root = (baseDir / "sessions").string();
     std::filesystem::create_directories(root, ec);
 
-    // 创建者开了存储: 子代理的会话建在创建者会话目录下的 `agent/` 里
+    // 创建者开了存储: 一次性子代理仍不写库、不占存储
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx, 3, root));
     g_da_sim_delay_ms = 300;
@@ -966,57 +964,49 @@ asio::awaitable<void> test_session_store_follows_creator() {
     }));
     XX_TEST_EXPECT_FALSE(asyncId.empty());
 
-    // 运行期间登记了占用 (键带会话 id)
-    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        co_return co_await waitUntil([&] {
-            const auto owners = fx->host->sessionClaims().storeOwnersJson();
-            for (const auto& [key, value] : owners.items()) {
-                if (key.find(asyncId) != std::string::npos && !value.get<std::string>().empty()) {
-                    return true;
-                }
+    // 运行期间与结束后都没有以 asyncId 为会话 id 的存储占用
+    const auto ownsAsyncSession = [&fx, &asyncId]() {
+        const auto owners = fx->host->sessionClaims().storeOwnersJson();
+        const auto suffix = "|" + asyncId;
+        for (const auto& [key, value] : owners.items()) {
+            (void)value;
+            if (key.size() >= suffix.size()
+                && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                return true;
             }
-            return false;
-        });
-    }));
-
-    const auto sessionDb
-        = std::filesystem::path{root} / asyncId / "session.db";
+        }
+        return false;
+    };
+    bool ownsDuring = true;
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        co_return co_await waitUntil([&] {
-            std::error_code existsEc;
-            return std::filesystem::exists(sessionDb, existsEc);
-        });
+        ownsDuring = ownsAsyncSession();
+        co_return true;
     }));
+    XX_TEST_EXPECT_FALSE(ownsDuring);
 
-    // 等任务结束: 占用释放, 磁盘上的会话文件保留
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
             return fx->host->asyncWork().runningCount() == 0
                    && fx->host->asyncWork().queuedCount() == 0;
         });
     }));
-    // 子代理自己的会话占用已释放 (根 agent 自己占的整根保留到关闭)
-    {
-        const auto owners = fx->host->sessionClaims().storeOwnersJson();
-        const auto suffix = "|" + asyncId;
-        bool       owns   = false;
-        for (const auto& [key, value] : owners.items()) {
-            (void)value;
-            if (key.size() >= suffix.size()
-                && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0) {
-                owns = true;
-            }
-        }
-        XX_TEST_EXPECT_FALSE(owns);
-    }
+    bool ownsAfter = true;
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        ownsAfter = ownsAsyncSession();
+        co_return true;
+    }));
+    XX_TEST_EXPECT_FALSE(ownsAfter);
+
     const auto entry = fx->host->asyncWork().entryJson(asyncId);
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_TRUE(
-        entry.value("result", std::string{}).find("[agent session: " + asyncId + "]")
-        != std::string::npos
+        entry.value("result", std::string{}).find("[agent session:") == std::string::npos
     );
     std::error_code existsEc;
-    XX_TEST_EXPECT_TRUE(std::filesystem::exists(sessionDb, existsEc));
+    XX_TEST_EXPECT_FALSE(std::filesystem::exists(
+        std::filesystem::path{root} / asyncId / "session.db",
+        existsEc
+    ));
 
     g_da_sim_delay_ms = 0;
     std::filesystem::remove_all(baseDir, ec);
@@ -1164,7 +1154,7 @@ asio::awaitable<void> test_works_changed_notification() {
     co_return;
 }
 
-/// 10b. 同一创建者会话并发两个写盘后台任务: 各自占用自己的会话, 都能跑完
+/// 10b. 同一创建者会话并发两个后台一次性子代理: 都能跑完, 都不写会话库
 asio::awaitable<void> test_session_store_concurrent_subagents() {
 #if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
@@ -1211,33 +1201,28 @@ asio::awaitable<void> test_session_store_concurrent_subagents() {
         fx->host->asyncWork().entryJson(idB).value("state", std::string{}),
         std::string{"done"}
     );
-    // 两个任务各写各的会话目录
+    // 两个任务都不写会话库, 也不占存储
     std::error_code existsEc;
-    XX_TEST_EXPECT_TRUE(std::filesystem::exists(
+    XX_TEST_EXPECT_FALSE(std::filesystem::exists(
         std::filesystem::path{root} / idA / "session.db",
         existsEc
     ));
-    XX_TEST_EXPECT_TRUE(std::filesystem::exists(
+    XX_TEST_EXPECT_FALSE(std::filesystem::exists(
         std::filesystem::path{root} / idB / "session.db",
         existsEc
     ));
-    // 都结束后不再有子代理会话的占用 (根 agent 自己占的整根保留到关闭)
-    {
+    bool ownsAny = false;
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         const auto owners = fx->host->sessionClaims().storeOwnersJson();
-        bool       ownsA  = false;
-        bool       ownsB  = false;
         for (const auto& [key, value] : owners.items()) {
             (void)value;
-            const auto endsWith = [&key](const std::string& suffix) {
-                return key.size() >= suffix.size()
-                       && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0;
-            };
-            ownsA = ownsA || endsWith("|" + idA);
-            ownsB = ownsB || endsWith("|" + idB);
+            if (key.find(idA) != std::string::npos || key.find(idB) != std::string::npos) {
+                ownsAny = true;
+            }
         }
-        XX_TEST_EXPECT_FALSE(ownsA);
-        XX_TEST_EXPECT_FALSE(ownsB);
-    }
+        co_return true;
+    }));
+    XX_TEST_EXPECT_FALSE(ownsAny);
 
     g_da_sim_delay_ms = 0;
     std::filesystem::remove_all(baseDir, ec);

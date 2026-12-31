@@ -93,7 +93,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
         // 统一批量语义: {tasks: [...]} 数组, 每项一个子代理任务 (并行运行)
         for (const auto& t : arg["tasks"]) {
             batchReq.tasks.push_back(events::SubagentBatchItem{
-                .name = t.value("subagent", std::string{}),
+                .agentType    = t.value("subagent", std::string{}),
                 .systemPrompt = t.value("system_prompt", std::string{}),
                 .message      = t.value("message", std::string{}),
                 // 结构化消息原样转发 (同上下文模式): 中断参数携带完整消息前缀
@@ -101,9 +101,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
                                 ? std::optional<utilxx_base::Json>{t["messages"]}
                                 : std::nullopt,
                 // 指定运行 session (同上下文模式): 空时保持默认独立 subagent 线程
-                .sessionId = t.value("sessionId", std::string{}),
-                // 续跑已有子代理会话: 来自上一次结果里的 `[agent session: ...]`
-                .resumeSessionId = t.value("session_id", std::string{}),
+                .sameContextSessionId = t.value("sessionId", std::string{}),
                 // 工具策略 (无工具/继承父/自定义): 缺省不设置 (子代理默认全部)
                 .tools = (t.contains("tools") && t["tools"].is_array())
                              ? std::optional<utilxx_base::Json>{t["tools"]}
@@ -118,26 +116,21 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
                 .inheritRequestTools       = t.value("inherit_request_tools", false),
                 .toolExecutionDisabled     = t.value("disable_tool_execution", false),
                 // 环境继承 (插件/MCP/Skill/Memory): 缺省全关 = 轻量子代理
-                .inherit        = parseInheritArg(t),
+                .inherit = parseInheritArg(t),
                 // 任务结果标识: 缺省按任务序号生成默认值
                 .resultId = t.value("result_id", std::string{}),
-                // 异步派发: 派出去就继续, 结果经事件回到父会话
-                .async     = t.value("async", false),
-                .eventName = t.value("event_name", std::string{}),
             });
         }
     } else {
         // 单发参数格式兼容: 直接含 subagent 字段时包装为 1 个 task
         batchReq.tasks.push_back(events::SubagentBatchItem{
-            .name = arg.value("subagent", std::string{}),
+            .agentType    = arg.value("subagent", std::string{}),
             .systemPrompt = arg.value("system_prompt", std::string{}),
             .message      = arg.value("message", std::string{}),
             .messages     = (arg.contains("messages") && arg["messages"].is_array())
                                 ? std::optional<utilxx_base::Json>{arg["messages"]}
                                 : std::nullopt,
-            .sessionId    = arg.value("sessionId", std::string{}),
-            // 续跑已有子代理会话: 来自上一次结果里的 `[agent session: ...]`
-            .resumeSessionId = arg.value("session_id", std::string{}),
+            .sameContextSessionId = arg.value("sessionId", std::string{}),
             .tools        = (arg.contains("tools") && arg["tools"].is_array())
                                 ? std::optional<utilxx_base::Json>{arg["tools"]}
                                 : std::nullopt,
@@ -150,10 +143,8 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
             .inheritRequestTools       = arg.value("inherit_request_tools", false),
             .toolExecutionDisabled     = arg.value("disable_tool_execution", false),
             // 环境继承 (插件/MCP/Skill/Memory): 缺省全关 = 轻量子代理
-            .inherit = parseInheritArg(arg),
-            .resultId                  = interruptArg.resultId,
-            .async                     = arg.value("async", false),
-            .eventName                 = arg.value("event_name", std::string{}),
+            .inherit    = parseInheritArg(arg),
+            .resultId   = interruptArg.resultId,
         });
     }
     return batchReq;
@@ -196,8 +187,6 @@ asio::awaitable<agentxx::util::ToolResult>
         std::string                      message;
         std::optional<utilxx_base::Json> messages;
         std::string                      sessionId;
-        /// 续跑已有子代理会话: 空 = 新建独立子代理会话
-        std::string                      resumeSessionId;
         std::optional<utilxx_base::Json> tools;
         std::optional<bool>              enableSummarization;
         // 前缀复用与工具执行策略 (上下文压缩用); 缺省 false = 旧行为
@@ -213,7 +202,6 @@ asio::awaitable<agentxx::util::ToolResult>
         task.systemPrompt    = t.value("system_prompt", std::string{});
         task.message         = t.value("message", std::string{});
         task.sessionId       = t.value("sessionId", std::string{});
-        task.resumeSessionId = t.value("session_id", std::string{});
         task.resultId        = t.value("result_id", std::string{});
         if (t.contains("messages") && t["messages"].is_array()) {
             task.messages = t["messages"];
@@ -266,19 +254,6 @@ asio::awaitable<agentxx::util::ToolResult>
             if (task.subagent.empty()) {
                 throw std::invalid_argument{"Arg `subagent` is empty"};
             }
-            if (!task.resumeSessionId.empty()) {
-                // 续跑: 历史已在子代理会话里, 只能追加 message
-                if (task.messages.has_value()) {
-                    throw std::invalid_argument{
-                        "Arg `messages` cannot be combined with `session_id`"
-                    };
-                }
-                if (task.message.empty()) {
-                    throw std::invalid_argument{
-                        "Arg `message` is empty (required when `session_id` is given)"
-                    };
-                }
-            }
             if (task.message.empty() && !task.messages.has_value()) {
                 throw std::invalid_argument{"Arg `message` is empty (need `message` or `messages`)"
                 };
@@ -315,10 +290,6 @@ asio::awaitable<agentxx::util::ToolResult>
             // 指定运行 session (同上下文模式): 空时保持默认独立 subagent 线程
             if (!task.sessionId.empty()) {
                 t["sessionId"] = task.sessionId;
-            }
-            // 续跑已有子代理会话: 上次结果里附带的会话 id
-            if (!task.resumeSessionId.empty()) {
-                t["session_id"] = task.resumeSessionId;
             }
             // 工具策略 (无工具/继承父/自定义): 缺省不设置 (子代理默认全部)
             if (task.tools.has_value()) {

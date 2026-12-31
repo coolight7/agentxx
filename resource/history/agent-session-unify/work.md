@@ -11,7 +11,7 @@
       工厂用统一创建实现、`AsyncWorkSpec` 的 `workDir` 改名、插件 `submit_async_work` 删字段列表、
       TUI 种类筛选、会话库格式版本 meta 写具体值、范围里的文件路径）
 - [x] 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
-- [ ] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
+- [x] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
 - [ ] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
 - [ ] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
 - [ ] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
@@ -38,6 +38,46 @@
   - `agent/test/core/test_remote_agent.cpp`：新增用例 `test_subagent_session_runtime`
 - 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test remote_agent agent_host
   agent_session local_host_runtime session_sync` 全部通过（1152 项）
+
+## 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
+
+- 改动：
+  - `agent/lib/include/agentxx/base/session_kind.h`（新增）：`SessionKind`（`Agent` / `Subagent`）、
+    `sessionKindText` / `parseSessionKind`，从第 1 步的 `host_endpoint.h` 里挪出来供各处共用
+  - `agent/lib/include/agentxx/base/subagent_task.h`：`name` → `agentType`、`sessionId` →
+    `sameContextSessionId`；删 `resumeSessionId` / `async` / `eventName`
+  - `agent/lib/include/agentxx/event/events.h`：`ReqAgentRun` 扩展成创建与运行请求（`sessionKind` /
+    `enableSessionStore` / `acceptExternalInput` / `messages` / `sameContextSessionId` / `inherit` /
+    `model` / `systemPrompt` / `tools` / `enableSummarization` / `keepProvidedSystemMessage` /
+    `inheritRequestTools` / `toolExecutionDisabled` / `pluginMount` / `mcpServers` / `skills` /
+    `memoryFiles` / `ragDocuments` / `workingDirectory` / `language` / `permissionAllowPaths` /
+    `permissionDenyPaths`）；`RespSubagentBatchItem` 删 `started` / `asyncId` / `eventName` /
+    `subagent`
+  - `agent/lib/include/agentxx/agent/agent_host.h`、`agent/lib/src/agent/agent_host.cpp`：新增统一创建
+    实现 `createAgentSessionFromRequest`（返回 `CreatedAgentSession`）与 `spawnOneTask` 的请求转换；
+    `spawnOneTask` 去掉自己的存储、续跑与参数覆盖逻辑，结果不再带 `[agent session: <id>]`；
+    `spawnBatch` 删 `task.async` 分支；`createAgentSession` 改走统一实现（仍保留记录与驱动，第 3 步
+    再换）；删除 `applyAsyncWorkOverrides`；创建函数的字符串参数改为按值接收，避开协程参数悬空
+  - `agent/lib/include/agentxx/agent/async_work.h`：`AsyncWorkSpec` 暂留对 `SubagentTask` 的继承，
+    加独立 `name` 字段，`workDir` → `workingDirectory`、`ragDocs` → `ragDocuments`（第 5 步断开继承）
+  - `agent/lib/src/agent/async_work.cpp`：删结果末尾追加 `[agent session: <id>]` 与读取 `eventName`
+    的语句
+  - `agent/lib/src/tools/subagent.cpp`、`agent/lib/include/agentxx/tools/subagent.h`：删 `session_id`
+    续跑参数解析与校验、`renderSubagentStartedText`；`parseSubagentBatchFromInterrupt` 与批量参数
+    解析改用 `agentType` / `sameContextSessionId`
+  - `agent/lib/src/middlewares/summarization.cpp`：手动压缩的 `SubagentBatchItem` 改字段名
+  - `agent/lib/src/plugin/plugin_vtable_runtime.cpp`、`agent/lib/src/tools/async_tools.cpp`：跟着改字段名
+  - 测试：`test_agent_host.cpp`（新增 `test_host_subagent_permission_bubble`、
+    `test_host_oneoff_subagent_not_stored`，删异步权限用例与续跑用例，其余改字段名）；
+    `test_event_subagent.cpp`（删异步子代理用例，新增一次性子代理事件用例）；`test_subagent_tool.cpp`
+    （改字段名、删续跑校验与续跑断言）；`test_async_work.cpp`（两个子代理存储用例改为验证一次性
+    子代理不写库，待第 5 步处理）；`test_events.cpp`、`test_subagent_bus.cpp`、
+    `test_prompt_cache_prefix.cpp` 改字段名
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn events subagent_bus
+  event_subagent subagent_tool prompt_cache_prefix agent_host agent_session persist_semantics
+  async_work async_tools plugin_sdk plugin_agent_runtime control_commands local_host_runtime
+  session_sync summarization remote_agent agent toolcall_parallel cancel permission boundaries
+  config_keys session_persistence storage_consistency` 全部通过
 
 ## 现状调查与方案规划
 

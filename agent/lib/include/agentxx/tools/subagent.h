@@ -172,25 +172,6 @@ inline std::string
     return key;
 }
 
-/// 后台任务的受理提示 (工具结果文本)
-/// - 以 `Async work started` 开头 (不命中工具失败前缀)
-/// - 说清"结果落成事件值，并以事件投递回会话"，以及查询/等待/取消各自用哪个工具
-inline std::string renderSubagentStartedText(const events::RespSubagentBatchItem& item) {
-    const auto name = item.subagent.empty() ? std::string{"-"} : item.subagent;
-    const auto id   = item.asyncId.empty() ? item.resultId : item.asyncId;
-    return fmt::format(
-        "Async work started, id={} subagent={} event={}\n"
-        "The result is published as the value of event `{}` (field `asyncId` = {}) and is "
-        "delivered to this conversation when it finishes; `agentxx_async_query` reads the "
-        "task table, `agentxx_async_await` blocks for it now, `agentxx_async_manager` cancels it.",
-        id,
-        name,
-        item.eventName,
-        item.eventName,
-        id
-    );
-}
-
 /// 子代理结果末尾的会话标识行
 /// - agent 会话有自己的会话库时附在结果末尾; 调用方把 id 作为 `agentSessionId` 传回
 ///   `agentxx_agent_run` 即可续跑同一个会话
@@ -202,7 +183,6 @@ inline std::string renderAgentSessionFooter(std::string_view sessionId) {
 /// - 单任务返回纯文本, 多任务按任务顺序编号; 错误任务写入 {"error": ...}
 /// - 子代理会话 id 非空时: 正常结果末尾附 [renderAgentSessionFooter] 一行,
 ///   错误对象多一个 `sessionId` 字段 (调用方据此续跑)
-/// - 异步受理的任务写入 [renderSubagentStartedText] 的文本
 inline void buildSubagentResumeValues(
     utilxx_base::Json&               resumeValues,
     const events::RespSubagentBatch& batchResp,
@@ -215,9 +195,7 @@ inline void buildSubagentResumeValues(
         // 注意: 正常结果必须用圆括号直接初始化为标量字符串 (而非 {} 列表初始化,
         // 否则会命中 initializer_list 构造产生 ["content"] 数组包裹,
         // 破坏读取端 "单任务返回纯文本" 语义); 错误任务保持 {"error": ...} 对象
-        if (r.started) {
-            resumeValues[key] = renderSubagentStartedText(r);
-        } else if (r.hasError) {
+        if (r.hasError) {
             utilxx_base::Json err{{"error", std::string{r.errorMessage}}};
             if (!r.sessionId.empty()) {
                 // 会话库已建好 (只是运行失败): 带上会话 id, 调用方仍可续跑

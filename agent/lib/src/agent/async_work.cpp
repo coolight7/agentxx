@@ -1214,13 +1214,6 @@ asio::awaitable<void>
     if ((hasError || canceled) && content.empty()) {
         content = error.empty() ? std::string{"(no result)"} : error;
     }
-    // 子代理任务的结果末尾带上它的会话 id (与直接调用同一个格式): 调用方可据此续跑
-    if (!canceled && !result.sessionId.empty()) {
-        if (!content.empty()) {
-            content += "\n\n";
-        }
-        content += agentxx::tools::renderAgentSessionFooter(result.sessionId);
-    }
 
     finishEntry(
         entryId,
@@ -1284,7 +1277,6 @@ void AsyncWorkManager::finishEntry(
         name             = entry.name;
         queueKey         = entry.queueKey;
         sessionId        = entry.creatorSessionId;
-        eventName        = entry.internal.spec.eventName;
         notifyDelivery   = entry.internal.spec.notifyDelivery;
         creator          = entry.internal.creatorCtx.lock();
         onEvent          = entry.internal.spec.onEvent;

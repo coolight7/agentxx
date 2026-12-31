@@ -664,7 +664,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
     work.model            = text(spec->model);
     work.creatorSessionId = text(spec->session_id);
     work.queueKey         = text(spec->queue_key);
-    work.workDir          = text(spec->work_dir);
+    work.workingDirectory = text(spec->work_dir);
     work.language         = text(spec->language);
     work.notifyDelivery   = text(spec->notify_delivery);
     // 追加字段 (旧插件填短结构体时读不到): kind=tool 的工名与参数
@@ -742,7 +742,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
         {&spec->mcp_servers_json,   "mcp_servers_json",   &work.mcpServers  },
         {&spec->skills_json,        "skills_json",        &work.skills      },
         {&spec->memory_files_json,  "memory_files_json",  &work.memoryFiles },
-        {&spec->rag_docs_json,      "rag_docs_json",      &work.ragDocs     },
+        {&spec->rag_docs_json,      "rag_docs_json",      &work.ragDocuments },
         {&spec->permission_allow_json, "permission_allow_json", &work.permissionAllowPaths},
         {&spec->permission_deny_json,  "permission_deny_json",  &work.permissionDenyPaths },
     };

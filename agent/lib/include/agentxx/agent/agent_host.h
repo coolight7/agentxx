@@ -478,21 +478,64 @@ private:
         const std::string&              agentType
     );
 
+    /// 统一会话创建的结果 (派生 agent + 会话对象)
+    struct CreatedAgentSession {
+        std::shared_ptr<BaseAgent> agent;
+        std::shared_ptr<Session>   session;
+        /// 派生节点 id (AgentRegistry 里的那条)
+        std::string agentId;
+        /// 会话 id
+        std::string agentSessionId;
+        /// 目标 agent 模板名
+        std::string agentType;
+        /// 会话存储根 (空 = 只在内存)
+        std::string storeRoot;
+        /// 同上下文模式 (会话 id 是父会话 id)
+        bool sameContext = false;
+        /// 可寻址的会话 (接受外部输入: 建会话运行时并登记)
+        bool addressable = false;
+        /// 一次性子代理的 HIL 是否冒泡到父会话总线 (父会话不在时按拒绝)
+        bool hilBubbled = false;
+    };
+
+    /// 统一会话创建 (所有入口共用这一份: 模型工具 / 代码 / 插件 / 一次性子代理)
+    /// - `req`: 创建与运行请求 (字段决定派生配置 / 工具策略 / 存储 / 会话总线)
+    /// - `agentType`: 目标 agent 模板名 (非空)
+    /// - `requestedSessionId`: 指定的会话 id (空 = 生成)
+    /// - `callerCtx`: 创建者上下文 (空 = 用根上下文; 配置仍可用 `baseConfig`)
+    /// - `callerSessionId`: 创建者会话 id (用量记账 / 共享存储 / 工作目录继承)
+    /// - `baseConfig`: 显式基准配置 (后台任务快照; 空 = callerCtx 的配置)
+    /// - `creatorAgentIdHint`: 节点登记的创建者节点 id (空 = callerCtx->agentId)
+    /// - `interruptPolicy`: 一次性子代理的权限/中断策略 (可寻址会话不看它)
+    /// - `error`: 失败原因
+    /// - 参数按值接收: 协程挂起后调用方传的临时量已被销毁, 引用会悬空
+    asio::awaitable<std::shared_ptr<CreatedAgentSession>> createAgentSessionFromRequest(
+        events::ReqAgentRun           req,
+        std::string                   agentType,
+        std::string                   requestedSessionId,
+        std::shared_ptr<AgentContext> callerCtx,
+        std::string                   callerSessionId,
+        std::shared_ptr<AgentConfig>  baseConfig,
+        std::string                   creatorAgentIdHint,
+        AsyncInterruptPolicy          interruptPolicy,
+        std::string&                  error
+    );
+
     /// 新建一个 agent 会话记录 (派生 agent + 会话 + 服务登记); 失败返回空并写 error
     asio::awaitable<std::shared_ptr<AgentSessionRecord>> createAgentSession(
-        const std::string&            agentType,
-        const std::string&            requestedSessionId,
-        const std::shared_ptr<AgentContext>& callerCtx,
-        const std::string&            callerSessionId,
+        std::string                   agentType,
+        std::string                   requestedSessionId,
+        std::shared_ptr<AgentContext> callerCtx,
+        std::string                   callerSessionId,
         std::string&                  error
     );
 
     /// 从会话库加载一个已有的 agent 会话 (已回收或重启后的冷会话)
     asio::awaitable<std::shared_ptr<AgentSessionRecord>> loadAgentSession(
-        const std::string&            agentSessionId,
-        const std::string&            agentType,
-        const std::shared_ptr<AgentContext>& callerCtx,
-        const std::string&            callerSessionId,
+        std::string                   agentSessionId,
+        std::string                   agentType,
+        std::shared_ptr<AgentContext> callerCtx,
+        std::string                   callerSessionId,
         std::string&                  error
     );
 

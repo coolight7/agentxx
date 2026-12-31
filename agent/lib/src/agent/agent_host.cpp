@@ -61,83 +61,15 @@ agentxx::middleware::PermissionMiddlewareHandle*
     return nullptr;
 }
 
-/// 把后台任务的提交快照写成派生配置
-/// - 只在快照里写了的时候覆盖 (空 = 与现状子代理一致: 只有内置工具)
-/// - 不读父上下文: 创建者先销毁也能跑
-void applyAsyncWorkOverrides(
-    const agentxx::agent::AsyncWorkSpec& spec,
-    agentxx::agent::AgentConfig&         subCfg
-) {
-    using namespace agentxx::agent;
-
-    // 模型: 空 = 创建者的 subagent 模型 (makeSubagentConfig 已处理)
-    // - 指定了就用它, 并把 agent 的固定模型一并换成这一条 (上下文上限等按它算)
-    if (!spec.model.empty()) {
-        subCfg.currentModelName = spec.model;
-        const auto it = subCfg.availableModels.find(spec.model);
-        if (it != subCfg.availableModels.end()) {
-            subCfg.model = it->second;
-        }
+/// 会话存储根候选 (不看创建者的存储开关: 请求显式要求会话存储时用)
+std::string sessionStoreRootCandidateOf(const agentxx::agent::AgentConfig& config) {
+    if (!config.sessionStoreDirectory.empty()) {
+        return config.sessionStoreDirectory;
     }
-    if (!spec.workDir.empty()) {
-        subCfg.workDir = spec.workDir;
+    if (!config.dataDir.empty()) {
+        return agentxx::agent::AgentConfigStatic::getSessionsDir(config.dataDir);
     }
-    if (!spec.language.empty()) {
-        subCfg.language         = normalizeLanguage(spec.language);
-        subCfg.languageExplicit = true;
-    }
-
-    // 插件挂载 (与 yaml `plugin.mount` 同构; 解析规则与运行期插件配置共用一份)
-    if (spec.plugins.has_value()) {
-        std::string err;
-        if (!applyPluginMountJson(subCfg, *spec.plugins, /*strict=*/false, &err)) {
-            XX_LOGW("async work: invalid plugin mount ({}), ignored", err);
-        }
-    }
-
-    // MCP: 字符串写法 `namespace=url` 或纯 url (命名空间由 url 推导)
-    if (!spec.mcpServers.empty()) {
-        subCfg.mcpServerUrls.clear();
-        for (const auto& raw : spec.mcpServers) {
-            if (raw.empty()) {
-                continue;
-            }
-            std::string     ns;
-            McpServerConfig server;
-            if (!parseMcpServerEntry(raw, ns, server)) {
-                XX_LOGW("async work: invalid mcp server entry `{}`, skipped", raw);
-                continue;
-            }
-            subCfg.mcpServerUrls[ns] = std::move(server);
-        }
-    }
-
-    // Skill / Memory / RAG 与权限边界 (只追加, 不覆盖创建者已有规则)
-    for (const auto& path : spec.skills) {
-        if (!path.empty()) {
-            subCfg.skillDirPaths.push_back(path);
-        }
-    }
-    for (const auto& path : spec.memoryFiles) {
-        if (!path.empty()) {
-            subCfg.memoryFilePaths.push_back(path);
-        }
-    }
-    for (const auto& path : spec.ragDocs) {
-        if (!path.empty()) {
-            subCfg.ragDocsPaths.push_back(path);
-        }
-    }
-    for (const auto& path : spec.permissionAllowPaths) {
-        if (!path.empty()) {
-            subCfg.permissionAllowPaths.push_back(path);
-        }
-    }
-    for (const auto& path : spec.permissionDenyPaths) {
-        if (!path.empty()) {
-            subCfg.permissionDenyPaths.push_back(path);
-        }
-    }
+    return {};
 }
 
 /// 会话存储根 (所有会话的 session.db 都放在这一层的各自子目录里)
@@ -148,13 +80,7 @@ std::string sessionStoreRootOf(const agentxx::agent::AgentConfig& config) {
     if (!config.enableSessionStore) {
         return {};
     }
-    if (!config.sessionStoreDirectory.empty()) {
-        return config.sessionStoreDirectory;
-    }
-    if (!config.dataDir.empty()) {
-        return agentxx::agent::AgentConfigStatic::getSessionsDir(config.dataDir);
-    }
-    return {};
+    return sessionStoreRootCandidateOf(config);
 }
 
 /// 把子代理的模型固定到它的会话上
@@ -351,7 +277,7 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
                     .cancelToken     = req.cancelToken,
                     .tasks           = {
                         events::SubagentBatchItem{
-                            .name = req.name,
+                            .agentType   = req.name,
                             .systemPrompt = req.systemPrompt,
                             .message      = req.message,
                             .resultId     = "",
@@ -1032,6 +958,552 @@ void AgentHost::publishDone(
     asio::co_spawn(hostBus_->executor(), std::move(task), asio::detached);
 }
 
+asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
+    AgentHost::createAgentSessionFromRequest(
+        events::ReqAgentRun           req,
+        std::string                   agentType,
+        std::string                   requestedSessionId,
+        std::shared_ptr<AgentContext> callerCtx,
+        std::string                   callerSessionId,
+        std::shared_ptr<AgentConfig>  baseConfig,
+        std::string                   creatorAgentIdHint,
+        AsyncInterruptPolicy          interruptPolicy,
+        std::string&                  error
+    ) {
+    // 父配置取**发起请求那一个根 / 那个创建者**的: 多根时子代理的工具继承/记账/提示词
+    // 都该跟随它所在的根, 不能一律用内置根
+    // - 后台任务带提交快照 (baseConfig): 创建者已销毁也能派生
+    auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
+    std::shared_ptr<AgentConfig> parentConfig
+        = baseConfig ? baseConfig : (requestCtx ? requestCtx->agentConfig : nullptr);
+    if (!parentConfig) {
+        error = "AgentHost: root agent not attached, cannot derive agent session config";
+        co_return nullptr;
+    }
+
+    // 可寻址会话: 接受外部输入 (建运行时并登记); 一次性子代理为 false
+    const bool addressable = req.acceptExternalInput.value_or(true);
+    // 同上下文模式: 会话 id 是父会话 id (子代理与父会话共享上下文前缀与模型)
+    const bool sameContext = !req.sameContextSessionId.empty();
+
+    // ---- 环境继承 (插件 / MCP / Skill / Memory / RAG) ----
+    // - 缺省全继承 (与 agentxx_agent_run 同一套工具)
+    // - 委派请求显式给 none() 时是轻量子代理 (只有内置 / 中间件工具)
+    // - 「无工具运行」(tools=[] / toolExecutionDisabled, 如上下文压缩) 不挂插件:
+    //   挂了也用不上, 只是白白多一次 N 个插件的 mount
+    SubagentInherit inherit = req.inherit.value_or(SubagentInherit::full());
+    if (inherit.plugins) {
+        const bool noTools = req.toolExecutionDisabled
+                             || (req.tools.has_value() && req.tools->is_array()
+                                 && req.tools->empty());
+        if (noTools) {
+            inherit.plugins = false;
+        }
+    }
+    auto subCfg = makeSubagentConfig(parentConfig, inherit);
+    if (inherit.any()) {
+        XX_LOGI(
+            "createAgentSession `{}`: inherit plugins={} mcp={} skills={} memory={} rag={}",
+            agentType,
+            inherit.plugins,
+            inherit.mcp,
+            inherit.skills,
+            inherit.memory,
+            inherit.rag
+        );
+    }
+
+    // ---- 工作目录继承: 跟随父会话当前生效的工作目录 ----
+    // - 生效值 = worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir
+    //   (见 AgentContext::getSessionWorkDir); 文件工具的相对路径解析、权限路径
+    //   规范化与子进程 cwd 都落在这里
+    // - 请求里的 workingDirectory 非空时在后面覆盖: 创建者先销毁也能沿用提交时的工作目录
+    if (requestCtx) {
+        const auto effectiveWorkDir = requestCtx->getSessionWorkDir(callerSessionId);
+        if (!effectiveWorkDir.empty()) {
+            subCfg->workDir = effectiveWorkDir;
+        }
+        // worktree 绑定: 除工作目录外还记下继承标记, 提示词中间件据此注入
+        // "继承隔离" 提醒 (避免子代理再创建嵌套 worktree 或改写主检出)
+        auto parentSession
+            = requestCtx->sessions ? requestCtx->sessions->get(callerSessionId) : nullptr;
+        if (parentSession && !parentSession->getWorktreeBinding().path.empty()) {
+            subCfg->overrides.inheritedWorktreePath = parentSession->getWorktreeBinding().path;
+        }
+    }
+
+    // ---- 请求里的配置覆盖 (模型 / 工作目录 / 语言 / 挂载 / 权限路径) ----
+    if (!req.model.empty()) {
+        subCfg->currentModelName = req.model;
+        const auto it = subCfg->availableModels.find(req.model);
+        if (it != subCfg->availableModels.end()) {
+            subCfg->model = it->second;
+        }
+    }
+    if (!req.workingDirectory.empty()) {
+        subCfg->workDir = req.workingDirectory;
+    }
+    if (!req.language.empty()) {
+        subCfg->language         = normalizeLanguage(req.language);
+        subCfg->languageExplicit = true;
+    }
+    // 插件挂载 (与 yaml `plugin.mount` 同构; 解析规则与运行期插件配置共用一份)
+    if (req.pluginMount.has_value()) {
+        std::string err;
+        if (!applyPluginMountJson(*subCfg, *req.pluginMount, /*strict=*/false, &err)) {
+            XX_LOGW("agent session: invalid plugin mount ({}), ignored", err);
+        }
+    }
+    // MCP: 字符串写法 `namespace=url` 或纯 url (命名空间由 url 推导)
+    if (!req.mcpServers.empty()) {
+        subCfg->mcpServerUrls.clear();
+        for (const auto& raw : req.mcpServers) {
+            if (raw.empty()) {
+                continue;
+            }
+            std::string     ns;
+            McpServerConfig server;
+            if (!parseMcpServerEntry(raw, ns, server)) {
+                XX_LOGW("agent session: invalid mcp server entry `{}`, skipped", raw);
+                continue;
+            }
+            subCfg->mcpServerUrls[ns] = std::move(server);
+        }
+    }
+    // Skill / Memory / RAG 与权限边界 (只追加, 不覆盖创建者已有规则)
+    for (const auto& path : req.skills) {
+        if (!path.empty()) {
+            subCfg->skillDirPaths.push_back(path);
+        }
+    }
+    for (const auto& path : req.memoryFiles) {
+        if (!path.empty()) {
+            subCfg->memoryFilePaths.push_back(path);
+        }
+    }
+    for (const auto& path : req.ragDocuments) {
+        if (!path.empty()) {
+            subCfg->ragDocsPaths.push_back(path);
+        }
+    }
+    for (const auto& path : req.permissionAllowPaths) {
+        if (!path.empty()) {
+            subCfg->permissionAllowPaths.push_back(path);
+        }
+    }
+    for (const auto& path : req.permissionDenyPaths) {
+        if (!path.empty()) {
+            subCfg->permissionDenyPaths.push_back(path);
+        }
+    }
+
+    // ---- 工具策略 (无工具 / 继承父 / 自定义白名单) ----
+    // - 白名单非空即过滤 (AgentConfig::toolWhitelist)
+    // - `[]` = 无工具: 请求里不放任何工具定义, 同时不执行工具
+    const bool noToolsRequested
+        = req.tools.has_value() && req.tools->is_array() && req.tools->empty();
+    if (req.tools.has_value()) {
+        if (req.tools->is_array()) {
+            subCfg->toolWhitelist.clear();
+            if (req.tools->empty()) {
+                // []: 无工具 (纯文本回答)
+                subCfg->overrides.requestToolsOverride
+                    = std::make_shared<const std::vector<neograph::ChatTool>>();
+                subCfg->overrides.toolExecutionDisabled = true;
+                XX_LOGD("createAgentSession `{}`: tool policy = none", agentType);
+            } else if (req.tools->size() == 1 && (*req.tools)[0].is_string()
+                       && (*req.tools)[0].get<std::string>() == "*") {
+                // ["*"]: 全部继承父 agent 工具 (解析为父工具名白名单;
+                // 未创建的父工具名自然跳过, 不报错)
+                if (requestCtx) {
+                    subCfg->toolWhitelist = requestCtx->toolNames;
+                }
+                XX_LOGD(
+                    "createAgentSession `{}`: tool policy = inherit parent ({} tools)",
+                    agentType,
+                    subCfg->toolWhitelist.size()
+                );
+            } else {
+                // [name, ...]: 自定义白名单
+                for (const auto& item : *req.tools) {
+                    if (item.is_string()) {
+                        subCfg->toolWhitelist.push_back(item.get<std::string>());
+                    }
+                }
+                XX_LOGD(
+                    "createAgentSession `{}`: tool policy = custom ({} tools)",
+                    agentType,
+                    subCfg->toolWhitelist.size()
+                );
+            }
+        } else {
+            XX_LOGW("createAgentSession `{}`: invalid `tools` (not array), ignored", agentType);
+        }
+    } else if (addressable && !sameContext && requestCtx) {
+        // 会话入口未指定工具策略: 与创建者同一套工具名表
+        subCfg->toolWhitelist = requestCtx->toolNames;
+    }
+
+    // ---- 上下文压缩开关 (缺省跟随派生配置) ----
+    if (req.enableSummarization.has_value()) {
+        subCfg->enableSummarization = *req.enableSummarization;
+        XX_LOGD(
+            "createAgentSession `{}`: enableSummarization = {}",
+            agentType,
+            *req.enableSummarization
+        );
+    }
+
+    // ---- 同上下文运行: 前缀复用与工具执行策略 ----
+    // - inheritRequestTools: 继承父会话上一次请求的工具定义 (请求前缀一致)
+    // - toolExecutionDisabled: 本次运行不执行任何工具 (工具定义只用于保持前缀一致)
+    if (sameContext) {
+        subCfg->overrides.toolExecutionDisabled = req.toolExecutionDisabled;
+        if (req.inheritRequestTools && requestCtx) {
+            auto parentTools = requestCtx->lastRequestTools;
+            if (parentTools && !parentTools->empty()) {
+                // 继承时父工具定义必须原样出现在请求里 (数量/顺序/内容逐字节一致),
+                // 因此不再按白名单过滤: 子代理本来也不执行工具
+                subCfg->toolWhitelist.clear();
+                subCfg->overrides.requestToolsOverride = std::move(parentTools);
+                XX_LOGD(
+                    "createAgentSession `{}`: inherit request tools ({} definitions)",
+                    agentType,
+                    subCfg->overrides.requestToolsOverride->size()
+                );
+            } else {
+                // 捕获不到 (进程刚启动 / 没有历史请求): 退回旧行为, 不承诺命中
+                XX_LOGD(
+                    "createAgentSession `{}`: no captured request tools, inherit skipped",
+                    agentType
+                );
+            }
+        }
+    }
+    // `tools: []` 的"不执行工具"不能被同上下文开关覆盖
+    if (noToolsRequested) {
+        subCfg->overrides.toolExecutionDisabled = true;
+    }
+
+    // ---- 系统提示词 ----
+    // - 可寻址会话: agent 模板自带提示词优先, 其次请求指定, 再次沿用创建者会话的提示词
+    // - 一次性子代理: 沿用请求的 systemPrompt (同上下文或给了 systemPrompt 才保留)
+    std::string sessionPrompt;
+    if (addressable) {
+        const AgentTypeSpec* typeSpec = (requestCtx && requestCtx->agentTypes)
+                                            ? requestCtx->agentTypes->find(agentType)
+                                            : nullptr;
+        const std::string callerPrompt
+            = requestCtx ? tools::callerSystemPrompt(requestCtx, callerSessionId) : std::string{};
+        const std::string templatePrompt = typeSpec ? typeSpec->systemPrompt : std::string{};
+        if (!templatePrompt.empty()) {
+            sessionPrompt = templatePrompt;
+        } else if (!req.systemPrompt.empty()) {
+            sessionPrompt = req.systemPrompt;
+        } else {
+            sessionPrompt = callerPrompt;
+        }
+        subCfg->overrides.keepProvidedSystemMessage = !sessionPrompt.empty();
+    } else {
+        subCfg->overrides.keepProvidedSystemMessage
+            = req.keepProvidedSystemMessage && (sameContext || !req.systemPrompt.empty());
+    }
+
+    // ---- 会话存储 ----
+    // - 一次性子代理: 不写会话库
+    // - 同上下文: 与父会话共用会话 id, 不建自己的库
+    // - 其余: enableSessionStore 为空跟随创建者; 显式 true 时用创建者数据目录的会话根
+    std::string storeRoot;
+    bool        enableStore = false;
+    if (addressable && !sameContext) {
+        if (!req.enableSessionStore.has_value()) {
+            storeRoot   = sessionStoreRootOf(*parentConfig);
+            enableStore = !storeRoot.empty();
+        } else if (*req.enableSessionStore) {
+            storeRoot = sessionStoreRootCandidateOf(*parentConfig);
+            if (storeRoot.empty()) {
+                error = "AgentHost: session store root is unavailable (creator config has no "
+                        "data directory)";
+                co_return nullptr;
+            }
+            enableStore = true;
+        }
+    }
+    subCfg->enableSessionStore = enableStore;
+    if (enableStore) {
+        subCfg->sessionStoreDirectory = storeRoot;
+    } else {
+        subCfg->sessionStoreDirectory.clear();
+    }
+
+    // 配置在构造实例时移动给 agent: 之后要读的字段先抄下来
+    const std::string configModelName = subCfg->model.name;
+
+    // 与根 agent 同一条构造路径: 共用容器的 io_context, 事件总线也建在它上面
+    // (自建的 io_context 从不 run, 投到总线 executor 上的任务永远不会执行)
+    auto agent = createAgentInstance(
+        std::move(subCfg),
+        ioCtx_,
+        std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor())
+    );
+    if (!agent) {
+        error = "AgentHost: failed to create agent session instance";
+        co_return nullptr;
+    }
+    auto subCtx = agent->getContext();
+    if (!subCtx) {
+        error = "AgentHost: agent session context is null";
+        co_return nullptr;
+    }
+    // 共享基础设施 (线程池 / 容器引用 / 模型注册表 / 插件管理器): 与根走同一个入口
+    injectShared(subCtx);
+
+    // 事件中心: 与父 agent 看同一张事件表 (主↔子协作靠事件名约定)
+    if (!subCtx->eventHub && requestCtx && requestCtx->eventHub) {
+        subCtx->eventHub = requestCtx->eventHub;
+    }
+
+    // 用量记账目标: 子代理的模型调用计入父会话 (用户看的会话与用量记录都是父会话)
+    // - 创建者上下文不在时 (后台任务在创建者销毁后) 记不下来
+    if (requestCtx) {
+        if (requestCtx->usageAccountSessions) {
+            subCtx->usageAccountSessions  = requestCtx->usageAccountSessions;
+            subCtx->usageAccountSessionId = requestCtx->usageAccountSessionId;
+        } else if (requestCtx->sessions) {
+            subCtx->usageAccountSessions  = requestCtx->sessions;
+            subCtx->usageAccountSessionId = callerSessionId;
+        }
+    }
+
+    // 会话树共用一份共享存储: 子代理写入的长内容落到父会话的库, 两边按同一个句柄
+    // 都能读到 (文本从子代理回到父会话时句柄仍然有效)
+    if (requestCtx && requestCtx->store) {
+        subCtx->store = requestCtx->store->forSessionTree(callerSessionId);
+    }
+
+    // 唯一运行 id 与 session id
+    const auto agentId = nextAgentId();
+    subCtx->agentId    = agentId;
+    std::string agentSessionId;
+    if (sameContext) {
+        // 同上下文模式: 子代理直接运行在指定 session (与父会话同 session), 共享上下文前缀
+        agentSessionId = req.sameContextSessionId;
+    } else if (addressable) {
+        agentSessionId = requestedSessionId.empty()
+                             ? fmt::format("agent_{}_{}_{}", agentType, agentId, agentIdSeq_)
+                             : requestedSessionId;
+    } else {
+        agentSessionId
+            = fmt::format("subagent_{}_{}_{}", agentType, agentId, agentIdSeq_);
+    }
+
+    // 会话存储独占: 创建者没开存储时直接通过; 开了存储时
+    // 同一个 (存储根, 会话) 已被别的 agent 占用就拒绝派生 (否则写库时会静默串数据)
+    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId, agentSessionId)) {
+        error = requestedSessionId.empty()
+                    ? fmt::format(
+                          "AgentHost: session store root already opened by another agent, "
+                          "refusing to spawn `{}`",
+                          agentId
+                      )
+                    : fmt::format("Agent session `{}` is busy (already running)", agentSessionId);
+        co_return nullptr;
+    }
+
+    // 注册节点 (平等成员; 父为创建者节点)
+    // - 拿不到创建者节点时退回主根; 都没有就留空 (不写死 "root":
+    //   自动 id 的根是 `ext:<owner>:<n>`, 写死会挂到不存在的父上)
+    std::string parentAgentId;
+    if (!creatorAgentIdHint.empty() && registry_.contains(creatorAgentIdHint)) {
+        parentAgentId = creatorAgentIdHint;
+    } else if (requestCtx && !requestCtx->agentId.empty()
+               && registry_.contains(requestCtx->agentId)) {
+        parentAgentId = requestCtx->agentId;
+    } else {
+        parentAgentId = primaryRootAgentId();
+    }
+    auto node           = std::make_shared<AgentNode>();
+    node->agentId       = agentId;
+    node->name          = agentType;
+    node->parentAgentId = std::move(parentAgentId);
+    node->sessionId     = agentSessionId;
+    node->depth         = 0;
+    node->agent         = agent;
+    registry_.insert(node);
+
+    // 子 agent 的总线上也注册 agent 会话服务 (它在工具里也能建 / 查 agent 会话)
+    registerAgentService(subCtx);
+
+    // ---- 子代理委派总线 registerServer (扁平化核心) ----
+    // 子代理作用域内的 "subagent" 中断 (嵌套委派) 经本总线请求,
+    // 与根委派完全同路径; agent 节点容器是唯一 spawn 服务者, 取消级联
+    // 在此统一执行
+    // - handler 捕获弱引用 (parentCtx weak): 避免 ctx->bus -> registerServer
+    //   handler -> ctx 的 shared_ptr 循环引用 (子代理回收时总线随 ctx
+    //   析构, 无悬空)
+    if (subCtx->bus) {
+        std::weak_ptr<AgentContext> parentCtxWeak = subCtx;
+        std::string                 nestedParentSession = agentSessionId;
+        std::weak_ptr<AgentHost>    selfWeak            = weak_from_this();
+        subCtx->bus
+            ->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
+                events::Topic::Subagent
+            )
+            .registerServer(
+                [selfWeak, parentCtxWeak, nestedParentSession](
+                    const events::ReqSubagentBatch& batchReq,
+                    size_t
+                ) -> asio::awaitable<events::RespSubagentBatch> {
+                    auto ptr = selfWeak.lock();
+                    if (!ptr) {
+                        co_return events::RespSubagentBatch{};
+                    }
+                    // 防御: 父会话 id 由本层固定 (不被外部构造的请求改写)
+                    auto r            = batchReq;
+                    r.parentSessionId = nestedParentSession;
+                    // 嵌套委派时父上下文是上一级子代理 (HIL 继承查找用)
+                    co_return co_await ptr->spawnBatch(r, parentCtxWeak.lock());
+                }
+            );
+    }
+
+    bool initOk = co_await agentxx::util::catchErrorAsync<bool>(
+        [&]() -> asio::awaitable<bool> {
+            co_await agent->init();
+            co_return true;
+        },
+        [&](std::string errmsg) -> asio::awaitable<bool> {
+            error = fmt::format("AgentHost: agent session init failed: {}", errmsg);
+            co_return false;
+        }
+    );
+    if (!initOk) {
+        registry_.remove(agentId);
+        sessionClaims_.releaseStoreRoot(agentId);
+        co_return nullptr;
+    }
+
+    // 继承创建者的运行时权限状态: 记住的规则、完全授权、会话工作区隔离
+    if (requestCtx) {
+        auto* parentPermission = findPermissionMiddleware(requestCtx);
+        auto* childPermission  = findPermissionMiddleware(subCtx);
+        if (parentPermission != nullptr && childPermission != nullptr) {
+            childPermission->inheritRuntimeStateFrom(
+                *parentPermission,
+                callerSessionId,
+                agentSessionId
+            );
+        }
+    }
+
+    auto session = subCtx->getSession(agentSessionId);
+    if (!session) {
+        error = fmt::format("AgentHost: agent session `{}` is unavailable", agentSessionId);
+        registry_.remove(agentId);
+        sessionClaims_.releaseStoreRoot(agentId);
+        co_return nullptr;
+    }
+    session->bindIoThread();
+
+    // 模型在创建时固定: 不交给 llm 节点按"会话没选模型 → 共享表默认值"解析
+    // - 同上下文模式例外: 按父会话模型覆盖 (前缀缓存要求)
+    const std::string modelName = !req.model.empty() ? req.model : configModelName;
+    if (!sameContext) {
+        pinSubagentModelName(subCtx, session, agentType, modelName);
+    }
+
+    bool hilBubbled = false;
+    if (addressable) {
+        // 会话总线 (中断 / 权限应答和事件投递都走它)
+        if (!session->bus) {
+            session->bus = std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor());
+        }
+        registerAgentSessionInterruptResponders(session, agentId, agentSessionId, agentType);
+    } else {
+        // ---- HIL / 权限策略 (一次性子代理) ----
+        // - `bubble` (默认): 子会话共享父会话的总线, 询问冒泡到创建者会话
+        //   (父 IO 已在该总线上注册 interrupt/permission 处理器); HIL 超时取
+        //   父会话 IO 端点的配置, 由派生方传给 AgentRunner
+        // - `deny` / `allow`: 不冒泡, 在本会话自己的总线上注册固定应答器
+        // - `bubble` 但创建者会话已销毁: 无人可问, 按 `deny` 处理
+        if (!callerSessionId.empty() && interruptPolicy == AsyncInterruptPolicy::Bubble
+            && requestCtx && requestCtx->sessions) {
+            auto parentSession = requestCtx->sessions->get(callerSessionId);
+            if (parentSession) {
+                session->bus = parentSession->bus;
+                hilBubbled   = true;
+                if (sameContext) {
+                    // 同上下文模式: 强制使用父会话当前模型 (忽略 subagentModel),
+                    // 与父会话相同模型 + 相同 session + 相同上下文前缀,
+                    // 三条件共同保证命中 provider KV/prefix cache
+                    session->setModelName(parentSession->getModelName());
+                }
+            }
+        }
+        if (!hilBubbled) {
+            // 策略指定不冒泡, 或创建者已销毁: 固定作答 (创建者已销毁也按 deny)
+            const auto effective = interruptPolicy == AsyncInterruptPolicy::Allow
+                                       ? AsyncInterruptPolicy::Allow
+                                       : AsyncInterruptPolicy::Deny;
+            if (interruptPolicy == AsyncInterruptPolicy::Bubble) {
+                XX_LOGW(
+                    "[subagent] `{}` ({}): creator session `{}` is gone, HIL falls back to deny",
+                    agentType,
+                    agentSessionId,
+                    callerSessionId
+                );
+            }
+            // 会话总线可能还没建 (正常由跑轮次时创建): 这里先建一份,
+            // 后续跑轮次看到非空就直接用
+            if (!session->bus) {
+                session->bus
+                    = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
+            }
+            installAsyncInterruptResponders(session->bus, effective);
+        }
+    }
+
+    // 会话库 meta: 列表索引按它们记种类与模板名
+    if (addressable && !sameContext && enableStore) {
+        session->setMetaText(session_store_detail::kMetaAgentType, agentType);
+    }
+
+    // 新会话: 写入手头的系统提示词 (模板提供的优先, 其次请求指定, 否则用调用会话的),
+    // 要求原样保留
+    if (addressable && requestedSessionId.empty() && !sameContext && !sessionPrompt.empty()
+        && session->messages().empty()) {
+        neograph::ChatMessage sys;
+        sys.role    = "system";
+        sys.content = sessionPrompt;
+        session->setSystemMessage(std::move(sys), false);
+    }
+
+    // 从会话库加载时: 把之前留下的待处理中断恢复回来 (按原截止时间计时)
+    if (addressable && !requestedSessionId.empty()) {
+        interrupts_->restoreSession(session);
+    }
+
+    auto created                 = std::make_shared<CreatedAgentSession>();
+    created->agent               = agent;
+    created->session             = session;
+    created->agentId             = agentId;
+    created->agentSessionId      = agentSessionId;
+    created->agentType           = agentType;
+    created->storeRoot           = storeRoot;
+    created->sameContext         = sameContext;
+    created->addressable         = addressable;
+    created->hilBubbled          = hilBubbled;
+    XX_LOGI(
+        "AgentHost: agent session `{}` created (agentId={} type={} kind={} store={})",
+        agentSessionId,
+        agentId,
+        agentType,
+        addressable ? "session" : "one-off",
+        storeRoot.empty() ? "memory" : storeRoot
+    );
+    co_return created;
+}
+
 asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     const SubagentTask&                           task,
     std::string_view                              parentSessionId,
@@ -1048,383 +1520,72 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         };
     }
 
-    const auto& subagentName = task.name;
-
-    // ---- 独立 agent 构造 (与根 agent 平等) ----
-    // 父配置取**发起请求那一个根**的: 多根时子代理的工具继承/记账/提示词
-    // 都该跟随它所在的根, 不能一律用内置根
-    // - 异步任务带提交快照 (spec->baseConfig): 创建者已销毁也能派生
-    auto requestCtx = parentAgentCtx ? parentAgentCtx
-                                     : (rootAgent_ ? rootAgent_->getContext() : nullptr);
-    std::shared_ptr<AgentConfig> parentConfig
-        = (spec && spec->baseConfig)
-              ? spec->baseConfig
-              : (requestCtx ? requestCtx->agentConfig : nullptr);
-    if (!parentConfig) {
-        co_return events::RespSubagentBatchItem{
-            .resultId     = task.resultId,
-            .hasError     = true,
-            .errorMessage = "AgentHost: root agent not attached, cannot derive subagent config",
-        };
-    }
-    // ---- 环境继承 (插件 / MCP / Skill / Memory / RAG) ----
-    // - 缺省全关 = 轻量子代理 (只有内置/中间件工具)
-    // - `agentxx_agent_run` 建的 agent 会话带 full(): 与主会话加同一批插件与资源,
-    //   于是插件工具、MCP 工具、Skill/Memory 段落一并在子代理里出现
-    // - 「无工具运行」(tools=[] / toolExecutionDisabled, 如上下文压缩) 不挂插件:
-    //   挂了也用不上, 只是白白多一次 N 个插件的 mount
-    SubagentInherit inherit = task.inherit;
-    if (spec) {
-        inherit = inherit | spec->inherit;
-    }
-    if (inherit.plugins) {
-        const bool noTools
-            = task.toolExecutionDisabled
-              || (task.tools.has_value() && task.tools->is_array() && task.tools->empty());
-        if (noTools) {
-            inherit.plugins = false;
-        }
-    }
-    auto subCfg = makeSubagentConfig(parentConfig, inherit);
-    if (inherit.any()) {
-        XX_LOGI(
-            "spawnOneTask `{}`: inherit plugins={} mcp={} skills={} memory={} rag={}",
-            subagentName,
-            inherit.plugins,
-            inherit.mcp,
-            inherit.skills,
-            inherit.memory,
-            inherit.rag
-        );
-    }
-    /// 同上下文模式: 任务指定了 sessionId (子代理与父会话共享上下文前缀与模型)
-    const bool sameContext = !task.sessionId.empty();
-    /// 续跑: 任务指定了要恢复并继续运行的既有子代理会话 id
-    const bool resume = !task.resumeSessionId.empty();
-
-    // ---- 工作目录继承: 跟随父会话当前生效的工作目录 ----
-    // - 生效值 = worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir
-    //   (见 AgentContext::getSessionWorkDir); 文件工具的相对路径解析、权限路径
-    //   规范化与子进程 cwd 都落在这里
-    // - 后台任务提交快照 (spec->workDir) 非空时由 applyAsyncWorkOverrides 在后面
-    //   覆盖: 创建者先销毁也能沿用提交时的工作目录
-    // - 嵌套委派时父上下文是上一级子代理, 沿用它自己的生效工作目录
-    if (auto workDirParent = parentAgentCtx ? parentAgentCtx : requestCtx; workDirParent) {
-        const auto effectiveWorkDir = workDirParent->getSessionWorkDir(parentSessionId);
-        if (!effectiveWorkDir.empty()) {
-            subCfg->workDir = effectiveWorkDir;
-        }
-        // worktree 绑定: 除工作目录外还记下继承标记, 提示词中间件据此注入
-        // "继承隔离" 提醒 (避免子代理再创建嵌套 worktree 或改写主检出)
-        auto parentSession
-            = workDirParent->sessions ? workDirParent->sessions->get(parentSessionId) : nullptr;
-        if (parentSession && !parentSession->getWorktreeBinding().path.empty()) {
-            subCfg->overrides.inheritedWorktreePath = parentSession->getWorktreeBinding().path;
-        }
-    }
-
-    // ---- 子代理工具策略 (无工具 / 继承父 / 自定义白名单) ----
-    // - 白名单非空即过滤 (AgentConfig::toolWhitelist)
-    // - `[]` = 无工具: 请求里不放任何工具定义, 同时不执行工具
-    const bool noToolsRequested
-        = task.tools.has_value() && task.tools->is_array() && task.tools->empty();
-    if (task.tools.has_value()) {
-        if (task.tools->is_array()) {
-            subCfg->toolWhitelist.clear();
-            if (task.tools->empty()) {
-                // []: 无工具 (纯文本回答)
-                subCfg->overrides.requestToolsOverride
-                    = std::make_shared<const std::vector<neograph::ChatTool>>();
-                subCfg->overrides.toolExecutionDisabled = true;
-                XX_LOGD("spawnOneTask `{}`: tool policy = none", subagentName);
-            } else if (task.tools->size() == 1 && (*task.tools)[0].is_string()
-                       && (*task.tools)[0].get<std::string>() == "*") {
-                // ["*"]: 全部继承父 agent 工具 (解析为父工具名白名单;
-                // 子代理未创建的父工具名自然跳过, 不报错)
-                // 父 = 发起请求那个根 (多根时不能一律取内置根)
-                if (requestCtx) {
-                    subCfg->toolWhitelist = requestCtx->toolNames;
-                }
-                XX_LOGD(
-                    "spawnOneTask `{}`: tool policy = inherit parent ({} tools)",
-                    subagentName,
-                    subCfg->toolWhitelist.size()
-                );
-            } else {
-                // [name, ...]: 自定义白名单
-                for (const auto& item : *task.tools) {
-                    if (item.is_string()) {
-                        subCfg->toolWhitelist.push_back(item.get<std::string>());
-                    }
-                }
-                XX_LOGD(
-                    "spawnOneTask `{}`: tool policy = custom ({} tools)",
-                    subagentName,
-                    subCfg->toolWhitelist.size()
-                );
-            }
-        } else {
-            XX_LOGW("spawnOneTask `{}`: invalid `tools` (not array), ignored", subagentName);
-        }
-    }
-
-    // ---- 子代理上下文压缩开关 (缺省继承父 config 拷贝) ----
-    if (task.enableSummarization.has_value()) {
-        subCfg->enableSummarization = *task.enableSummarization;
-        XX_LOGD(
-            "spawnOneTask `{}`: enableSummarization = {}",
-            subagentName,
-            *task.enableSummarization
-        );
-    }
-
-    // ---- 后台任务自带的挂载清单 (提交快照; 默认全空 = 只有内置工具) ----
-    // - 这里是"创建者先销毁也能跑"的关键: 不靠父上下文, 只用快照
+    // 子代理任务转成统一会话创建请求; 一次性预设: 不写会话库、不接受外部输入
+    events::ReqAgentRun  req;
+    req.agentType                 = task.agentType;
+    req.systemPrompt              = task.systemPrompt;
+    req.message                   = task.message;
+    req.messages                  = task.messages;
+    req.sameContextSessionId      = task.sameContextSessionId;
+    req.tools                     = task.tools;
+    req.enableSummarization       = task.enableSummarization;
+    req.keepProvidedSystemMessage = task.keepProvidedSystemMessage;
+    req.inheritRequestTools       = task.inheritRequestTools;
+    req.toolExecutionDisabled     = task.toolExecutionDisabled;
+    req.inherit                   = task.inherit;
+    req.enableSessionStore        = false;
+    req.acceptExternalInput       = false;
+    AsyncInterruptPolicy interruptPolicy = AsyncInterruptPolicy::Bubble;
     if (spec != nullptr) {
-        applyAsyncWorkOverrides(*spec, *subCfg);
+        req.inherit              = task.inherit | spec->inherit;
+        req.model                = spec->model;
+        req.pluginMount          = spec->plugins;
+        req.mcpServers           = spec->mcpServers;
+        req.skills               = spec->skills;
+        req.memoryFiles          = spec->memoryFiles;
+        req.ragDocuments         = spec->ragDocuments;
+        req.workingDirectory     = spec->workingDirectory;
+        req.language             = spec->language;
+        req.permissionAllowPaths = spec->permissionAllowPaths;
+        req.permissionDenyPaths  = spec->permissionDenyPaths;
+        interruptPolicy          = spec->interruptPolicy.value_or(AsyncInterruptPolicy::Bubble);
     }
 
-    // ---- 子代理会话存储: 跟随创建者主会话的会话存储开关 ----
-    // - 同上下文模式与父会话共用会话 id (压缩), 不建子代理自己的库
-    // - 其余: 创建者开启会话存储时与主会话同层 (`{会话存储根}/{会话 id}/session.db`),
-    //   会话 id 不变 (新建用生成 id, 后台任务用 asyncId, 续跑用传入的会话 id)
-    const std::string subStoreRoot
-        = (sameContext || parentSessionId.empty()) ? std::string{}
-                                                   : sessionStoreRootOf(*parentConfig);
-    if (!subStoreRoot.empty()) {
-        subCfg->enableSessionStore    = true;
-        subCfg->sessionStoreDirectory = subStoreRoot;
-    } else {
-        subCfg->enableSessionStore    = false;
-        subCfg->sessionStoreDirectory.clear();
-    }
-    const bool subHasStore = !subStoreRoot.empty();
-
-    // ---- 续跑已有子代理会话: 会话必须存在 ----
-    if (resume) {
-        if (sameContext) {
-            co_return events::RespSubagentBatchItem{
-                .resultId     = task.resultId,
-                .hasError     = true,
-                .errorMessage = "`session_id` cannot be combined with the same-context session",
-            };
-        }
-        if (subStoreRoot.empty()) {
-            co_return events::RespSubagentBatchItem{
-                .resultId     = task.resultId,
-                .hasError     = true,
-                .errorMessage = fmt::format(
-                    "Sub-agent session `{}` cannot be continued: session storage is disabled",
-                    task.resumeSessionId
-                ),
-            };
-        }
-        const auto sessionDb = std::filesystem::path{subStoreRoot}
-                               / SessionStore::sanitizeSessionId(task.resumeSessionId)
-                               / "session.db";
-        std::error_code ec;
-        if (!std::filesystem::exists(sessionDb, ec)) {
-            co_return events::RespSubagentBatchItem{
-                .resultId     = task.resultId,
-                .hasError     = true,
-                .errorMessage = fmt::format(
-                    "Sub-agent session `{}` not found",
-                    task.resumeSessionId
-                ),
-            };
-        }
-    }
-
-    // 子代理固定使用的模型名: 异步任务显式指定的优先, 否则用配置的 subagent 模型
-    // (makeSubagentConfig 已把它写进 `cfg->model`; 空 = 没配置, 用默认模型)
-    const std::string subagentModelName
-        = (spec != nullptr && !spec->model.empty()) ? spec->model : subCfg->model.name;
-
-    // ---- 保留调用方给的 system 消息 ----
-    // - 同上下文运行: 子代理按自己的配置重建会缺少运行时提示词段落, 前缀在 system
-    //   内部就不一致 (上下文压缩靠它复用父会话的缓存)
-    // - 独立运行: 模型派发的子代理把调用会话的系统提示词原样带过来, 同样要保留
-    //   (没给 system 文本时不保留: 占位文本不能当成子代理的系统提示词)
-    subCfg->overrides.keepProvidedSystemMessage
-        = task.keepProvidedSystemMessage && (sameContext || !task.systemPrompt.empty());
-
-    // ---- 同上下文运行: 前缀复用与工具执行策略 ----
-    // - inheritRequestTools: 继承父会话上一次请求的工具定义 (请求前缀一致)
-    // - toolExecutionDisabled: 本次运行不执行任何工具 (工具定义只用于保持前缀一致)
-    if (sameContext) {
-        subCfg->overrides.toolExecutionDisabled = task.toolExecutionDisabled;
-
-        if (task.inheritRequestTools) {
-            // 父会话上一次请求的工具定义 (父上下文优先, 嵌套委派时是上一级子代理)
-            std::shared_ptr<const std::vector<neograph::ChatTool>> parentTools = nullptr;
-            if (parentAgentCtx && parentAgentCtx->lastRequestTools) {
-                parentTools = parentAgentCtx->lastRequestTools;
-            } else if (requestCtx) {
-                parentTools = requestCtx->lastRequestTools;
-            }
-            if (parentTools && !parentTools->empty()) {
-                // 继承时父工具定义必须原样出现在请求里 (数量/顺序/内容逐字节一致),
-                // 因此不再按白名单过滤: 子代理本来也不执行工具
-                subCfg->toolWhitelist.clear();
-                subCfg->overrides.requestToolsOverride = std::move(parentTools);
-                XX_LOGD(
-                    "spawnOneTask `{}`: inherit request tools ({} definitions)",
-                    subagentName,
-                    subCfg->overrides.requestToolsOverride->size()
-                );
-            } else {
-                // 捕获不到 (进程刚启动 / 没有历史请求): 退回旧行为, 不承诺命中
-                XX_LOGD(
-                    "spawnOneTask `{}`: no captured request tools, inherit skipped",
-                    subagentName
-                );
-            }
-        }
-    }
-    // `tools: []` 的"不执行工具"不能被同上下文开关覆盖 (上面赋值来自任务参数)
-    if (noToolsRequested) {
-        subCfg->overrides.toolExecutionDisabled = true;
-    }
-
-    // 与根 agent 同一条构造路径: 共用容器的 io_context, 事件总线也建在它上面
-    // (自建的 io_context 从不 run, 投到总线 executor 上的任务永远不会执行)
-    auto subagent = createAgentInstance(
-        std::move(subCfg),
-        ioCtx_,
-        std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor())
+    std::string error;
+    auto        creation = co_await createAgentSessionFromRequest(
+        req,
+        task.agentType,
+        {},
+        parentAgentCtx,
+        std::string{parentSessionId},
+        spec ? spec->baseConfig : nullptr,
+        spec ? spec->creatorAgentId : std::string{},
+        interruptPolicy,
+        error
     );
-    if (!subagent) {
+    if (!creation) {
         co_return events::RespSubagentBatchItem{
             .resultId     = task.resultId,
             .hasError     = true,
-            .errorMessage = "AgentHost: failed to create subagent instance",
+            .errorMessage = error.empty() ? std::string{"failed to create subagent"} : error,
         };
     }
-    auto subCtx = subagent->getContext();
-    if (!subCtx) {
-        co_return events::RespSubagentBatchItem{
-            .resultId     = task.resultId,
-            .hasError     = true,
-            .errorMessage = "AgentHost: subagent context is null",
-        };
-    }
-    // 共享基础设施 (线程池 / 容器引用 / 模型注册表 / 插件管理器): 与根走同一个入口
-    injectShared(subCtx);
+    const auto  agent             = creation->agent;
+    const auto  subCtx            = agent->getContext();
+    const auto& agentId           = creation->agentId;
+    const auto& subagentSessionId = creation->agentSessionId;
+    const bool  sameContext       = creation->sameContext;
+    const auto  subagentName      = task.agentType;
 
-    // 事件中心: 子代理与父代理看同一张事件表 (主↔子协作靠事件名约定)
-    // - 嵌套委派沿用最外层那一份 (逐层覆盖会把内层子代理的 emit 关在外层看不到的地方)
-    // - 创建者已销毁的异步任务没有父上下文, 回退到发起方所在根的事件中心
-    if (!subCtx->eventHub) {
-        if (parentAgentCtx && parentAgentCtx->eventHub) {
-            subCtx->eventHub = parentAgentCtx->eventHub;
-        } else if (requestCtx && requestCtx->eventHub) {
-            subCtx->eventHub = requestCtx->eventHub;
+    // HIL 时间预算: 父会话 IO 端点的中断等待超时 (子代理会话自己不再持有 IO)
+    std::optional<std::chrono::milliseconds> hilTimeout;
+    if (creation->hilBubbled && parentAgentCtx && parentAgentCtx->sessions) {
+        if (auto parentSession = parentAgentCtx->sessions->get(parentSessionId); parentSession) {
+            if (auto* parentIo = parentSession->io.get()) {
+                hilTimeout = parentIo->interruptTimeout();
+            }
         }
     }
-
-    // 用量记账目标: 子代理的模型调用计入父会话 (用户看的会话与用量记录都是父会话)
-    // - 子代理自己有独立 AgentContext/SessionsManager, 没有 sessionStore, 记不下来
-    // - 嵌套委派沿用最外层已确定的目标, 保证一次调用只记一笔 (不重复计数)
-    // - 自动压缩这类内部委派经总线到达 (`spawnBatch(req)` 不带父上下文),
-    //   此时回退到**发起方所在根**的会话存储 (多根时必须按根回退,
-    //   否则挂载根的用量会被记到内置根上)
-    if (parentAgentCtx) {
-        if (parentAgentCtx->usageAccountSessions) {
-            subCtx->usageAccountSessions  = parentAgentCtx->usageAccountSessions;
-            subCtx->usageAccountSessionId = parentAgentCtx->usageAccountSessionId;
-        } else if (parentAgentCtx->sessions) {
-            subCtx->usageAccountSessions  = parentAgentCtx->sessions;
-            subCtx->usageAccountSessionId = std::string{parentSessionId};
-        }
-    }
-    if (!subCtx->usageAccountSessions && requestCtx && requestCtx->sessions) {
-        subCtx->usageAccountSessions  = requestCtx->sessions;
-        subCtx->usageAccountSessionId = std::string{parentSessionId};
-    }
-
-    // 会话树共用一份共享存储: 子代理写入的长内容落到父会话的库, 两边按同一个句柄
-    // 都能读到 (文本从子代理回到父会话时句柄仍然有效)
-    if (requestCtx && requestCtx->store) {
-        subCtx->store = requestCtx->store->forSessionTree(parentSessionId);
-    } else if (parentAgentCtx && parentAgentCtx->store) {
-        subCtx->store = parentAgentCtx->store->forSessionTree(parentSessionId);
-    }
-
-    // 唯一运行 id 与 session id
-    const auto agentId  = nextAgentId();
-    subCtx->agentId     = agentId;
-    const auto parentId = std::string{parentSessionId};
-    // 同上下文模式: 子代理直接运行在指定 session (与父会话同 session),
-    // 共享上下文前缀; 续跑: 沿用指定的子代理会话 id (从会话库恢复历史);
-    // 异步任务直接用 asyncId 作 session 名 (一个值, 不另造);
-    // 其余默认模式使用独立 subagent 线程 id (上下文隔离)
-    const auto subagentSessionId
-        = sameContext ? std::string{task.sessionId}
-                      : (!task.resumeSessionId.empty()
-                             ? std::string{task.resumeSessionId}
-                             : (spec != nullptr && !spec->asyncId.empty()
-                                    ? spec->asyncId
-                                    : fmt::format(
-                                          "subagent_{}_{}_{}",
-                                          subagentName,
-                                          agentId,
-                                          agentIdSeq_
-                                      )));
-    // 会话存储独占: 创建者没开存储时直接通过; 开了存储时
-    // 同一个 (存储根, 会话) 已被别的 agent 占用就拒绝派生 (否则写库时会静默串数据)
-    // - 只占本子代理自己的会话: 同一存储根下并发的多个异步任务各有各的会话
-    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId, subagentSessionId)) {
-        co_return events::RespSubagentBatchItem{
-            .resultId     = task.resultId,
-            .hasError     = true,
-            .errorMessage = resume
-                                ? fmt::format(
-                                      "Sub-agent session `{}` is busy (already running)",
-                                      subagentSessionId
-                                  )
-                                : fmt::format(
-                                      "AgentHost: session store root already opened by another "
-                                      "agent, refusing to spawn `{}`",
-                                      agentId
-                                  ),
-        };
-    }
-
-    // 结果里回传的子代理会话 id: 会话库文件已生成才回传 (调用方据此续跑)
-    auto resultSessionId = [&]() -> std::string {
-        if (!subHasStore) {
-            return {};
-        }
-        std::error_code ec;
-        const auto      dbFile = std::filesystem::path{subStoreRoot}
-                            / SessionStore::sanitizeSessionId(subagentSessionId) / "session.db";
-        if (!std::filesystem::exists(dbFile, ec)) {
-            return {};
-        }
-        return subagentSessionId;
-    };
-
-    // 注册节点 (平等成员; 父为创建者节点)
-    // - 拿不到创建者节点时退回主根; 都没有就留空 (不写死 "root":
-    //   自动 id 的根是 `ext:<owner>:<n>`, 写死会挂到不存在的父上)
-    std::string parentAgentId;
-    if (spec != nullptr && !spec->creatorAgentId.empty()
-        && registry_.contains(spec->creatorAgentId)) {
-        parentAgentId = spec->creatorAgentId;
-    } else if (parentAgentCtx && !parentAgentCtx->agentId.empty()
-               && registry_.contains(parentAgentCtx->agentId)) {
-        parentAgentId = parentAgentCtx->agentId;
-    } else {
-        parentAgentId = primaryRootAgentId();
-    }
-    auto node           = std::make_shared<AgentNode>();
-    node->agentId       = agentId;
-    node->name          = std::string{subagentName};
-    node->parentAgentId = std::move(parentAgentId);
-    node->sessionId     = subagentSessionId;
-    node->depth         = 0;
-    node->agent         = subagent;
-    registry_.insert(node);
 
     // 运行边界清理 (成功/错误/取消统一回收节点)
     struct SpawnCleanup {
@@ -1439,188 +1600,47 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         }
     } cleanup{shared_from_this(), agentId};
 
+    // 进度与结束事件上的父节点 id (节点已登记; 拿不到时为空)
+    std::string parentNodeId;
+    if (auto n = registry_.get(agentId); n) {
+        parentNodeId = n->parentAgentId;
+    }
+
+    XX_LOGD("    ## AgentHost spawned subagent `{}` (agentId={})", subagentName, agentId);
+
     // ---- 运行 (engine 直跑: 保留调用方 executor, 无锁交错) ----
     auto response = co_await agentxx::util::catchErrorAsync<events::RespSubagentBatchItem>(
         [&]() -> asio::awaitable<events::RespSubagentBatchItem> {
-            co_await subagent->init();
-
-            // ---- 继承父会话所在 agent 的运行时权限状态 ----
-            // 子代理的权限中间件已在 init 里按父配置建好 (白黑名单 / 模式默认),
-            // 这里把运行期才有的状态补上: 完全授权、记住的选择、配置拒绝路径与
-            // worktree 会话隔离。
-            // - 父上下文存在才继承 (异步任务在创建者销毁后只剩配置快照)
-            // - 子会话 id 用子代理自己的 (同上下文模式与父会话相同)
-            if (auto permissionParent = parentAgentCtx ? parentAgentCtx : requestCtx;
-                permissionParent) {
-                auto* parentPermission = findPermissionMiddleware(permissionParent);
-                auto* childPermission  = findPermissionMiddleware(subCtx);
-                if (parentPermission != nullptr && childPermission != nullptr) {
-                    childPermission->inheritRuntimeStateFrom(
-                        *parentPermission,
-                        parentId,
-                        subagentSessionId
-                    );
-                }
-            }
-
-            // 同上下文模式 + messages 原样转发: 初始上下文由调用方原样给出
-            // (须含 system, 或为空时由 llm 节点按父 system prompt 补齐),
-            // 不再插入子代理默认提示, 保证消息前缀与父会话一致
-            std::string sysPrompt{task.systemPrompt};
-            if (sysPrompt.empty() && !sameContext) {
-                sysPrompt = "你是一个专门处理用户请求的辅助助手.";
-            }
-
-            // HIL 冒泡: 子代理会话共享父会话的总线 (不共享父会话的 IO 端点)
-            // - PermissionMiddleware 的 INTERRUPT 询问经 session->bus 派发,
-            //   父 IO 已在该总线上注册 interrupt/permission 处理器
-            // - 不共享 IO 端点: 展示历史增量不带会话 id, 共享后子代理的展示消息
-            //   (待注入输入落展示历史等) 会被发到父会话的客户端
-            // - 父会话从 parentAgentCtx (父 agent 的 SessionStore) 查找:
-            //   嵌套委派时父上下文是上一级子代理 (而非根), 保证任意深度
-            //   的 HIL 都能找到正确的父会话链
-            auto subSession = subCtx->getSession(subagentSessionId);
-            subSession->bindIoThread();
-            // 取消令牌登记由统一轮次核心完成 (与主轮次同一处)
-            // 模型在创建时固定: 不交给 llm 节点按"会话没选模型 → 共享表默认值"解析
-            // - 同上下文模式例外, 下面按父会话模型覆盖 (前缀缓存要求)
-            if (!sameContext) {
-                pinSubagentModelName(subCtx, subSession, subagentName, subagentModelName);
-                // 列表索引按这个标记把一次性子代理会话与普通会话分开 (不进会话列表)
-                if (subHasStore) {
-                    subSession->setMetaText(
-                        session_store_detail::kMetaSessionKind,
-                        SessionListDb::kKindSubagent
-                    );
-                }
-            }
-            // ---- HIL / 权限策略 (async work §3.7) ----
-            // - `bubble` (默认): 子会话共享父会话的总线, 询问冒泡到创建者会话
-            //   (父 IO 已在该总线上注册 interrupt/permission 处理器); HIL 超时取
-            //   父会话 IO 端点的配置, 由派生方传给 AgentRunner
-            // - `deny` / `allow`: 不冒泡, 在本会话自己的总线上注册固定应答器
-            // - `bubble` 但创建者会话已销毁: 无人可问, 按 `deny` 处理
-            const auto interruptPolicy
-                = spec ? spec->interruptPolicy.value_or(AsyncInterruptPolicy::Bubble)
-                       : AsyncInterruptPolicy::Bubble;
-            bool                                     hilBubbled = false;
-            std::optional<std::chrono::milliseconds> hilTimeout;
-            if (!parentId.empty() && interruptPolicy == AsyncInterruptPolicy::Bubble) {
-                // 父上下文优先 (嵌套委派时是上一级子代理), 否则用发起请求那个根
-                auto parentCtx = parentAgentCtx ? parentAgentCtx : requestCtx;
-                if (parentCtx) {
-                    auto parentSession = parentCtx->sessions->get(parentId);
-                    if (parentSession) {
-                        subSession->bus = parentSession->bus;
-                        // 父会话 IO 端点的中断等待超时 (子代理会话自己不再持有 IO)
-                        if (auto* parentIo = parentSession->io.get()) {
-                            hilTimeout = parentIo->interruptTimeout();
-                        }
-                        hilBubbled = true;
-                        if (sameContext) {
-                            // 同上下文模式: 强制使用父会话当前模型 (忽略 subagentModel),
-                            // 与父会话相同模型 + 相同 session + 相同上下文前缀,
-                            // 三条件共同保证命中 provider KV/prefix cache
-                            subSession->setModelName(parentSession->getModelName());
-                        }
-                    }
-                }
-            }
-            if (!hilBubbled) {
-                // 策略指定不冒泡, 或创建者已销毁: 固定作答 (创建者已销毁也按 deny)
-                const auto effective
-                    = interruptPolicy == AsyncInterruptPolicy::Allow
-                          ? AsyncInterruptPolicy::Allow
-                          : AsyncInterruptPolicy::Deny;
-                if (interruptPolicy == AsyncInterruptPolicy::Bubble) {
-                    XX_LOGW(
-                        "[async_work] `{}` ({}): creator session `{}` is gone, HIL falls back to "
-                        "deny",
-                        subagentName,
-                        subagentSessionId,
-                        parentId
-                    );
-                }
-                // 会话总线可能还没建 (正常由跑轮次时创建): 这里先建一份,
-                // 后续跑轮次看到非空就直接用
-                if (!subSession->bus) {
-                    subSession->bus
-                        = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor
-                        );
-                }
-                installAsyncInterruptResponders(subSession->bus, effective);
-            }
-
-            // ---- 子代理委派总线 registerServer (扁平化核心) ----
-            // 子代理作用域内的 "subagent" 中断 (嵌套委派) 经本总线请求,
-            // 与根委派完全同路径; agent 节点容器是唯一 spawn 服务者, 取消级联
-            // 在此统一执行
-            // - handler 捕获弱引用 (parentCtx weak): 避免 ctx->bus -> registerServer
-            //   handler -> ctx 的 shared_ptr 循环引用 (子代理回收时总线随 ctx
-            //   析构, 无悬空)
-            if (subCtx->bus) {
-                std::weak_ptr<AgentContext> parentCtxWeak = subCtx;
-                std::string                 parentSession = subagentSessionId;
-                std::weak_ptr<AgentHost>    selfWeak      = weak_from_this();
-                subCtx->bus
-                    ->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
-                        events::Topic::Subagent
-                    )
-                    .registerServer(
-                        [selfWeak, parentCtxWeak, parentSession](
-                            const events::ReqSubagentBatch& req,
-                            size_t
-                        ) -> asio::awaitable<events::RespSubagentBatch> {
-                            auto ptr = selfWeak.lock();
-                            if (!ptr) {
-                                co_return events::RespSubagentBatch{};
-                            }
-                            // 防御: 深度预算按本子代理线程查表 (请求方
-                            // AgentRunner 已填 parentSessionId, 此处保证不被
-                            // 外部构造的请求改写)
-                            auto r            = req;
-                            r.parentSessionId = parentSession;
-                            // 嵌套委派时父上下文是上一级子代理 (HIL 继承查找用)
-                            co_return co_await ptr->spawnBatch(r, parentCtxWeak.lock());
-                        }
-                    );
-                // 子代理的总线上也注册 agent 会话服务: 它在工具里也能建 / 查 agent 会话
-                registerAgentService(subCtx);
-            }
-
-            XX_LOGD("    ## AgentHost spawned subagent `{}` (agentId={})", subagentName, agentId);
-
             // 初始消息: messages 结构化原样转发优先 (可含 system, 原样转发);
             // 否则回退 systemPrompt + message 文本 (默认独立行为)
             // - 上下文以会话为唯一权威: 直接写入子会话的上下文, 不再经
             //   RunConfig.input 播种 (图状态不再持有 messages 通道)
-            // - 续跑: 会话已从会话库恢复历史, 由 UserText 输入只追加本次 message
+            std::string sysPrompt{task.systemPrompt};
+            if (sysPrompt.empty() && !sameContext) {
+                sysPrompt = "你是一个专门处理用户请求的辅助助手.";
+            }
             std::vector<neograph::ChatMessage> inputMessages;
-            if (!resume) {
-                if (task.messages.has_value()) {
-                    // task.messages 为 utilxx_base::Json (事件层类型): 逐条转 typed
-                    if (task.messages->is_array()) {
-                        inputMessages.reserve(task.messages->size());
-                        for (const auto& item : *task.messages) {
-                            neograph::ChatMessage msg;
-                            auto                  neoItem = agentxx::util::toNeographJson(item);
-                            neograph::from_json(neoItem, msg);
-                            inputMessages.push_back(std::move(msg));
-                        }
+            if (task.messages.has_value()) {
+                // task.messages 为 utilxx_base::Json (事件层类型): 逐条转 typed
+                if (task.messages->is_array()) {
+                    inputMessages.reserve(task.messages->size());
+                    for (const auto& item : *task.messages) {
+                        neograph::ChatMessage msg;
+                        auto                  neoItem = agentxx::util::toNeographJson(item);
+                        neograph::from_json(neoItem, msg);
+                        inputMessages.push_back(std::move(msg));
                     }
-                } else {
-                    inputMessages.push_back(
-                        neograph::ChatMessage{.role = "system", .content = sysPrompt}
-                    );
-                    inputMessages.push_back(
-                        neograph::ChatMessage{.role = "user", .content = std::string{task.message}}
-                    );
                 }
+            } else {
+                inputMessages.push_back(
+                    neograph::ChatMessage{.role = "system", .content = sysPrompt}
+                );
+                inputMessages.push_back(
+                    neograph::ChatMessage{.role = "user", .content = std::string{task.message}}
+                );
             }
             std::ostringstream oss;
             // 事件回调: token 收集 (content) + hostBus 进度发布
-            // (run/resume 共用; 如果 resume 不传 callback, 中断恢复后的
-            //  token 不进入输出/进度事件, 此处统一修复)
             auto progressCb = [&](const neograph::graph::GraphEvent& event) {
                 switch (event.type) {
                     case neograph::graph::GraphEvent::Type::LLM_TOKEN: {
@@ -1647,7 +1667,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                         // 进度事件 kind 规范: "token" | "thinking"
                         publishProgress(
                             agentId,
-                            node->parentAgentId,
+                            parentNodeId,
                             kind == "thinking" ? "thinking" : "token",
                             token
                         );
@@ -1663,14 +1683,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             // - 子代理没有 IO 端点: 展示历史只写入子代理会话, 不向父会话推实时增量
             BaseAgent::TurnRequest turnRequest;
             turnRequest.sessionId = subagentSessionId;
-            if (resume) {
-                // 续跑: 会话已恢复原有消息，只追加本次输入
-                turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::UserText;
-                turnRequest.userInput = std::string{task.message};
-            } else {
-                turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::Messages;
-                turnRequest.messages  = std::move(inputMessages);
-            }
+            turnRequest.inputMode = BaseAgent::TurnRequest::InputMode::Messages;
+            turnRequest.messages  = std::move(inputMessages);
             // 同上下文模式与父会话共用 sessionId 与整段前缀: 不重复追加父会话的用户消息,
             // 也不在共享事件中心重复发布同一会话的轮次事件
             turnRequest.appendUserViewMessages = !sameContext;
@@ -1681,7 +1695,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             turnRequest.cancelToken = cancelToken;
             turnRequest.callback    = progressCb;
             turnRequest.hilTimeout  = hilTimeout;
-            auto turnOutcome        = co_await subagent->runSessionTurnAsync(std::move(turnRequest));
+            auto turnOutcome        = co_await agent->runSessionTurnAsync(std::move(turnRequest));
 
             events::RespSubagentBatchItem respItem;
             if ((cancelToken && cancelToken->is_cancelled()) || turnOutcome.result.canceled) {
@@ -1691,7 +1705,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .Canceled    = true,
                     .errorMessage = "Sub-agent Canceled",
                     .agentId      = agentId,
-                    .sessionId    = resultSessionId(),
                 };
             } else if (turnOutcome.unresolvedInterrupt) {
                 // 中断仍未完成 (无处理者/未响应): 显式报错
@@ -1704,7 +1717,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                         turnOutcome.interruptNode
                     ),
                     .agentId   = agentId,
-                    .sessionId = resultSessionId(),
                 };
             } else if (turnOutcome.result.hasError) {
                 respItem = events::RespSubagentBatchItem{
@@ -1716,7 +1728,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                         turnOutcome.result.errorMessage
                     ),
                     .agentId   = agentId,
-                    .sessionId = resultSessionId(),
                 };
             } else {
                 respItem = events::RespSubagentBatchItem{
@@ -1725,13 +1736,12 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .hasError  = false,
                     .Canceled  = false,
                     .agentId   = agentId,
-                    .sessionId = resultSessionId(),
                 };
             }
-            publishProgress(agentId, node->parentAgentId, "turn_end", "");
+            publishProgress(agentId, parentNodeId, "turn_end", "");
 
             // 结束事件 + 节点回收 (cleanup guard)
-            publishDone(agentId, {}, respItem.hasError, respItem.errorMessage);
+            publishDone(agentId, parentNodeId, respItem.hasError, respItem.errorMessage);
             co_return respItem;
         },
         [&](std::string errmsg) -> asio::awaitable<events::RespSubagentBatchItem> {
@@ -1742,7 +1752,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 .Canceled    = false,
                 .errorMessage = fmt::format("Sub-agent failed: {}", errmsg),
                 .agentId      = agentId,
-                .sessionId    = resultSessionId(),
             };
         },
         [&](std::string& errmsg) -> std::optional<events::RespSubagentBatchItem> {
@@ -1753,7 +1762,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 .Canceled    = true,
                 .errorMessage = fmt::format("Sub-agent Canceled: {}", errmsg),
                 .agentId      = agentId,
-                .sessionId    = resultSessionId(),
             };
         },
         // 传入取消令牌: operation_aborted 按取消语义处理
@@ -1781,71 +1789,12 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
     // results 由 shared_ptr 持有, 避免 spawnBatch 协程取消析构后子协程 UAF
     auto results = std::make_shared<std::vector<ItemResult>>(n);
 
-    // ---- 异步任务: 立即受理, 结果经事件回到父会话 ----
-    // - 同一批里同步任务照旧等它跑完; 纯异步的一批立即返回 (父轮次不被占)
-    // - 受理即入队: 额度 (每队列) 决定何时开跑, **不会因额度/排队被打回**
-    // - 事件名: 默认固定 `agentxx.agent.async.done` (靠值里的 `asyncId` 区分);
-    //   调用方显式给 `event_name` 时仍用它 (内部直调兼容)
+    // 每个任务都走一次性子代理路径 (同步等待它跑完): 一次性子代理不写会话库,
+    // 也没有后台委派分支 (后台任务只把一次工具调用放到后台)
     std::vector<size_t> waitIndexes;
+    waitIndexes.reserve(n);
     for (size_t i = 0; i < n; ++i) {
-        const auto& task = req.tasks[i];
-        if (!task.async) {
-            waitIndexes.push_back(i);
-            continue;
-        }
-        std::string eventName = task.eventName;
-        if (!eventName.empty()) {
-            std::string nameErr;
-            if (!agentxx::events::naming::validateAgentEventName(eventName, &nameErr)) {
-                (*results)[i] = ItemResult{
-                    .resultId     = task.resultId,
-                    .hasError     = true,
-                    .errorMessage = fmt::format(
-                        "async event name `{}` is invalid: {}",
-                        eventName,
-                        nameErr
-                    ),
-                };
-                continue;
-            }
-        }
-        // 提交快照: 任务参数整份带走 (与委派请求同一份 [SubagentTask]) + 身份/基准配置
-        AsyncWorkSpec spec;
-        static_cast<SubagentTask&>(spec) = task;
-        spec.kind             = AsyncWorkKind::Agent;
-        spec.creatorAgentId   = parentAgentCtx ? parentAgentCtx->agentId : std::string{};
-        spec.creatorSessionId = req.parentSessionId;
-        spec.baseConfig       = parentAgentCtx ? parentAgentCtx->agentConfig : nullptr;
-        // 工作目录快照: 创建者销毁后仍沿用提交时父会话生效的工作目录
-        if (parentAgentCtx) {
-            spec.workDir = parentAgentCtx->getSessionWorkDir(req.parentSessionId);
-        }
-
-        auto submitted = asyncWork_->submit(std::move(spec), parentAgentCtx);
-        if (!submitted.accepted) {
-            (*results)[i] = ItemResult{
-                .resultId     = task.resultId,
-                .hasError     = true,
-                .errorMessage = fmt::format(
-                    "async work rejected: {}",
-                    submitted.error.empty() ? "unknown" : submitted.error
-                ),
-            };
-            continue;
-        }
-        (*results)[i] = ItemResult{
-            .resultId  = task.resultId,
-            .started   = true,
-            .asyncId   = submitted.asyncId,
-            .eventName = eventName.empty()
-                             ? std::string{agentxx::events::naming::kAgentAsyncDoneEvent}
-                             : eventName,
-            .subagent  = task.name,
-        };
-    }
-    if (waitIndexes.empty()) {
-        batchResp.results = std::move(*results);
-        co_return batchResp;
+        waitIndexes.push_back(i);
     }
 
     /// 一个同步任务的完成消息: 由任务协程发给 spawnBatch 所在的协程
@@ -2290,214 +2239,66 @@ std::string AgentHost::lastAssistantTextOf(const std::shared_ptr<Session>& sessi
 }
 
 asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::createAgentSession(
-    const std::string&                   agentType,
-    const std::string&                   requestedSessionId,
-    const std::shared_ptr<AgentContext>& callerCtx,
-    const std::string&                   callerSessionId,
-    std::string&                         error
+    std::string                   agentType,
+    std::string                   requestedSessionId,
+    std::shared_ptr<AgentContext> callerCtx,
+    std::string                   callerSessionId,
+    std::string&                  error
 ) {
+    // 模型工具与代码入口的会话预设: 种类 subagent、全继承、存储跟随创建者、
+    // 接受外部输入; 派生配置与实例构造走统一创建实现
     auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
-    if (!requestCtx || !requestCtx->agentConfig) {
-        error = "AgentHost: caller agent context is unavailable";
-        co_return nullptr;
-    }
-    // ---- 派生配置: 与旧模型派发的子代理同一套 (继承全部资源 / 工具继承 / 开上下文压缩) ----
-    auto subCfg                   = makeSubagentConfig(requestCtx->agentConfig, SubagentInherit::full());
-    subCfg->toolWhitelist         = requestCtx->toolNames;
-    subCfg->enableSummarization   = true;
+    events::ReqAgentRun req;
+    req.agentSessionId      = requestedSessionId;
+    req.agentType           = agentType;
+    req.inherit             = SubagentInherit::full();
+    req.sessionKind         = std::string{sessionKindText(SessionKind::Subagent)};
+    req.acceptExternalInput = true;
 
-    // 会话模板: 模板自带系统提示词时新会话用它, 否则沿用调用会话的系统提示词
-    const AgentTypeSpec* typeSpec
-        = requestCtx->agentTypes ? requestCtx->agentTypes->find(agentType) : nullptr;
-    const std::string callerPrompt   = tools::callerSystemPrompt(requestCtx, callerSessionId);
-    const std::string templatePrompt = typeSpec ? typeSpec->systemPrompt : std::string{};
-    const std::string sessionPrompt  = !templatePrompt.empty() ? templatePrompt : callerPrompt;
-    subCfg->overrides.keepProvidedSystemMessage = !sessionPrompt.empty();
-
-    // 工作目录与 worktree 继承
-    const auto effectiveWorkDir = requestCtx->getSessionWorkDir(callerSessionId);
-    if (!effectiveWorkDir.empty()) {
-        subCfg->workDir = effectiveWorkDir;
-    }
-    if (auto parentSession
-        = requestCtx->sessions ? requestCtx->sessions->get(callerSessionId) : nullptr;
-        parentSession && !parentSession->getWorktreeBinding().path.empty()) {
-        subCfg->overrides.inheritedWorktreePath = parentSession->getWorktreeBinding().path;
-    }
-
-    // 会话存储: 跟随创建者主会话的存储开关; agent 会话与主会话同层 (共用一个存储根)
-    const std::string subStoreRoot = sessionStoreRootOf(*requestCtx->agentConfig);
-    subCfg->enableSessionStore     = !subStoreRoot.empty();
-    if (!subStoreRoot.empty()) {
-        subCfg->sessionStoreDirectory = subStoreRoot;
-    } else {
-        subCfg->sessionStoreDirectory.clear();
-    }
-    const std::string subagentModelName = subCfg->model.name;
-
-    auto agent = createAgentInstance(
-        std::move(subCfg),
-        ioCtx_,
-        std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor())
+    auto creation = co_await createAgentSessionFromRequest(
+        req,
+        agentType,
+        requestedSessionId,
+        callerCtx,
+        callerSessionId,
+        nullptr,
+        {},
+        AsyncInterruptPolicy::Bubble,
+        error
     );
-    if (!agent) {
-        error = "AgentHost: failed to create agent session instance";
+    if (!creation) {
         co_return nullptr;
     }
-    auto subCtx = agent->getContext();
-    if (!subCtx) {
-        error = "AgentHost: agent session context is null";
-        co_return nullptr;
-    }
-    injectShared(subCtx);
+    auto       agent          = creation->agent;
+    auto       session        = creation->session;
+    const auto agentId        = creation->agentId;
+    const auto agentSessionId = creation->agentSessionId;
 
-    // 事件中心与父 agent 共用一张表
-    if (!subCtx->eventHub && requestCtx->eventHub) {
-        subCtx->eventHub = requestCtx->eventHub;
-    }
-    // 用量记账与共享存储: 跟随创建者会话
-    if (requestCtx->usageAccountSessions) {
-        subCtx->usageAccountSessions  = requestCtx->usageAccountSessions;
-        subCtx->usageAccountSessionId = requestCtx->usageAccountSessionId;
-    } else if (requestCtx->sessions) {
-        subCtx->usageAccountSessions  = requestCtx->sessions;
-        subCtx->usageAccountSessionId = callerSessionId;
-    }
-    if (requestCtx->store) {
-        subCtx->store = requestCtx->store->forSessionTree(callerSessionId);
-    }
-
-    const auto agentId = nextAgentId();
-    subCtx->agentId    = agentId;
-    const std::string agentSessionId
-        = requestedSessionId.empty()
-              ? fmt::format("agent_{}_{}_{}", agentType, agentId, agentIdSeq_)
-              : requestedSessionId;
-
-    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId, agentSessionId)) {
-        error = requestedSessionId.empty()
-                    ? fmt::format(
-                          "AgentHost: session store root already opened by another agent, "
-                          "refusing to spawn `{}`",
-                          agentId
-                      )
-                    : fmt::format("Agent session `{}` is busy (already running)", agentSessionId);
-        co_return nullptr;
-    }
-
-    // 节点登记 (父为创建者节点)
-    std::string parentAgentId = requestCtx->agentId;
-    if (parentAgentId.empty() || !registry_.contains(parentAgentId)) {
-        parentAgentId = primaryRootAgentId();
-    }
-    auto node           = std::make_shared<AgentNode>();
-    node->agentId       = agentId;
-    node->name          = agentType;
-    node->parentAgentId = parentAgentId;
-    node->sessionId     = agentSessionId;
-    node->depth         = 0;
-    node->agent         = agent;
-    registry_.insert(node);
-
-    // 子 agent 的总线上也注册 agent 会话服务 (它在工具里也能建 / 查 agent 会话)
-    registerAgentService(subCtx);
-
-    bool initOk = co_await agentxx::util::catchErrorAsync<bool>(
-        [&]() -> asio::awaitable<bool> {
-            co_await agent->init();
-            co_return true;
-        },
-        [&](std::string errmsg) -> asio::awaitable<bool> {
-            error = fmt::format("AgentHost: agent session init failed: {}", errmsg);
-            co_return false;
-        }
-    );
-    if (!initOk) {
-        registry_.remove(agentId);
-        sessionClaims_.releaseStoreRoot(agentId);
-        co_return nullptr;
-    }
-
-    // 继承创建者的运行时权限状态: 记住的规则、完全授权、会话工作区隔离
-    {
-        auto* parentPermission = findPermissionMiddleware(requestCtx);
-        auto* childPermission  = findPermissionMiddleware(subCtx);
-        if (parentPermission != nullptr && childPermission != nullptr) {
-            childPermission->inheritRuntimeStateFrom(
-                *parentPermission,
-                callerSessionId,
-                agentSessionId
-            );
-        }
-    }
-
-    auto session = subCtx->getSession(agentSessionId);
-    if (!session) {
-        error = fmt::format("AgentHost: agent session `{}` is unavailable", agentSessionId);
-        registry_.remove(agentId);
-        sessionClaims_.releaseStoreRoot(agentId);
-        co_return nullptr;
-    }
-    session->bindIoThread();
-    pinSubagentModelName(subCtx, session, agentType, subagentModelName);
-
-    // 会话总线 (中断 / 权限应答和事件投递都走它)
-    if (!session->bus) {
-        session->bus
-            = std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor());
-    }
-    registerAgentSessionInterruptResponders(session, agentId, agentSessionId, agentType);
-
-    // 新会话: 写入手头的系统提示词 (模板提供的优先, 否则用调用会话的), 要求原样保留
-    if (requestedSessionId.empty() && !sessionPrompt.empty() && session->messages().empty()) {
-        neograph::ChatMessage sys;
-        sys.role    = "system";
-        sys.content = sessionPrompt;
-        session->setSystemMessage(std::move(sys), false);
-    }
-
-    auto rec               = std::make_shared<AgentSessionRecord>();
-    rec->agentSessionId    = agentSessionId;
-    rec->agentId           = agentId;
-    rec->agentType         = agentType;
-    rec->creatorAgentId    = requestCtx->agentId;
-    rec->creatorSessionId  = callerSessionId;
-    rec->agent             = agent;
-    rec->session           = session;
-    rec->storeRoot         = subStoreRoot;
-    rec->lastActive        = std::chrono::steady_clock::now();
-    rec->useSeq            = ++agentSessionUseSeq_;
-    rec->sink              = std::make_shared<AgentSessionInputSink>(weak_from_this(), agentSessionId);
-    session->inputSink     = rec->sink;
+    auto rec              = std::make_shared<AgentSessionRecord>();
+    rec->agentSessionId   = agentSessionId;
+    rec->agentId          = agentId;
+    rec->agentType        = agentType;
+    rec->creatorAgentId   = requestCtx ? requestCtx->agentId : std::string{};
+    rec->creatorSessionId = callerSessionId;
+    rec->agent            = agent;
+    rec->session          = session;
+    rec->storeRoot        = creation->storeRoot;
+    rec->lastActive       = std::chrono::steady_clock::now();
+    rec->useSeq           = ++agentSessionUseSeq_;
+    rec->sink             = std::make_shared<AgentSessionInputSink>(weak_from_this(), agentSessionId);
+    session->inputSink    = rec->sink;
     agentSessions_.emplace(agentSessionId, rec);
 
-    // 记下 agent 类型 (冷会话查询用)
-    if (!subStoreRoot.empty()) {
-        session->setMetaText(kMetaAgentType, agentType);
-    }
-
-    // 从会话库加载时: 把之前留下的待处理中断恢复回来 (按原截止时间计时)
-    if (!requestedSessionId.empty()) {
-        interrupts_->restoreSession(session);
-    }
-
     ensureAgentSessionSweepTimer();
-    XX_LOGI(
-        "AgentHost: agent session `{}` created (agentId={} type={} store={})",
-        agentSessionId,
-        agentId,
-        agentType,
-        subStoreRoot.empty() ? "memory" : subStoreRoot
-    );
     co_return rec;
 }
 
 asio::awaitable<std::shared_ptr<AgentSessionRecord>> AgentHost::loadAgentSession(
-    const std::string&                   agentSessionId,
-    const std::string&                   agentType,
-    const std::shared_ptr<AgentContext>& callerCtx,
-    const std::string&                   callerSessionId,
-    std::string&                         error
+    std::string                   agentSessionId,
+    std::string                   agentType,
+    std::shared_ptr<AgentContext> callerCtx,
+    std::string                   callerSessionId,
+    std::string&                  error
 ) {
     auto requestCtx = callerCtx ? callerCtx : (rootAgent_ ? rootAgent_->getContext() : nullptr);
     if (!requestCtx || !requestCtx->agentConfig) {

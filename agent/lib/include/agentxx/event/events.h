@@ -362,17 +362,8 @@ struct RespSubagentBatchItem {
     std::string errorMessage;
     /// agent 节点容器派生时的 agent 唯一 id (AgentHost 填充; 节点已回收, 仅用于日志/关联)
     std::string agentId;
-    /// 子代理会话 id (子代理有会话存储时填充; 模型可用它续跑同一个子代理会话)
+    /// 会话 id (会话有存储时填充; 没有存储时不填)
     std::string sessionId;
-    /// 异步任务已受理 (started=true 时本次响应不含结果, 结果经事件到达)
-    bool started = false;
-    /// 后台任务 id (`async-<n>`; started=true 时有效)
-    /// - 同时是该任务 agent 的 sessionId; 看/等/取消都只传这个 id
-    std::string asyncId;
-    /// 后台任务的结果事件名 (started=true 时有效; 固定 `agentxx.agent.async.done`)
-    std::string eventName;
-    /// 异步任务的子代理名 (started=true 时用于生成提示文本)
-    std::string subagent;
 };
 
 struct RespSubagentBatch {
@@ -383,6 +374,12 @@ struct RespSubagentBatch {
 /// - 三个模型工具经同一主题请求 AgentHost: `opt` 区分 run / cancel / query
 /// - 请求与响应都按 opt 取各自的字段 (未用字段留空)
 
+/// 会话创建与运行请求 (所有入口共用这一份字段)
+///
+/// - 模型工具 `agentxx_agent_run` 只填前六个字段, 服务端按预设补其余项
+/// - 代码与插件填完整字段 (可指定会话种类 / 是否写会话库 / 接受外部输入 / 模型 /
+///   系统提示词 / 工具 / 挂载 / 工作目录 / 语言 / 权限)
+/// - 一次性子代理 (`acceptExternalInput = false`) 用同一份实现, 跑一轮后释放
 struct ReqAgentRun {
     /// 目标 agent 会话 id; 空 = 新建一个 agent 会话
     std::string agentSessionId;
@@ -396,6 +393,53 @@ struct ReqAgentRun {
     std::string callerSessionId;
     /// 调用方 agent 的 agentId (由总线服务端登记处填写, 不是模型参数)
     std::string callerAgentId;
+
+    // ---- 会话创建参数 ----
+
+    /// 会话种类 (空 = `subagent`; 取值 `agent` / `subagent`)
+    std::string sessionKind;
+    /// 是否写会话库 (空 = 跟随创建者; false = 只在内存)
+    std::optional<bool> enableSessionStore;
+    /// 是否接受外部输入 (空 = true; false = 一次性子代理: 不建运行时、不登记、不对外可寻址)
+    std::optional<bool> acceptExternalInput;
+    /// 结构化初始上下文 (可选): 提供时原样转发 (可含 system), 与 message 二选一 (优先)
+    std::optional<utilxx_base::Json> messages;
+    /// 同上下文模式运行的会话 id (空 = 独立会话): 与父会话共用模型与消息前缀
+    std::string sameContextSessionId;
+    /// 从父配置继承哪些重量级资源 (空 = 全继承 full())
+    std::optional<agent::SubagentInherit> inherit;
+    /// 模型名 (空 = 用派生配置的模型 / 默认)
+    std::string model;
+    /// 系统提示词 (空 = 用 agent 模板或创建者会话的提示词)
+    std::string systemPrompt;
+    /// 工具策略 (json 数组; 空 = 派生配置默认; `[]` 无工具; `["*"]` 继承父工具; [name...] 白名单)
+    std::optional<utilxx_base::Json> tools;
+    /// 上下文压缩中间件开关 (空 = 跟随派生配置)
+    std::optional<bool> enableSummarization;
+    /// 同上下文或带 systemPrompt 时保留调用方给出的 system 消息
+    bool keepProvidedSystemMessage = false;
+    /// 同上下文运行: 继承父会话上一次请求的工具定义
+    bool inheritRequestTools = false;
+    /// 本次运行不执行任何工具
+    bool toolExecutionDisabled = false;
+    /// 插件挂载清单 (与 yaml `plugin.mount` 同构; 空 = 跟随继承)
+    std::optional<utilxx_base::Json> pluginMount;
+    /// MCP server 清单 (字符串写法 `namespace=url` 或纯 url; 非空时替换继承来的清单)
+    std::vector<std::string> mcpServers;
+    /// 追加的 skill 目录
+    std::vector<std::string> skills;
+    /// 追加的 memory 文件
+    std::vector<std::string> memoryFiles;
+    /// 追加的 RAG 文档目录
+    std::vector<std::string> ragDocuments;
+    /// 工作目录 (空 = 跟随创建者会话)
+    std::string workingDirectory;
+    /// 语言 (空 = 跟随创建者)
+    std::string language;
+    /// 追加的权限允许路径
+    std::vector<std::string> permissionAllowPaths;
+    /// 追加的权限拒绝路径
+    std::vector<std::string> permissionDenyPaths;
 };
 
 struct RespAgentRun {

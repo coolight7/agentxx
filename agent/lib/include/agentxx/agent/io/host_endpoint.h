@@ -16,6 +16,7 @@
 #include "agentxx/agent/io/agent_model_permissions.h"
 #include "agentxx/agent/io/agent_host_tool_bridge.h"
 #include "agentxx/agent/session_input_sink.h"
+#include "agentxx/base/session_kind.h"
 #include "agentxx/verify/subscriber_module.h"
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
@@ -62,14 +63,8 @@ class AgentEndpoint;
 class SessionRuntime;
 
 /// 会话种类: 根会话 (主会话 / 插件根会话 / 代码建的根会话) 与派生会话
-/// - 取值文本与列表索引 (SessionListDb) 和会话库 meta 里的 `session_kind` 一致
-enum class SessionKind : uint8_t { Agent = 0, Subagent = 1 };
-
-/// 会话种类文本 (`agent` / `subagent`)
-std::string_view sessionKindText(SessionKind kind) noexcept;
-
-/// 文本 -> 会话种类; 认不出返回 false
-bool parseSessionKind(std::string_view text, SessionKind* out) noexcept;
+/// - 定义在 `agentxx/base/session_kind.h`; 文本与列表索引 (SessionListDb) 和会话库
+///   meta 里的 `session_kind` 一致
 
 /// 会话运行时的附加属性 (根会话用默认值: 没有自己的 agent, 种类 agent)
 struct SessionRuntimeOptions {
@@ -147,9 +142,14 @@ public:
         return sessionKind_;
     }
 
-    /// 是否根会话 (根会话用端点根的 agent; 派生会话自带 agent)
+    /// 是否根会话 (种类 agent; 只有根会话受断线宽限期约束)
     bool isRootSession() const noexcept {
-        return sessionKind_ == SessionKind::Agent;
+        return sessionKind_ == SessionKind::Agent && !ownAgent_;
+    }
+
+    /// 是否自带 agent (派生会话)
+    bool hasOwnAgent() const noexcept {
+        return ownAgent_ != nullptr;
     }
 
     /// agent 类型名 (派生会话的模板名; 根会话为空)
