@@ -30,17 +30,21 @@ namespace ui_detail {
 
 /// 文本块: 行内对齐补齐到可用宽度, 首行登记整行可点区域
 void renderTextBlock(const Item& item, RowSink& sink) {
+    const auto* textItem = pluginxx::ui::as<pluginxx::ui::TextItem>(item);
+    if (textItem == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
-    std::string resolvedColor = item.color;
-    if (item.textType == "title" && (resolvedColor.empty() || resolvedColor == "normal")) {
+    std::string resolvedColor = textItem->color;
+    if (textItem->type == "title" && (resolvedColor.empty() || resolvedColor == "normal")) {
         resolvedColor = "accent";
-    } else if (item.textType == "caption"
+    } else if (textItem->type == "caption"
                && (resolvedColor.empty() || resolvedColor == "normal")) {
         resolvedColor = "hint";
     }
     Color      textColor = itemColor(resolvedColor, theme);
-    const auto lines     = textLines(item, ctx);
+    const auto lines     = textLines(*textItem, ctx);
     if (lines.empty()) {
         return;
     }
@@ -50,22 +54,22 @@ void renderTextBlock(const Item& item, RowSink& sink) {
         int         leftPad = 0;
         std::string line    = lines[i];
         const int   used    = pluginxx::ui::displayWidth(line);
-        if (item.align == "center" && used < avail) {
+        if (textItem->align == "center" && used < avail) {
             leftPad = (avail - used) / 2;
-        } else if (item.align == "end" && used < avail) {
+        } else if (textItem->align == "end" && used < avail) {
             leftPad = avail - used;
         }
         if (leftPad > 0) {
             line = spaces(leftPad) + line;
         }
         Element el = text(line) | color(textColor);
-        if (item.bold || item.textType == "title") {
+        if (textItem->bold || textItem->type == "title") {
             el = el | bold;
         }
-        if (item.dim || item.textType == "caption") {
+        if (textItem->dim || textItem->type == "caption") {
             el = el | theme.dim();
         }
-        if (!item.wrap) {
+        if (!textItem->wrap) {
             el = el | xflex_shrink;
         }
         std::vector<UiHitRegion> regions;
@@ -81,16 +85,20 @@ void renderTextBlock(const Item& item, RowSink& sink) {
 
 /// Markdown 块: 行数按同一个元素实测 (折行行数要等节点拿到宽度后才算得出来)
 void renderMarkdownBlock(const Item& item, RowSink& sink) {
+    const auto* markdown = pluginxx::ui::as<pluginxx::ui::MarkdownItem>(item);
+    if (markdown == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
     UiRenderResult&    out   = sink.out;
-    if (item.markdown.empty()) {
+    if (markdown->text.empty()) {
         return;
     }
     const int width = contentWidth(ctx);
     auto [el, builder] = renderMarkdown(
-        item.markdown,
-        itemColor(item.color, theme),
+        markdown->text,
+        itemColor("normal", theme),
         theme.markdownTheme,
         width
     );
@@ -109,13 +117,17 @@ void renderMarkdownBlock(const Item& item, RowSink& sink) {
 
 /// 客户端专属 diff 块 (agentxx.Diff)
 void renderDiffBlock(const Item& item, RowSink& sink) {
+    const auto* client = pluginxx::ui::as<pluginxx::ui::ClientItem>(item);
+    if (client == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
     size_t lines = 0;
     auto   el    = renderPluginDiff(
-        std::string(item.clientString("path")),
-        std::string(item.clientString("oldStr")),
-        std::string(item.clientString("newStr")),
+        std::string(client->clientString("path")),
+        std::string(client->clientString("oldStr")),
+        std::string(client->clientString("newStr")),
         theme,
         ctx.width,
         &lines
@@ -140,9 +152,13 @@ void renderDividerBlock(const Item&, RowSink& sink) {
 
 /// 留白块: 按行换算, 缺省取能力段的默认行距
 void renderGapBlock(const Item& item, RowSink& sink) {
+    const auto* gap = pluginxx::ui::as<pluginxx::ui::GapItem>(item);
+    if (gap == nullptr) {
+        return;
+    }
     // 终端留白按格换算: 12u(默认) ≈ 1 行; 换算成 0 时该留白消失
-    int rowsCount = rowsOf(item.size);
-    if (rowsCount <= 0 && item.size.isAuto()) {
+    int rowsCount = rowsOf(gap->size);
+    if (rowsCount <= 0 && gap->size.isAuto()) {
         rowsCount = tuiUiCapabilities().rowsOf(tuiUiCapabilities().gap);
     }
     for (int i = 0; i < std::max(0, rowsCount); ++i) {
@@ -152,19 +168,27 @@ void renderGapBlock(const Item& item, RowSink& sink) {
 
 /// 徽标块
 void renderBadgeBlock(const Item& item, RowSink& sink) {
+    const auto* badge = pluginxx::ui::as<pluginxx::ui::BadgeItem>(item);
+    if (badge == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
-    const std::string value = textOf(item.text, ctx);
+    const std::string value = textOf(badge->text, ctx);
     if (value.empty()) {
         return;
     }
-    sink.push(text("● " + value) | color(itemColor(item.color, theme)), 1);
+    sink.push(text("● " + value) | color(itemColor(badge->color, theme)), 1);
 }
 
 /// 客户端专属图表块 (agentxx.Diagram)
 void renderDiagramBlock(const Item& item, RowSink& sink) {
+    const auto* client = pluginxx::ui::as<pluginxx::ui::ClientItem>(item);
+    if (client == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
-    auto [el, lines] = buildDiagram(item, ctx);
+    auto [el, lines] = buildDiagram(*client, ctx);
     if (lines == 0) {
         return;
     }
@@ -173,17 +197,21 @@ void renderDiagramBlock(const Item& item, RowSink& sink) {
 
 /// 图标块: 终端用 glyph, 没有 glyph 用 alt 文本
 void renderIconBlock(const Item& item, RowSink& sink) {
+    const auto* icon = pluginxx::ui::as<pluginxx::ui::IconItem>(item);
+    if (icon == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
-    std::string mark = item.glyph;
+    std::string mark = icon->glyph;
     if (mark.empty()) {
-        mark = textOf(item.alt, ctx);
+        mark = textOf(icon->alt, ctx);
     }
     if (mark.empty()) {
         return;
     }
     sink.push(
-        text(mark) | color(itemColor(item.color, theme)),
+        text(mark) | color(itemColor(icon->color, theme)),
         1,
         sink.actionRegion(item.action, 1)
     );
@@ -191,19 +219,23 @@ void renderIconBlock(const Item& item, RowSink& sink) {
 
 /// 按钮块 (提交/取消动作登记为 FormSubmit 命中)
 void renderButtonBlock(const Item& item, RowSink& sink) {
+    const auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(item);
+    if (button == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
-    const std::string label   = textOf(item.label, ctx);
-    const std::string caption = buttonCaption(label, item.glyph, item.icon);
+    const std::string label   = textOf(button->label, ctx);
+    const std::string caption = buttonCaption(label, button->glyph, button->icon);
     Element           el      = buttonElement(
-        caption, item.color, item.variant, theme, item.disabled, item.highlight
+        caption, button->color, button->variant, theme, button->disabled, button->highlight
     );
     const std::string actionId = actionIdOf(item.action);
     std::vector<UiHitRegion> regions;
     // 域内的表单提交/取消动作由主程序处理 (插件不需要绑定动作处理器), 其余动作要求
     // 快照里存在该插件的绑定; 未提供表单状态时提交行只是展示, 不登记命中区域
     const bool formSubmit = isFormSubmitAction(actionId);
-    const bool actionable = isActionable(actionId, item.disabled, ctx);
+    const bool actionable = isActionable(actionId, button->disabled, ctx);
     if (actionable) {
         UiHitRegion region;
         region.kind    = formSubmit ? UiHitRegionKind::FormSubmit : UiHitRegionKind::Action;
@@ -222,35 +254,55 @@ void renderButtonBlock(const Item& item, RowSink& sink) {
 
 /// 进度块
 void renderProgressBlock(const Item& item, RowSink& sink) {
+    const auto* progress = pluginxx::ui::as<pluginxx::ui::ProgressItem>(item);
+    if (progress == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
-    sink.push(renderProgress(item, ctx).element, 1);
+    sink.push(renderProgress(*progress, ctx).element, 1);
 }
 
 /// 迷你趋势图块
 void renderSparklineBlock(const Item& item, RowSink& sink) {
+    const auto* sparkline = pluginxx::ui::as<pluginxx::ui::SparklineItem>(item);
+    if (sparkline == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
-    auto row = renderSparkline(item, ctx);
+    auto row = renderSparkline(*sparkline, ctx);
     sink.push(row.element, row.lines);
 }
 
 /// 键值对块
 void renderKeyValueBlock(const Item& item, RowSink& sink) {
+    const auto* kv = pluginxx::ui::as<pluginxx::ui::KVItem>(item);
+    if (kv == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
-    auto row = renderKeyValue(item, ctx);
+    auto row = renderKeyValue(*kv, ctx);
     sink.push(row.element, row.lines);
 }
 
 /// 表格块
 void renderTableBlock(const Item& item, RowSink& sink) {
+    const auto* table = pluginxx::ui::as<pluginxx::ui::TableItem>(item);
+    if (table == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
-    auto row = renderTable(item, ctx);
+    auto row = renderTable(*table, ctx);
     sink.push(row.element, row.lines, std::move(row.regions));
 }
 
 /// 层级列表块
 void renderTreeBlock(const Item& item, RowSink& sink) {
+    const auto* tree = pluginxx::ui::as<pluginxx::ui::TreeItem>(item);
+    if (tree == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
-    auto row = renderTree(item, ctx);
+    auto row = renderTree(*tree, ctx);
     sink.push(row.element, row.lines, std::move(row.regions));
 }
 
@@ -264,31 +316,39 @@ void renderListViewBlock(const Item& item, RowSink& sink) {
 
 /// 加载动画块 (未激活时不占位)
 void renderSpinnerBlock(const Item& item, RowSink& sink) {
+    const auto* spinner = pluginxx::ui::as<pluginxx::ui::SpinnerItem>(item);
+    if (spinner == nullptr) {
+        return;
+    }
     const TUITheme&    theme = sink.theme;
-    if (!item.active) {
+    if (!spinner->active) {
         return;
     }
     // intervalMs 是插件要求的帧间隔 (0 = 缺省值); 取帧在绘制阶段, 元素可复用
     sink.push(
-        spinnerGlyph(item.intervalMs) | color(itemColor(item.color, theme)),
+        spinnerGlyph(spinner->intervalMs) | color(itemColor(spinner->color, theme)),
         1
     );
 }
 
 /// 可折叠分组块 (标题行整行可点; 展开时子项缩进 2 列)
 void renderCollapseBlock(const Item& item, RowSink& sink) {
+    const auto* collapse = pluginxx::ui::as<pluginxx::ui::CollapseItem>(item);
+    if (collapse == nullptr) {
+        return;
+    }
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
     UiRenderResult&    out   = sink.out;
-    bool expanded = item.expanded;
+    bool expanded = collapse->expanded;
     if (ctx.collapseExpanded) {
-        expanded = ctx.collapseExpanded(item.id, item.expanded);
+        expanded = ctx.collapseExpanded(item.id, collapse->expanded);
     }
-    const std::string title = textOf(item.title, ctx);
-    // item.loading 为真时前导标记换成加载动画；仍然可点开/合上。
+    const std::string title = textOf(collapse->title, ctx);
+    // collapse->loading 为真时前导标记换成加载动画；仍然可点开/合上。
     // 动画帧后补一个空格，与 `+ ` / `- ` 同宽，标题不会左右跳
     // (动画帧在绘制阶段取, 元素被缓存复用时也继续转)
-    Element marker = item.loading
+    Element marker = collapse->loading
                          ? hbox({spinnerGlyph(0), text(" ")})
                          : text(std::string{expanded ? "- " : "+ "});
     Element header = hbox({

@@ -95,7 +95,7 @@ private:
     size_t                                 selected_ = 0;
     int64_t                                openId_   = 0;
     middleware::InterruptUi                openUi_;
-    std::vector<pluginxx::ui::Item>        formItems_;
+    std::vector<pluginxx::ui::ItemPtr>     formItems_;
     agentxx::client::UiFormState           form_;
     std::shared_ptr<Scrollable>            scrollable_;
     /// markdown 渲染器生命周期 (Element 内部指向它; 随表单重建)

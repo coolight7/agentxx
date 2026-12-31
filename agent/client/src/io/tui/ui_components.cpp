@@ -125,10 +125,11 @@ Rows fallbackRows(
     if (fallback.empty()) {
         return {};
     }
-    Item textItem = pluginxx::ui::build::caption(fallback);
-    textItem.dim  = true;
-    textItem.wrap = true;
-    return renderItemRows(textItem, ctx, out);
+    auto  textItem = pluginxx::ui::build::caption(fallback);
+    auto* text     = pluginxx::ui::as<pluginxx::ui::TextItem>(*textItem);
+    text->dim      = true;
+    text->wrap     = true;
+    return renderItemRows(*textItem, ctx, out);
 }
 
 /// 相邻的 Text 与 Button 渲染成同一行 (返回空表示不能合并, 调用方按普通顺序渲染)
@@ -136,12 +137,16 @@ Rows fallbackRows(
 /// 触发条件: 两项分别是 Text 与 Button, 各自都只产出一行, 且 Text 左对齐。
 /// 居中/靠右对齐的 Text 会先补空白到可用宽度, 按钮位置无法再用文本宽度推算。
 std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton(
-    const Item&        textItem,
-    const Item&        buttonItem,
+    const ItemPtr&     textItem,
+    const ItemPtr&     buttonItem,
     const UiRenderCtx& ctx,
     UiRenderResult&    out
 ) {
-    if (!textItem.align.empty() && textItem.align != "start") {
+    const auto* text = pluginxx::ui::as<pluginxx::ui::TextItem>(*textItem);
+    if (text == nullptr) {
+        return std::nullopt;
+    }
+    if (!text->align.empty() && text->align != "start") {
         return std::nullopt;
     }
     UiRenderResult left;
@@ -159,7 +164,7 @@ std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton
 
     // 合并后各区域仍用合并行的局部坐标: 按钮侧区域按文本宽度右移
     // (文本自己已经按 ctx.indent 缩进, 所以这里带上它)
-    const int prefixCols = ctx.indent + pluginxx::ui::displayWidth(textOf(textItem.text, ctx));
+    const int prefixCols = ctx.indent + pluginxx::ui::displayWidth(textOf(text->text, ctx));
     auto      regions    = std::move(left.rows[0].regions);
     for (auto& region : right.rows[0].regions) {
         regions.push_back(region.offsetBy(prefixCols, 0));
@@ -179,19 +184,20 @@ std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton
 /// 面板分组里的“标题 + 按钮”靠这条规则落在同一行; 纵向排列的子项列表与面板顶层
 /// ([renderItems]) 用同一份判断。
 bool mergeAdjacentTextButton(
-    const std::vector<Item>& items,
-    size_t&                  index,
-    const UiRenderCtx&       ctx,
-    UiRenderResult&          out,
-    Row&                     row
+    const std::vector<ItemPtr>& items,
+    size_t&                     index,
+    const UiRenderCtx&          ctx,
+    UiRenderResult&             out,
+    Row&                        row
 ) {
     if (index + 1 >= items.size()) {
         return false;
     }
-    const Item& textItem   = items[index];
-    const Item& buttonItem = items[index + 1];
-    if (textItem.kind != "Text" || !textItem.visible || buttonItem.kind != "Button"
-        || !buttonItem.visible) {
+    const ItemPtr& textItem   = items[index];
+    const ItemPtr& buttonItem = items[index + 1];
+    if (textItem == nullptr || buttonItem == nullptr
+        || textItem->kind != pluginxx::ui::BlockKind::Text || !textItem->visible
+        || buttonItem->kind != pluginxx::ui::BlockKind::Button || !buttonItem->visible) {
         return false;
     }
     auto merged = renderTextWithButton(textItem, buttonItem, ctx, out);
@@ -208,7 +214,7 @@ bool mergeAdjacentTextButton(
 ///
 /// 相邻的 Text 与 Button 在子项列表里也并成一行: 面板分组里“标题 + 按钮”就是
 /// 这样写的, 与面板顶层 ([renderItems]) 的规则一致。
-Rows renderChildren(const std::vector<Item>& items, const UiRenderCtx& ctx, UiRenderResult& out) {
+Rows renderChildren(const std::vector<ItemPtr>& items, const UiRenderCtx& ctx, UiRenderResult& out) {
     Rows rows;
     for (size_t i = 0; i < items.size(); ++i) {
         Row merged;
@@ -216,7 +222,7 @@ Rows renderChildren(const std::vector<Item>& items, const UiRenderCtx& ctx, UiRe
             rows.push_back(std::move(merged));
             continue;
         }
-        auto sub = renderItemRows(items[i], ctx, out);
+        auto sub = renderItemRows(*items[i], ctx, out);
         rows.insert(
             rows.end(),
             std::make_move_iterator(sub.begin()),
@@ -228,8 +234,8 @@ Rows renderChildren(const std::vector<Item>& items, const UiRenderCtx& ctx, UiRe
 
 /// 文本 + 按钮合并为一行 (返回 false 表示无法合并, 调用方按普通顺序渲染)
 bool mergeTextButton(
-    const Item&        textItem,
-    const Item&        buttonItem,
+    const ItemPtr&     textItem,
+    const ItemPtr&     buttonItem,
     const UiRenderCtx& ctx,
     UiRenderResult&    out
 ) {
@@ -358,14 +364,14 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         return {};
     }
     // 未知 kind: 降级为 fallback 文本 (无 fallback 则跳过)
-    if (!item.known) {
+    if (!item.isKnown()) {
         return fallbackRows(item, ctx, out);
     }
     // 公共字段 visible 为假: 不画这一块 (也不占位)
     if (!item.visible) {
         return {};
     }
-    const BlockRenderer render = blockRendererOf(item.kind);
+    const BlockRenderer render = blockRendererOf(item.kindName());
     if (render == nullptr) {
         return fallbackRows(item, ctx, out);
     }
@@ -419,7 +425,7 @@ const pluginxx::ui::Capabilities& tuiUiCapabilities() {
     return caps;
 }
 
-std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>& items) {
+std::vector<pluginxx::ui::ItemPtr> adaptItems(const std::vector<pluginxx::ui::ItemPtr>& items) {
     pluginxx::ui::AdaptReport report;
     auto                      out = pluginxx::ui::adaptBlocks(items, tuiUiCapabilities(), &report);
     for (const auto& note : report.notes) {
@@ -428,13 +434,16 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
     return out;
 }
 
-pluginxx::ui::Item adaptItem(const pluginxx::ui::Item& item) {
+pluginxx::ui::ItemPtr adaptItem(const pluginxx::ui::ItemPtr& item) {
+    if (item == nullptr) {
+        return pluginxx::ui::build::text("");
+    }
     pluginxx::ui::AdaptReport report;
-    auto                      out = pluginxx::ui::adaptItem(item, tuiUiCapabilities(), &report);
+    auto                      out = pluginxx::ui::adaptItem(*item, tuiUiCapabilities(), &report);
     for (const auto& note : report.notes) {
         XX_LOGD("[tui] ui adapt: {}", note);
     }
-    return out.empty() ? pluginxx::ui::build::text("") : out.front();
+    return out.empty() ? pluginxx::ui::build::text("") : std::move(out.front());
 }
 
 std::string resolveText(const pluginxx::ui::TextValue& text, const UiRenderCtx& ctx) {
@@ -445,7 +454,7 @@ ftxui::Color itemColor(std::string_view color, const TUITheme& theme) {
     return uiRoleColor(color, theme);
 }
 
-std::optional<pluginxx::ui::Item> itemFromInterruptBlock(const middleware::InterruptUiBlock& block
+pluginxx::ui::ItemPtr itemFromInterruptBlock(const middleware::InterruptUiBlock& block
 ) {
     // 唯一实现在 lib (`agentxx::middleware::itemOf`): 中断描述 → 组件项的映射
     // 由 TUI 渲染、纯文本降级与"构建器拼中断"共用, 避免各接入点各写一份
@@ -457,9 +466,9 @@ std::optional<pluginxx::ui::Item> itemFromInterruptBlock(const middleware::Inter
 // ---------------------------------------------------------------------------
 
 void renderItems(
-    const std::vector<pluginxx::ui::Item>& items,
-    const UiRenderCtx&                     ctx,
-    UiRenderResult&                        out
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    const UiRenderCtx&                        ctx,
+    UiRenderResult&                           out
 ) {
     // 按本客户端能力适配 (适配结果只含本客户端支持的组件; 已经适配过的内容再过
     // 一次是幂等的)
@@ -467,11 +476,15 @@ void renderItems(
     // 每帧值: 把这一帧算出的值写回适配后的副本。写回是必须的，渲染层只看字段
     uiValueRuntime().applyFrame(adapted, uiFrameNowMs());
     for (size_t i = 0; i < adapted.size(); ++i) {
+        if (adapted[i] == nullptr) {
+            continue;
+        }
         // 文本 + 按钮的隐式同行合并: 面板/Info 段落常用 `Text` + `Button` 表达
         // "前缀 + 按钮" (按钮渲染在文本之后), 此处保持该外观, 各接入点行为一致
         // (隐藏的块不参与合并: 否则可见性由 visible 控制时仍会把两个块画出来)
-        if (adapted[i].kind == "Text" && adapted[i].visible && i + 1 < adapted.size()
-            && adapted[i + 1].kind == "Button" && adapted[i + 1].visible) {
+        if (adapted[i]->kind == pluginxx::ui::BlockKind::Text && adapted[i]->visible
+            && i + 1 < adapted.size() && adapted[i + 1] != nullptr
+            && adapted[i + 1]->kind == pluginxx::ui::BlockKind::Button && adapted[i + 1]->visible) {
             if (mergeTextButton(adapted[i], adapted[i + 1], ctx, out)) {
                 ++i;
                 continue;
@@ -481,8 +494,11 @@ void renderItems(
     }
 }
 
-void renderItem(const pluginxx::ui::Item& item, const UiRenderCtx& ctx, UiRenderResult& out) {
-    auto rows = renderItemRows(item, ctx, out);
+void renderItem(const pluginxx::ui::ItemPtr& item, const UiRenderCtx& ctx, UiRenderResult& out) {
+    if (item == nullptr) {
+        return;
+    }
+    auto rows = renderItemRows(*item, ctx, out);
     for (auto& row : rows) {
         UiRow outRow;
         outRow.lines = std::max<size_t>(1, row.lines);
@@ -509,7 +525,7 @@ void renderItemJson(const utilxx_base::Json& json, const UiRenderCtx& ctx, UiRen
     }
 }
 
-size_t measureItem(const pluginxx::ui::Item& item, const UiRenderCtx& ctx) {
+size_t measureItem(const pluginxx::ui::ItemPtr& item, const UiRenderCtx& ctx) {
     // 与渲染同源: 渲染一次并统计行数 (不做第二套判定, 避免估算与渲染不一致)
     UiRenderResult out;
     renderItem(adaptItem(item), ctx, out);
@@ -520,7 +536,7 @@ size_t measureItem(const pluginxx::ui::Item& item, const UiRenderCtx& ctx) {
     return lines;
 }
 
-size_t measureItems(const std::vector<pluginxx::ui::Item>& items, const UiRenderCtx& ctx) {
+size_t measureItems(const std::vector<pluginxx::ui::ItemPtr>& items, const UiRenderCtx& ctx) {
     size_t lines = 0;
     for (const auto& item : items) {
         lines += measureItem(item, ctx);

@@ -33,14 +33,18 @@ namespace {
 
 /// 描述里某个折叠分组的缺省展开状态 (找不到返回空)
 std::optional<bool> findCollapseDefault(
-    const std::vector<pluginxx::ui::Item>& items,
-    const std::string&                    id
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    const std::string&                         id
 ) {
     for (const auto& item : items) {
-        if (item.kind == "Collapse" && item.id == id) {
-            return item.expanded;
+        if (item == nullptr) {
+            continue;
         }
-        if (auto found = findCollapseDefault(item.children, id); found.has_value()) {
+        if (const auto* collapse = pluginxx::ui::as<pluginxx::ui::CollapseItem>(*item);
+            collapse != nullptr && collapse->id == id) {
+            return collapse->expanded;
+        }
+        if (auto found = findCollapseDefault(item->children, id); found.has_value()) {
             return found;
         }
     }
@@ -161,10 +165,11 @@ const UiContentRender& TuiPluginUiAdapter::pluginContentRender(
         inputs,
         [&](UiContentRender& out) {
             // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
-            static const std::vector<pluginxx::ui::Item> kNoBlocks;
-            const std::vector<pluginxx::ui::Item>&       blocks
-                = content.document ? content.document->blocks : kNoBlocks;
-            auto& form = formFor(content.id, content.plugin, blocks);
+            // 表单自己持有一份组件树 (描述层文档可能被别处共享, 而组件项只能有一个所有者)
+            std::vector<pluginxx::ui::ItemPtr> blocks
+                = content.document ? pluginxx::ui::cloneItems(content.document->blocks)
+                                   : std::vector<pluginxx::ui::ItemPtr>{};
+            auto& form = formFor(content.id, content.plugin, std::move(blocks));
 
             agentxx::client::UiRenderCtx rc;
             rc.theme    = &host_.theme();
@@ -253,9 +258,9 @@ bool TuiPluginUiAdapter::collapseExpanded(
 }
 
 TuiPluginUiState::FormData& TuiPluginUiAdapter::formFor(
-    const std::string&              ownerId,
-    const std::string&              plugin,
-    std::vector<pluginxx::ui::Item> items
+    const std::string&                 ownerId,
+    const std::string&                 plugin,
+    std::vector<pluginxx::ui::ItemPtr> items
 ) {
     auto& data  = state_.forms[ownerId];
     data.plugin = plugin;

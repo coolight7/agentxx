@@ -27,7 +27,7 @@ namespace agentxx {
 namespace client {
 namespace ui_detail {
 
-std::pair<Element, size_t> buildDiagram(const Item& item, const UiRenderCtx& ctx) {
+std::pair<Element, size_t> buildDiagram(const pluginxx::ui::ClientItem& item, const UiRenderCtx& ctx) {
     const std::string_view mermaid = item.clientString("mermaid");
     if (mermaid.empty()) {
         return {text(""), 0};
@@ -250,7 +250,7 @@ std::string cellPadded(std::string_view content, int width, std::string_view ali
 // 表格 / 键值对 / 层级列表
 // ---------------------------------------------------------------------------
 
-Row renderTable(const Item& item, const UiRenderCtx& ctx) {
+Row renderTable(const pluginxx::ui::TableItem& item, const UiRenderCtx& ctx) {
     constexpr int kGap  = 2;
     const auto&   theme = *ctx.theme;
     const int     avail = std::max(1, contentWidth(ctx));
@@ -371,7 +371,7 @@ Row renderTable(const Item& item, const UiRenderCtx& ctx) {
     return row;
 }
 
-Row renderKeyValue(const Item& item, const UiRenderCtx& ctx) {
+Row renderKeyValue(const pluginxx::ui::KVItem& item, const UiRenderCtx& ctx) {
     const auto& theme = *ctx.theme;
     const int   avail = std::max(1, contentWidth(ctx));
     const bool  keyWidthSet
@@ -405,7 +405,7 @@ Row renderKeyValue(const Item& item, const UiRenderCtx& ctx) {
     return row;
 }
 
-Row renderTree(const Item& item, const UiRenderCtx& ctx) {
+Row renderTree(const pluginxx::ui::TreeItem& item, const UiRenderCtx& ctx) {
     const auto&              theme = *ctx.theme;
     Elements                 lines;
     std::vector<UiHitRegion> regions;
@@ -509,32 +509,26 @@ std::vector<double> bucketize(const std::vector<double>& data, int buckets) {
     return out;
 }
 
-Row renderSparkline(const Item& item, const UiRenderCtx& ctx) {
-    const auto&       theme  = *ctx.theme;
-    const int         avail  = std::max(1, contentWidth(ctx));
-    const std::string label  = textOf(item.label, ctx);
-    const int         labelW = label.empty() ? 0 : pluginxx::ui::displayWidth(label) + 1;
-    const int         height = std::clamp(item.glyphHeight, 1, 8);
+Row renderSparkline(const pluginxx::ui::SparklineItem& item, const UiRenderCtx& ctx) {
+    const auto& theme  = *ctx.theme;
+    const int   avail  = std::max(1, contentWidth(ctx));
+    const int   height = std::clamp(item.height, 1, 8);
 
     Row row;
     if (item.data.empty()) {
-        Elements els;
-        if (!label.empty()) {
-            els.push_back(text(label + " ") | color(theme.hintColor));
-        }
-        els.push_back(text("[sparkline]") | color(theme.hintColor) | theme.dim());
-        row.element = hbox(std::move(els));
+        row.element = text("[sparkline]") | color(theme.hintColor) | theme.dim();
         return row;
     }
 
     const bool hasSuffix = item.showLast;
-    const int suffixW = hasSuffix ? (pluginxx::ui::displayWidth(numText(item.data.back())) + 1) : 0;
-    const int plotW   = std::max(4, avail - labelW - suffixW);
+    const int  suffixW
+        = hasSuffix ? (pluginxx::ui::displayWidth(numText(item.data.back())) + 1) : 0;
+    const int  plotW = std::max(4, avail - suffixW);
     const auto   data = bucketize(item.data, plotW);
     const auto   minIt = std::min_element(data.begin(), data.end());
     const auto   maxIt = std::max_element(data.begin(), data.end());
-    const double lo    = item.hasMin ? item.minValue : *minIt;
-    const double hi    = item.hasMax ? item.maxValue : *maxIt;
+    const double lo    = item.hasMin ? item.min : *minIt;
+    const double hi    = item.hasMax ? item.max : *maxIt;
     const double span  = (hi > lo) ? (hi - lo) : 0.0;
     const double last  = item.data.back();
 
@@ -558,13 +552,6 @@ Row renderSparkline(const Item& item, const UiRenderCtx& ctx) {
     Elements      lines;
     for (int rowIdx = 0; rowIdx < height; ++rowIdx) {
         Elements chunks;
-        if (rowIdx == 0) {
-            if (!label.empty()) {
-                chunks.push_back(text(label + " ") | color(theme.hintColor));
-            }
-        } else if (labelW > 0) {
-            chunks.push_back(text(spaces(labelW)));
-        }
         for (size_t i = 0; i < data.size(); ++i) {
             const double r     = (span > 0) ? std::clamp((data[i] - lo) / span, 0.0, 1.0) : 0.5;
             const int    level = std::clamp(
@@ -593,7 +580,7 @@ Row renderSparkline(const Item& item, const UiRenderCtx& ctx) {
     return row;
 }
 
-Row renderProgress(const Item& item, const UiRenderCtx& ctx) {
+Row renderProgress(const pluginxx::ui::ProgressItem& item, const UiRenderCtx& ctx) {
     const auto&       theme    = *ctx.theme;
     const int         avail    = std::max(1, contentWidth(ctx));
     const std::string label    = textOf(item.label, ctx);

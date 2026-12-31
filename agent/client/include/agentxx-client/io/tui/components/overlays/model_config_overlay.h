@@ -39,7 +39,7 @@ public:
 
 #ifdef AGENTXX_TUI_TEST_ACCESS
     /// 表单控件项 (测试辅助: 断言字段构成)
-    const std::vector<pluginxx::ui::Item>& items() const {
+    const std::vector<pluginxx::ui::ItemPtr>& items() const {
         return formItems_;
     }
 
@@ -98,11 +98,11 @@ private:
     /// 处理表单提交 (字段检查 → 取值 → onSubmit_)
     void submitForm();
 
-    TUICtx&                         ctx_;
-    std::shared_ptr<Scrollable>     scrollable_;
-    agentxx::client::UiFormState    form_;
-    std::vector<pluginxx::ui::Item> formItems_;
-    std::string                     errorText_;
+    TUICtx&                            ctx_;
+    std::shared_ptr<Scrollable>        scrollable_;
+    agentxx::client::UiFormState       form_;
+    std::vector<pluginxx::ui::ItemPtr> formItems_;
+    std::string                        errorText_;
 
     /// markdown 渲染器生命周期 (Element 内部容器/链接 Box 指向它; 随内容重建)
     std::vector<std::unique_ptr<markdown::DomBuilder>> mdBuilders_;

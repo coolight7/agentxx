@@ -88,8 +88,8 @@ std::string summaryOf(const middleware::InterruptUi& ui) {
 }
 
 /// 中断描述 → 表单里的控件与提交行组件项 (标签与说明的 i18n 键在此解析)
-std::vector<pluginxx::ui::Item> formItemsOf(const middleware::InterruptUi& ui) {
-    std::vector<pluginxx::ui::Item> out;
+std::vector<pluginxx::ui::ItemPtr> formItemsOf(const middleware::InterruptUi& ui) {
+    std::vector<pluginxx::ui::ItemPtr> out;
     for (const auto& block : ui.blocks) {
         if (block.kind == "control") {
             auto resolved  = block;
@@ -100,13 +100,13 @@ std::vector<pluginxx::ui::Item> formItemsOf(const middleware::InterruptUi& ui) {
                 opt.label = resolveLabel(opt.labelKey, opt.label);
             }
             if (auto item = itemFromInterruptBlock(resolved)) {
-                out.push_back(std::move(*item));
+                out.push_back(std::move(item));
             }
             continue;
         }
         if (block.kind == "submit") {
             if (auto item = itemFromInterruptBlock(block)) {
-                out.push_back(std::move(*item));
+                out.push_back(std::move(item));
             }
         }
     }
@@ -167,8 +167,8 @@ void InterruptOverlay::openForm(const WirePendingInterrupt& item) {
     initFormState(form_, formItems_);
     // 键盘作用到首个控件
     for (const auto& it : formItems_) {
-        if (it.kind == "Control" && !it.id.empty()) {
-            form_.focusedId = it.id;
+        if (it != nullptr && it->kind == pluginxx::ui::BlockKind::Control && !it->id.empty()) {
+            form_.focusedId = it->id;
             break;
         }
     }
@@ -399,12 +399,13 @@ std::vector<ScrollItem> InterruptOverlay::buildFormItems() {
             auto resolved = block;
             resolved.text = resolveLabel(block.textKey, block.text);
             if (auto it = itemFromInterruptBlock(resolved)) {
-                renderItem(*it, rc, res);
+                renderItem(it, rc, res);
             }
             continue;
         }
-        if (auto it = itemFromInterruptBlock(block); it && it->kind != "Control") {
-            renderItem(*it, rc, res);
+        if (auto it = itemFromInterruptBlock(block);
+            it && it->kind != pluginxx::ui::BlockKind::Control) {
+            renderItem(it, rc, res);
             continue;
         }
         if (!block.fallback.empty()) {
@@ -416,7 +417,7 @@ std::vector<ScrollItem> InterruptOverlay::buildFormItems() {
             tb.wrap   = true;
             tb.indent = std::max(0, block.indent);
             if (auto it = itemFromInterruptBlock(tb)) {
-                renderItem(*it, rc, res);
+                renderItem(it, rc, res);
             }
         }
     }

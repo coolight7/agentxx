@@ -221,7 +221,7 @@ Row stackRows(const Rows& rows, int dx, int dy) {
 // ---------------------------------------------------------------------------
 // 文本与富文本
 // ---------------------------------------------------------------------------
-std::vector<std::string> textLines(const Item& item, const UiRenderCtx& ctx) {
+std::vector<std::string> textLines(const pluginxx::ui::TextItem& item, const UiRenderCtx& ctx) {
     const std::string value = textOf(item.text, ctx);
     if (value.empty()) {
         return {};

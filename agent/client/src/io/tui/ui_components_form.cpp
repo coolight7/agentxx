@@ -32,14 +32,14 @@ namespace ui_detail {
 // 交互控件与表单
 // ---------------------------------------------------------------------------
 
-std::string controlEditText(const Item& item, const UiFormState* form) {
+std::string controlEditText(const ControlItem& item, const UiFormState* form) {
     if (form != nullptr) {
         if (const auto* state = form->find(item.id);
             state != nullptr && state->initialized && state->edited) {
             return state->editText;
         }
     }
-    const Json value = jsonOf(item.valueJson);
+    const Json value = jsonOf(item.value);
     if (value.is_string()) {
         return value.get<std::string>();
     }
@@ -52,22 +52,22 @@ std::string controlEditText(const Item& item, const UiFormState* form) {
     return {};
 }
 
-int controlSelected(const Item& item, const UiFormState* form) {
+int controlSelected(const ControlItem& item, const UiFormState* form) {
     if (form != nullptr) {
         if (const auto* state = form->find(item.id); state != nullptr && state->initialized) {
             return state->selected;
         }
     }
-    return optionIndex(item.options, item.valueJson);
+    return optionIndex(item.options, item.value);
 }
 
-bool controlChecked(const Item& item, const UiFormState* form) {
+bool controlChecked(const ControlItem& item, const UiFormState* form) {
     if (form != nullptr) {
         if (const auto* state = form->find(item.id); state != nullptr && state->initialized) {
             return state->checked;
         }
     }
-    const Json value = jsonOf(item.valueJson);
+    const Json value = jsonOf(item.value);
     return value.is_boolean() && value.get<bool>();
 }
 
@@ -92,10 +92,10 @@ std::string maskedText(std::string_view text) {
 }
 
 Element inputFieldRow(
-    const std::string& value,
-    const std::string& placeholder,
-    const Item&        item,
-    const UiRenderCtx& ctx
+    const std::string&       value,
+    const std::string&       placeholder,
+    const pluginxx::ui::ControlItem& item,
+    const UiRenderCtx&       ctx
 ) {
     const auto&        theme = *ctx.theme;
     const bool         empty = value.empty();
@@ -113,13 +113,13 @@ Element inputStepButton(std::string_view label, const TUITheme& theme) {
 }
 
 void addControlRegion(
-    std::vector<UiHitRegion>& regions,
-    const UiRenderCtx&        ctx,
-    const Item&               item,
-    int                       x,
-    int                       y,
-    int                       w,
-    int                       sub
+    std::vector<UiHitRegion>&          regions,
+    const UiRenderCtx&                 ctx,
+    const pluginxx::ui::ControlItem&   item,
+    int                                x,
+    int                                y,
+    int                                w,
+    int                                sub
 ) {
     UiHitRegion region;
     region.kind    = UiHitRegionKind::Form;
@@ -134,13 +134,19 @@ void addControlRegion(
     regions.push_back(std::move(region));
 }
 
-const Item* findControl(const std::vector<Item>& items, std::string_view id) {
+const pluginxx::ui::ControlItem* findControl(
+    const std::vector<ItemPtr>& items, std::string_view id
+) {
     for (const auto& item : items) {
-        if (item.kind == "Control" && item.id == id) {
-            return &item;
+        if (item == nullptr) {
+            continue;
         }
-        if (!item.children.empty()) {
-            if (const auto* hit = findControl(item.children, id); hit != nullptr) {
+        if (const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+            control != nullptr && control->id == id) {
+            return control;
+        }
+        if (!item->children.empty()) {
+            if (const auto* hit = findControl(item->children, id); hit != nullptr) {
                 return hit;
             }
         }
@@ -148,7 +154,7 @@ const Item* findControl(const std::vector<Item>& items, std::string_view id) {
     return nullptr;
 }
 
-std::string defaultEditText(const Item& item) {
+std::string defaultEditText(const ControlItem& item) {
     return controlEditText(item, nullptr);
 }
 
@@ -171,10 +177,10 @@ bool parseFiniteNumber(const std::string& text, double& out) {
 } // namespace
 
 /// 按描述缺省值初始化一个控件的表单状态
-void initControlState(const Item& item, UiFormControlState& state) {
+void initControlState(const ControlItem& item, UiFormControlState& state) {
     state.initialized = true;
-    state.selected    = optionIndex(item.options, item.valueJson);
-    const Json value  = jsonOf(item.valueJson);
+    state.selected    = optionIndex(item.options, item.value);
+    const Json value  = jsonOf(item.value);
     state.checked     = value.is_boolean() && value.get<bool>();
     state.editText    = controlEditText(item, nullptr);
     state.edited      = false;
@@ -202,7 +208,7 @@ void popCodePoint(std::string& text) {
     text.erase(i);
 }
 
-bool validateNumber(const Item& item, UiFormControlState& state) {
+bool validateNumber(const ControlItem& item, UiFormControlState& state) {
     const std::string text = state.edited ? state.editText : defaultEditText(item);
     if (text.empty()) {
         state.tip = tr("ui.invalidNumber");
@@ -218,24 +224,29 @@ bool validateNumber(const Item& item, UiFormControlState& state) {
         state.tip = std::string{tr("ui.invalidInteger")};
         return false;
     }
-    if (item.hasMin && v < item.minValue) {
-        state.tip = trf("ui.outOfRange", numText(item.minValue));
+    if (item.hasMin && v < item.min) {
+        state.tip = trf("ui.outOfRange", numText(item.min));
         return false;
     }
-    if (item.hasMax && v > item.maxValue) {
-        state.tip = trf("ui.outOfRange", numText(item.maxValue));
+    if (item.hasMax && v > item.max) {
+        state.tip = trf("ui.outOfRange", numText(item.max));
         return false;
     }
     state.tip.clear();
     return true;
 }
 
-double stepOf(const Item& item) {
+double stepOf(const ControlItem& item) {
     return (item.hasStep && item.step > 0.0) ? item.step : 1.0;
 }
 
 /// 交互控件块 (Control: checkbox/switch/文本/数值/buttons/select; 表单提示行)
-void renderControlBlock(const Item& item, RowSink& sink) {
+void renderControlBlock(const Item& rawItem, RowSink& sink) {
+    const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(rawItem);
+    if (control == nullptr) {
+        return;
+    }
+    const ControlItem& item    = *control;
     const UiRenderCtx& ctx   = sink.ctx;
     const TUITheme&    theme = sink.theme;
     const bool         interactive = ctx.form != nullptr;
@@ -413,28 +424,36 @@ using namespace agentxx::client::ui_detail;
 // 表单状态
 // ---------------------------------------------------------------------------
 
-void initFormState(UiFormState& form, const std::vector<pluginxx::ui::Item>& items) {
+void initFormState(UiFormState& form, const std::vector<pluginxx::ui::ItemPtr>& items) {
     for (const auto& item : items) {
-        if (item.kind == "Control" && !item.id.empty()) {
-            auto& state = form.ensure(item.id);
+        if (item == nullptr) {
+            continue;
+        }
+        if (const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+            control != nullptr && !control->id.empty()) {
+            auto& state = form.ensure(control->id);
             if (!state.initialized) {
-                initControlState(item, state);
+                initControlState(*control, state);
             }
         }
-        if (!item.children.empty()) {
-            initFormState(form, item.children);
+        if (!item->children.empty()) {
+            initFormState(form, item->children);
         }
     }
 }
 
-std::vector<std::string> collectControlIds(const std::vector<pluginxx::ui::Item>& items) {
+std::vector<std::string> collectControlIds(const std::vector<pluginxx::ui::ItemPtr>& items) {
     std::vector<std::string> out;
     for (const auto& item : items) {
-        if (item.kind == "Control" && !item.id.empty()) {
-            out.push_back(item.id);
+        if (item == nullptr) {
+            continue;
         }
-        if (!item.children.empty()) {
-            auto sub = collectControlIds(item.children);
+        if (const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+            control != nullptr && !control->id.empty()) {
+            out.push_back(control->id);
+        }
+        if (!item->children.empty()) {
+            auto sub = collectControlIds(item->children);
             out.insert(out.end(), sub.begin(), sub.end());
         }
     }
@@ -446,13 +465,13 @@ std::vector<std::string> collectControlIds(const std::vector<pluginxx::ui::Item>
 // ---------------------------------------------------------------------------
 
 UiFormAction handleFormControlHit(
-    const std::vector<pluginxx::ui::Item>& items,
-    UiFormState&                           form,
-    std::string_view                       controlId,
-    int                                    sub,
-    const UiRenderCtx&                     ctx
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    UiFormState&                             form,
+    std::string_view                         controlId,
+    int                                      sub,
+    const UiRenderCtx&                       ctx
 ) {
-    const pluginxx::ui::Item* item = findControl(items, controlId);
+    const pluginxx::ui::ControlItem* item = findControl(items, controlId);
     if (item == nullptr || item->id.empty()) {
         return UiFormAction::None;
     }
@@ -500,10 +519,10 @@ UiFormAction handleFormControlHit(
         );
         double v = base + ((sub == kControlSubInc) ? step : -step);
         if (item->hasMin) {
-            v = std::max(v, item->minValue);
+            v = std::max(v, item->min);
         }
         if (item->hasMax) {
-            v = std::min(v, item->maxValue);
+            v = std::min(v, item->max);
         }
         state.editText = numText(v);
         state.edited   = true;
@@ -531,9 +550,9 @@ UiFormAction handleFormSubmitHit(std::string_view actionId) {
 }
 
 bool handleFormKeyInput(
-    const std::vector<pluginxx::ui::Item>& items,
-    UiFormState&                           form,
-    const ftxui::Event&                    event
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    UiFormState&                             form,
+    const ftxui::Event&                      event
 ) {
     // Escape: 释放焦点
     if (event == ftxui::Event::Escape) {
@@ -574,7 +593,7 @@ bool handleFormKeyInput(
     if (form.focusedId.empty()) {
         return false;
     }
-    const pluginxx::ui::Item* item = findControl(items, form.focusedId);
+    const pluginxx::ui::ControlItem* item = findControl(items, form.focusedId);
     if (item == nullptr) {
         return false;
     }
@@ -631,10 +650,10 @@ bool handleFormKeyInput(
         );
         double v = base + ((event == ftxui::Event::ArrowUp) ? step : -step);
         if (item->hasMin) {
-            v = std::max(v, item->minValue);
+            v = std::max(v, item->min);
         }
         if (item->hasMax) {
-            v = std::min(v, item->maxValue);
+            v = std::min(v, item->max);
         }
         state.editText = numText(v);
         state.edited   = true;
@@ -689,25 +708,29 @@ namespace {
 
 /// 校验表单 (递归); changed 表示有控件状态或提示被改写
 bool validateFormImpl(
-    const std::vector<pluginxx::ui::Item>& items,
-    UiFormState&                           form,
-    bool&                                  changed
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    UiFormState&                             form,
+    bool&                                    changed
 ) {
     bool ok = true;
     for (const auto& item : items) {
-        if (item.kind == "Control" && !item.id.empty()) {
-            auto& state = form.ensure(item.id);
+        if (item == nullptr) {
+            continue;
+        }
+        if (const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+            control != nullptr && !control->id.empty()) {
+            auto& state = form.ensure(control->id);
             if (!state.initialized) {
-                initControlState(item, state);
+                initControlState(*control, state);
                 changed = true;
             }
             const std::string oldTip = state.tip;
-            if (item.control == "number") {
-                if (!validateNumber(item, state)) {
+            if (control->control == "number") {
+                if (!validateNumber(*control, state)) {
                     ok = false;
                 }
-            } else if ((item.control == "buttons" || item.control == "select")
-                       && item.options.empty()) {
+            } else if ((control->control == "buttons" || control->control == "select")
+                       && control->options.empty()) {
                 // 无候选项: 该控件的值无法确定, 拒绝提交并提示 (与渲染诊断行一致)
                 state.tip = std::string{tr("ui.noOptions")};
                 ok        = false;
@@ -716,7 +739,7 @@ bool validateFormImpl(
                 changed = true;
             }
         }
-        if (!item.children.empty() && !validateFormImpl(item.children, form, changed)) {
+        if (!item->children.empty() && !validateFormImpl(item->children, form, changed)) {
             ok = false;
         }
     }
@@ -725,7 +748,7 @@ bool validateFormImpl(
 
 } // namespace
 
-bool validateForm(const std::vector<pluginxx::ui::Item>& items, UiFormState& form) {
+bool validateForm(const std::vector<pluginxx::ui::ItemPtr>& items, UiFormState& form) {
     bool       changed = false;
     const bool ok      = validateFormImpl(items, form, changed);
     // 只有确实改了状态或提示才递增版本, 避免每次校验都让内容缓存失效
@@ -735,46 +758,51 @@ bool validateForm(const std::vector<pluginxx::ui::Item>& items, UiFormState& for
     return ok;
 }
 
-utilxx_base::Json formValues(const std::vector<pluginxx::ui::Item>& items, UiFormState& form) {
+utilxx_base::Json formValues(const std::vector<pluginxx::ui::ItemPtr>& items, UiFormState& form) {
     utilxx_base::Json values = utilxx_base::Json::object();
     /// 递归收集控件值到同一层对象 (容器内的控件与顶层控件平级)
-    std::function<void(const std::vector<pluginxx::ui::Item>&)> collect
-        = [&](const std::vector<pluginxx::ui::Item>& list) {
+    std::function<void(const std::vector<pluginxx::ui::ItemPtr>&)> collect
+        = [&](const std::vector<pluginxx::ui::ItemPtr>& list) {
               for (const auto& item : list) {
-                  if (item.kind == "Control" && !item.id.empty()) {
-                      auto& state = form.ensure(item.id);
+                  if (item == nullptr) {
+                      continue;
+                  }
+                  if (const auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+                      control != nullptr && !control->id.empty()) {
+                      auto& state = form.ensure(control->id);
                       if (!state.initialized) {
-                          initControlState(item, state);
+                          initControlState(*control, state);
                       }
-                      if (item.control == "checkbox" || item.control == "switch") {
-                          values[item.id] = state.checked;
-                      } else if (item.control == "buttons" || item.control == "select") {
+                      if (control->control == "checkbox" || control->control == "switch") {
+                          values[control->id] = state.checked;
+                      } else if (control->control == "buttons" || control->control == "select") {
                           const int idx = std::clamp(
                               state.selected,
                               0,
-                              std::max(0, static_cast<int>(item.options.size()) - 1)
+                              std::max(0, static_cast<int>(control->options.size()) - 1)
                           );
-                          if (!item.options.empty()) {
-                              values[item.id]
-                                  = jsonOf(item.options[static_cast<size_t>(idx)].valueJson);
+                          if (!control->options.empty()) {
+                              values[control->id]
+                                  = jsonOf(control->options[static_cast<size_t>(idx)].valueJson);
                           }
-                      } else if (item.control == "number") {
+                      } else if (control->control == "number") {
                           const std::string text
-                              = state.edited ? state.editText : defaultEditText(item);
-                          const double v = parseNumber(text, item.integer, 0.0);
+                              = state.edited ? state.editText : defaultEditText(*control);
+                          const double v = parseNumber(text, control->integer, 0.0);
                           // 整数控件写整数 (与声明一致), 浮点控件保留小数
-                          if (item.integer) {
-                              values[item.id] = utilxx_base::Json(static_cast<int64_t>(v));
+                          if (control->integer) {
+                              values[control->id] = utilxx_base::Json(static_cast<int64_t>(v));
                           } else {
-                              values[item.id] = utilxx_base::Json(v);
+                              values[control->id] = utilxx_base::Json(v);
                           }
-                      } else if (item.control == "text" || item.control == "password") {
-                          values[item.id] = state.edited ? state.editText : defaultEditText(item);
+                      } else if (control->control == "text" || control->control == "password") {
+                          values[control->id]
+                              = state.edited ? state.editText : defaultEditText(*control);
                       }
                       // 未知控件形态不参与结果 (渲染为不可交互的诊断行)
                   }
-                  if (!item.children.empty()) {
-                      collect(item.children);
+                  if (!item->children.empty()) {
+                      collect(item->children);
                   }
               }
           };

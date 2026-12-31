@@ -84,8 +84,8 @@ bool tuiHardwareCursorSupported();
 /// 不适配也能渲染 (渲染层对不认识的组件走 `fallback`), 但"降级成什么"只应由描述层
 /// 的规则决定 —— 所以除了 [renderItemJson] 这类直接吃 JSON 的入口, 主程序自己构造的
 /// 组件树也应当先经这里 (或 [adaptItem]) 再渲染。
-std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>& items);
-pluginxx::ui::Item              adaptItem(const pluginxx::ui::Item& item);
+std::vector<pluginxx::ui::ItemPtr> adaptItems(const std::vector<pluginxx::ui::ItemPtr>& items);
+pluginxx::ui::ItemPtr              adaptItem(const pluginxx::ui::ItemPtr& item);
 
 /// 单个控件的表单状态 (UI 线程独占; 非界面描述的一部分)
 struct UiFormControlState {
@@ -184,13 +184,13 @@ struct UiRenderResult {
 
 /// 渲染一组组件项 (每一项可能产出多行; 含可点内容的行附加 reflect 命中框)
 void renderItems(
-    const std::vector<pluginxx::ui::Item>& items,
-    const UiRenderCtx&                     ctx,
-    UiRenderResult&                        out
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    const UiRenderCtx&                        ctx,
+    UiRenderResult&                           out
 );
 
 /// 渲染单个组件项 (追加到 out.rows)
-void renderItem(const pluginxx::ui::Item& item, const UiRenderCtx& ctx, UiRenderResult& out);
+void renderItem(const pluginxx::ui::ItemPtr& item, const UiRenderCtx& ctx, UiRenderResult& out);
 
 /// 渲染描述 JSON (块数组 / `{"blocks":[…]}` / `{title,subtitle,blocks}`)
 /// - 内部完成解析 + 按本客户端能力适配 (主程序不必自己适配)
@@ -198,10 +198,10 @@ void renderItemJson(const utilxx_base::Json& json, const UiRenderCtx& ctx, UiRen
 
 /// 单个组件项的行数 (与 [renderItem] 同一实现: 内部渲染一次后取行数之和)
 /// - 供高度估算使用 (不可见子项的高度), 不会少算或多算容器类组件
-size_t measureItem(const pluginxx::ui::Item& item, const UiRenderCtx& ctx);
+size_t measureItem(const pluginxx::ui::ItemPtr& item, const UiRenderCtx& ctx);
 
 /// 一组组件项的行数
-size_t measureItems(const std::vector<pluginxx::ui::Item>& items, const UiRenderCtx& ctx);
+size_t measureItems(const std::vector<pluginxx::ui::ItemPtr>& items, const UiRenderCtx& ctx);
 
 /// 取组件项使用的语义色 (与 [uiRoleColor] 同一映射)
 ftxui::Color itemColor(std::string_view color, const TUITheme& theme);
@@ -227,11 +227,11 @@ enum class UiFormAction : uint8_t {
 /// - "点击即提交"的控件 (上下文提供 `commitOnPick`) 点击候选项后返回 `Submit`
 /// - 未命中 (控件不存在 / sub 越界) 返回 `None`
 UiFormAction handleFormControlHit(
-    const std::vector<pluginxx::ui::Item>& items,
-    UiFormState&                           form,
-    std::string_view                       controlId,
-    int                                    sub,
-    const UiRenderCtx&                     ctx = {}
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    UiFormState&                              form,
+    std::string_view                          controlId,
+    int                                       sub,
+    const UiRenderCtx&                        ctx = {}
 );
 
 /// 处理提交行命中 (id 为 `__submit` / `__cancel`)
@@ -244,33 +244,33 @@ UiFormAction handleFormSubmitHit(std::string_view actionId);
 ///   (受 min/max 约束); text / number 的左右方向键被处理 (单行输入无光标定位)
 /// - 回车与提交由调用方处理 (本方法不处理回车)
 bool handleFormKeyInput(
-    const std::vector<pluginxx::ui::Item>& items,
-    UiFormState&                           form,
-    const ftxui::Event&                    event
+    const std::vector<pluginxx::ui::ItemPtr>& items,
+    UiFormState&                              form,
+    const ftxui::Event&                       event
 );
 
 /// 校验全部控件 (number 的范围/步进; buttons/select 无候选项; 失败时写各控件
 /// `tip` 并返回 false)
-bool validateForm(const std::vector<pluginxx::ui::Item>& items, UiFormState& form);
+bool validateForm(const std::vector<pluginxx::ui::ItemPtr>& items, UiFormState& form);
 
 /// 生成提交值: `{"values": {控件 id: 值}}`
 /// - checkbox/switch → 布尔; buttons/select → 候选项原值; number → 数值; text → 字符串
 /// - 未初始化的控件按描述缺省值取值
-utilxx_base::Json formValues(const std::vector<pluginxx::ui::Item>& items, UiFormState& form);
+utilxx_base::Json formValues(const std::vector<pluginxx::ui::ItemPtr>& items, UiFormState& form);
 
 /// 按组件描述初始化表单状态 (缺省值/选中项/勾选态/编辑文本)
 /// - 已初始化的控件不会被覆盖 (保留用户输入); 递归处理容器内的控件
 /// - 主程序在创建或刷新一份表单时调用一次 (之后用户交互只改状态表)
-void initFormState(UiFormState& form, const std::vector<pluginxx::ui::Item>& items);
+void initFormState(UiFormState& form, const std::vector<pluginxx::ui::ItemPtr>& items);
 
 /// 收集组件树中的全部控件 id (含容器内; 供表单状态清理使用)
-std::vector<std::string> collectControlIds(const std::vector<pluginxx::ui::Item>& items);
+std::vector<std::string> collectControlIds(const std::vector<pluginxx::ui::ItemPtr>& items);
 
 /// 中断描述块 → 组件项 (转发 lib 的 [agentxx::middleware::itemOf])
 ///
 /// 映射的唯一实现在 lib: TUI 渲染、纯文本降级与"用组件构建器拼中断描述"共用
 /// 同一份转换, 各接入点不再各写一份。语义见该函数的说明。
-std::optional<pluginxx::ui::Item> itemFromInterruptBlock(const middleware::InterruptUiBlock& block);
+pluginxx::ui::ItemPtr itemFromInterruptBlock(const middleware::InterruptUiBlock& block);
 
 } // namespace client
 } // namespace agentxx

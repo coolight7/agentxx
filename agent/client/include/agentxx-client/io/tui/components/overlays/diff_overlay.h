@@ -36,12 +36,12 @@ private:
 
     /// 内容项 (每段一个 Diff 项, 段间插一个 Divider 项), 构造时按段落生成一次
     /// (段落文本可能很大, 不逐帧复制); 段落为空时给一个空 diff, 渲染为 "(no changes)"
-    static std::vector<pluginxx::ui::Item>
+    static std::vector<pluginxx::ui::ItemPtr>
         buildContentItems(const std::string& path, const std::vector<PluginDiffSegment>& segments);
 
-    TUICtx&                         ctx_;
-    std::string                     title_;
-    std::vector<pluginxx::ui::Item> items_;
+    TUICtx&                            ctx_;
+    std::string                        title_;
+    std::vector<pluginxx::ui::ItemPtr> items_;
     std::shared_ptr<Scrollable>     scrollable_;
 
     /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])

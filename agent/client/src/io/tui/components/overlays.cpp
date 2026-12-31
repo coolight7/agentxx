@@ -413,29 +413,27 @@ DiffOverlay::DiffOverlay(
     Add(scrollable_);
 }
 
-std::vector<pluginxx::ui::Item> DiffOverlay::buildContentItems(
+std::vector<pluginxx::ui::ItemPtr> DiffOverlay::buildContentItems(
     const std::string&                    path,
     const std::vector<PluginDiffSegment>& segments
 ) {
-    std::vector<pluginxx::ui::Item> out;
+    std::vector<pluginxx::ui::ItemPtr> out;
     // 段列表为空 (payload 没有可用段): 给一个空 diff, 由渲染层显示 "(no changes)"
     // —— 与原单段实现的表现一致 (打开弹窗不会看到空白)
     const size_t segCount = segments.empty() ? size_t{1} : segments.size();
     out.reserve(segCount * 2);
     for (size_t i = 0; i < segCount; ++i) {
         if (i > 0) {
-            pluginxx::ui::Item divider;
-            divider.kind = "Divider";
-            out.push_back(std::move(divider));
+            out.push_back(pluginxx::ui::build::divider());
         }
-        pluginxx::ui::Item diff;
-        diff.kind = "agentxx.Diff";
+        auto diff      = std::make_unique<pluginxx::ui::ClientItem>();
+        diff->kindText = "agentxx.Diff";
         // 文件路径只在首段展示 (多段是同一个文件的多处改动)
-        diff.setClientString("path", (i == 0) ? path : std::string{});
-        diff.setClientString(
+        diff->setClientString("path", (i == 0) ? path : std::string{});
+        diff->setClientString(
             "oldStr", (i < segments.size()) ? segments[i].oldStr : std::string{}
         );
-        diff.setClientString(
+        diff->setClientString(
             "newStr", (i < segments.size()) ? segments[i].newStr : std::string{}
         );
         out.push_back(std::move(diff));
@@ -509,14 +507,18 @@ namespace {
 
 /// 收集描述里各折叠分组的缺省展开状态 (键 = 组件 id)
 void collectCollapseDefaults(
-    const std::vector<pluginxx::ui::Item>&    items,
+    const std::vector<pluginxx::ui::ItemPtr>& items,
     std::map<std::string, bool, std::less<>>& out
 ) {
     for (const auto& item : items) {
-        if (item.kind == "Collapse" && !item.id.empty()) {
-            out[item.id] = item.expanded;
+        if (item == nullptr) {
+            continue;
         }
-        collectCollapseDefaults(item.children, out);
+        if (const auto* collapse = pluginxx::ui::as<pluginxx::ui::CollapseItem>(*item);
+            collapse != nullptr && !collapse->id.empty()) {
+            out[collapse->id] = collapse->expanded;
+        }
+        collectCollapseDefaults(item->children, out);
     }
 }
 

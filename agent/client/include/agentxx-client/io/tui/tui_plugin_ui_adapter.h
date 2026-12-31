@@ -124,7 +124,7 @@ public:
     TuiPluginUiState::FormData& formFor(
         const std::string&               ownerId,
         const std::string&               plugin,
-        std::vector<pluginxx::ui::Item> items
+        std::vector<pluginxx::ui::ItemPtr> items
     );
 
     /// 侧边栏内容区点击处理 (面板 / Info 段落; UI 线程)

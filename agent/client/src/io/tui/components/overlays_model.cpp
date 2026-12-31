@@ -195,7 +195,7 @@ void popUtf8Char(std::string& text) {
 }
 
 /// 文本输入控件 (value 非空时作为初始值)
-pluginxx::ui::Item makeTextControl(
+pluginxx::ui::ItemPtr makeTextControl(
     std::string_view id,
     std::string_view labelKey,
     std::string_view labelFallback,
@@ -203,21 +203,22 @@ pluginxx::ui::Item makeTextControl(
     std::string_view helpFallback,
     std::string_view value = {}
 ) {
-    pluginxx::ui::Item item = pluginxx::ui::build::control(
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::control(
         "text",
         id,
         trText(labelKey, labelFallback),
         {},
         value.empty() ? std::string{} : utilxx_base::Json(std::string{value}).dump()
     );
+    auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
     if (!helpFallback.empty()) {
-        item.help = trText(helpKey, helpFallback);
+        control->help = trText(helpKey, helpFallback);
     }
     return item;
 }
 
 /// 整数输入控件 (上下键 / [ - ] [ + ] 步进, 受 min/max 约束)
-pluginxx::ui::Item makeNumberControl(
+pluginxx::ui::ItemPtr makeNumberControl(
     std::string_view id,
     std::string_view labelKey,
     std::string_view labelFallback,
@@ -227,28 +228,29 @@ pluginxx::ui::Item makeNumberControl(
     int64_t          minValue,
     int64_t          maxValue
 ) {
-    pluginxx::ui::Item item = pluginxx::ui::build::control(
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::control(
         "number",
         id,
         trText(labelKey, labelFallback),
         {},
         utilxx_base::Json(value).dump()
     );
-    item.integer  = true;
-    item.hasMin   = true;
-    item.minValue = static_cast<double>(minValue);
-    item.hasMax   = true;
-    item.maxValue = static_cast<double>(maxValue);
-    item.hasStep  = true;
-    item.step     = 1.0;
+    auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+    control->integer = true;
+    control->hasMin  = true;
+    control->min     = static_cast<double>(minValue);
+    control->hasMax  = true;
+    control->max     = static_cast<double>(maxValue);
+    control->hasStep = true;
+    control->step    = 1.0;
     if (!helpFallback.empty()) {
-        item.help = trText(helpKey, helpFallback);
+        control->help = trText(helpKey, helpFallback);
     }
     return item;
 }
 
 /// 勾选框控件 (空格/点击翻转)
-pluginxx::ui::Item makeCheckControl(
+pluginxx::ui::ItemPtr makeCheckControl(
     std::string_view id,
     std::string_view labelKey,
     std::string_view labelFallback,
@@ -256,15 +258,16 @@ pluginxx::ui::Item makeCheckControl(
     std::string_view helpFallback,
     bool             value
 ) {
-    pluginxx::ui::Item item = pluginxx::ui::build::control(
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::control(
         "checkbox",
         id,
         trText(labelKey, labelFallback),
         {},
         utilxx_base::Json(value).dump()
     );
+    auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
     if (!helpFallback.empty()) {
-        item.help = trText(helpKey, helpFallback);
+        control->help = trText(helpKey, helpFallback);
     }
     return item;
 }
@@ -279,7 +282,7 @@ pluginxx::ui::ControlOption
 }
 
 /// 下拉控件 (左右键 / 点击候选项切换)
-pluginxx::ui::Item makeSelectControl(
+pluginxx::ui::ItemPtr makeSelectControl(
     std::string_view                         id,
     std::string_view                         labelKey,
     std::string_view                         labelFallback,
@@ -288,16 +291,17 @@ pluginxx::ui::Item makeSelectControl(
     std::vector<pluginxx::ui::ControlOption> options,
     std::string_view                         value
 ) {
-    pluginxx::ui::Item item = pluginxx::ui::build::control(
+    pluginxx::ui::ItemPtr item = pluginxx::ui::build::control(
         "select",
         id,
         trText(labelKey, labelFallback),
         {},
         utilxx_base::Json(std::string{value}).dump()
     );
-    item.options = std::move(options);
+    auto* control = pluginxx::ui::as<pluginxx::ui::ControlItem>(*item);
+    control->options = std::move(options);
     if (!helpFallback.empty()) {
-        item.help = trText(helpKey, helpFallback);
+        control->help = trText(helpKey, helpFallback);
     }
     return item;
 }
@@ -367,7 +371,7 @@ ModelConfigOverlay::ModelConfigOverlay(TUICtx& ctx) :
 namespace {
 
 /// 模型配置表单: 基本字段 (名称 / 类型 / 地址 / 密钥 / 模型名)
-void appendModelBasicFields(std::vector<pluginxx::ui::Item>& items) {
+void appendModelBasicFields(std::vector<pluginxx::ui::ItemPtr>& items) {
     // ---- 基本字段 ----
     items.push_back(makeTextControl(
         ModelConfigOverlay::kNameId,
@@ -420,7 +424,7 @@ void appendModelBasicFields(std::vector<pluginxx::ui::Item>& items) {
 }
 
 /// 模型配置表单: 高级选项 (数值 / 开关 / JSON)
-void appendModelAdvancedFields(std::vector<pluginxx::ui::Item>& items) {
+void appendModelAdvancedFields(std::vector<pluginxx::ui::ItemPtr>& items) {
     using pluginxx::ui::build::caption;
     // ---- 高级选项 ----
     items.push_back(caption(std::string{tr("model.form.advanced")}));
@@ -534,18 +538,19 @@ void appendModelAdvancedFields(std::vector<pluginxx::ui::Item>& items) {
 }
 
 /// 模型配置表单: 提交行 (保存 / 取消)
-void appendModelSubmitRow(std::vector<pluginxx::ui::Item>& items) {
+void appendModelSubmitRow(std::vector<pluginxx::ui::ItemPtr>& items) {
     using pluginxx::ui::build::button;
     using pluginxx::ui::build::call;
     using pluginxx::ui::build::divider;
     using pluginxx::ui::build::row;
+    using pluginxx::ui::build::withGap;
     items.push_back(divider());
     // 提交行: __submit / __cancel 是域内约定 (见 ui_components.h), 由本组件处理
-    items.push_back(row(
-        {
+    items.push_back(withGap(
+        row(
             button(std::string{tr("ui.save")}, call(kFormSubmitActionId), "normal"),
-            button(std::string{tr("ui.cancel")}, call(kFormCancelActionId), "simple"),
-        },
+            button(std::string{tr("ui.cancel")}, call(kFormCancelActionId), "simple")
+        ),
         pluginxx::ui::gen::kDefaultCellWidth * 2.0
     ));
 }

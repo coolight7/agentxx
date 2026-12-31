@@ -86,7 +86,7 @@ struct TuiPluginUiState {
         /// 归属插件名 (动作派发需要)
         std::string                     plugin;
         agentxx::client::UiFormState    state;
-        std::vector<pluginxx::ui::Item> items;
+        std::vector<pluginxx::ui::ItemPtr> items;
     };
 
     /// 归属 id → 表单数据 (键 = 面板 id / Info 段落 id)

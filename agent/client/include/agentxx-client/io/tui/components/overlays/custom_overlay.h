@@ -61,8 +61,8 @@ private:
     OverlayOptions options_;
 
     /// 表单状态与当前组件树 (控件值/勾选/选中/焦点; 由主程序维护, 见 ui_components.h)
-    agentxx::client::UiFormState    form_;
-    std::vector<pluginxx::ui::Item> formItems_;
+    agentxx::client::UiFormState       form_;
+    std::vector<pluginxx::ui::ItemPtr> formItems_;
 
     /// 提交表单 (校验 → 拼接 `{"values":{...}}` → 动作通道回传 __submit)
     void submitForm();

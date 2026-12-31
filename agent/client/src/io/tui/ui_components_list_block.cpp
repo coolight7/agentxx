@@ -131,20 +131,53 @@ enum class ListLayoutKind : uint8_t {
     MultiList = 2, ///< 多列列表: 列优先排列 (先填满第一列)
 };
 
+/// 两种列表块共有的字段 (ListViewBase 与 ListView 有同名的成员)
+struct ListViewFields {
+    const std::vector<pluginxx::ui::ListItem>* items      = nullptr;
+    std::string_view                           layout;
+    std::string_view                           variant;
+    const pluginxx::ui::SizeValue*             height     = nullptr;
+    const pluginxx::ui::Edges*                 padding    = nullptr;
+    bool                                       hasPadding = false;
+    const std::vector<ItemPtr>*                header     = nullptr;
+    const std::vector<ItemPtr>*                footer     = nullptr;
+    const pluginxx::ui::TextValue*             emptyText  = nullptr;
+    const pluginxx::ui::Action*                itemAction = nullptr;
+};
+
+/// 按块的实际类型取公共字段; 不是列表块时返回 false
+bool listFieldsOf(const Item& item, ListViewFields& out) {
+    if (const auto* list = pluginxx::ui::as<pluginxx::ui::ListViewItem>(item)) {
+        out = ListViewFields{
+            &list->items, list->layout, list->variant, &list->height, &list->padding,
+            list->hasPadding, &list->header, &list->footer, &list->emptyText, &list->itemAction
+        };
+        return true;
+    }
+    if (const auto* base = pluginxx::ui::as<pluginxx::ui::ListViewBaseItem>(item)) {
+        out = ListViewFields{
+            &base->items, base->layout, base->variant, &base->height, &base->padding,
+            base->hasPadding, &base->header, &base->footer, &base->emptyText, &base->itemAction
+        };
+        return true;
+    }
+    return false;
+}
+
 /// 布局取值: 显式声明的直接用, `auto` 按内容挑
 /// - 有副标题或右侧文字 → 列表 (一行一项才放得下)
 /// - 否则项够多且宽度够 → 网格; 其余为列表
-ListLayoutKind resolveListLayout(const Item& item, int avail, size_t count) {
-    if (item.layout == "grid") {
+ListLayoutKind resolveListLayout(const ListViewFields& fields, int avail, size_t count) {
+    if (fields.layout == "grid") {
         return ListLayoutKind::Grid;
     }
-    if (item.layout == "multiList") {
+    if (fields.layout == "multiList") {
         return ListLayoutKind::MultiList;
     }
-    if (item.layout == "list") {
+    if (fields.layout == "list") {
         return ListLayoutKind::List;
     }
-    for (const auto& entry : item.items) {
+    for (const auto& entry : *fields.items) {
         if (!entry.subtitle.empty() || !entry.trailing.empty()) {
             return ListLayoutKind::List;
         }
@@ -156,21 +189,21 @@ ListLayoutKind resolveListLayout(const Item& item, int avail, size_t count) {
 }
 
 /// 列表项的动作: 自己的优先, 否则用列表声明的 itemAction
-const pluginxx::ui::Action& listActionOfItem(const Item& item, size_t index) {
-    const auto& entry = item.items[index];
-    return entry.action.empty() ? item.itemAction : entry.action;
+const pluginxx::ui::Action& listActionOfItem(const ListViewFields& fields, size_t index) {
+    const auto& entry = (*fields.items)[index];
+    return entry.action.empty() ? *fields.itemAction : entry.action;
 }
 
 /// 列表一项的命中区域 (w <= 0 = 延伸到行右边界)
 std::vector<UiHitRegion> listItemRegions(
-    const Item&        item,
-    const UiRenderCtx& ctx,
-    size_t             index,
-    int                x,
-    int                w
+    const ListViewFields& fields,
+    const UiRenderCtx&    ctx,
+    size_t                index,
+    int                   x,
+    int                   w
 ) {
     std::vector<UiHitRegion> regions;
-    const auto&              action   = listActionOfItem(item, index);
+    const auto&              action   = listActionOfItem(fields, index);
     const std::string        actionId = actionIdOf(action);
     if (!isActionable(actionId, false, ctx)) {
         return regions;
@@ -182,7 +215,7 @@ std::vector<UiHitRegion> listItemRegions(
     region.w       = w;
     region.h       = 1;
     region.id      = actionId;
-    region.arg     = listItemArgs(action, item.items[index], index);
+    region.arg     = listItemArgs(action, (*fields.items)[index], index);
     region.plugin  = ctx.plugin;
     region.ownerId = ctx.ownerId;
     regions.push_back(std::move(region));
@@ -190,9 +223,11 @@ std::vector<UiHitRegion> listItemRegions(
 }
 
 /// 列表布局的一行: 一行一项 (标记 + 标题 + 副标题 + 右侧文字)
-Row renderListItemLine(const Item& item, const UiRenderCtx& ctx, size_t index) {
+Row renderListItemLine(
+    const ListViewFields& fields, const UiRenderCtx& ctx, size_t index
+) {
     const auto&       theme = *ctx.theme;
-    const auto&       entry = item.items[index];
+    const auto&       entry = (*fields.items)[index];
     const bool        sel   = entry.selected;
     const std::string title = textOf(entry.title, ctx);
     const std::string sub   = textOf(entry.subtitle, ctx);
@@ -218,13 +253,13 @@ Row renderListItemLine(const Item& item, const UiRenderCtx& ctx, size_t index) {
     Row row;
     row.element = hbox(std::move(chunks));
     row.lines   = 1;
-    row.regions = listItemRegions(item, ctx, index, 0, 0);
+    row.regions = listItemRegions(fields, ctx, index, 0, 0);
     return row;
 }
 
 /// 网格/多列的一行: `indices` 按从左到右排
 Row renderListCellLine(
-    const Item&                item,
+    const ListViewFields&      fields,
     const UiRenderCtx&         ctx,
     const std::vector<size_t>& indices,
     int                        cols,
@@ -243,7 +278,7 @@ Row renderListCellLine(
             continue;
         }
         const size_t index   = indices[static_cast<size_t>(c)];
-        const auto&  entry   = item.items[index];
+        const auto&  entry   = (*fields.items)[index];
         std::string  content = textOf(entry.title, ctx);
         if (content.empty()) {
             content = textOf(entry.subtitle, ctx);
@@ -255,7 +290,7 @@ Row renderListCellLine(
         }
         cells.push_back(std::move(el));
         cells.push_back(text(" "));
-        for (auto& region : listItemRegions(item, ctx, index, x, w)) {
+        for (auto& region : listItemRegions(fields, ctx, index, x, w)) {
             regions.push_back(std::move(region));
         }
         x += w;
@@ -277,15 +312,17 @@ struct ListLine {
 void appendItemMenuLines(
     std::vector<ListLine>& itemLines,
     const Item&            item,
+    const ListViewFields&  fields,
     const UiRenderCtx&     ctx,
     size_t                 index,
     int                    innerW
 ) {
-    if (item.kind != "ListView" || item.itemMenu.empty() || !item.items[index].selected) {
+    const auto* list = pluginxx::ui::as<pluginxx::ui::ListViewItem>(item);
+    if (list == nullptr || list->itemMenu.empty() || !(*fields.items)[index].selected) {
         return;
     }
     std::vector<ListButton> menuButtons;
-    for (const auto& entry : item.itemMenu) {
+    for (const auto& entry : list->itemMenu) {
         const std::string label = textOf(entry.title, ctx);
         if (label.empty()) {
             continue;
@@ -293,7 +330,7 @@ void appendItemMenuLines(
         menuButtons.push_back(ListButton{
             label,
             actionIdOf(entry.action),
-            listItemArgs(entry.action, item.items[index], index)
+            listItemArgs(entry.action, (*fields.items)[index], index)
         });
     }
     for (auto& row : listButtonRows(menuButtons, ctx, innerW, 2)) {
@@ -302,14 +339,16 @@ void appendItemMenuLines(
 }
 
 /// 项行列表 (按布局排好, 尚未按高度截断)
-std::vector<ListLine> buildListLines(const Item& item, const UiRenderCtx& ctx, int innerW) {
+std::vector<ListLine> buildListLines(
+    const Item& item, const ListViewFields& fields, const UiRenderCtx& ctx, int innerW
+) {
     std::vector<ListLine> itemLines;
-    const size_t          count  = item.items.size();
-    const ListLayoutKind  layout = resolveListLayout(item, innerW, count);
+    const size_t          count  = fields.items->size();
+    const ListLayoutKind  layout = resolveListLayout(fields, innerW, count);
     if (layout == ListLayoutKind::List) {
         for (size_t i = 0; i < count; ++i) {
-            itemLines.push_back(ListLine{renderListItemLine(item, ctx, i), 1});
-            appendItemMenuLines(itemLines, item, ctx, i, innerW);
+            itemLines.push_back(ListLine{renderListItemLine(fields, ctx, i), 1});
+            appendItemMenuLines(itemLines, item, fields, ctx, i, innerW);
         }
         return itemLines;
     }
@@ -323,7 +362,7 @@ std::vector<ListLine> buildListLines(const Item& item, const UiRenderCtx& ctx, i
                 indices.push_back(start + static_cast<size_t>(c));
             }
             itemLines.push_back(
-                ListLine{renderListCellLine(item, ctx, indices, cols, innerW), indices.size()}
+                ListLine{renderListCellLine(fields, ctx, indices, cols, innerW), indices.size()}
             );
         }
         return itemLines;
@@ -345,7 +384,7 @@ std::vector<ListLine> buildListLines(const Item& item, const UiRenderCtx& ctx, i
             continue;
         }
         itemLines.push_back(
-            ListLine{renderListCellLine(item, ctx, indices, cols, innerW), indices.size()}
+            ListLine{renderListCellLine(fields, ctx, indices, cols, innerW), indices.size()}
         );
     }
     return itemLines;
@@ -353,12 +392,13 @@ std::vector<ListLine> buildListLines(const Item& item, const UiRenderCtx& ctx, i
 
 /// 列表头部: 头部块 + (ListView) 工具条 / 菜单按钮 / 项数提示
 Rows buildListHeader(
-    const Item&        item,
-    const UiRenderCtx& ctx,
-    const UiRenderCtx& childView,
-    int                innerW,
-    const TUITheme&    theme,
-    UiRenderResult&    out
+    const Item&           item,
+    const ListViewFields& fields,
+    const UiRenderCtx&    ctx,
+    const UiRenderCtx&    childView,
+    int                   innerW,
+    const TUITheme&       theme,
+    UiRenderResult&       out
 ) {
     Rows rows;
     auto append = [&rows](Rows sub) {
@@ -367,15 +407,16 @@ Rows buildListHeader(
         }
     };
     // 头部块 (任意组件; 逐行渲染): 与子块一样在描述层适配时已降级, 这里不再补适配
-    append(renderChildren(item.headerBlocks, childView, out));
+    append(renderChildren(*fields.header, childView, out));
 
-    if (item.kind != "ListView") {
+    const auto* list = pluginxx::ui::as<pluginxx::ui::ListViewItem>(item);
+    if (list == nullptr) {
         return rows;
     }
     // 工具条: 自定义块逐行显示, 菜单排成一排按钮 (终端没有"更多"弹出层)
-    append(renderChildren(item.toolbar, childView, out));
+    append(renderChildren(list->toolbar, childView, out));
     std::vector<ListButton> menuButtons;
-    for (const auto& entry : item.menu) {
+    for (const auto& entry : list->menu) {
         const std::string label = textOf(entry.title, ctx);
         if (label.empty()) {
             continue;
@@ -383,9 +424,9 @@ Rows buildListHeader(
         menuButtons.push_back(ListButton{label, actionIdOf(entry.action), entry.action.argsJson});
     }
     append(listButtonRows(menuButtons, ctx, innerW));
-    if (item.showCount) {
+    if (list->showCount) {
         Row row;
-        row.element = text(trf("ui.listCount", item.items.size())) | color(theme.hintColor)
+        row.element = text(trf("ui.listCount", fields.items->size())) | color(theme.hintColor)
                       | theme.dim();
         rows.push_back(std::move(row));
     }
@@ -394,14 +435,15 @@ Rows buildListHeader(
 
 /// 列表内容: 空列表提示, 或项行 (按声明的 height 截断并补"还有 N 项")
 Rows buildListItems(
-    const Item&        item,
-    const UiRenderCtx& ctx,
-    int                innerW,
-    const TUITheme&    theme
+    const Item&           item,
+    const ListViewFields& fields,
+    const UiRenderCtx&    ctx,
+    int                   innerW,
+    const TUITheme&       theme
 ) {
     Rows rows;
-    if (item.items.empty()) {
-        std::string hint = textOf(item.emptyText, ctx);
+    if (fields.items->empty()) {
+        std::string hint = textOf(*fields.emptyText, ctx);
         if (hint.empty()) {
             hint = std::string{tr("ui.listEmpty")};
         }
@@ -411,12 +453,12 @@ Rows buildListItems(
         return rows;
     }
 
-    std::vector<ListLine> itemLines = buildListLines(item, ctx, innerW);
+    std::vector<ListLine> itemLines = buildListLines(item, fields, ctx, innerW);
 
     // 高度上限: height 表示列表最多占几行, 超出时截断 (预留一行放提示)
     size_t capacity = std::numeric_limits<size_t>::max();
-    if (!item.height.isAuto()) {
-        const int declared = rowsOf(item.height, true);
+    if (!fields.height->isAuto()) {
+        const int declared = rowsOf(*fields.height, true);
         if (declared > 0) {
             capacity = static_cast<size_t>(declared);
         }
@@ -435,9 +477,9 @@ Rows buildListItems(
         shownItems += line.items;
         rows.push_back(std::move(line.row));
     }
-    if (shownItems < item.items.size() && used + 1 <= capacity) {
+    if (shownItems < fields.items->size() && used + 1 <= capacity) {
         Row row;
-        row.element = text(trf("ui.listMore", item.items.size() - shownItems))
+        row.element = text(trf("ui.listMore", fields.items->size() - shownItems))
                       | color(theme.hintColor) | theme.dim();
         rows.push_back(std::move(row));
     }
@@ -447,6 +489,10 @@ Rows buildListItems(
 /// 列表下方的一排动作按钮 (声明了哪个出现哪个)
 std::vector<ListButton> listActionButtons(const Item& item) {
     std::vector<ListButton> actions;
+    const auto*             list = pluginxx::ui::as<pluginxx::ui::ListViewItem>(item);
+    if (list == nullptr) {
+        return actions;
+    }
     auto addAction = [&actions](const pluginxx::ui::Action& action, std::string_view labelKey) {
         const std::string actionId = actionIdOf(action);
         if (actionId.empty()) {
@@ -454,14 +500,14 @@ std::vector<ListButton> listActionButtons(const Item& item) {
         }
         actions.push_back(ListButton{std::string{tr(labelKey)}, actionId, action.argsJson});
     };
-    addAction(item.editAction, "ui.edit");
-    addAction(item.saveAction, "ui.save");
-    addAction(item.addAction, "ui.add");
-    addAction(item.removeAction, "ui.remove");
-    addAction(item.removeCheckedAction, "ui.removeChecked");
-    addAction(item.positionAction, "ui.locate");
-    addAction(item.refreshAction, "ui.refresh");
-    addAction(item.loadMoreAction, "ui.loadMore");
+    addAction(list->editAction, "ui.edit");
+    addAction(list->saveAction, "ui.save");
+    addAction(list->addAction, "ui.add");
+    addAction(list->removeAction, "ui.remove");
+    addAction(list->removeCheckedAction, "ui.removeChecked");
+    addAction(list->positionAction, "ui.locate");
+    addAction(list->refreshAction, "ui.refresh");
+    addAction(list->loadMoreAction, "ui.loadMore");
     return actions;
 }
 
@@ -480,27 +526,31 @@ std::vector<ListButton> listActionButtons(const Item& item) {
 /// - `enableCheck` / `enableDrop` (多选与拖拽排序) 终端无法表达, 选中态只按
 ///   `ListItem.selected` 的配色显示
 Row renderListBlock(const Item& item, const UiRenderCtx& ctx, UiRenderResult& out) {
+    ListViewFields fields;
+    if (!listFieldsOf(item, fields)) {
+        return Row{};
+    }
     const auto&       theme      = *ctx.theme;
     const int         avail      = std::max(1, contentWidth(ctx));
-    const bool        card       = (item.variant != "plain");
-    const Insets      pad        = item.hasPadding ? insetsOf(item.padding) : Insets{};
+    const bool        card       = (fields.variant != "plain");
+    const Insets      pad        = fields.hasPadding ? insetsOf(*fields.padding) : Insets{};
     const int         frame      = (card ? 2 : 0) + pad.left + pad.right;
     const int         innerW     = std::max(1, avail - frame);
-    const bool        isListView = (item.kind == "ListView");
+    const bool        isListView = (item.kind == pluginxx::ui::BlockKind::ListView);
     const UiRenderCtx childView  = childCtx(ctx, innerW, 0);
 
-    Rows body = buildListHeader(item, ctx, childView, innerW, theme, out);
+    Rows body = buildListHeader(item, fields, ctx, childView, innerW, theme, out);
     auto append = [&body](Rows sub) {
         for (auto& row : sub) {
             body.push_back(std::move(row));
         }
     };
-    append(buildListItems(item, ctx, innerW, theme));
+    append(buildListItems(item, fields, ctx, innerW, theme));
     if (isListView) {
         append(listButtonRows(listActionButtons(item), ctx, innerW));
     }
     // 尾部块
-    append(renderChildren(item.footerBlocks, childView, out));
+    append(renderChildren(*fields.footer, childView, out));
 
     // 组合: 内边距 + 卡片边框 (与 Block 同一形态)
     FramedBlock framed = frameBlock(stackRows(body), pad, card, theme);

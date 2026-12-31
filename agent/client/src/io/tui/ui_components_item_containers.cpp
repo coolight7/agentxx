@@ -41,7 +41,12 @@ void renderSpacerBlock(const Item&, RowSink& sink) {
 }
 
 /// 横向组合块 (固定宽/权重分配列宽; 支持 cross 纵向对齐与 main=spaceBetween)
-void renderRowBlock(const Item& item, RowSink& sink) {
+void renderRowBlock(const Item& rawItem, RowSink& sink) {
+    const auto* rowItem = pluginxx::ui::as<pluginxx::ui::RowItem>(rawItem);
+    if (rowItem == nullptr) {
+        return;
+    }
+    const RowItem&     item  = *rowItem;
     const UiRenderCtx& ctx   = sink.ctx;
     UiRenderResult&    out   = sink.out;
     const int n = static_cast<int>(item.children.size());
@@ -54,17 +59,26 @@ void renderRowBlock(const Item& item, RowSink& sink) {
     std::vector<int> weights(static_cast<size_t>(n), 0);
     for (int i = 0; i < n; ++i) {
         const auto& child = item.children[static_cast<size_t>(i)];
-        if (child.kind == "SizedBox" && child.width.isValue()) {
-            fixed[static_cast<size_t>(i)] = std::max(1, colsOf(child.width, avail, true));
-        } else if (child.kind == "Expanded" || child.kind == "Spacer") {
-            weights[static_cast<size_t>(i)] = std::max(1, child.flex);
-        } else if (child.kind == "Button") {
+        if (child == nullptr) {
+            continue;
+        }
+        if (const auto* box = pluginxx::ui::as<pluginxx::ui::SizedBoxItem>(*child);
+            box != nullptr && box->width.isValue()) {
+            fixed[static_cast<size_t>(i)] = std::max(1, colsOf(box->width, avail, true));
+        } else if (const auto* expanded = pluginxx::ui::as<pluginxx::ui::ExpandedItem>(*child);
+                   expanded != nullptr) {
+            weights[static_cast<size_t>(i)] = std::max(1, expanded->flex);
+        } else if (const auto* spacer = pluginxx::ui::as<pluginxx::ui::SpacerItem>(*child);
+                   spacer != nullptr) {
+            weights[static_cast<size_t>(i)] = std::max(1, spacer->flex);
+        } else if (const auto* button = pluginxx::ui::as<pluginxx::ui::ButtonItem>(*child);
+                   button != nullptr) {
             // 按钮按自身显示宽度占一列，剩下的宽度留给同一行的文字：
             // 两列平分会把 `|- 硬件: … [更换]` 的文字截掉一半
             const std::string caption = buttonCaption(
-                textOf(child.label, ctx),
-                child.glyph,
-                child.icon
+                textOf(button->label, ctx),
+                button->glyph,
+                button->icon
             );
             fixed[static_cast<size_t>(i)] = std::max(1, buttonWidth(caption));
         }
@@ -81,11 +95,14 @@ void renderRowBlock(const Item& item, RowSink& sink) {
     std::vector<RenderedColumn> columns;
     size_t                      maxLines = 1;
     for (int i = 0; i < n; ++i) {
-        const int   w     = std::max(1, widths[static_cast<size_t>(i)]);
-        const Item& child = item.children[static_cast<size_t>(i)];
+        const int w = std::max(1, widths[static_cast<size_t>(i)]);
+        if (item.children[static_cast<size_t>(i)] == nullptr) {
+            continue;
+        }
+        const Item& child = *item.children[static_cast<size_t>(i)];
         // 列内子项按列宽渲染 (indent = 0: 本行的基础缩进由 RowSink::push 叠加)
         Rows subRows;
-        if (child.kind == "Spacer") {
+        if (child.kind == pluginxx::ui::BlockKind::Spacer) {
             Row blank;
             blank.element = text(" ");
             subRows.push_back(std::move(blank));
@@ -160,7 +177,12 @@ void renderRowBlock(const Item& item, RowSink& sink) {
 }
 
 /// 纵向组合块 (按内容顺序排列; cross=center/end 时无命中区域的子项用 filler 对齐)
-void renderColumnBlock(const Item& item, RowSink& sink) {
+void renderColumnBlock(const Item& rawItem, RowSink& sink) {
+    const auto* columnItem = pluginxx::ui::as<pluginxx::ui::ColumnItem>(rawItem);
+    if (columnItem == nullptr) {
+        return;
+    }
+    const ColumnItem&  item  = *columnItem;
     const UiRenderCtx& ctx   = sink.ctx;
     UiRenderResult&    out   = sink.out;
     const int gap = item.hasGap ? gapCols(item.gap) : 0;
@@ -180,7 +202,10 @@ void renderColumnBlock(const Item& item, RowSink& sink) {
             childrenRows.push_back(std::move(merged));
             continue;
         }
-        auto sub = renderItemRows(item.children[i], ctx, out);
+        if (item.children[i] == nullptr) {
+            continue;
+        }
+        auto sub = renderItemRows(*item.children[i], ctx, out);
         childrenRows.insert(
             childrenRows.end(),
             std::make_move_iterator(sub.begin()),
@@ -205,7 +230,12 @@ void renderColumnBlock(const Item& item, RowSink& sink) {
 }
 
 /// 固定尺寸块 (宽度固定, 高度只保证下限; 未填满时补空行)
-void renderSizedBoxBlock(const Item& item, RowSink& sink) {
+void renderSizedBoxBlock(const Item& rawItem, RowSink& sink) {
+    const auto* box = pluginxx::ui::as<pluginxx::ui::SizedBoxItem>(rawItem);
+    if (box == nullptr) {
+        return;
+    }
+    const SizedBoxItem& item  = *box;
     const UiRenderCtx& ctx   = sink.ctx;
     UiRenderResult&    out   = sink.out;
     const int avail  = std::max(1, contentWidth(ctx));
@@ -251,7 +281,12 @@ void renderSizedBoxBlock(const Item& item, RowSink& sink) {
 }
 
 /// 内边距块 (子项向内缩进, 上下补空行)
-void renderPaddingBlock(const Item& item, RowSink& sink) {
+void renderPaddingBlock(const Item& rawItem, RowSink& sink) {
+    const auto* paddingItem = pluginxx::ui::as<pluginxx::ui::PaddingItem>(rawItem);
+    if (paddingItem == nullptr) {
+        return;
+    }
+    const PaddingItem& item  = *paddingItem;
     const UiRenderCtx& ctx   = sink.ctx;
     UiRenderResult&    out   = sink.out;
     const Insets insets = insetsOf(item.padding);
@@ -273,7 +308,12 @@ void renderPaddingBlock(const Item& item, RowSink& sink) {
 }
 
 /// 对齐块 (子项无命中区域时用 filler 居中/靠右)
-void renderAlignBlock(const Item& item, RowSink& sink) {
+void renderAlignBlock(const Item& rawItem, RowSink& sink) {
+    const auto* alignItem = pluginxx::ui::as<pluginxx::ui::AlignItem>(rawItem);
+    if (alignItem == nullptr) {
+        return;
+    }
+    const AlignItem&   item  = *alignItem;
     const UiRenderCtx& ctx   = sink.ctx;
     UiRenderResult&    out   = sink.out;
     const bool center = (item.align == "center");
@@ -291,7 +331,12 @@ void renderAlignBlock(const Item& item, RowSink& sink) {
 }
 
 /// 内容块 (卡片边框 / inset 缩进 / 外边距)
-void renderContentBlock(const Item& item, RowSink& sink) {
+void renderContentBlock(const Item& rawItem, RowSink& sink) {
+    const auto* blockItem = pluginxx::ui::as<pluginxx::ui::BlockItem>(rawItem);
+    if (blockItem == nullptr) {
+        return;
+    }
+    const BlockItem&   item  = *blockItem;
     const UiRenderCtx& ctx     = sink.ctx;
     const std::string  variant = item.variant.empty() ? "card" : item.variant;
     const bool         border  = (variant == "card");

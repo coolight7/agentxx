@@ -20,10 +20,37 @@ namespace client {
 namespace ui_detail {
 
 using ftxui::Element;
+using pluginxx::ui::AlignItem;
+using pluginxx::ui::BadgeItem;
+using pluginxx::ui::BlockItem;
+using pluginxx::ui::ButtonItem;
+using pluginxx::ui::ClientItem;
+using pluginxx::ui::CollapseItem;
+using pluginxx::ui::ColumnItem;
+using pluginxx::ui::ControlItem;
+using pluginxx::ui::DividerItem;
 using pluginxx::ui::Edges;
+using pluginxx::ui::ExpandedItem;
+using pluginxx::ui::GapItem;
+using pluginxx::ui::IconItem;
 using pluginxx::ui::Item;
+using pluginxx::ui::ItemPtr;
+using pluginxx::ui::KVItem;
+using pluginxx::ui::ListViewBaseItem;
+using pluginxx::ui::ListViewItem;
+using pluginxx::ui::MarkdownItem;
+using pluginxx::ui::PaddingItem;
+using pluginxx::ui::ProgressItem;
+using pluginxx::ui::RowItem;
 using pluginxx::ui::SizeValue;
+using pluginxx::ui::SizedBoxItem;
+using pluginxx::ui::SpacerItem;
+using pluginxx::ui::SparklineItem;
+using pluginxx::ui::SpinnerItem;
+using pluginxx::ui::TableItem;
+using pluginxx::ui::TextItem;
 using pluginxx::ui::TextValue;
+using pluginxx::ui::TreeItem;
 using utilxx_base::Json;
 
 // ---------------------------------------------------------------------------
@@ -44,7 +71,7 @@ std::string numText(double v);
 /// JSON 值 → 文本
 std::string jsonText(const Json& v);
 
-/// 紧凑 JSON 文本 → JSON (空/非法时返回 null; 描述里的 `valueJson` 按这个规则解析)
+/// 紧凑 JSON 文本 → JSON (空/非法时返回 null; 描述里的 `value` 按这个规则解析)
 Json jsonOf(const std::string& text);
 
 /// 候选项原值下标 → 选中下标 (按规范化文本比较, 生产者不必与候选项值严格同型)
@@ -75,7 +102,8 @@ std::string_view tuiSpinnerFrame(int64_t frameMs = 90);
 Element spinnerGlyph(int64_t frameMs);
 
 /// 内边距/外边距 → 列 (左右) 与行 (上下); 终端不做像素级留白, 小于半格即消失
-struct Insets {    int left   = 0;
+struct Insets {
+    int left   = 0;
     int right  = 0;
     int top    = 0;
     int bottom = 0;
@@ -108,10 +136,10 @@ Row stackRows(const Rows& rows, int dx = 0, int dy = 0);
 // 文本与富文本
 // ---------------------------------------------------------------------------
 /// 文本项折行结果 (与渲染结果一致: 空内容 = 空列表)
-std::vector<std::string> textLines(const Item& item, const UiRenderCtx& ctx);
+std::vector<std::string> textLines(const pluginxx::ui::TextItem& item, const UiRenderCtx& ctx);
 
 /// mermaid 状态图解析 + 渲染 (解析失败返回空元素与 0 行)
-std::pair<Element, size_t> buildDiagram(const Item& item, const UiRenderCtx& ctx);
+std::pair<Element, size_t> buildDiagram(const pluginxx::ui::ClientItem& item, const UiRenderCtx& ctx);
 
 // ---------------------------------------------------------------------------
 // 按钮
@@ -176,10 +204,10 @@ std::string cellPadded(std::string_view content, int width, std::string_view ali
 ///
 /// 列宽三态 (见描述层文档 §4.6): 省略/auto = 按内容比例分剩余空间; 数值 = 固定;
 /// `{percent:n}` = 占可用宽度的比例。
-Row renderTable(const Item& item, const UiRenderCtx& ctx);
+Row renderTable(const pluginxx::ui::TableItem& item, const UiRenderCtx& ctx);
 
 /// 键值对 (键列宽度: auto = 按最长键; 数值/percent 按声明; 值列按剩余宽度截断)
-Row renderKeyValue(const Item& item, const UiRenderCtx& ctx);
+Row renderKeyValue(const pluginxx::ui::KVItem& item, const UiRenderCtx& ctx);
 
 /// 层级列表 (连接线 + 缩进; 节点可点则登记整行区域)
 ///
@@ -188,7 +216,7 @@ Row renderKeyValue(const Item& item, const UiRenderCtx& ctx);
 /// [UiRenderCtx::collapseExpanded] 时, 有子节点的行可点击展开/收起 (行首标记
 /// `-`/`+`), 收起后子树不渲染且不占点击区域; 未提供时按全展开渲染 (行式前端与
 /// 不关心折叠的调用方行为不变)。
-Row renderTree(const Item& item, const UiRenderCtx& ctx);
+Row renderTree(const pluginxx::ui::TreeItem& item, const UiRenderCtx& ctx);
 
 // ---------------------------------------------------------------------------
 // 图表
@@ -197,10 +225,10 @@ Row renderTree(const Item& item, const UiRenderCtx& ctx);
 std::vector<double> bucketize(const std::vector<double>& data, int buckets);
 
 /// 迷你趋势图 (高度 1 = 单行块字符; 高度 > 1 = 多行纵向分辨率)
-Row renderSparkline(const Item& item, const UiRenderCtx& ctx);
+Row renderSparkline(const pluginxx::ui::SparklineItem& item, const UiRenderCtx& ctx);
 
 /// 进度/计量条 (填充块 + 背景块 + 数值文本; 阈值配色)
-Row renderProgress(const Item& item, const UiRenderCtx& ctx);
+Row renderProgress(const pluginxx::ui::ProgressItem& item, const UiRenderCtx& ctx);
 
 // ---------------------------------------------------------------------------
 // 交互控件与表单
@@ -211,13 +239,13 @@ inline constexpr int kControlSubInc  = 1;
 inline constexpr int kControlSubEdit = 2;
 
 /// 控件编辑文本 (表单状态已初始化时优先, 否则取描述缺省值)
-std::string controlEditText(const Item& item, const UiFormState* form);
+std::string controlEditText(const pluginxx::ui::ControlItem& item, const UiFormState* form);
 
 /// 控件选中下标
-int controlSelected(const Item& item, const UiFormState* form);
+int controlSelected(const pluginxx::ui::ControlItem& item, const UiFormState* form);
 
 /// 控件勾选状态
-bool controlChecked(const Item& item, const UiFormState* form);
+bool controlChecked(const pluginxx::ui::ControlItem& item, const UiFormState* form);
 
 /// 输入框显示宽度 (" " + 值 + 右侧补齐 + " "; 最小 4 列; 仅用于宽度不可知时的默认命中区域)
 int inputFieldWidth(std::string_view value);
@@ -232,10 +260,10 @@ std::string maskedText(std::string_view text);
 /// - 获得键盘焦点时加粗加下划线 (与既有控件一致)
 /// - 文字元素水平撑满 (`xflex`): 视觉上是一条整行输入框, 命中区域也按整行登记
 Element inputFieldRow(
-    const std::string& value,
-    const std::string& placeholder,
-    const Item&        item,
-    const UiRenderCtx& ctx
+    const std::string&                 value,
+    const std::string&                 placeholder,
+    const pluginxx::ui::ControlItem&   item,
+    const UiRenderCtx&                 ctx
 );
 
 /// 数值控件的步进按钮 ("[ - ]" / "[ + ]")
@@ -243,20 +271,20 @@ Element inputStepButton(std::string_view label, const TUITheme& theme);
 
 /// 追加控件区域
 void addControlRegion(
-    std::vector<UiHitRegion>& regions,
-    const UiRenderCtx&        ctx,
-    const Item&               item,
-    int                       x,
-    int                       y,
-    int                       w,
-    int                       sub
+    std::vector<UiHitRegion>&        regions,
+    const UiRenderCtx&               ctx,
+    const pluginxx::ui::ControlItem& item,
+    int                              x,
+    int                              y,
+    int                              w,
+    int                              sub
 );
 
 /// 在组件树内按 id 找控件 (含容器内; 找不到返回 nullptr)
-const Item* findControl(const std::vector<Item>& items, std::string_view id);
+const pluginxx::ui::ControlItem* findControl(const std::vector<ItemPtr>& items, std::string_view id);
 
 /// 按描述取缺省编辑文本
-std::string defaultEditText(const Item& item);
+std::string defaultEditText(const pluginxx::ui::ControlItem& item);
 
 /// 数值文本 → 数值 (解析失败返回缺省值)
 double parseNumber(const std::string& text, bool integer, double fallback);
@@ -265,10 +293,10 @@ double parseNumber(const std::string& text, bool integer, double fallback);
 void popCodePoint(std::string& text);
 
 /// 校验单个数值控件 (写 tip; 返回是否通过)
-bool validateNumber(const Item& item, UiFormControlState& state);
+bool validateNumber(const pluginxx::ui::ControlItem& item, UiFormControlState& state);
 
 /// 数值控件的步进量 (缺省 1)
-double stepOf(const Item& item);
+double stepOf(const pluginxx::ui::ControlItem& item);
 
 // ---------------------------------------------------------------------------
 // 组件项渲染 (ui_components*.cpp 共用)
@@ -313,29 +341,29 @@ UiRenderCtx childCtx(const UiRenderCtx& ctx, int width, int indent);
 Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& out);
 
 /// 渲染子项列表 (相邻 Text 与 Button 并成一行)
-Rows renderChildren(const std::vector<Item>& items, const UiRenderCtx& ctx, UiRenderResult& out);
+Rows renderChildren(const std::vector<ItemPtr>& items, const UiRenderCtx& ctx, UiRenderResult& out);
 
 /// 相邻的 Text 与 Button 合成一行 (成功时把 index 推进一位, 合并结果写进 row)
 bool mergeAdjacentTextButton(
-    const std::vector<Item>& items,
-    size_t&                  index,
-    const UiRenderCtx&       ctx,
-    UiRenderResult&          out,
-    Row&                     row
+    const std::vector<ItemPtr>& items,
+    size_t&                     index,
+    const UiRenderCtx&          ctx,
+    UiRenderResult&             out,
+    Row&                        row
 );
 
 /// 相邻的 Text 与 Button 渲染成同一行 (返回空表示不能合并)
 std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton(
-    const Item&        textItem,
-    const Item&        buttonItem,
+    const ItemPtr&     textItem,
+    const ItemPtr&     buttonItem,
     const UiRenderCtx& ctx,
     UiRenderResult&    out
 );
 
 /// 相邻的 Text 与 Button 合并为一行并追加到 out (返回是否合并)
 bool mergeTextButton(
-    const Item&        textItem,
-    const Item&        buttonItem,
+    const ItemPtr&     textItem,
+    const ItemPtr&     buttonItem,
     const UiRenderCtx& ctx,
     UiRenderResult&    out
 );
