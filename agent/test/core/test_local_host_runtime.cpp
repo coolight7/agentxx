@@ -14,6 +14,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/embedded_client_agent_io.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/user_input_json.h"
 #include "agentxx/agent/local_host_runtime.h"
 #include "agentxx/control/control_plane.h"
@@ -145,6 +146,42 @@ std::string lastAssistantContent(const std::shared_ptr<agentxx::agent::Session>&
         }
     }
     return {};
+}
+
+/// 在 agent io 线程上停掉全部会话运行时, 等轮次与驱动循环结束
+/// - 只看到最终回答时轮次可能还在做收尾, 先等它自己结束, 不从取消分支退出
+/// - 会话状态只在绑定的 io 线程访问, 停机与等待都投递到那条线程
+asio::awaitable<bool> shutdownSessionsOnIo(
+    asio::any_io_executor                                 agentEx,
+    const std::shared_ptr<agentxx::agent::HostEndpoint>& endpoint,
+    int                                                   timeoutMs = 20000
+) {
+    auto done = std::make_shared<bool>(false);
+    co_await asio::co_spawn(
+        agentEx,
+        [endpoint, timeoutMs, done]() -> asio::awaitable<void> {
+            auto       ex       = co_await asio::this_coro::executor;
+            const auto deadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds{timeoutMs};
+            auto pause = [&]() -> asio::awaitable<void> {
+                asio::steady_timer t(ex);
+                t.expires_after(std::chrono::milliseconds{1});
+                utilxx_base::AsioErrorCode ec;
+                co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            };
+            while (endpoint->hasActiveWork() && std::chrono::steady_clock::now() < deadline) {
+                co_await pause();
+            }
+            endpoint->shutdownSessions();
+            while (endpoint->hasRunningSessions() && std::chrono::steady_clock::now() < deadline) {
+                co_await pause();
+            }
+            *done = !endpoint->hasRunningSessions();
+            co_return;
+        },
+        asio::use_awaitable
+    );
+    co_return *done;
 }
 
 /// 工具初始化必失败的 agent (模拟 init 报错; 构造期模型配置仍然合法)
@@ -385,8 +422,9 @@ asio::awaitable<void> testRuntimeLifecycle() {
             co_return;
         }
         runtime->start();
+        // 失败标记先于收尾置位: 等驱动循环也退出后再看 running (与失败计数保持一致)
         const bool failed = co_await waitUntil([&]() {
-            return runtime->failed();
+            return runtime->failed() && !runtime->running();
         });
         XX_TEST_EXPECT_TRUE(failed);
         XX_TEST_EXPECT_EQ(initErrors.load(), 1);
@@ -604,10 +642,8 @@ asio::awaitable<void> testStandaloneSessionServerIO() {
     }
     XX_TEST_EXPECT_EQ(answer, std::string{"no client reply"});
 
-    endpoint->shutdownSessions();
-    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
-        return !endpoint->hasActiveWork();
-    }));
+    // 停会话运行时并等驱动循环退出: 会话状态只在 agent io 线程访问
+    XX_TEST_EXPECT_TRUE(co_await shutdownSessionsOnIo(harness.executor(), endpoint));
     co_await agent->shutdownAsync(std::chrono::seconds{10});
     harness.shutdown();
 }

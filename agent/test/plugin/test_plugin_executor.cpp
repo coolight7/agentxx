@@ -429,8 +429,14 @@ asio::awaitable<void> test_callback_budget() {
             return again.load();
         }));
     }
+    // 计数器先自增, 诊断记录随后更新 (同一线程): 等两者都到 3 再读记录, 否则可能
+    // 读到记录还停在 2 的中间状态
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return stats.overBudget.load() == 3;
+        if (stats.overBudget.load() != 3) {
+            return false;
+        }
+        const auto top = stats.overBudgetTop(1);
+        return !top.empty() && top[0].second.count == 3;
     }));
     {
         const auto top = stats.overBudgetTop(4);
