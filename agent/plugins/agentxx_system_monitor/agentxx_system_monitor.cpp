@@ -568,8 +568,8 @@ static UsageStat usageStatOf(const CpuGpuUsage& usage) {
 static std::string buildUsageInfoDocJson(const SysMonClientCtx&, const UsageStat& st) {
     // 组件项经描述层与扩展 kit 拼接 (同一份描述, 终端与将来的 GUI 客户端共用;
     // 每行是一个 Text, 语义色用 color)
-    std::vector<pluginxx::ui::Item> items;
-    auto                            pushText = [&](const std::string& text, std::string color = {}) {
+    std::vector<pluginxx::ui::ItemPtr> items;
+    auto                               pushText = [&](const std::string& text, std::string color = {}) {
         utilxx_base::Json params;
         params["text"] = text;
         if (!color.empty()) {

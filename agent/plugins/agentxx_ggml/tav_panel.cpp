@@ -309,15 +309,17 @@ std::string formatSize(double mb) {
 }
 
 /// 面板里的说明/计数一律用 hint 色（与列表内容的默认色区分开）
-pluginxx::ui::Item hintText(std::string value) {
-    pluginxx::ui::Item item = pluginxx::ui::build::text(value);
-    item.color              = "hint";
+pluginxx::ui::ItemPtr hintText(std::string value) {
+    auto  item  = pluginxx::ui::build::text(value);
+    auto* text  = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+    text->color = "hint";
     return item;
 }
 
-pluginxx::ui::Item warnText(std::string value) {
-    pluginxx::ui::Item item = pluginxx::ui::build::text(value);
-    item.color              = "warn";
+pluginxx::ui::ItemPtr warnText(std::string value) {
+    auto  item  = pluginxx::ui::build::text(value);
+    auto* text  = pluginxx::ui::as<pluginxx::ui::TextItem>(*item);
+    text->color = "warn";
     return item;
 }
 
@@ -451,13 +453,13 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
     return true;
 }
 
-std::vector<pluginxx::ui::Item> panelItemsOf(
+std::vector<pluginxx::ui::ItemPtr> panelItemsOf(
     const PanelSnapshot& snapshot,
     bool                 hasData
 ) {
     using namespace pluginxx::ui;
 
-    std::vector<Item> items;
+    std::vector<ItemPtr> items;
     if (!hasData) {
         // 还没收到 agent 侧的快照（插件没启动、正在启动、或者客户端晚接入）
         items.push_back(hintText("等待服务端数据…"));
@@ -502,11 +504,9 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
             header += formatSize(model.estimatedMb);
         }
 
-        Item group  = build::collapse("ggml:" + name, header, {}, false, model.running);
-        group.color = model.state == "error" ? "warn" : "accent";
-        group.bold  = true;
+        ItemPtr group = build::collapse("ggml:" + name, header, nullptr, false, model.running);
 
-        std::vector<Item> lines;
+        std::vector<ItemPtr> lines;
         for (const auto& detail : model.details) {
             lines.push_back(hintText("|- " + detail.label + ": " + detail.value));
         }
@@ -516,7 +516,7 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
 
         // 运行设备一行：文字与按钮放在同一个 Row 里（按钮自己带方括号，这里只传文字），
         // 参数带上模型名，换的只是这个模型的设备
-        Item deviceText = build::text(
+        ItemPtr deviceText = build::text(
             "|- 运行设备: "
             + panelDeviceText(
                 model.hardware.backend,
@@ -526,15 +526,18 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
         );
         utilxx_base::Json args = utilxx_base::Json::object();
         args["model"]          = name;
-        Item changeButton = build::button(
+        ItemPtr changeButton = build::button(
             "更换",
             build::call(kDevicePickerAction, args.dump())
         );
-        lines.push_back(build::row({std::move(deviceText), std::move(changeButton)}, 1.0));
+        lines.push_back(build::withGap(
+            build::row(std::move(deviceText), std::move(changeButton)),
+            1.0
+        ));
 
-        Item column     = build::node("Column");
-        column.children = std::move(lines);
-        group.children.push_back(std::move(column));
+        ItemPtr column  = build::node("Column");
+        column->children = std::move(lines);
+        group->children.push_back(std::move(column));
         items.push_back(std::move(group));
     }
 

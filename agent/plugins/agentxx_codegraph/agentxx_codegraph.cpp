@@ -1120,8 +1120,8 @@ struct ClientCtx : agentxx::plugin::ClientPluginBase {
 
 static std::string buildInfoDocJson(ClientCtx& c) {
     // 组件项经描述层与扩展 kit 拼接 (文本行用 kit::text, 进度用构建器)
-    std::vector<pluginxx::ui::Item> items;
-    auto                            pushText = [&](const std::string& text, std::string color = {}) {
+    std::vector<pluginxx::ui::ItemPtr> items;
+    auto                               pushText = [&](const std::string& text, std::string color = {}) {
         utilxx_base::Json params;
         params["text"] = text;
         if (!color.empty()) {

@@ -124,8 +124,9 @@ static std::string buildTodosSummary(const utilxx_base::Json& plan) {
 /// 追加 Todo 列表与 Note 备忘 items (消息装饰/类型级渲染器/Info 段落共用,
 /// 避免多处渲染不一致; 调用方见 [buildPlanItems])
 /// - 组件项用描述层与 kit 拼接: 文本行是 Text (color 空 = 普通文本色)
-static void
-    appendTodoAndNoteItems(const utilxx_base::Json& plan, std::vector<pluginxx::ui::Item>& items) {
+static void appendTodoAndNoteItems(
+    const utilxx_base::Json& plan, std::vector<pluginxx::ui::ItemPtr>& items
+) {
     auto pushText = [&](const std::string& text, std::string color = {}) {
         utilxx_base::Json params;
         params["text"] = text;
@@ -180,7 +181,7 @@ static utilxx_base::Json buildPlanItems(const utilxx_base::Json& plan, bool grap
     if (plan.contains("items") && plan["items"].is_array()) {
         return plan["items"];
     }
-    std::vector<pluginxx::ui::Item> items;
+    std::vector<pluginxx::ui::ItemPtr> items;
 
     // ---- Graph: 状态图 ----
     const auto roadmap = plan.value("roadmap", std::string{});
@@ -193,7 +194,7 @@ static utilxx_base::Json buildPlanItems(const utilxx_base::Json& plan, bool grap
             // 前缀与按钮做成相邻两项: 由客户端合并到同一行 (按钮紧跟文本之后)。
             // 不要用 Row 表达"前缀 + 按钮": Row 里没声明 flex 的列会分走剩余宽度,
             // 按钮会被推到整行右侧, 按钮底色还会被拉长到该列的右边缘
-            pluginxx::ui::Item prefix = pluginxx::ui::build::text("|- ");
+            pluginxx::ui::ItemPtr prefix = pluginxx::ui::build::text("|- ");
             items.push_back(std::move(prefix));
             items.push_back(agentxx::ui::kit::button({
                 {"label",  "Graph"                         },
@@ -201,8 +202,10 @@ static utilxx_base::Json buildPlanItems(const utilxx_base::Json& plan, bool grap
             }));
         } else {
             // 状态图是客户端专属块 `agentxx.Diagram`，mermaid 源码写在 client 字段里
-            pluginxx::ui::Item diagram = pluginxx::ui::build::node("agentxx.Diagram");
-            diagram.setClientString("mermaid", roadmap);
+            pluginxx::ui::ItemPtr diagram = pluginxx::ui::build::node("agentxx.Diagram");
+            if (auto* client = pluginxx::ui::as<pluginxx::ui::ClientItem>(*diagram)) {
+                client->setClientString("mermaid", roadmap);
+            }
             items.push_back(std::move(diagram));
         }
     }
@@ -217,10 +220,9 @@ static utilxx_base::Json buildPlanItems(const utilxx_base::Json& plan, bool grap
 /// 装饰按新的输入特征重新计算)
 static utilxx_base::Json makeReadingPlaceholderPlan() {
     utilxx_base::Json plan = utilxx_base::Json::object();
-    plan["items"]          = pluginxx::ui::dumpBlocks({
-        agentxx::ui::kit::hint({{"text", "Reading saved planning..."}}
-        )
-    });
+    std::vector<pluginxx::ui::ItemPtr> items;
+    items.push_back(agentxx::ui::kit::hint({{"text", "Reading saved planning..."}}));
+    plan["items"] = pluginxx::ui::dumpBlocks(items);
     return plan;
 }
 

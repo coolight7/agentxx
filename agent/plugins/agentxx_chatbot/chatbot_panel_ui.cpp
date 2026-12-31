@@ -23,10 +23,13 @@ constexpr double kMarkerCols = 16.0;
 constexpr double kQueueCols = 24.0;
 
 /// 列表项前缀文本 (`|- `)
-pluginxx::ui::Item listBullet() {
-    pluginxx::ui::Item item = pluginxx::ui::build::text("|- ");
-    item.color               = "hint";
-    item.wrap               = false;
+pluginxx::ui::ItemPtr listBullet() {
+    using namespace pluginxx::ui;
+
+    ItemPtr item = build::text("|- ");
+    TextItem& text = *as<TextItem>(*item);
+    text.color     = "hint";
+    text.wrap      = false;
     return item;
 }
 
@@ -34,9 +37,11 @@ pluginxx::ui::Item listBullet() {
 ///
 /// 不用 `build::caption`: 它除 hint 色之外还会叠加一层 dim, 在深色终端上比
 /// `|- ` 前缀明显更暗, 同一栏里两种"减淡"看起来不一致; 这里只要 hint 色。
-pluginxx::ui::Item hintText(std::string value) {
-    pluginxx::ui::Item item = pluginxx::ui::build::text(value);
-    item.color               = "hint";
+pluginxx::ui::ItemPtr hintText(std::string value) {
+    using namespace pluginxx::ui;
+
+    ItemPtr item = build::text(value);
+    as<TextItem>(*item)->color = "hint";
     return item;
 }
 
@@ -47,10 +52,10 @@ std::string sectionHeaderText(std::string_view title, size_t count) {
 
 } // namespace
 
-std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
+std::vector<pluginxx::ui::ItemPtr> panelItemsOf(const PanelSnapshot& snapshot) {
     using namespace pluginxx::ui;
 
-    std::vector<Item> items;
+    std::vector<ItemPtr> items;
 
     const bool hasData = !snapshot.sessions.empty() || !snapshot.personas.empty()
                          || !snapshot.accounts.empty();
@@ -75,50 +80,53 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
         items.push_back(hintText("还没有会话 (收到群/私聊消息后才创建)"));
     }
     for (const auto& session : snapshot.sessions) {
-        Item title = build::text(panelTruncate(session.title, kTitleMaxCodePoints));
+        ItemPtr title = build::text(panelTruncate(session.title, kTitleMaxCodePoints));
 
-        Item subtitle = hintText(panelSessionSubtitle(session));
+        ItemPtr subtitle = hintText(panelSessionSubtitle(session));
 
         // 会话 id 单独一行: 用户要把这一串抄进配置的 `bind.chats[].id`,
         // 所以允许折行 (窄栏里宁可按两行显示, 也别截断成抄不全的半截)
-        std::vector<Item> lines{std::move(title), std::move(subtitle)};
+        std::vector<ItemPtr> lines;
+        lines.push_back(std::move(title));
+        lines.push_back(std::move(subtitle));
         const std::string idText = panelSessionIdText(session);
         if (!idText.empty()) {
-            Item idLine = hintText(idText);
-            idLine.wrap = true;
+            ItemPtr idLine = hintText(idText);
+            as<TextItem>(*idLine)->wrap = true;
             lines.push_back(std::move(idLine));
         }
 
         // 状态标记: 正在执行一轮就是加载中（`Spinner` 由客户端动画时钟推进，
         // 插件不再自己算帧），空闲时用一个点占位，保证各行标题从同一列开始
-        Item marker = session.running
-                          ? build::spinner("accent")
-                          : build::text("·");
+        ItemPtr marker = session.running ? build::spinner("accent") : build::text("·");
         if (!session.running) {
-            marker.color = "hint";
+            as<TextItem>(*marker)->color = "hint";
         }
-        marker.wrap = false;
+        if (auto* text = as<TextItem>(*marker)) {
+            text->wrap = false;
+        }
 
         // 右侧: 排队消息条数 (有积压时用强调色), 靠右对齐
-        Item queueText = build::text(panelSessionQueueText(session));
-        queueText.color  = session.queued > 0 ? "accent" : "hint";
-        queueText.align = "end";
-        queueText.wrap  = false;
+        ItemPtr queueText = build::text(panelSessionQueueText(session));
+        {
+            TextItem& text = *as<TextItem>(*queueText);
+            text.color     = session.queued > 0 ? "accent" : "hint";
+            text.align     = "end";
+            text.wrap      = false;
+        }
 
         // 固定宽度的三列 (前缀 / 状态 / 条数) 让每行标题落在同一列;
         // 中间的 Expanded 占满剩余宽度, 条数才会贴在最右边
-        Item block = build::node("Column");
-        block.children = std::move(lines);
+        ItemPtr block = build::node("Column");
+        block->children = std::move(lines);
 
-        Item row = build::row(
-            {
-                build::sizedBox(kBulletCols, 0.0, listBullet()),
-                build::sizedBox(kMarkerCols, 0.0, marker),
-                build::expanded(std::move(block)),
-                build::sizedBox(kQueueCols, 0.0, queueText),
-            }
+        ItemPtr row = build::row(
+            build::sizedBox(kBulletCols, 0.0, listBullet()),
+            build::sizedBox(kMarkerCols, 0.0, std::move(marker)),
+            build::expanded(std::move(block)),
+            build::sizedBox(kQueueCols, 0.0, std::move(queueText))
         );
-        row.cross = "center";
+        as<RowItem>(*row)->cross = "center";
         items.push_back(std::move(row));
     }
 
@@ -134,22 +142,22 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
             if (task.state == "failed" || task.state == "canceled") {
                 markerText = "×";
             }
-            Item marker = pending ? build::spinner("accent") : build::text(markerText);
+            ItemPtr marker = pending ? build::spinner("accent") : build::text(markerText);
             if (!pending) {
-                marker.color = (task.state == "done") ? "hint" : "warn";
+                as<TextItem>(*marker)->color = (task.state == "done") ? "hint" : "warn";
             }
-            marker.wrap = false;
+            if (auto* text = as<TextItem>(*marker)) {
+                text->wrap = false;
+            }
 
-            Item row = build::row(
-                {
-                    build::sizedBox(kBulletCols, 0.0, listBullet()),
-                    build::sizedBox(kMarkerCols, 0.0, marker),
-                    build::expanded(hintText(panelTruncate(
-                        panelTaskText(task, pending), kTaskMaxCodePoints
-                    ))),
-                }
+            ItemPtr row = build::row(
+                build::sizedBox(kBulletCols, 0.0, listBullet()),
+                build::sizedBox(kMarkerCols, 0.0, std::move(marker)),
+                build::expanded(hintText(panelTruncate(
+                    panelTaskText(task, pending), kTaskMaxCodePoints
+                )))
             );
-            row.cross = "center";
+            as<RowItem>(*row)->cross = "center";
             items.push_back(std::move(row));
         }
     }
@@ -160,29 +168,29 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
         pushSectionGap();
         items.push_back(build::title(sectionHeaderText("人设", snapshot.personas.size())));
         for (const auto& persona : snapshot.personas) {
-            Item name = build::text(panelTruncate(persona.name, kTitleMaxCodePoints));
+            ItemPtr name = build::text(panelTruncate(persona.name, kTitleMaxCodePoints));
 
             // 模型与用量同一行 (窄栏里右对齐放不下, 直接接在小字后面)
-            Item detail = hintText(panelPersonaDetail(persona));
+            ItemPtr detail = hintText(panelPersonaDetail(persona));
 
             // 提示词摘录放在同一个人设块里, 与名字左对齐
-            std::vector<Item> lines{name, detail};
+            std::vector<ItemPtr> lines;
+            lines.push_back(std::move(name));
+            lines.push_back(std::move(detail));
             if (!persona.promptHead.empty()) {
                 lines.push_back(hintText(
                     panelTruncate(persona.promptHead, kPromptMaxCodePoints)
                 ));
             }
 
-            Item block = build::node("Column");
-            block.children = std::move(lines);
+            ItemPtr block = build::node("Column");
+            block->children = std::move(lines);
 
-            Item row = build::row(
-                {
-                    build::sizedBox(kBulletCols, 0.0, listBullet()),
-                    build::expanded(std::move(block)),
-                }
+            ItemPtr row = build::row(
+                build::sizedBox(kBulletCols, 0.0, listBullet()),
+                build::expanded(std::move(block))
             );
-            row.cross = "center";
+            as<RowItem>(*row)->cross = "center";
             items.push_back(std::move(row));
         }
     }
@@ -193,11 +201,9 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
         pushSectionGap();
         items.push_back(build::title(sectionHeaderText("账号", snapshot.accounts.size())));
         for (const auto& account : snapshot.accounts) {
-            Item row = build::row(
-                {
-                    build::sizedBox(kBulletCols, 0.0, listBullet()),
-                    build::expanded(build::text(panelAccountItemText(account))),
-                }
+            ItemPtr row = build::row(
+                build::sizedBox(kBulletCols, 0.0, listBullet()),
+                build::expanded(build::text(panelAccountItemText(account)))
             );
             items.push_back(std::move(row));
         }

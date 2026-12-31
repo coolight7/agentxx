@@ -125,25 +125,31 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
             return;
         }
 
-        std::vector<ui::Item> items;
-        ui::Item              hint = ui::build::text(
-            "只改这个模型的运行设备：已经加载的实例会先卸载，下次用到时按新设备加载。"
-        );
-        hint.color = "hint";
-        items.push_back(std::move(hint));
+        std::vector<ui::ItemPtr> items;
+        {
+            ui::ItemPtr hint = ui::build::text(
+                "只改这个模型的运行设备：已经加载的实例会先卸载，下次用到时按新设备加载。"
+            );
+            ui::as<ui::TextItem>(*hint)->color = "hint";
+            items.push_back(std::move(hint));
+        }
         // 名单来自插件自己那份 ggml；它没编进的后端（例如只编了 CPU）不会出现，
         // 这时只能去插件参数里写 devices.backend
-        ui::Item backendHint = ui::build::text(
-            "名单来自插件自己的 ggml 设备表；要用的后端不在里面，就在插件参数里写 devices.backend。"
-        );
-        backendHint.color = "hint";
-        items.push_back(std::move(backendHint));
+        {
+            ui::ItemPtr backendHint = ui::build::text(
+                "名单来自插件自己的 ggml 设备表；要用的后端不在里面，就在插件参数里写 devices.backend。"
+            );
+            ui::as<ui::TextItem>(*backendHint)->color = "hint";
+            items.push_back(std::move(backendHint));
+        }
         items.push_back(ui::build::gap());
 
         const auto& options = snapshot.hardware.options;
         if (options.empty()) {
-            ui::Item empty = ui::build::text("服务端没有报告可选设备（这份插件没编进 GPU 后端？）");
-            empty.color    = "hint";
+            ui::ItemPtr empty = ui::build::text(
+                "服务端没有报告可选设备（这份插件没编进 GPU 后端？）"
+            );
+            ui::as<ui::TextItem>(*empty)->color = "hint";
             items.push_back(std::move(empty));
         }
         for (const auto& option : options) {
@@ -156,19 +162,19 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
             if (isCurrent) {
                 line += "  （当前）";
             }
-            ui::Item text = ui::build::text(std::move(line));
-            text.color    = isCurrent ? "accent" : "normal";
+            ui::ItemPtr text = ui::build::text(std::move(line));
+            ui::as<ui::TextItem>(*text)->color = isCurrent ? "accent" : "normal";
 
             utilxx_base::Json deviceArgs = utilxx_base::Json::object();
             deviceArgs["model"]          = model;
             deviceArgs["backend"]        = option.backend;
             deviceArgs["device"]         = option.device;
-            ui::Item button              = ui::build::button(
+            ui::ItemPtr button           = ui::build::button(
                 "使用",
                 ui::build::call(agentxx_ggml::kSetDeviceAction, deviceArgs.dump())
             );
-            button.disabled = isCurrent;
-            items.push_back(ui::build::row({std::move(text), std::move(button)}));
+            ui::as<ui::ButtonItem>(*button)->disabled = isCurrent;
+            items.push_back(ui::build::row(std::move(text), std::move(button)));
         }
 
         const int32_t result = showItemsOverlay(

@@ -18,7 +18,7 @@ namespace chatbot {
 ///
 /// 内容顺序: 会话列表 (主体) → 人设信息 → 账号状态 / 收发计数。
 /// 没有收到过任何快照 (agent 侧插件没加载 / 还没连上) 时给一行提示。
-std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot);
+std::vector<pluginxx::ui::ItemPtr> panelItemsOf(const PanelSnapshot& snapshot);
 
 } // namespace chatbot
 } // namespace agentxx

@@ -124,7 +124,7 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out);
 /// - 顶部一行标题：`本地推理: 空闲` / `本地推理: 排队 2`；
 /// - 每个模型一个折叠分组，标题 `名字 · 状态 · 占用`，展开后每行 `|- 标签: 值`，
 ///   最后一行是 `|- 运行设备: Vulkan 1 NVIDIA …` 加一个“更换”按钮（只改这个模型）。
-std::vector<pluginxx::ui::Item> panelItemsOf(
+std::vector<pluginxx::ui::ItemPtr> panelItemsOf(
     const PanelSnapshot& snapshot,
     bool                 hasData
 );

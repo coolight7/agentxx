@@ -683,7 +683,7 @@ static int32_t PLUGINXX_CALL example_overlay_execute(
         if (!ctx || !ctx->host) {
             return -1;
         }
-        std::vector<pluginxx::ui::Item> items;
+        std::vector<pluginxx::ui::ItemPtr> items;
         items.push_back(agentxx::ui::kit::title({{"text", "Example overlay"}}));
         // 连接状态跟着广播变: 弹窗不重开也能看到新值 (`$bind` 写法)
         items.push_back(agentxx::ui::kit::text({
@@ -817,8 +817,8 @@ static void PLUGINXX_CALL on_client_turn_end(const PluginxxStringView* payload_j
         }
         if (ctx->infoContent) {
             // 组件项用描述层与 kit 拼接 (不必手写 JSON 字符串与转义)
-            std::vector<pluginxx::ui::Item> items;
-            utilxx_base::Json               turnsText;
+            std::vector<pluginxx::ui::ItemPtr> items;
+            utilxx_base::Json                  turnsText;
             turnsText["text"] = fmt::format("Turns: {}", ctx->turn_count);
             items.push_back(agentxx::ui::kit::text(turnsText));
             items.push_back(agentxx::ui::kit::hint({
@@ -847,8 +847,8 @@ static void PLUGINXX_CALL on_client_plugin_data(const PluginxxStringView* payloa
             );
         }
         // 组件项用描述层与 kit 拼接 (不必手写 JSON 字符串与转义)
-        std::vector<pluginxx::ui::Item> items;
-        utilxx_base::Json               lineText;
+        std::vector<pluginxx::ui::ItemPtr> items;
+        utilxx_base::Json                  lineText;
         lineText["text"] = line;
         items.push_back(agentxx::ui::kit::text(lineText));
         items.push_back(agentxx::ui::kit::badge({
