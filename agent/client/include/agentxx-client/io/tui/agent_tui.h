@@ -215,12 +215,9 @@ class InputComponent;
 /// 线程模型:
 /// - client 线程: onDelta/onSync/onPeerMessage → sharedState_.mutate()
 /// - UI 线程: FTXUI Loop 渲染 + 事件; 每帧 readSnapshot() 后无锁渲染
-class TUIClientAgentIO : public agentxx::agent::AgentIOBase,
+class TUIClientAgentIO : public agentxx::agent::ClientAgentIOBase,
                          public std::enable_shared_from_this<TUIClientAgentIO> {
 public:
-
-    using LineChannel
-        = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, std::string)>;
 
     static constexpr std::string_view kAgentxxVersion   = agentxx::kVersion;
     static constexpr std::string_view kAgentxxBuildDate = agentxx::kBuildDate;
@@ -499,11 +496,11 @@ public:
     /// (TUIRenderState::connState)
     void setConnState(ConnState state);
 
-    /// AgentIOBase::onServerReady 覆写: 置 Connected 并刷新待发送队列
+    /// ClientAgentIOBase::onServerReady 覆写: 置 Connected 并刷新待发送队列
     /// (连接建立后由 mode_runners 调用)
     void onServerReady() override;
 
-    /// AgentIOBase::onServerProgress 覆写: 更新 banner 当前启动步骤
+    /// ClientAgentIOBase::onServerProgress 覆写: 更新 banner 当前启动步骤
     /// (agent 线程同步调用, 经 sharedState 锁 + postRedraw 安全更新)
     void onServerProgress(std::string_view step) override;
 
@@ -520,14 +517,6 @@ public:
     /// - 侧边栏 Info/Logs 常驻标签标题与已建 tab 标题按新语言更新
     /// - 输入框占位符即时刷新 (placeholder 以引用绑定, 见 InputComponent)
     void refreshLanguage();
-
-    asio::awaitable<std::optional<std::string>> getInput() override;
-    asio::awaitable<utilxx_base::Json>          handleInterrupt(
-                 std::string_view sessionId,
-                 std::string_view interruptNode,
-                 std::string_view interruptValue,
-                 std::string_view interruptArgJson
-             ) override;
 
     /// 提交一条待处理中断的结果 (任意线程可调用)
     /// - [item] 目标中断 (取 agentId / sessionId / interruptId 定位)
@@ -594,7 +583,7 @@ public:
 
 protected:
 
-    // ---- AgentIOBase 被动接收回调 (client 端点实现; 仅由 onPeerMessage 分发) ----
+    // ---- ClientAgentIOBase 被动接收回调 (client 端点实现; 仅由 onPeerMessage 分发) ----
     void onDelta(const agentxx::agent::WireDelta& delta) override;
     void onSync(const agentxx::agent::WireSyncPayload& payload) override;
     void onTurnResult(const agentxx::agent::WireTurnResult& result) override;
@@ -737,7 +726,7 @@ protected:
         std::string name;
     };
 
-    /// 记下一条请求的应答种类 (reqId 由 AgentIOBase 的请求方法返回)
+    /// 记下一条请求的应答种类 (reqId 由 ClientAgentIOBase 的请求方法返回)
     /// - 同时挂一个客户端执行器上的超时定时器: 到点没有应答就按失败处理并移除
     void notePendingReply(uint64_t reqId, PendingReply pending);
     /// 待应答请求的超时时间 (从登记起算; 到点按失败通知界面)
@@ -899,7 +888,6 @@ private:
     /// 启动信息 (MCP/Skill/Memory/插件清单) 是否已请求过 (只请求一次)
     std::atomic<bool> componentsRequested_{false};
 
-    std::shared_ptr<LineChannel> inputChannel_;
     std::shared_ptr<TUILogSink>  logSink_;
     std::string                  remoteUrl_;
     std::string                  dataDir_;

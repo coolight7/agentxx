@@ -54,17 +54,16 @@ std::string expectPermissionPath(std::string_view path) {
 namespace agentxx {
 namespace test {
 
-/// 测试用 IO: 记录 sendToPeer 产出的事件与 getInput 调用，供验证使用
-/// - 由 BaseAgent 直接驱动 (无 transport/无真实对端), 覆写 sendToPeer 拦截记录事件
-class TestAgentIO : public agentxx::agent::AgentIOBase {
+/// 测试用 IO: 记录 publish 产出的事件, 供验证使用
+/// - 由 BaseAgent 直接驱动 (无 transport/无真实对端), 覆写 publish 拦截记录事件
+class TestAgentIO : public agentxx::agent::SessionIO {
 public:
 
     std::vector<agentxx::agent::WireDelta> deltas;
     std::atomic<int>                       deltaCount{0};
     std::atomic<int>                       syncCount{0};
-    bool                                   failGetInput = false;
 
-    bool sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool publish(agentxx::agent::WireMessage msg) override {
         std::visit(
             [this](auto&& m) {
                 using T = std::decay_t<decltype(m)>;
@@ -80,19 +79,7 @@ public:
         return true;
     }
 
-    // 被动接收回调: 测试中不会被调用 (无对端消息), 空实现满足纯虚约定
-    void onDelta(const agentxx::agent::WireDelta& /*delta*/) override {}
-
-    void onSync(const agentxx::agent::WireSyncPayload& /*payload*/) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        if (failGetInput) {
-            co_return std::nullopt;
-        }
-        co_return std::string{"test_input"};
-    }
-
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
         std::string_view /*sessionId*/,
         std::string_view /*interruptNode*/,
         std::string_view /*interruptValue*/,
@@ -104,26 +91,18 @@ public:
 };
 
 /// 测试用权限应答 IO: 记录权限询问次数, 默认应答允许 (模拟客户端权限询问)
-class PermissionTestIO : public agentxx::agent::AgentIOBase {
+class PermissionTestIO : public agentxx::agent::SessionIO {
 public:
 
     std::atomic<int> permissionCalls{0};
     std::string      lastTarget;
     std::string      lastUiDescText;
 
-    bool sendToPeer(agentxx::agent::WireMessage /*msg*/) override {
+    bool publish(agentxx::agent::WireMessage /*msg*/) override {
         return true;
     }
 
-    void onDelta(const agentxx::agent::WireDelta& /*delta*/) override {}
-
-    void onSync(const agentxx::agent::WireSyncPayload& /*payload*/) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
-    }
-
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
         std::string_view /*sessionId*/,
         std::string_view interruptNode,
         std::string_view /*interruptValue*/,
@@ -321,7 +300,7 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto session = agent.agentContext->getSession("perm_ask");
         auto bus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
         auto io  = std::make_shared<PermissionTestIO>();
-        io->registerOnBus(bus);
+        io->registerSessionBus(bus);
         session->bus = bus;
         // 工具权限限制由插件声明: 未声明时该工具不参与权限判定 (直接放行)
         bool undeclaredOk = co_await check(agent, secretPath, "perm_ask");
@@ -381,7 +360,7 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto session = agent.agentContext->getSession("perm_allask");
         auto bus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
         auto io  = std::make_shared<PermissionTestIO>();
-        io->registerOnBus(bus);
+        io->registerSessionBus(bus);
         session->bus = bus;
         declareFilesystemWritePermission(agent);
 
@@ -404,7 +383,7 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto session = agent.agentContext->getSession("perm_pass");
         auto bus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
         auto io  = std::make_shared<PermissionTestIO>();
-        io->registerOnBus(bus);
+        io->registerSessionBus(bus);
         session->bus = bus;
         declareFilesystemWritePermission(agent);
 
@@ -427,7 +406,7 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto session = agent.agentContext->getSession("perm_deny");
         auto bus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
         auto io  = std::make_shared<PermissionTestIO>();
-        io->registerOnBus(bus);
+        io->registerSessionBus(bus);
         session->bus = bus;
         declareFilesystemWritePermission(agent);
 

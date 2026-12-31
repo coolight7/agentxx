@@ -4,7 +4,7 @@
 
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
@@ -97,7 +97,7 @@ public:
 
         // ---- 共用 ----
         std::string                                   modelName;
-        std::shared_ptr<AgentIOBase>                  io;
+        std::shared_ptr<SessionIO>                    io;
         std::shared_ptr<neograph::graph::CancelToken> cancelToken;
         /// 额外的图事件回调 (EventBridge 处理后转发; 内部路径收集正文, 子代理发进度)
         neograph::graph::GraphStreamCallback callback;
@@ -151,17 +151,17 @@ public:
     /// 执行一轮对话
     /// - 消息由 Session 内部管理 (viewMessages 展示历史 + 会话 LLM 上下文两个数据集;
     ///   上下文是唯一权威, 图状态不持有消息)
-    /// - 增量事件经 io->sendToPeer(WireDelta) 推送 (io 端点须已设置 transport);
+    /// - 增量事件经 io->publish(WireDelta) 推送 (io 为会话输出口);
     ///   io 传 nullptr 时为 headless 模式, 不产出事件
     /// - `inputSource`: 输入来源标记 (空 = 用户自己输入; `event:<事件名>` = 事件中心投递),
     ///   写进展示消息与 TurnStart 增量, 客户端只用于展示样式
     asio::awaitable<TurnResult> runTurnAsync(
-        std::string_view             sessionId,
-        std::string_view             userInput,
-        std::shared_ptr<AgentIOBase> io,
-        std::string_view             modelName   = "",
+        std::string_view           sessionId,
+        std::string_view           userInput,
+        std::shared_ptr<SessionIO> io,
+        std::string_view           modelName   = "",
         std::vector<MediaAttachment> attachments = {},
-        std::string_view             inputSource = ""
+        std::string_view           inputSource = ""
     );
 
     /// 从图检查点恢复被中断的轮次 (不追加新输入)
@@ -169,8 +169,8 @@ public:
     ///   直接取用并恢复图执行
     /// - 会话没有可恢复的中断状态时返回错误结果 (errorMessage 说明原因)
     asio::awaitable<TurnOutcome> resumeInterruptedTurnAsync(
-        std::string_view             sessionId,
-        std::shared_ptr<AgentIOBase> io
+        std::string_view           sessionId,
+        std::shared_ptr<SessionIO> io
     );
 
     /// 会话是否有可恢复的中断状态: 内存里没有该会话的 graphData, 且图检查点里

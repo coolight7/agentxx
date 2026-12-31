@@ -936,7 +936,7 @@ std::shared_ptr<HostEndpoint>
                     }
                     std::string name{id};
                     asio::post(sp->ex_, [sp, name = std::move(name)]() {
-                        sp->broadcastWatch_.handleDeclared(name);
+                        sp->onBroadcastDeclared(name);
                     });
                 });
             }
@@ -1024,7 +1024,7 @@ void HostEndpoint::onRootUnmounted(const std::string& agentId) {
         }
     }
     // 清掉所有连接对该根的关注项与 host tool 注册
-    focuses_.eraseAgent(agentId);
+    connections_.eraseFocusAgent(agentId);
     connections_.eraseHostTools(agentId);
     broadcastAgentList();
 }
@@ -1064,7 +1064,7 @@ void HostEndpoint::broadcastAgentList() {
 void HostEndpoint::sendAgentListTo(const std::shared_ptr<AgentIOTransportBase>& transport) {
     WireAgentList list;
     list.agents = agentInfos();
-    sendToConnection(transport, WireMessage{std::move(list)});
+    sendOnConnection(transport, WireMessage{std::move(list)});
 }
 
 // ---------------------------------------------------------------------------
@@ -1084,35 +1084,19 @@ asio::awaitable<void>
     );
 
     if (options.firstMessage.has_value()) {
-        dispatchMessage(transport, std::move(options.firstMessage.value()));
+        onConnectionMessage(transport, std::move(options.firstMessage.value()));
     }
 
-    const auto ex = co_await asio::this_coro::executor;
-    while (transport->alive()) {
-        auto msg = co_await transport->recv();
-        if (!msg.has_value()) {
-            if (!transport->alive() || !transport->inputEnded()) {
-                break;
-            }
-            // 输入结束但传输还能发送 (如 JSONL 的 stdin EOF): 连接继续留在连接表里,
-            // 会话的推送照常写出去; 等传输真正关闭后再摘掉连接
-            asio::steady_timer timer(ex);
-            timer.expires_after(std::chrono::milliseconds{50});
-            utilxx_base::AsioErrorCode ec;
-            co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
-            continue;
-        }
-        dispatchMessage(transport, std::move(msg.value()));
-    }
-
-    onDisconnect(transport);
+    co_await serveConnection(transport);
     co_return;
+}
+void HostEndpoint::onConnectionClosed(const std::shared_ptr<AgentIOTransportBase>& transport) {
+    onDisconnect(transport);
 }
 void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport) {
     if (!transport) {
         return;
     }
-    broadcastWatch_.dropConnection(transport);
     auto* state = connections_.find(transport);
     if (state == nullptr) {
         return;
@@ -1128,19 +1112,24 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
             }
         }
     }
-    connections_.remove(transport);
+    unsubscribeBroadcasts(*state);
     // 受检订阅模块: 连接断开时在它关注过的每个会话里断开这条记录
-    focuses_.forEachFocusedSessionOf(
-        transport,
-        [&](const std::string& agentId, const std::string& sessionId) {
-            if (auto aep = findAgentEndpoint(agentId)) {
-                if (auto rt = aep->findSession(sessionId)) {
-                    rt->onFocusDetached(transport);
-                }
+    // - 先记下会话地址: 回调可能改连接表
+    std::vector<std::pair<std::string, std::string>> focused;
+    focused.reserve(state->focuses.size());
+    for (const auto& [key, focus] : state->focuses) {
+        (void)focus;
+        focused.emplace_back(key.agentId, key.sessionId);
+    }
+    // 一条记录装下这条连接的全部状态: 删一次就清掉关注集与广播订阅
+    connections_.remove(transport);
+    for (const auto& [agentId, sessionId] : focused) {
+        if (auto aep = findAgentEndpoint(agentId)) {
+            if (auto rt = aep->findSession(sessionId)) {
+                rt->onFocusDetached(transport);
             }
         }
-    );
-    focuses_.eraseConnection(transport);
+    }
 
     // 全部界面连接都断了: 打开的会话运行时按配置进入宽限期
     if (!hasAliveUiConnection()) {
@@ -1151,12 +1140,6 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
             ep->notifyNoUiConnections();
         }
     }
-}
-bool HostEndpoint::sendToConnection(
-    const std::shared_ptr<AgentIOTransportBase>& transport,
-    WireMessage                                  msg
-) {
-    return fanout_.sendToConnection(transport, std::move(msg));
 }
 void HostEndpoint::replyOk(
     const std::shared_ptr<AgentIOTransportBase>& transport,
@@ -1200,7 +1183,7 @@ void HostEndpoint::publishSessionSyncAll(
     if (!runtime) {
         return;
     }
-    focuses_.forEachFocused(
+    connections_.forEachFocused(
         agentId,
         sessionId,
         [&](const std::shared_ptr<AgentIOTransportBase>& transport, const FocusState& focus) {
@@ -1224,14 +1207,14 @@ void HostEndpoint::focusSession(
     if (!transport || !connections_.contains(transport)) {
         return;
     }
-    focuses_.set(transport, agentId, sessionId, historyTail);
+    connections_.setFocus(transport, agentId, sessionId, historyTail);
 }
 void HostEndpoint::unfocusSession(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const std::string&                           agentId,
     const std::string&                           sessionId
 ) {
-    focuses_.erase(transport, agentId, sessionId);
+    connections_.eraseFocus(transport, agentId, sessionId);
     // 受检订阅模块: 取消关注在这条连接的订阅记录里断开
     if (auto ep = findAgentEndpoint(agentId)) {
         if (auto rt = ep->findSession(sessionId)) {
@@ -1244,13 +1227,13 @@ bool HostEndpoint::isFocused(
     const std::string&                           agentId,
     const std::string&                           sessionId
 ) const {
-    return focuses_.isFocused(transport, agentId, sessionId);
+    return connections_.isFocused(transport, agentId, sessionId);
 }
 bool HostEndpoint::focusesAnySessionOf(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const std::string&                           agentId
 ) const {
-    return focuses_.focusesAnyOf(transport, agentId);
+    return connections_.focusesAnyOf(transport, agentId);
 }
 // ---------------------------------------------------------------------------
 // 消息路由
@@ -1261,10 +1244,10 @@ void HostEndpoint::sendConnectionError(
     std::string_view                             code,
     std::string                                  message
 ) {
-    sendToConnection(transport, WireMessage{WireError{std::string{code}, std::move(message)}});
+    sendOnConnection(transport, WireMessage{WireError{std::string{code}, std::move(message)}});
 }
 
-void HostEndpoint::dispatchMessage(
+void HostEndpoint::onConnectionMessage(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     WireMessage                                  msg
 ) {
@@ -1303,7 +1286,7 @@ void HostEndpoint::dispatchMessage(
                 if constexpr (std::is_same_v<T, WireHello>) {
                     handleHello(transport, m);
                 } else if constexpr (std::is_same_v<T, WireBroadcastWatch>) {
-                    broadcastWatch_.handleWatch(transport, m);
+                    handleBroadcastWatch(transport, m);
                 } else if constexpr (std::is_same_v<T, WireSessionFocus>) {
                     handleSessionFocus(transport, m);
                 } else if constexpr (std::is_same_v<T, WireSessionUnfocus>) {
@@ -1382,7 +1365,7 @@ void HostEndpoint::handleHello(
         );
         // 先回应答再记日志: 连接上挂有日志转发时, 警告会作为 WireLog 抢先发出
         // (日志经后台线程转发), 对端等的是 hello ack 却先收到日志
-        sendToConnection(transport, WireMessage{std::move(reject)});
+        sendOnConnection(transport, WireMessage{std::move(reject)});
         XX_LOGW(
             "[host_endpoint] hello rejected: client protocol version {} out of range [{}, {}] ({})",
             hello.protocolVersion,
@@ -1407,11 +1390,11 @@ void HostEndpoint::handleHello(
     if (state->hasCapability(WireProtocol::kCapHostTools)) {
         ack.capabilities.push_back(std::string{WireProtocol::kCapHostTools});
     }
-    sendToConnection(transport, WireMessage{std::move(ack)});
+    sendOnConnection(transport, WireMessage{std::move(ack)});
 
     // 待处理中断全量列表: 新接入的连接拿到当前列表 (计数与列表弹窗据此显示)
     if (auto host = host_.lock()) {
-        sendToConnection(transport, WireMessage{host->interrupts().listMessage()});
+        sendOnConnection(transport, WireMessage{host->interrupts().listMessage()});
     }
 
     // 主程序约定事件: server_plugins 与 client_attached

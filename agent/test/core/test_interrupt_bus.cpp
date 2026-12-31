@@ -1,6 +1,7 @@
 #include "agentxx-test/core/test_interrupt_bus.h"
 #include "agentxx-client/io/stdio/agent_stdio.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/ui_desc/interrupt_presets.h"
@@ -54,8 +55,8 @@ inline void declareFilesystemPermissions(agentxx::middleware::PermissionMiddlewa
     );
 }
 
-/// 确定性 Mock IO: handleInterrupt 不依赖 stdin, 返回可控结果, 供总线往返测试
-class MockIO : public agentxx::agent::AgentIOBase {
+/// 确定性 Mock IO: requestInterrupt 不依赖 stdin, 返回可控结果, 供总线往返测试
+class MockIO : public agentxx::agent::SessionIO {
 public:
 
     std::string interruptTag    = "answered";
@@ -70,15 +71,11 @@ public:
     /// true = 故意回传约定外的非对象结果 (验证服务端按未应答/拒绝处理)
     bool malformedResult = false;
 
-    void onDelta(const agentxx::agent::WireDelta&) override {}
-
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
+    bool publish(agentxx::agent::WireMessage /*msg*/) override {
+        return true;
     }
 
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
         std::string_view /*sessionId*/,
         std::string_view interruptNode,
         std::string_view /*interruptValue*/,
@@ -113,7 +110,7 @@ asio::awaitable<void> test_interrupt_bus_request_response() {
 
     auto io          = std::make_shared<MockIO>();
     io->interruptTag = "answered";
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto resp = co_await sessionBus
                     ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
@@ -163,7 +160,7 @@ asio::awaitable<void> test_permission_bus_request_response() {
 
     auto io             = std::make_shared<MockIO>();
     io->permissionAllow = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto reqAllow = agentxx::events::ReqPermission{
         .agentName     = "test",
@@ -229,12 +226,12 @@ asio::awaitable<void> test_registerOnBus_no_accumulation() {
     io->interruptTag = "v1";
 
     // 模拟每个会话轮次都调用 registerOnBus (同一 IO 对象)
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
     XX_TEST_EXPECT_EQ(interruptRR.serverCount(), 1u);
     XX_TEST_EXPECT_EQ(permRR.serverCount(), 1u);
 
-    io->registerOnBus(sessionBus);
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
+    io->registerSessionBus(sessionBus);
     // 修复 #4: 重注册先移除旧 handler, server 数量保持为 1 (不累积/不泄漏)
     XX_TEST_EXPECT_EQ(interruptRR.serverCount(), 1u);
     XX_TEST_EXPECT_EQ(permRR.serverCount(), 1u);
@@ -420,7 +417,7 @@ asio::awaitable<void> test_permission_path_query_decisions() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     auto io = std::make_shared<MockIO>(); // 记录询问次数 (查询不应产生任何询问)
     io->permissionAllow = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     auto session      = agentContext->getSession("path_query");
@@ -530,7 +527,7 @@ asio::awaitable<void> test_permission_declared_category_and_tool_level() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     auto io             = std::make_shared<MockIO>();
     io->permissionAllow = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     auto session      = agentContext->getSession("declared_category");
@@ -672,7 +669,7 @@ asio::awaitable<void> test_permission_remember_rule() {
     // prompter (模拟客户端权限询问应答): 记录被询问次数
     auto io             = std::make_shared<MockIO>();
     io->permissionAllow = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     auto session      = agentContext->getSession("remember_test");
@@ -757,7 +754,7 @@ asio::awaitable<void> test_permission_remember_across_bus_and_dir_subtree() {
     auto io                = std::make_shared<MockIO>();
     io->permissionAllow    = true;
     io->permissionRemember = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     agentContext->bus = agentBus;
@@ -876,7 +873,7 @@ asio::awaitable<void> test_permission_subdir_deny_over_wildcard_allow() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     auto io             = std::make_shared<MockIO>(); // 记录询问次数
     io->permissionAllow = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     auto session      = agentContext->getSession("subdir_deny");
@@ -1113,7 +1110,7 @@ asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
 
     auto io             = std::make_shared<MockIO>();
     io->permissionAllow = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto req = agentxx::events::ReqPermission{
         .agentName     = "test",
@@ -1307,7 +1304,7 @@ asio::awaitable<void> test_malformed_result_rejected() {
     auto io             = std::make_shared<MockIO>();
     io->interruptTag    = "answered";
     io->malformedResult = true;
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
     auto resp = co_await sessionBus
                     ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
                         agentxx::events::Topic::Interrupt,
@@ -1359,7 +1356,7 @@ asio::awaitable<void> test_permission_remember_via_result_options() {
     auto io                = std::make_shared<MockIO>();
     io->permissionAllow    = true;
     io->permissionRemember = true; // 结果 = {"values":{"decision":"true","remember":true}}
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     agentContext->bus = agentBus;
@@ -1425,7 +1422,7 @@ asio::awaitable<void> test_permission_full_auth_rule() {
     auto io                = std::make_shared<MockIO>();
     io->permissionAllow    = true;
     io->permissionFullAuth = true; // 勾选"完全授权所有权限"
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
     agentContext->bus = agentBus;
@@ -1500,7 +1497,7 @@ asio::awaitable<void> test_hil_interrupt_result_object_values_only() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
     auto io = std::make_shared<MockIO>();
-    io->registerOnBus(sessionBus);
+    io->registerSessionBus(sessionBus);
 
     // 直接经总线请求 HIL 中断, 断言 resultJson 为 values 对象 (控件 id → 值)
     auto resp = co_await sessionBus

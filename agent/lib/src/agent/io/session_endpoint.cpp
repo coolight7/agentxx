@@ -70,49 +70,6 @@ void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std
 
 } // namespace
 
-SessionIOAdapter::SessionIOAdapter(asio::any_io_executor ex, std::weak_ptr<SessionRuntime> runtime) :
-    ex_(std::move(ex)),
-    runtime_(std::move(runtime)) {}
-
-bool SessionIOAdapter::sendToPeer(WireMessage msg) {
-    auto rt = runtime_.lock();
-    if (!rt) {
-        return false;
-    }
-    stampSessionAddress(msg, rt->agentId(), rt->sessionId());
-    return rt->publishFromSession(std::move(msg));
-}
-
-asio::awaitable<std::optional<std::string>> SessionIOAdapter::getInput() {
-    co_return std::nullopt;
-}
-
-asio::awaitable<utilxx_base::Json> SessionIOAdapter::handleInterrupt(
-    std::string_view /*sessionId*/,
-    std::string_view interruptNode,
-    std::string_view interruptValue,
-    std::string_view interruptArgJson
-) {
-    auto rt = runtime_.lock();
-    if (!rt) {
-        co_return utilxx_base::Json::array();
-    }
-    co_return co_await rt->handleInterrupt(interruptNode, interruptValue, interruptArgJson);
-}
-
-void SessionIOAdapter::onViewMessagesReplaced() {
-    if (auto rt = runtime_.lock()) {
-        rt->onViewMessagesReplaced();
-    }
-}
-
-std::chrono::milliseconds SessionIOAdapter::interruptTimeout() const {
-    if (auto rt = runtime_.lock()) {
-        return rt->interruptTimeout();
-    }
-    return std::chrono::milliseconds{0};
-}
-
 // ---------------------------------------------------------------------------
 // SessionRuntime
 // ---------------------------------------------------------------------------
@@ -152,13 +109,6 @@ SessionRuntime::~SessionRuntime() {
         );
     }
     assert(!running_.load(std::memory_order_acquire));
-}
-
-std::shared_ptr<SessionIOAdapter> SessionRuntime::ioAdapter() {
-    if (!ioAdapter_) {
-        ioAdapter_ = std::make_shared<SessionIOAdapter>(ex_, weak_from_this());
-    }
-    return ioAdapter_;
 }
 
 std::shared_ptr<BaseAgent> SessionRuntime::agent() const {
@@ -223,6 +173,12 @@ SyncQueueSnapshot SessionRuntime::queueSnapshot() const {
 // ---------------------------------------------------------------------------
 
 bool SessionRuntime::publish(WireMessage msg) {
+    // SessionIO: 会话产出补上地址后交给会话发布路径
+    stampSessionAddress(msg, agentId_, sessionId_);
+    return publishFromSession(std::move(msg));
+}
+
+bool SessionRuntime::publishToConnections(WireMessage msg) {
     auto ep = agentEndpoint_.lock();
     if (!ep) {
         return false;
@@ -464,7 +420,7 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
             }
         }
     }
-    return publish(std::move(msg));
+    return publishToConnections(std::move(msg));
 }
 
 void SessionRuntime::setTurnActiveForTest(bool v) noexcept {
@@ -501,7 +457,7 @@ void SessionRuntime::notifyQueueChanged() {
 }
 
 void SessionRuntime::sendMessageQueueUpdate() {
-    publish(WireMessageQueueUpdate{
+    publishToConnections(WireMessageQueueUpdate{
         .agentId   = agentId_,
         .sessionId = sessionId_,
         .items     = inbox_.itemsSnapshot(),
@@ -541,7 +497,7 @@ void SessionRuntime::sendContextStats() {
     }
     // contextStatsSnapshot 可能刚从会话库把标题补进统计: 这里有变化就推给关注者
     publishTitleIfChanged();
-    publish(WireMessage{std::move(*stats)});
+    publishToConnections(WireMessage{std::move(*stats)});
 }
 
 void SessionRuntime::publishModelInfo() {
@@ -549,7 +505,7 @@ void SessionRuntime::publishModelInfo() {
     if (!agent) {
         return;
     }
-    publish(WireModelInfo{
+    publishToConnections(WireModelInfo{
         .agentId      = agentId_,
         .sessionId    = sessionId_,
         .currentModel = agent->getCurrentModelName(sessionId_),
@@ -565,7 +521,7 @@ std::vector<WireAsyncWorkItem> SessionRuntime::asyncWorksSnapshot() const {
 }
 
 void SessionRuntime::publishAsyncWorks() {
-    publish(WireAsyncWorks{
+    publishToConnections(WireAsyncWorks{
         .agentId   = agentId_,
         .sessionId = sessionId_,
         .items     = asyncWorksSnapshot(),
@@ -597,7 +553,7 @@ void SessionRuntime::sendFocusState(
         return;
     }
     auto send = [&](WireMessage m) {
-        hostEndpoint->sendToConnection(transport, std::move(m));
+        hostEndpoint->sendOnConnection(transport, std::move(m));
     };
 
     cancelGraceTimer();
@@ -913,7 +869,7 @@ void SessionRuntime::publishTitle(const std::string& title) {
         sess->setTitle(title);
     }
     lastPublishedTitle_ = title;
-    publish(WireSessionTitle{
+    publishToConnections(WireSessionTitle{
         .agentId   = agentId_,
         .sessionId = sessionId_,
         .title     = title,
@@ -1025,7 +981,7 @@ asio::awaitable<void> SessionRuntime::runInterruptResumeTurn() {
     BaseAgent::TurnOutcome outcome;
     co_await agentxx::util::catchErrorAsync<bool>(
         [&]() -> asio::awaitable<bool> {
-            outcome = co_await agent->resumeInterruptedTurnAsync(sessionId_, ioAdapter());
+            outcome = co_await agent->resumeInterruptedTurnAsync(sessionId_, shared_from_this());
             sendTurnResult(
                 outcome.result.hasError,
                 outcome.result.errorMessage,
@@ -2031,7 +1987,8 @@ void SessionRuntime::handleListDir(
 // 中断
 // ---------------------------------------------------------------------------
 
-asio::awaitable<utilxx_base::Json> SessionRuntime::handleInterrupt(
+asio::awaitable<utilxx_base::Json> SessionRuntime::requestInterrupt(
+    std::string_view /*sessionId*/,
     std::string_view interruptNode,
     std::string_view /*interruptValue*/,
     std::string_view interruptArgJson
@@ -2499,7 +2456,7 @@ asio::awaitable<void> SessionRuntime::run() {
             });
         };
 
-        auto io = ioAdapter();
+        auto io = std::shared_ptr<SessionIO>(shared_from_this());
         co_await agentxx::util::catchErrorAsync<bool>(
             [&]() -> asio::awaitable<bool> {
                 turnResult = co_await agent->runTurnAsync(
@@ -2587,6 +2544,10 @@ void SessionRuntime::stopImpl() {
             if (bound && bound.get() == static_cast<SessionInputSink*>(this)) {
                 sess->inputSink.reset();
             }
+            // 会话对输出口的引用指向本运行时: 停止后清掉, 运行时不会晚于 io_context 析构
+            if (sess->io.get() == static_cast<SessionIO*>(this)) {
+                sess->io.reset();
+            }
         }
     }
     cancelGraceTimer();
@@ -2650,7 +2611,7 @@ void SessionRuntime::sendSyncTo(
     if (!host || !transport) {
         return;
     }
-    host->sendToConnection(
+    host->sendOnConnection(
         transport,
         WireMessage{sync_builder::buildTailSync(
             agentId_,

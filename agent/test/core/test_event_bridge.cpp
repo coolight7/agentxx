@@ -1,7 +1,7 @@
 #include "agentxx-test/core/test_event_bridge.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/stream/event_bridge.h"
 #include "agentxx/event/event_bus.h"
@@ -39,40 +39,24 @@ using DT = agentxx::agent::WireDelta::Type;
 using VM = agentxx::agent::ViewMessage;
 } // namespace
 
-/// 测试用 IO: 覆写 sendToPeer 记录收到的 delta (等价于 server 端点缓冲行为)
-class TestEbIO : public agentxx::agent::AgentIOBase {
+/// 测试用 IO: 覆写 publish 记录收到的 delta (等价于 server 端点缓冲行为)
+class TestEbIO : public agentxx::agent::SessionIO {
 public:
 
     std::vector<agentxx::agent::WireDelta>        deltas;
     std::vector<agentxx::agent::WireContextStats> stats;
 
-    bool sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool publish(agentxx::agent::WireMessage msg) override {
         if (auto* d = std::get_if<agentxx::agent::WireDelta>(&msg)) {
             deltas.push_back(*d);
         } else if (auto* s = std::get_if<agentxx::agent::WireContextStats>(&msg)) {
             stats.push_back(*s);
-        } else {
-            return agentxx::agent::AgentIOBase::sendToPeer(std::move(msg));
         }
         return true;
     }
 
-    void onDelta(const agentxx::agent::WireDelta& delta) override {
-        deltas.push_back(delta);
-    }
-
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    void onTurnResult(const agentxx::agent::WireTurnResult&) override {}
-
-    void onContextStats(const agentxx::agent::WireContextStats&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
-    }
-
     asio::awaitable<utilxx_base::Json>
-        handleInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
+        requestInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
             override {
         co_return agentxx::middleware::makeInterruptResult(utilxx_base::Json::object());
     }

@@ -138,7 +138,7 @@ void AgentModelPermissions::sendModelList(
     auto list = modelListSnapshot();
     if (transport) {
         if (auto ep = owner_.endpoint()) {
-            ep->sendToConnection(transport, WireMessage{std::move(list)});
+            ep->sendOnConnection(transport, WireMessage{std::move(list)});
         }
         return;
     }
@@ -152,7 +152,7 @@ void AgentModelPermissions::sendAgentState(
     if (hasPermissionMiddleware()) {
         auto state = permissionStateSnapshot();
         if (auto ep = owner_.endpoint(); ep && transport) {
-            ep->sendToConnection(transport, WireMessage{state});
+            ep->sendOnConnection(transport, WireMessage{state});
         }
     }
 }

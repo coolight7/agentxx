@@ -1,6 +1,6 @@
 #include "agentxx/agent/agent_runner.h"
 
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/tools/subagent.h"
@@ -223,7 +223,7 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
 
     // HIL 请求超时: 调用方显式给定时用它 (子代理不共享父会话 IO, 由派生方
     // 传入父会话 IO 的超时值); 否则取会话 IO 端点配置
-    // (AgentIOBase::interruptTimeout); 默认不限制 (<=0 表示不限制,
+    // (SessionIO::interruptTimeout); 默认不限制 (<=0 表示不限制,
     // 避免 HIL 弹窗被总线默认 30s 超时提前截断)
     auto interruptTimeout = std::chrono::milliseconds{0};
     if (hooks.hilTimeout.has_value()) {

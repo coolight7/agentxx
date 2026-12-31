@@ -98,15 +98,19 @@ bool ConnectionTable::isHandshaken(const std::shared_ptr<AgentIOTransportBase>& 
     return state != nullptr && state->handshaken;
 }
 
-std::vector<std::string>& ConnectionTable::hostToolsOf(
-    const std::shared_ptr<AgentIOTransportBase>& transport,
-    const std::string&                           agentId
-) {
+ConnectionState& ConnectionTable::stateFor(const std::shared_ptr<AgentIOTransportBase>& transport) {
     auto& state = connections_[transport];
     if (!state.transport) {
         state.transport = transport;
     }
-    return state.hostTools[agentId];
+    return state;
+}
+
+std::vector<std::string>& ConnectionTable::hostToolsOf(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId
+) {
+    return stateFor(transport).hostTools[agentId];
 }
 
 std::vector<std::string>* ConnectionTable::findHostTools(
@@ -143,6 +147,87 @@ void ConnectionTable::eraseHostTools(const std::string& agentId) {
         (void)transport;
         state.hostTools.erase(agentId);
     }
+}
+
+void ConnectionTable::setFocus(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId,
+    const std::string&                           sessionId,
+    int32_t                                      historyTail
+) {
+    if (!transport) {
+        return;
+    }
+    stateFor(transport).focuses[SessionKey{agentId, sessionId}] = FocusState{historyTail};
+}
+
+void ConnectionTable::eraseFocus(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId,
+    const std::string&                           sessionId
+) {
+    if (!transport) {
+        return;
+    }
+    auto* state = find(transport);
+    if (state == nullptr) {
+        return;
+    }
+    state->focuses.erase(SessionKey{agentId, sessionId});
+}
+
+bool ConnectionTable::isFocused(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId,
+    const std::string&                           sessionId
+) const {
+    if (!transport) {
+        return false;
+    }
+    const auto* state = find(transport);
+    if (state == nullptr) {
+        return false;
+    }
+    return state->focuses.find(SessionKey{agentId, sessionId}) != state->focuses.end();
+}
+
+bool ConnectionTable::focusesAnyOf(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId
+) const {
+    if (!transport) {
+        return false;
+    }
+    const auto* state = find(transport);
+    if (state == nullptr) {
+        return false;
+    }
+    for (const auto& [key, focus] : state->focuses) {
+        (void)focus;
+        if (key.agentId == agentId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ConnectionTable::eraseFocusAgent(const std::string& agentId) {
+    for (auto& [transport, state] : connections_) {
+        (void)transport;
+        for (auto it = state.focuses.begin(); it != state.focuses.end();) {
+            if (it->first.agentId == agentId) {
+                it = state.focuses.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+}
+
+BroadcastWatchState*
+    ConnectionTable::findBroadcasts(const std::shared_ptr<AgentIOTransportBase>& transport) {
+    auto* state = find(transport);
+    return state == nullptr ? nullptr : &state->broadcasts;
 }
 
 } // namespace agent

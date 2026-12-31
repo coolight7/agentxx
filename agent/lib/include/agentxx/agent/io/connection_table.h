@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,7 +23,37 @@ enum class ClientRole : uint8_t {
     Control = 1,
 };
 
+/// 会话地址: 根 id + 该根下的会话 id
+struct SessionKey {
+    std::string agentId;
+    std::string sessionId;
+
+    bool operator<(const SessionKey& other) const noexcept {
+        if (agentId != other.agentId) {
+            return agentId < other.agentId;
+        }
+        return sessionId < other.sessionId;
+    }
+    bool operator==(const SessionKey& other) const noexcept {
+        return agentId == other.agentId && sessionId == other.sessionId;
+    }
+};
+
+/// 一条连接上某个关注会话的状态
+struct FocusState {
+    int32_t historyTail = -1; ///< -1 = 用服务端默认值
+};
+
+/// 一条连接的进程级广播订阅状态
+struct BroadcastWatchState {
+    std::map<std::string, uint64_t, std::less<>> tokens;
+    std::set<std::string, std::less<>>           pending;
+};
+
 /// 一条连接的状态 (只在本端点的 io 线程访问)
+///
+/// 这条连接的全部状态都放在这一条记录里: 登记与角色、能力、握手、覆盖参数、
+/// host tool 名表、关注集合、广播订阅。连接断开删掉记录就全部清掉。
 struct ConnectionState {
     std::shared_ptr<AgentIOTransportBase> transport;
     ClientRole                            role = ClientRole::Ui;
@@ -32,6 +63,10 @@ struct ConnectionState {
     size_t                                deltaBufferCap = 0;
     /// 该连接注册的 host tool (agentId -> 工具名)
     std::map<std::string, std::vector<std::string>, std::less<>> hostTools;
+    /// 该连接关注的会话 (会话地址 -> 历史尾窗)
+    std::map<SessionKey, FocusState> focuses;
+    /// 该连接的进程级广播订阅 (频道 -> 订阅号, 以及等待频道声明的订阅)
+    BroadcastWatchState broadcasts;
 
     bool hasCapability(std::string_view cap) const {
         for (const auto& c : capabilities) {
@@ -43,9 +78,10 @@ struct ConnectionState {
     }
 };
 
-/// 连接表: 连接的登记与移除、能力与覆盖参数查询、握手标记、每连接 host tool 名表
+/// 连接表: 每条连接一条记录 (登记与移除、能力与覆盖参数、握手标记、host tool 名表、
+/// 关注集合、广播订阅状态)
 ///
-/// 只保存连接级状态; 关注集合、广播订阅与出站分发见各自的对象。
+/// 出站分发见 [SessionEventFanout]; 广播订阅的收发见 HostEndpoint 的广播处理。
 class ConnectionTable {
 public:
 
@@ -60,7 +96,7 @@ public:
         size_t                                       deltaBufferCap
     );
 
-    /// 移除一条连接
+    /// 移除一条连接 (它的关注集合与广播订阅随记录一起消失)
     void remove(const std::shared_ptr<AgentIOTransportBase>& transport);
 
     ConnectionState* find(const std::shared_ptr<AgentIOTransportBase>& transport);
@@ -72,6 +108,10 @@ public:
         return connections_.size();
     }
 
+    /// 全部连接 (可改: 广播频道声明时要给等待中的连接补订阅)
+    Map& all() noexcept {
+        return connections_;
+    }
     const Map& all() const noexcept {
         return connections_;
     }
@@ -115,7 +155,64 @@ public:
     /// 清掉全部连接对该根的 host tool 登记 (根卸载)
     void eraseHostTools(const std::string& agentId);
 
+    // ----- 关注集合 -----
+
+    /// 登记/更新一条连接对某会话的关注
+    void setFocus(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           agentId,
+        const std::string&                           sessionId,
+        int32_t                                      historyTail
+    );
+
+    /// 取消一条连接对某会话的关注
+    void eraseFocus(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           agentId,
+        const std::string&                           sessionId
+    );
+
+    bool isFocused(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           agentId,
+        const std::string&                           sessionId
+    ) const;
+
+    /// 该连接是否已关注该根的任何会话
+    bool focusesAnyOf(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           agentId
+    ) const;
+
+    /// 根卸载: 清掉全部连接对该根会话的关注项
+    void eraseFocusAgent(const std::string& agentId);
+
+    /// 对关注了该会话的每条连接调用 fn(transport, focus)
+    template<typename Fn>
+    void forEachFocused(
+        const std::string& agentId,
+        const std::string& sessionId,
+        Fn&&               fn
+    ) const {
+        const SessionKey key{agentId, sessionId};
+        for (const auto& [transport, state] : connections_) {
+            const auto it = state.focuses.find(key);
+            if (it != state.focuses.end()) {
+                fn(transport, it->second);
+            }
+        }
+    }
+
+    // ----- 广播订阅状态 -----
+
+    /// 该连接的广播订阅状态 (连接没有记录时返回空指针)
+    BroadcastWatchState*
+        findBroadcasts(const std::shared_ptr<AgentIOTransportBase>& transport);
+
 private:
+
+    /// 取/建一条连接的记录
+    ConnectionState& stateFor(const std::shared_ptr<AgentIOTransportBase>& transport);
 
     Map connections_;
 };

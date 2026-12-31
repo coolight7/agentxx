@@ -1381,7 +1381,7 @@ static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
             );
 
             auto result
-                = co_await agent->runTurnAsync("turn-tip-thread", "Hello", sessionIO->ioAdapter());
+                = co_await agent->runTurnAsync("turn-tip-thread", "Hello", sessionIO);
             XX_TEST_EXPECT_FALSE(result.hasError);
 
             auto sess = agent->agentContext->getSession("turn-tip-thread");

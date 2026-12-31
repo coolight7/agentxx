@@ -25,7 +25,7 @@ namespace ffi {
 /// - 该函数本身不判线程: 调用方负责在正确的线程上调它
 void emitOwnedEvent(const AgentxxFFICallbacks& cb, int32_t type, std::string json);
 
-/// FFI client 端点: 自定义 AgentIOBase client 端点 (与 TUIClientAgentIO /
+/// FFI client 端点: 自定义 ClientAgentIOBase client 端点 (与 TUIClientAgentIO /
 /// StdIOClientAgentIO 同级), 把服务端产出的事件转成 C 回调 (JSON payload),
 /// 并把 FFI 侧的调用请求转成 Wire 消息。
 ///
@@ -122,7 +122,7 @@ public:
 
 protected:
 
-    // ---- AgentIOBase 被动接收回调 (均在 client io 线程执行) ----
+    // ---- ClientAgentIOBase 被动接收回调 (均在 client io 线程执行) ----
 
     void onSync(const agent::WireSyncPayload& payload) override;
 

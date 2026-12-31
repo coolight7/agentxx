@@ -1868,7 +1868,7 @@ utilxx_base::Json hostScriptText(std::string content) {
 }
 
 /// 测试用会话端点: 记录收到的展示增量, 并自动应答权限/中断询问
-struct HostMockIO : agentxx::agent::AgentIOBase {
+struct HostMockIO : agentxx::agent::SessionIO {
     /// 权限询问次数
     int permissionCalls = 0;
     /// 其他 HIL 中断次数 (不含权限)
@@ -1878,24 +1878,14 @@ struct HostMockIO : agentxx::agent::AgentIOBase {
     /// 收到的展示增量 (与真实客户端入口一致)
     std::vector<agentxx::agent::WireDelta> deltas;
 
-    void onDelta(const agentxx::agent::WireDelta& d) override {
-        deltas.push_back(d);
-    }
-
-    bool sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool publish(agentxx::agent::WireMessage msg) override {
         if (const auto* d = std::get_if<agentxx::agent::WireDelta>(&msg)) {
             deltas.push_back(*d);
         }
         return true;
     }
 
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
-    }
-
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
         std::string_view,
         std::string_view node,
         std::string_view,
@@ -2148,7 +2138,7 @@ asio::awaitable<void> test_host_subagent_async_permission_resume() {
             parentSession->bus = std::make_shared<agentxx::events::EventBus>(
                 co_await asio::this_coro::executor
             );
-            mockIO->registerOnBus(parentSession->bus);
+            mockIO->registerSessionBus(parentSession->bus);
 
             agentxx::events::SubagentBatchItem item{
                 .name = "subagent_task",

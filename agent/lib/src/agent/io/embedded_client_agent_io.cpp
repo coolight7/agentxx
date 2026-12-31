@@ -55,23 +55,8 @@ void EmbeddedClientAgentIO::postToClientThread(std::function<void()> fn) {
 }
 
 // ---------------------------------------------------------------------------
-// AgentIOBase 实现
+// 被动回调
 // ---------------------------------------------------------------------------
-
-asio::awaitable<std::optional<std::string>> EmbeddedClientAgentIO::getInput() {
-    // 嵌入式端点的输入由上层主动投递, 不从这里拉取; 驱动循环不会用本返回值
-    co_return std::nullopt;
-}
-
-asio::awaitable<utilxx_base::Json> EmbeddedClientAgentIO::handleInterrupt(
-    std::string_view /*sessionId*/,
-    std::string_view /*interruptNode*/,
-    std::string_view /*interruptValue*/,
-    std::string_view /*interruptArgJson*/
-) {
-    // 本端点不注册会话总线: HIL 走 onPeerMessage → awaitInterruptResponse
-    co_return utilxx_base::Json::array();
-}
 
 void EmbeddedClientAgentIO::onRuntimeStopping() {
     failAllPendingInterrupts();

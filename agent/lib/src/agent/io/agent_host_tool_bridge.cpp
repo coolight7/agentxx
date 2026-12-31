@@ -180,7 +180,7 @@ asio::awaitable<std::string> AgentHostToolBridge::callAsync(
     call.name       = std::string{name};
     call.argsJson   = args.is_string() ? args.get<std::string>() : args.dump();
     call.timeoutSec = timeoutSec;
-    ep->sendToConnection(target, WireMessage{std::move(call)});
+    ep->sendOnConnection(target, WireMessage{std::move(call)});
 
     std::shared_ptr<asio::steady_timer> timer;
     if (timeoutSec > 0) {

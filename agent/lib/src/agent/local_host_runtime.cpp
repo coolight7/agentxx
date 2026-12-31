@@ -31,7 +31,7 @@ void spawnOn(asio::any_io_executor ex, Fn&& fn) {
 
 std::shared_ptr<LocalHostRuntime> LocalHostRuntime::create(
     std::shared_ptr<BaseAgent>   agent,
-    std::shared_ptr<AgentIOBase> clientIO,
+    std::shared_ptr<ClientAgentIOBase> clientIO,
     Config                       cfg
 ) {
     if (!agent || !agent->ioCtx || cfg.sessionId.empty() || (clientIO && !cfg.clientExecutor)) {
@@ -53,7 +53,7 @@ std::shared_ptr<LocalHostRuntime> LocalHostRuntime::create(
 
 LocalHostRuntime::LocalHostRuntime(
     std::shared_ptr<BaseAgent>   agent,
-    std::shared_ptr<AgentIOBase> clientIO,
+    std::shared_ptr<ClientAgentIOBase> clientIO,
     Config                       cfg
 ) :
     cfg_(std::move(cfg)),
@@ -101,7 +101,7 @@ void LocalHostRuntime::start() {
             // 弱引用客户端端点: initNotifier 挂在 agent 上下文上, 可能比客户端
             // io_context 活得久 (注释见 AgentContext::initNotifier 与
             // docs/zh-cn/design/implementation-notes.md §5)
-            std::weak_ptr<AgentIOBase> weakClientIO = clientIO_;
+            std::weak_ptr<ClientAgentIOBase> weakClientIO = clientIO_;
             ctx->initNotifier = [weakClientIO](std::string_view step) {
                 if (auto clientIO = weakClientIO.lock()) {
                     clientIO->onServerProgress(step);

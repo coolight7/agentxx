@@ -26,19 +26,6 @@ void SessionEventFanout::removeObserver(size_t id) {
     observers_.erase(id);
 }
 
-bool SessionEventFanout::sendToConnection(
-    const std::shared_ptr<AgentIOTransportBase>& transport,
-    WireMessage                                  msg
-) {
-    if (!transport) {
-        return false;
-    }
-    if (!transport->alive()) {
-        XX_LOGD("[host_endpoint] drop message to disconnected connection");
-        return false;
-    }
-    return transport->send(std::move(msg)) == TransportSendStatus::Sent;
-}
 
 void SessionEventFanout::replyOk(
     const std::shared_ptr<AgentIOTransportBase>& transport,
@@ -51,7 +38,7 @@ void SessionEventFanout::replyOk(
     if (!data.is_null()) {
         reply.data = std::move(data);
     }
-    sendToConnection(transport, WireMessage{std::move(reply)});
+    AgentIOBase::sendOnConnection(transport, WireMessage{std::move(reply)});
 }
 
 void SessionEventFanout::replyFail(
@@ -69,7 +56,7 @@ void SessionEventFanout::replyFail(
     if (!data.is_null()) {
         reply.data = std::move(data);
     }
-    sendToConnection(transport, WireMessage{std::move(reply)});
+    AgentIOBase::sendOnConnection(transport, WireMessage{std::move(reply)});
 }
 
 bool SessionEventFanout::publishSession(
@@ -85,7 +72,7 @@ bool SessionEventFanout::publishSession(
         }
     }
     bool allAccepted = true;
-    focuses_.forEachFocused(
+    connections_.forEachFocused(
         agentId,
         sessionId,
         [&](const std::shared_ptr<AgentIOTransportBase>& transport, const FocusState&) {

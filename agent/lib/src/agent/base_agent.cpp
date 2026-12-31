@@ -1631,12 +1631,12 @@ std::string BaseAgent::getCurrentModelName(std::string_view sessionId) const {
 }
 
 asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
-    std::string_view             sessionId,
-    std::string_view             userInput,
-    std::shared_ptr<AgentIOBase> io, // server-io
-    std::string_view             modelName,
+    std::string_view           sessionId,
+    std::string_view           userInput,
+    std::shared_ptr<SessionIO> io, // 会话输出口
+    std::string_view           modelName,
     std::vector<MediaAttachment> attachments,
-    std::string_view             inputSource
+    std::string_view           inputSource
 ) {
     TurnRequest request;
     request.sessionId   = std::string{sessionId};
@@ -1692,8 +1692,8 @@ utilxx_base::Json savedInterruptGraphData(
 } // namespace
 
 asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::resumeInterruptedTurnAsync(
-    std::string_view             sessionId,
-    std::shared_ptr<AgentIOBase> io
+    std::string_view           sessionId,
+    std::shared_ptr<SessionIO> io
 ) {
     TurnRequest request;
     request.sessionId = std::string{sessionId};
@@ -1755,7 +1755,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
             = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     }
     if (request.io) {
-        request.io->registerOnBus(session->bus);
+        request.io->registerSessionBus(session->bus);
     }
     // io 为空 = headless (内部路径与子代理): 不推实时增量, 展示历史仍写入会话
     session->io = std::move(request.io);
@@ -1808,7 +1808,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
             );
         }
     }
-    // 产出增量事件的唯一出口: 经 EventBridge 分配会话级递增 seq 后 ioPtr->sendToPeer
+    // 产出增量事件的唯一出口: 经 EventBridge 分配会话级递增 seq 后 ioPtr->publish
     // 发往对端 (server 端点会缓冲并经 transport 转发 client; io 为 nullptr 的
     // headless 场景只写展示历史, 不发实时增量)
     auto eventBridge = std::make_shared<agentxx::events::EventBridge>(

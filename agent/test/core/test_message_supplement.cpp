@@ -4,7 +4,7 @@
 
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/nodes/modelcall.h"
 #include "agentxx/tools/tool.h"
@@ -57,11 +57,11 @@ namespace test {
 // ===========================================================================
 
 /// 中断 E2E 专用 IO:
-/// - handleInterrupt 在中断处理时刻校验自动补充的 [Interrupt] 消息
+/// - requestInterrupt 在中断处理时刻校验自动补充的 [Interrupt] 消息
 ///   (角色/内容/flag/关联 tool_call_id/tool_name)
 /// - 同时校验中断时刻保存的上下文 (tempMessages) 角色顺序
 /// - 返回固定结果驱动 resume
-class InterruptMockIO : public agentxx::agent::AgentIOBase {
+class InterruptMockIO : public agentxx::agent::SessionIO {
 public:
 
     // 注意: 必须用 weak_ptr 持有 AgentContext!
@@ -76,15 +76,11 @@ public:
     explicit InterruptMockIO(std::shared_ptr<agentxx::agent::AgentContext> ctx) :
         agentContext(ctx) {}
 
-    void onDelta(const agentxx::agent::WireDelta&) override {}
-
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
+    bool publish(agentxx::agent::WireMessage /*msg*/) override {
+        return true;
     }
 
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
         std::string_view sessionId,
         std::string_view /*interruptNode*/,
         std::string_view /*interruptValue*/,
@@ -310,7 +306,7 @@ asio::awaitable<void> test_interrupt_auto_supplement() {
     XX_TEST_EXPECT_FALSE(result.hasError);
     XX_TEST_EXPECT_TRUE(result.interrupted);
 
-    // 中断处理时刻: IO 的 handleInterrupt 内已完成校验
+    // 中断处理时刻: IO 的 requestInterrupt 内已完成校验
     XX_TEST_EXPECT_EQ(io->interruptCalls.load(), 1);
     XX_TEST_EXPECT_TRUE(io->interruptMsgOk.load());
     XX_TEST_EXPECT_TRUE(io->interruptTempOrderOk.load());
@@ -1089,7 +1085,7 @@ private:
 };
 
 /// 重复调用确认 E2E 专用 IO: 对中断询问一律回"允许" (确认卡片控件 id = allow)
-class RepeatCheckMockIO : public agentxx::agent::AgentIOBase {
+class RepeatCheckMockIO : public agentxx::agent::SessionIO {
 public:
 
     std::weak_ptr<agentxx::agent::AgentContext> agentContext;
@@ -1100,15 +1096,11 @@ public:
     explicit RepeatCheckMockIO(std::shared_ptr<agentxx::agent::AgentContext> ctx) :
         agentContext(ctx) {}
 
-    void onDelta(const agentxx::agent::WireDelta&) override {}
-
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
+    bool publish(agentxx::agent::WireMessage /*msg*/) override {
+        return true;
     }
 
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
         std::string_view /*sessionId*/,
         std::string_view /*interruptNode*/,
         std::string_view /*interruptValue*/,
@@ -1119,7 +1111,7 @@ public:
             isRepeatCallAsk.store(true, std::memory_order_release);
         }
         // 用户点"允许" (确认卡片控件取值 "true"); 走与真实客户端一致的
-        // {"values": {...}} 结果形态 (AgentIOBase::registerOnBus 取 values 写回)
+        // {"values": {...}} 结果形态 (SessionIO::registerSessionBus 取 values 写回)
         co_return agentxx::middleware::makeInterruptResult(utilxx_base::Json{
             {"allow", "true"}
         });

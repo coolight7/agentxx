@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/io/delta_replay_buffer.h"
 #include "agentxx/agent/io/grace_timer.h"
 #include "agentxx/agent/io/input_ledger.h"
@@ -10,8 +11,6 @@
 #include "agentxx/agent/io/sync_builder.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/io/connection_table.h"
-#include "agentxx/agent/io/focus_table.h"
-#include "agentxx/agent/io/broadcast_watch_table.h"
 #include "agentxx/agent/io/session_event_fanout.h"
 #include "agentxx/agent/io/agent_session_directory.h"
 #include "agentxx/agent/io/agent_model_permissions.h"
@@ -82,46 +81,6 @@ struct EndpointConfig {
 };
 
 // ---------------------------------------------------------------------------
-// SessionIOAdapter: 会话运行时交给 BaseAgent 的 io 口
-//
-// 一轮对话的输出口 (`runTurnAsync` 的 io 参数)。它只做两件事:
-// - `sendToPeer` 把会话产出转给所属的 SessionRuntime 发布 (按关注集合分发)
-// - 把会话总线上注册的中断/权限请求服务转给 SessionRuntime (等待与应答都在那里)
-// ---------------------------------------------------------------------------
-
-class SessionIOAdapter : public AgentIOBase {
-public:
-
-    SessionIOAdapter(asio::any_io_executor ex, std::weak_ptr<SessionRuntime> runtime);
-
-    bool sendToPeer(WireMessage msg) override;
-
-    asio::awaitable<std::optional<std::string>> getInput() override;
-
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
-        std::string_view sessionId,
-        std::string_view interruptNode,
-        std::string_view interruptValue,
-        std::string_view interruptArgJson
-    ) override;
-
-    std::chrono::milliseconds interruptTimeout() const override;
-
-protected:
-
-    void onDelta(const WireDelta& /*delta*/) override {}
-    void onSync(const WireSyncPayload& /*payload*/) override {}
-
-    /// 展示历史被整段替换: 转给会话运行时重推一次同步
-    void onViewMessagesReplaced() override;
-
-private:
-
-    asio::any_io_executor              ex_;
-    std::weak_ptr<SessionRuntime>      runtime_;
-};
-
-// ---------------------------------------------------------------------------
 // SessionRuntime: 一个会话的运行时 (按需创建, 地址 agentId + sessionId)
 //
 // 持有: 消息队列与输入投递、轮次驱动、delta 重放缓冲、展示历史同步、中断等待、
@@ -130,6 +89,7 @@ private:
 // ---------------------------------------------------------------------------
 
 class SessionRuntime : public agentxx::agent::SessionInputSink,
+                       public SessionIO,
                        public std::enable_shared_from_this<SessionRuntime>,
                        private SessionInboxHost {
 public:
@@ -157,11 +117,8 @@ public:
         return sessionId_;
     }
 
-    /// 交给 BaseAgent 的 io 口 (会话输出经它回到本运行时)
-    std::shared_ptr<SessionIOAdapter> ioAdapter();
-
     /// 中断等待超时 (供 BaseAgent 中断请求显式传递)
-    std::chrono::milliseconds interruptTimeout() const noexcept {
+    std::chrono::milliseconds interruptTimeout() const noexcept override {
         return config_.interruptTimeout;
     }
 
@@ -327,19 +284,26 @@ public:
 
     void onAsyncWorksChanged() override;
 
-    void onViewMessagesReplaced();
+    void onViewMessagesReplaced() override;
 
-    // ----- 供 BaseAgent 输出与中断使用 (经 SessionIOAdapter) -----
+    // ----- SessionIO (BaseAgent 的输出与中断口) -----
+
+    /// 会话产出的一条消息 (补地址后交给 publishFromSession)
+    bool publish(WireMessage msg) override;
+
+    /// 问用户要一次中断询问的应答 (登记到容器待处理中断表并等待)
+    asio::awaitable<utilxx_base::Json> requestInterrupt(
+        std::string_view sessionId,
+        std::string_view interruptNode,
+        std::string_view interruptValue,
+        std::string_view interruptArgJson
+    ) override;
+
+    // ----- 会话发布 -----
 
     /// 会话产出的一条消息 (delta / 上下文统计 / 轮次结果 ...): 记录重放缓冲后发布
     /// - 返回 false = 至少一条关注连接未受理 (发送队列满或已关闭)
     bool publishFromSession(WireMessage msg);
-
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
-        std::string_view interruptNode,
-        std::string_view interruptValue,
-        std::string_view interruptArgJson
-    );
 
     /// 会话后台任务清单 (供 async_works 推送)
     std::vector<WireAsyncWorkItem> asyncWorksSnapshot() const;
@@ -421,7 +385,7 @@ private:
     // ----- 发布 -----
 
     /// 返回 false = 至少一个接收方未受理 (发送队列满或已关闭)
-    bool publish(WireMessage msg);
+    bool publishToConnections(WireMessage msg);
     /// 会话标题与最近推送值不同时推 session_title (空标题不推)
     void publishTitleIfChanged();
     void sendContextStats();
@@ -492,9 +456,6 @@ private:
 
     /// 最近一次推给客户端的会话标题 (自动标题变化时据此只推一次; 改名与关注应答也会更新)
     std::string lastPublishedTitle_;
-
-    /// 交给 BaseAgent 的 io 口 (第一次用到时创建)
-    std::shared_ptr<SessionIOAdapter> ioAdapter_;
 
     // 五个协作部件 (实现见各自头文件; 全部只在 ex_ 线程访问)
 
@@ -759,12 +720,13 @@ private:
 // - 连接表与每连接状态 (角色、能力、关注集合、广播订阅、host tool 注册)
 // - 路由: host 级直接处理; agent 级按 msg.agentId; 会话级按 (agentId, sessionId)
 // - 出站: publishSession / publishAgent / publishHost
+// - 收包循环与按连接发送用 AgentIOBase 的 serveConnection / sendOnConnection
 // ---------------------------------------------------------------------------
 
-class HostEndpoint : public std::enable_shared_from_this<HostEndpoint> {
+class HostEndpoint : public AgentIOBase,
+                     public std::enable_shared_from_this<HostEndpoint> {
     friend class AgentEndpoint;
     friend class AgentHostToolBridge;
-    friend class BroadcastWatchTable;
 
 public:
 
@@ -777,13 +739,13 @@ public:
         std::optional<WireMessage> firstMessage;
     };
 
-    /// 一条连接上某个关注会话的状态 (实现见 focus_table.h)
+    /// 一条连接上某个关注会话的状态 (定义在 connection_table.h)
     using FocusState = agentxx::agent::FocusState;
 
-    /// 进程级广播订阅状态 (实现见 broadcast_watch_table.h)
+    /// 进程级广播订阅状态 (定义在 connection_table.h)
     using BroadcastWatchState = agentxx::agent::BroadcastWatchState;
 
-    /// 一条连接的状态 (实现见 connection_table.h)
+    /// 一条连接的状态 (定义在 connection_table.h)
     using ConnectionState = agentxx::agent::ConnectionState;
 
     static std::shared_ptr<HostEndpoint>
@@ -882,13 +844,6 @@ public:
 
     /// 该会话的关注者重推一次同步 (展示历史被整段替换后)
     void publishSessionSyncAll(const std::string& agentId, const std::string& sessionId);
-
-    /// 定向发送 (应答只回发起连接)
-    /// - 返回 false = 连接不可用或发送队列满 / 已关闭
-    bool sendToConnection(
-        const std::shared_ptr<AgentIOTransportBase>& transport,
-        WireMessage                                  msg
-    );
 
     // ----- 应答 -----
 
@@ -1008,11 +963,14 @@ private:
 
     explicit HostEndpoint(std::shared_ptr<AgentHost> host, EndpointConfig config);
 
-    /// 处理一条收到的消息 (按作用域路由)
-    void dispatchMessage(
+    /// 处理一条收到的消息 (按作用域路由; AgentIOBase 的连接收包回调)
+    void onConnectionMessage(
         const std::shared_ptr<AgentIOTransportBase>& transport,
         WireMessage                                  msg
-    );
+    ) override;
+
+    /// 连接不再可读: 摘掉它的连接状态、关注项与 host tool 注册
+    void onConnectionClosed(const std::shared_ptr<AgentIOTransportBase>& transport) override;
 
     void handleHello(
         const std::shared_ptr<AgentIOTransportBase>& transport,
@@ -1043,6 +1001,22 @@ private:
         std::string                                  message
     );
 
+    /// 处理一条连接的 broadcast_watch 请求 (订阅/退订并应答)
+    void handleBroadcastWatch(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const WireBroadcastWatch&                    req
+    );
+    /// 某个广播频道刚被声明: 为等待它的连接补上订阅并推当前值
+    void onBroadcastDeclared(std::string_view id);
+    /// 连接断开: 退订该连接的全部广播订阅
+    void unsubscribeBroadcasts(ConnectionState& state);
+    /// 给一条连接发一条广播值
+    void sendBroadcastValue(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           id,
+        std::string_view                             payload
+    );
+
     /// 执行器所属的 io_context: 强引用保证它比端点活得久
     /// (端点可能被连接协程持有到容器释放之后, 执行器不能悬空)
     std::shared_ptr<asio::io_context> ioCtx_;
@@ -1052,14 +1026,11 @@ private:
     EndpointConfig           config_;
     asio::any_io_executor    ex_;
 
-    /// 连接表 (transport / 角色 / 能力 / 握手 / host tool 名表)
+    /// 连接表: 每条连接的全部状态 (角色 / 能力 / 握手 / 覆盖参数 / host tool 名表 /
+    /// 关注集合 / 广播订阅)
     ConnectionTable connections_;
-    /// 关注集合 (每条连接关注的会话与历史窗口)
-    FocusTable focuses_;
-    /// 进程级广播订阅状态与处理
-    BroadcastWatchTable broadcastWatch_{*this};
     /// 出站分发与会话事件观察者
-    SessionEventFanout fanout_{connections_, focuses_};
+    SessionEventFanout fanout_{connections_};
     /// 根分组 (agentId -> AgentEndpoint)
     std::map<std::string, std::shared_ptr<AgentEndpoint>, std::less<>> agents_;
     /// 根清单快照 (挂载时填, 卸载时删)

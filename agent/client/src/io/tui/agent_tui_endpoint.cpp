@@ -128,7 +128,7 @@ void TUIClientAgentIO::onServerReady() {
     }
     postRedraw();
     // 通知事件接收器: 服务端就绪 (基类默认实现)
-    agentxx::agent::AgentIOBase::onServerReady();
+    agentxx::agent::ClientAgentIOBase::onServerReady();
 }
 
 void TUIClientAgentIO::onServerProgress(std::string_view step) {
@@ -179,7 +179,7 @@ uint64_t TUIClientAgentIO::requestCancel(std::string sessionId) {
     if (!transport_) {
         return 0;
     }
-    return AgentIOBase::requestCancel(std::move(sessionId));
+    return ClientAgentIOBase::requestCancel(std::move(sessionId));
 }
 
 uint64_t TUIClientAgentIO::requestAddModel(const agentxx::agent::ModelConfig& mc) {
@@ -328,8 +328,6 @@ void TUIClientAgentIO::sendUserInputLocked(
     std::string                                  text,
     std::vector<agentxx::agent::MediaAttachment> attachments
 ) {
-    // 事件接收器通知用原文 (inputChannel 分支会 move text, 提前拷贝)
-    const std::string notifyText = text;
     // 待应用模型选择: 取走后随本条消息携带给 server-io (WireUserInput.model),
     // BaseAgent 执行新一轮会话时自动切换; 清空使模型选择仅对"选择之后发送的
     // 下一条消息"生效
@@ -347,17 +345,9 @@ void TUIClientAgentIO::sendUserInputLocked(
         msg.reqId       = nextReqId();
         notePendingReply(msg.reqId, PendingReply{PendingReplyKind::UserInput, sessionId});
         sendToPeer(std::move(msg));
-    } else {
-        // 无 transport (遗留直连模式): 输入经本地 channel 送达, 无法携带
-        // 模型选择, 已取走的 pendingModel 直接丢弃 (该模式下不切换模型)
-        inputChannel_->async_send(
-            utilxx_base::AsioErrorCode{},
-            std::move(text),
-            [](utilxx_base::AsioErrorCode) {}
-        );
     }
     // 通知事件接收器 (用户输入事件; 任意线程安全, 内部按需 post 到 io 线程)
-    notifyUserInputSent(currentSessionId(), notifyText);
+    notifyUserInputSent(currentSessionId(), text);
 }
 
 void TUIClientAgentIO::onMessageQueueUpdate(const agentxx::agent::WireMessageQueueUpdate& update) {
@@ -668,7 +658,7 @@ uint64_t TUIClientAgentIO::requestSessionFocus(
     uint64_t    lastSeq,
     uint64_t    afterViewSeq
 ) {
-    const uint64_t reqId = AgentIOBase::requestSessionFocus(
+    const uint64_t reqId = ClientAgentIOBase::requestSessionFocus(
         sessionId,
         historyTail,
         std::move(language),
@@ -1621,27 +1611,6 @@ void TUIClientAgentIO::submitInterruptResponse(
     msg.canceled = canceled;
     sendToPeer(std::move(msg));
     postRedraw();
-}
-
-asio::awaitable<utilxx_base::Json> TUIClientAgentIO::handleInterrupt(
-    std::string_view /*sessionId*/,
-    std::string_view /*interruptNode*/,
-    std::string_view /*interruptValue*/,
-    std::string_view /*interruptArgJson*/
-) {
-    // 本端点不注册会话总线: HIL 应答走服务端的待处理中断列表, 界面提交时直接
-    // 发 WireInterruptResponse (见 submitInterruptResponse); 这里只满足基类约定
-    co_return utilxx_base::Json::object();
-}
-
-asio::awaitable<std::optional<std::string>> TUIClientAgentIO::getInput() {
-    // 结果逐项取值而不是结构化绑定: GCC 在 -O3 下会把协程帧里的结构化绑定
-    // (`auto [a, b] = co_await ...`) 误报为 -Wmaybe-uninitialized
-    auto received = co_await inputChannel_->async_receive(asio::as_tuple(asio::use_awaitable));
-    if (std::get<0>(received)) {
-        co_return std::nullopt;
-    }
-    co_return std::optional<std::string>(std::move(std::get<1>(received)));
 }
 
 } // namespace agentxx::client

@@ -61,7 +61,7 @@ namespace io = agentxx::agent::io;
 // 测试用 IO: 记录收到的 delta/sync/turnResult/contextStats
 // ---------------------------------------------------------------------------
 
-class TestIO : public agentxx::agent::AgentIOBase {
+class TestIO : public agentxx::agent::ClientAgentIOBase {
 public:
 
     std::vector<agentxx::agent::WireDelta> deltas;
@@ -99,18 +99,6 @@ public:
         lastCompletionTokens.store(s.completionTokens);
         lastTotalTokens.store(s.totalTokens);
         lastCachedTokens.store(s.cachedPromptTokens);
-    }
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
-    }
-
-    asio::awaitable<utilxx_base::Json>
-        handleInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
-            override {
-        co_return agentxx::middleware::makeInterruptResult(utilxx_base::Json{
-            {"allow", "true"}
-        });
     }
 
     size_t deltaCount() {
@@ -766,9 +754,9 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
     }.dump();
 
     auto start   = std::chrono::steady_clock::now();
-    // handleInterrupt 等的是跑在 agent io_context 上的超时定时器: 等它时要推进它
+    // requestInterrupt 等的是跑在 agent io_context 上的超时定时器: 等它时要推进它
     auto result  = co_await fx->awaitPumping<utilxx_base::Json>([&]() -> asio::awaitable<utilxx_base::Json> {
-        co_return co_await rt->handleInterrupt("node", "val", argJson);
+        co_return co_await rt->requestInterrupt(rt->sessionId(), "node", "val", argJson);
     });
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start
@@ -851,9 +839,9 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         fx->close();
         co_return;
     }
-    // 提示行的增量经会话的 io 发出 (产品里由 runTurnAsync 在轮次开始时设为端点的
-    // 适配口; 这个用例不跑轮次, 直接把适配口交给会话, 与产品里询问时的状态一致)
-    sess->io = rt->ioAdapter();
+    // 提示行的增量经会话的 io 发出 (产品里由 runTurnAsync 在轮次开始时设为会话运行时;
+    // 这个用例不跑轮次, 直接把运行时交给会话, 与产品里询问时的状态一致)
+    sess->io = rt;
 
     agentxx::middleware::InterruptUi ui;
     ui.blocks.push_back(agentxx::middleware::preset::textBlock("Allow write?"));
@@ -872,7 +860,7 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
     asio::co_spawn(
         ex,
         keepAliveRun([rt, argJson, done, result]() -> asio::awaitable<void> {
-            *result = co_await rt->handleInterrupt("ask", "v", argJson);
+            *result = co_await rt->requestInterrupt(rt->sessionId(), "ask", "v", argJson);
             *done   = true;
             co_return;
         }),
@@ -996,7 +984,7 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
     asio::co_spawn(
         ex,
         keepAliveRun([rt, argJson, done, result]() -> asio::awaitable<void> {
-            *result = co_await rt->handleInterrupt("ask", "v", argJson);
+            *result = co_await rt->requestInterrupt(rt->sessionId(), "ask", "v", argJson);
             *done   = true;
             co_return;
         }),
@@ -1076,7 +1064,7 @@ static asio::awaitable<void> test_session_controller_grace() {
     asio::co_spawn(
         ex,
         keepAliveRun([rt, done]() -> asio::awaitable<void> {
-            co_await rt->handleInterrupt("node", "val", "{}");
+            co_await rt->requestInterrupt(rt->sessionId(), "node", "val", "{}");
             *done = true;
             co_return;
         }),
@@ -1124,7 +1112,7 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
     asio::co_spawn(
         ex,
         keepAliveRun([rt, done]() -> asio::awaitable<void> {
-            co_await rt->handleInterrupt("node", "val", "{}");
+            co_await rt->requestInterrupt(rt->sessionId(), "node", "val", "{}");
             *done = true;
             co_return;
         }),
@@ -1355,7 +1343,7 @@ static asio::awaitable<void> test_channel_transport_send_status() {
         clientT.send(cancelMsg()) == agentxx::agent::TransportSendStatus::Closed
     );
 
-    // AgentIOBase::sendToPeer 把传输状态转成 bool; 未设传输也返回 false
+    // ClientAgentIOBase::sendToPeer 把传输状态转成 bool; 未设传输也返回 false
     auto io = std::make_shared<TestIO>();
     XX_TEST_EXPECT_FALSE(io->sendToPeer(agentxx::agent::WireCancel{
         .agentId = "root", .sessionId = "session"
@@ -2670,7 +2658,7 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
     asio::co_spawn(
         ex,
         keepAliveRun([rt, interruptDone]() -> asio::awaitable<void> {
-            auto res = co_await rt->handleInterrupt("perm", "ask", "{}");
+            auto res = co_await rt->requestInterrupt(rt->sessionId(), "perm", "ask", "{}");
             (void)res;
             *interruptDone = true;
             co_return;
@@ -2746,7 +2734,7 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
     asio::co_spawn(
         ex,
         keepAliveRun([rt, turnCanceled]() -> asio::awaitable<void> {
-            co_await rt->handleInterrupt("wait", "val", "{}");
+            co_await rt->requestInterrupt(rt->sessionId(), "wait", "val", "{}");
             *turnCanceled = true;
             co_return;
         }),

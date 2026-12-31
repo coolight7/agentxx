@@ -110,7 +110,7 @@ public:
     /// 创建运行壳 (建传输对、设 transport); 不启动任何协程
     static std::shared_ptr<LocalHostRuntime> create(
         std::shared_ptr<BaseAgent>   agent,
-        std::shared_ptr<AgentIOBase> clientIO,
+        std::shared_ptr<ClientAgentIOBase> clientIO,
         Config                       cfg
     );
 
@@ -159,7 +159,7 @@ public:
         return agentId_;
     }
 
-    std::shared_ptr<AgentIOBase> clientIO() const {
+    std::shared_ptr<ClientAgentIOBase> clientIO() const {
         return clientIO_;
     }
 
@@ -186,7 +186,7 @@ public:
 
 private:
 
-    LocalHostRuntime(std::shared_ptr<BaseAgent> agent, std::shared_ptr<AgentIOBase> clientIO, Config cfg);
+    LocalHostRuntime(std::shared_ptr<BaseAgent> agent, std::shared_ptr<ClientAgentIOBase> clientIO, Config cfg);
 
     using StopChannel
         = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, int)>;
@@ -200,7 +200,7 @@ private:
     Config cfg_;
 
     std::shared_ptr<BaseAgent>            agent_;
-    std::shared_ptr<AgentIOBase>          clientIO_;
+    std::shared_ptr<ClientAgentIOBase>          clientIO_;
     /// 进程内连接的服务端一侧 (建好连接时就在这里, 端点就绪后交给它服务)
     std::shared_ptr<AgentIOTransportBase> serverTransport_;
     std::shared_ptr<asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, int)>>

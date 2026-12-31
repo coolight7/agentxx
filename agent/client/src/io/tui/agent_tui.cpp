@@ -45,7 +45,6 @@ TUIClientAgentIO::TUIClientAgentIO(
     theme_(theme),
     sessionId_(std::move(sessionId)),
     ex_(ex),
-    inputChannel_(std::make_shared<LineChannel>(ex, 64)),
     logSink_(std::make_shared<TUILogSink>()) {
     // 插件界面适配: 它需要的能力以 lambda 传入 (适配器不认识 TUIClientAgentIO)
     pluginUiAdapter_ = std::make_shared<TuiPluginUiAdapter>(
@@ -729,11 +728,6 @@ void TUIClientAgentIO::stop() {
     if (transport_) {
         transport_->close();
     }
-    // 关闭输入通道: 打断 handleInterrupt 中挂起在 getInput() 上的
-    // async_receive, 使其尽快返回并结束协程 —— 否则中断等待输入期间退出时,
-    // detached 协程残留挂起操作会阻塞 client io_context 的 run(), 进程无法退出。
-    // (close 幂等; 之后 async_send/async_receive 以 channel_closed 错误返回)
-    inputChannel_->close();
     std::shared_ptr<ScreenInteractive> s;
     {
         std::lock_guard<std::mutex> lock(screenMutex_);

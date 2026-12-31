@@ -7,10 +7,15 @@
 #include "agentxx/middlewares/interrupt_handle_arg.h"
 #include "agentxx/ui_desc/interrupt_ui.h"
 #include "agentxx/util/exception.h"
+#include "asio/as_tuple.hpp"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
 #include "asio/this_coro.hpp"
+#include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <charconv>
@@ -233,6 +238,11 @@ void StdIOClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) 
 void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 同上: 控制台代码页可能被工具子进程改掉 (消息/提示均为 UTF-8 文本)
     (void)consoleStateGuard_.check();
+    // 待处理中断全量列表: 新出现的中断先问用户再回送应答 (输入行由输入泵分配给问答)
+    if (auto* list = std::get_if<agentxx::agent::WirePendingInterrupts>(&msg)) {
+        updatePendingInterrupts(*list);
+        return;
+    }
     // 输入受理应答: 统计待完成的轮次 (已开始 / 已排队各对应一次 TurnEnd;
     // 注入当前轮次的 steered 不另计), 被拒绝的不产生轮次
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
@@ -270,7 +280,7 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 拦截启动信息响应 (按请求时记下的 reqId 识别), 整批统计 MCP/Skill/Memory/Plugins
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
         if (appendInfoReqId_ == 0 || reply->reqId != appendInfoReqId_) {
-            agentxx::agent::AgentIOBase::onPeerMessage(std::move(msg));
+            agentxx::agent::ClientAgentIOBase::onPeerMessage(std::move(msg));
             return;
         }
         appendInfoReqId_ = 0;
@@ -304,16 +314,56 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
         );
         return;
     }
-    agentxx::agent::AgentIOBase::onPeerMessage(std::move(msg));
+    agentxx::agent::ClientAgentIOBase::onPeerMessage(std::move(msg));
+}
+
+void StdIOClientAgentIO::ensureInputPump(asio::any_io_executor ex) {
+    if (inputPumpStarted_) {
+        return;
+    }
+    inputPumpStarted_ = true;
+    ex_               = ex;
+    inputLines_       = std::make_shared<LineChannel>(ex, 64);
+    asio::co_spawn(ex, inputPump(), asio::detached);
+    // 输入泵启动前已经到达的中断: 现在开始问
+    startNextInterruptQuestion();
+}
+
+asio::awaitable<void> StdIOClientAgentIO::inputPump() {
+    [[maybe_unused]] auto self = shared_from_this();
+    auto&                 stdinReader = StdinReader::instance(ex_);
+    for (;;) {
+        auto line = co_await stdinReader.readLine();
+        if (!line.has_value()) {
+            // EOF: 关掉两个 channel, 让 getInput 与中断问答都结束
+            if (inputLines_) {
+                inputLines_->close();
+            }
+            if (questionLines_) {
+                questionLines_->close();
+            }
+            co_return;
+        }
+        if (questionLines_) {
+            // 问答进行中: 输入行交给问答, 普通输入挂起等问答结束
+            questionLines_->try_send(utilxx_base::AsioErrorCode{}, std::move(*line));
+        } else if (inputLines_) {
+            inputLines_->try_send(utilxx_base::AsioErrorCode{}, std::move(*line));
+        }
+    }
 }
 
 asio::awaitable<std::optional<std::string>> StdIOClientAgentIO::getInput() {
-    auto& stdinReader = StdinReader::instance(co_await asio::this_coro::executor);
-    co_return co_await stdinReader.readLine();
+    ensureInputPump(co_await asio::this_coro::executor);
+    auto received = co_await inputLines_->async_receive(asio::as_tuple(asio::use_awaitable));
+    if (std::get<0>(received)) {
+        co_return std::nullopt;
+    }
+    co_return std::optional<std::string>(std::move(std::get<1>(received)));
 }
 
 uint64_t StdIOClientAgentIO::sendUserInput(std::string sessionId, std::string text) {
-    const uint64_t reqId = AgentIOBase::sendUserInput(std::move(sessionId), std::move(text));
+    const uint64_t reqId = ClientAgentIOBase::sendUserInput(std::move(sessionId), std::move(text));
     if (reqId != 0) {
         inputReqIds_.insert(reqId);
     }
@@ -322,7 +372,7 @@ uint64_t StdIOClientAgentIO::sendUserInput(std::string sessionId, std::string te
 
 uint64_t StdIOClientAgentIO::requestAppendComponentInfo(std::string sessionId) {
     const uint64_t reqId
-        = AgentIOBase::requestAppendComponentInfo(std::move(sessionId));
+        = ClientAgentIOBase::requestAppendComponentInfo(std::move(sessionId));
     if (reqId != 0) {
         appendInfoReqId_ = reqId;
     }
@@ -350,28 +400,93 @@ bool StdIOClientAgentIO::sendPluginDataUp(const std::string& topic, const std::s
     return true;
 }
 
-asio::awaitable<utilxx_base::Json> StdIOClientAgentIO::handleInterrupt(
-    std::string_view sessionId,
-    std::string_view interruptNode,
-    std::string_view interruptValue,
-    std::string_view interruptArgJson
+// ---------------------------------------------------------------------------
+// 中断问答 (待处理中断列表驱动)
+// ---------------------------------------------------------------------------
+
+void StdIOClientAgentIO::updatePendingInterrupts(
+    const agentxx::agent::WirePendingInterrupts& list
 ) {
-    // 与 TUI 版一致: 容错解析中断参数 JSON, 避免非法数据抛异常使整个中断请求失败
+    std::map<int64_t, PendingInterrupt> now;
+    for (const auto& item : list.items) {
+        now[item.interruptId] = item;
+    }
+    // 正在问的条目没了 (超时 / 取消 / 别的客户端答了): 关掉问答 channel, 问答协程退出
+    if (askingInterruptId_ != 0 && now.find(askingInterruptId_) == now.end()) {
+        if (questionLines_) {
+            questionLines_->close();
+        }
+    }
+    // 队列里已经不需要的条目去掉
+    interruptQueue_.erase(
+        std::remove_if(
+            interruptQueue_.begin(),
+            interruptQueue_.end(),
+            [&](const PendingInterrupt& item) {
+                return now.find(item.interruptId) == now.end();
+            }
+        ),
+        interruptQueue_.end()
+    );
+    // 新出现的条目入队
+    for (const auto& item : list.items) {
+        if (pendingInterrupts_.find(item.interruptId) == pendingInterrupts_.end()) {
+            interruptQueue_.push_back(item);
+        }
+    }
+    pendingInterrupts_ = std::move(now);
+    startNextInterruptQuestion();
+}
+
+void StdIOClientAgentIO::startNextInterruptQuestion() {
+    // 输入泵还没启动 (还没有 executor): 等第一次 getInput 时再补
+    if (!inputPumpStarted_ || askingInterruptId_ != 0 || interruptQueue_.empty()) {
+        return;
+    }
+    auto item = interruptQueue_.front();
+    interruptQueue_.pop_front();
+    askingInterruptId_ = item.interruptId;
+    questionLines_     = std::make_shared<LineChannel>(ex_, 64);
+    asio::co_spawn(ex_, askInterrupt(std::move(item)), asio::detached);
+}
+
+void StdIOClientAgentIO::finishInterruptQuestion() {
+    askingInterruptId_ = 0;
+    questionLines_.reset();
+    startNextInterruptQuestion();
+}
+
+asio::awaitable<std::optional<std::string>> StdIOClientAgentIO::readQuestionLine() {
+    if (!questionLines_) {
+        co_return std::nullopt;
+    }
+    auto received = co_await questionLines_->async_receive(asio::as_tuple(asio::use_awaitable));
+    if (std::get<0>(received)) {
+        co_return std::nullopt;
+    }
+    co_return std::optional<std::string>(std::move(std::get<1>(received)));
+}
+
+asio::awaitable<void> StdIOClientAgentIO::askInterrupt(PendingInterrupt item) {
+    [[maybe_unused]] auto self = shared_from_this();
+
+    // 容错解析中断参数 JSON, 避免非法数据抛异常使整个问答失败
     std::optional<agentxx::middleware::InterruptHandleArg> argOpt;
     agentxx::util::catchError<bool>(
         [&]() -> bool {
             argOpt = agentxx::middleware::InterruptHandleArg::fromJson(
-                utilxx_base::Json::parse(interruptArgJson)
+                utilxx_base::Json::parse(item.argJson)
             );
             return true;
         },
         [](std::string errinfo) -> bool {
-            XX_LOGE("StdIOClientAgentIO::handleInterrupt json::parse failed: {}", errinfo);
+            XX_LOGE("StdIOClientAgentIO::askInterrupt json::parse failed: {}", errinfo);
             return true;
         }
     );
     if (!argOpt.has_value()) {
-        co_return utilxx_base::Json::object();
+        finishInterruptQuestion();
+        co_return;
     }
     const auto& handleArg = argOpt.value();
 
@@ -384,8 +499,8 @@ asio::awaitable<utilxx_base::Json> StdIOClientAgentIO::handleInterrupt(
 {}
 ┗━━━━━━ Interrupted ━━━━━━┛
 )_",
-        interruptNode,
-        interruptValue,
+        item.node,
+        item.argJson,
         (!handleArg.name.empty()) ? fmt::format("┣━ Interrupt Handle: {}", handleArg.name)
                                   : "┣━ Unknown InterruptHandleArg"
     ) << std::endl;
@@ -482,10 +597,14 @@ asio::awaitable<utilxx_base::Json> StdIOClientAgentIO::handleInterrupt(
 
             haveWaitInput = true;
             std::string inputValue;
-            auto        inputValueOpt = co_await getInput();
-            if (inputValueOpt.has_value()) {
-                inputValue = inputValueOpt.value();
+            auto        inputValueOpt = co_await readQuestionLine();
+            if (!inputValueOpt.has_value()) {
+                // 这条中断没了 (超时 / 取消): 不再问下去, 也不发应答
+                std::cout << "\n  (interrupt is gone, stop asking)\n" << std::flush;
+                finishInterruptQuestion();
+                co_return;
             }
+            inputValue = inputValueOpt.value();
 
             if (block.control == "buttons" || block.control == "select") {
                 // 空输入: 取默认值 (默认值即候选项 value; 缺失取首项)
@@ -589,12 +708,22 @@ asio::awaitable<utilxx_base::Json> StdIOClientAgentIO::handleInterrupt(
     if (false == haveWaitInput) {
         std::cout << "  ┣━ Wait user review, `Enter` to continue.\n" << std::flush;
         std::cout << "  ┣━ >>> " << std::flush;
-        co_await getInput();
+        if (!(co_await readQuestionLine()).has_value()) {
+            finishInterruptQuestion();
+            co_return;
+        }
     }
     std::cout << "  ┗━━━━━━ Input ━━━━━━┛\n\n" << std::flush;
     // 结果恒为对象形态 {"values": {控件 id: 值}} (与客户端约定一致;
     // 空对象 = 未提交/取消, 处理方按未应答处理)
-    co_return agentxx::middleware::makeInterruptResult(values);
+    agentxx::agent::WireInterruptResponse resp;
+    resp.agentId     = item.agentId;
+    resp.sessionId   = item.sessionId;
+    resp.interruptId = item.interruptId;
+    resp.result      = agentxx::middleware::makeInterruptResult(values);
+    resp.reqId       = nextReqId();
+    sendToPeer(std::move(resp));
+    finishInterruptQuestion();
 }
 
 } // namespace agentxx::client

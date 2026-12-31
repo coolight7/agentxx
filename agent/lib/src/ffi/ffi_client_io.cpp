@@ -354,7 +354,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 };
                 emitEvent(AGENTXX_FFI_EVT_HOST_TOOL_CALL, dump(j));
             } else {
-                agent::AgentIOBase::onPeerMessage(agent::WireMessage{std::move(m)});
+                agent::ClientAgentIOBase::onPeerMessage(agent::WireMessage{std::move(m)});
             }
         },
         std::move(msg)

@@ -1,7 +1,7 @@
 #include "agentxx/agent/session_store_hooks.h"
 
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/verify/runtime.h"
 #include "utilxx_base/log.h"
@@ -67,7 +67,7 @@ void reportPersistFailure(
         .type    = WireDelta::Type::InsertMessage,
     };
     delta.seq = session->nextDeltaSeq();
-    session->io->sendToPeer(std::move(delta));
+    session->io->publish(std::move(delta));
 }
 
 } // namespace

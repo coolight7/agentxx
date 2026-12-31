@@ -38,9 +38,8 @@ namespace agent {
 ///   (catchErrorAsync) 处理
 /// - 超时策略:
 ///   - HIL 请求: 调用方显式给定时用它 (子代理不共享父会话 IO, 由派发方传入
-///     父会话 IO 的超时值); 否则取会话 IO 适配器 (SessionIOAdapter::
-///     interruptTimeout) 配置; <=0 不限制 (避免 HIL 弹窗被总线默认 30s 超时
-///     提前截断)
+///     父会话 IO 的超时值); 否则取会话输出口 (SessionIO::interruptTimeout)
+///     配置; <=0 不限制 (避免 HIL 弹窗被总线默认 30s 超时提前截断)
 ///   - subagent 委派请求: 不限制超时 (子代理可能长时间运行)
 class AgentRunner {
 public:

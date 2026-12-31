@@ -7,6 +7,7 @@
 #include "agentxx/plugin/plugin_framework.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/store/value_store.h"

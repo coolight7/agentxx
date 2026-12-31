@@ -1,7 +1,7 @@
 #include "agentxx/nodes/session_context.h"
 
 #include "agentxx/agent/conversation_types.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/middlewares/middleware.h"

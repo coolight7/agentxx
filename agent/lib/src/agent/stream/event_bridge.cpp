@@ -1,7 +1,7 @@
 #include "agentxx/agent/stream/event_bridge.h"
 
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/event/events.h"
@@ -86,7 +86,7 @@ EventBridge::EventBridge(
     std::string                                  sessionId,
     std::weak_ptr<agentxx::agent::AgentContext>  ctx,
     std::shared_ptr<agentxx::agent::Session>     session,
-    std::shared_ptr<agentxx::agent::AgentIOBase> io,
+    std::shared_ptr<agentxx::agent::SessionIO>   io,
     neograph::graph::GraphStreamCallback         origCb
 ) :
     agentName_(std::move(agentName)),
@@ -138,7 +138,7 @@ void EventBridge::emitDelta(agentxx::agent::WireDelta delta) {
     // WireDelta 共用同一入口, 保证所有新 WireDelta 都携带有效 seq 入重放缓冲)
     delta.seq = session_->nextDeltaSeq();
     if (io_) {
-        io_->sendToPeer(std::move(delta));
+        io_->publish(std::move(delta));
     }
 }
 
@@ -756,7 +756,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
 
     // llm node 执行完成，推送上下文统计更新 (占用 + 会话累计用量 + 后台任务段)
     if (hasLLMOutput && io_ && session_->contextStats) {
-        io_->sendToPeer(agentxx::agent::io::makeWireContextStats(
+        io_->publish(agentxx::agent::io::makeWireContextStats(
             ctx_.lock(),
             sessionId_,
             *session_->contextStats
@@ -831,7 +831,7 @@ void EventBridge::handleNodeEnd(const neograph::graph::GraphEvent& event) {
     // 模型调用的速度随流结束清零: 立刻补推一次统计, 否则界面会把最后的速度
     // 一直显示到下一次推送 (工具执行期间不该显示速度)
     if (hadStreamTps && io_ && session_->contextStats) {
-        io_->sendToPeer(agentxx::agent::io::makeWireContextStats(
+        io_->publish(agentxx::agent::io::makeWireContextStats(
             ctx_.lock(),
             sessionId_,
             *session_->contextStats
@@ -896,7 +896,7 @@ void EventBridge::pushTpsIfDue() {
         session_->contextStats->tps = windowTps;
     }
     // 统一下发: 除占用/用量/速度外还带上后台任务段 (界面按整份覆盖, 缺了就显示成空)
-    io_->sendToPeer(agentxx::agent::io::makeWireContextStats(
+    io_->publish(agentxx::agent::io::makeWireContextStats(
         ctx_.lock(),
         sessionId_,
         *session_->contextStats

@@ -349,7 +349,7 @@ void PluginChannelAgentIO::onPeerMessage(WireMessage msg) {
                 payload["items"] = std::move(items);
                 emit(AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE, 0, {}, &payload);
             } else {
-                AgentIOBase::onPeerMessage(WireMessage{std::move(m)});
+                ClientAgentIOBase::onPeerMessage(WireMessage{std::move(m)});
             }
         },
         std::move(msg)

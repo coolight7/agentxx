@@ -1,5 +1,3 @@
-#include "agentxx/agent/io/broadcast_watch_table.h"
-
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/io/host_endpoint.h"
@@ -17,12 +15,7 @@ constexpr size_t kMaxWatchPerConnection = 256;
 
 } // namespace
 
-BroadcastWatchState&
-    BroadcastWatchTable::stateOf(const std::shared_ptr<AgentIOTransportBase>& transport) {
-    return watches_[transport];
-}
-
-void BroadcastWatchTable::sendValue(
+void HostEndpoint::sendBroadcastValue(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const std::string&                           id,
     std::string_view                             payload
@@ -33,29 +26,30 @@ void BroadcastWatchTable::sendValue(
     WireBroadcastValue value;
     value.topic = id;
     value.data  = std::string{payload};
-    host_.sendToConnection(transport, WireMessage{std::move(value)});
+    sendOnConnection(transport, WireMessage{std::move(value)});
 }
 
-void BroadcastWatchTable::handleWatch(
+void HostEndpoint::handleBroadcastWatch(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const WireBroadcastWatch&                    req
 ) {
-    auto host       = host_.host();
-    auto pluginHost = host ? host->pluginHost() : nullptr;
+    auto hostPtr    = host();
+    auto pluginHost = hostPtr ? hostPtr->pluginHost() : nullptr;
     if (!pluginHost) {
         XX_LOGD("[host_endpoint] broadcast_watch ignored: no plugin manager");
-        host_.replyOk(transport, req.reqId);
+        replyOk(transport, req.reqId);
         return;
     }
     auto registry = pluginHost->broadcasts();
     if (!registry) {
-        host_.replyOk(transport, req.reqId);
+        replyOk(transport, req.reqId);
         return;
     }
-    if (!transport || !host_.connections_.contains(transport)) {
+    auto* watch = connections_.findBroadcasts(transport);
+    if (watch == nullptr) {
         return;
     }
-    auto& state = stateOf(transport);
+    auto& state = *watch;
 
     for (const auto& id : req.unwatch) {
         state.pending.erase(id);
@@ -66,7 +60,7 @@ void BroadcastWatchTable::handleWatch(
         }
     }
 
-    std::weak_ptr<HostEndpoint> weakSelf = host_.weak_from_this();
+    std::weak_ptr<HostEndpoint> weakSelf = weak_from_this();
     for (const auto& id : req.watch) {
         if (id.empty() || state.tokens.contains(id) || state.pending.contains(id)) {
             continue;
@@ -98,13 +92,7 @@ void BroadcastWatchTable::handleWatch(
                 }
                 const std::string value{payload};
                 asio::post(sp->executor(), [sp, transport, id, value]() {
-                    if (!transport) {
-                        return;
-                    }
-                    WireBroadcastValue msg;
-                    msg.topic = id;
-                    msg.data  = value;
-                    sp->sendToConnection(transport, WireMessage{std::move(msg)});
+                    sp->sendBroadcastValue(transport, id, value);
                 });
             }
         );
@@ -115,15 +103,15 @@ void BroadcastWatchTable::handleWatch(
         state.tokens.emplace(id, token);
         std::string value;
         if (registry->read(id, &value)) {
-            sendValue(transport, id, value);
+            sendBroadcastValue(transport, id, value);
         }
     }
-    host_.replyOk(transport, req.reqId);
+    replyOk(transport, req.reqId);
 }
 
-void BroadcastWatchTable::handleDeclared(std::string_view id) {
-    auto host       = host_.host();
-    auto pluginHost = host ? host->pluginHost() : nullptr;
+void HostEndpoint::onBroadcastDeclared(std::string_view id) {
+    auto hostPtr    = host();
+    auto pluginHost = hostPtr ? hostPtr->pluginHost() : nullptr;
     if (!pluginHost) {
         return;
     }
@@ -131,10 +119,11 @@ void BroadcastWatchTable::handleDeclared(std::string_view id) {
     if (!registry) {
         return;
     }
-    std::weak_ptr<HostEndpoint> weakSelf = host_.weak_from_this();
+    std::weak_ptr<HostEndpoint> weakSelf = weak_from_this();
     const std::string           name{id};
-    for (auto& [transport, state] : watches_) {
-        const auto pending = state.pending.find(name);
+    for (auto& [transport, connection] : connections_.all()) {
+        auto& state   = connection.broadcasts;
+        auto  pending = state.pending.find(name);
         if (pending == state.pending.end()) {
             continue;
         }
@@ -152,13 +141,7 @@ void BroadcastWatchTable::handleDeclared(std::string_view id) {
                 }
                 const std::string value{payload};
                 asio::post(sp->executor(), [sp, transport, name, value]() {
-                    if (!transport) {
-                        return;
-                    }
-                    WireBroadcastValue msg;
-                    msg.topic = name;
-                    msg.data  = value;
-                    sp->sendToConnection(transport, WireMessage{std::move(msg)});
+                    sp->sendBroadcastValue(transport, name, value);
                 });
             }
         );
@@ -168,26 +151,24 @@ void BroadcastWatchTable::handleDeclared(std::string_view id) {
         state.tokens.emplace(name, token);
         std::string value;
         if (registry->read(name, &value)) {
-            sendValue(transport, name, value);
+            sendBroadcastValue(transport, name, value);
         }
     }
 }
 
-void BroadcastWatchTable::dropConnection(const std::shared_ptr<AgentIOTransportBase>& transport) {
-    auto it = watches_.find(transport);
-    if (it == watches_.end()) {
+void HostEndpoint::unsubscribeBroadcasts(ConnectionState& state) {
+    if (state.broadcasts.tokens.empty()) {
         return;
     }
-    auto& state = it->second;
-    auto  host  = host_.host();
-    if (auto pluginHost = host ? host->pluginHost() : nullptr) {
-        if (auto registry = pluginHost->broadcasts()) {
-            for (const auto& [id, token] : state.tokens) {
-                registry->unsubscribe(id, token);
-            }
-        }
+    auto hostPtr    = host();
+    auto pluginHost = hostPtr ? hostPtr->pluginHost() : nullptr;
+    auto registry   = pluginHost ? pluginHost->broadcasts() : nullptr;
+    if (!registry) {
+        return;
     }
-    watches_.erase(it);
+    for (const auto& [id, token] : state.broadcasts.tokens) {
+        registry->unsubscribe(id, token);
+    }
 }
 
 } // namespace agent

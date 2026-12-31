@@ -19,7 +19,7 @@ namespace agentxx {
 namespace agent {
 
 class AgentContext;
-class AgentIOBase;
+class SessionIO;
 class Session;
 
 } // namespace agent
@@ -50,14 +50,14 @@ public:
     /// - [sessionId] 当前会话 id
     /// - [ctx]       AgentContext (取 bus; 若 bus 为空则只做 WireDelta 翻译/转发)
     /// - [session]   会话 (appendViewMessage/contextStats/deltaSeq)
-    /// - [io]        server-io (发送 WireDelta/ContextStats; 为空表示 headless 场景)
+    /// - [io]        会话输出口 (发送 WireDelta/ContextStats; 为空表示 headless 场景)
     /// - [origCb]    原始回调 (可空)
     EventBridge(
         std::string                                  agentName,
         std::string                                  sessionId,
         std::weak_ptr<agentxx::agent::AgentContext>  ctx,
         std::shared_ptr<agentxx::agent::Session>     session,
-        std::shared_ptr<agentxx::agent::AgentIOBase> io,
+        std::shared_ptr<agentxx::agent::SessionIO>   io,
         neograph::graph::GraphStreamCallback         origCb = nullptr
     );
 
@@ -196,7 +196,7 @@ private:
     std::string                                  sessionId_;
     std::weak_ptr<agentxx::agent::AgentContext>  ctx_;
     std::shared_ptr<agentxx::agent::Session>     session_;
-    std::shared_ptr<agentxx::agent::AgentIOBase> io_;
+    std::shared_ptr<agentxx::agent::SessionIO>    io_;
     neograph::graph::GraphStreamCallback         origCb_;
 
     /// 最近一次 LLM 流式 chunk 类型 (用于 think 流段切换检测)

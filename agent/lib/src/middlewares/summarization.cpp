@@ -4,7 +4,7 @@
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/agent_type.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/model_registry.h"
@@ -1394,7 +1394,7 @@ asio::awaitable<bool>
     // 压缩后占用回落, 推送更新 (累计用量一并下发, 界面上的已消耗 token 不回退;
     // 后台任务段同样带上, 否则这次推送会把侧边栏那一段清空)
     if (session->io && session->contextStats) {
-        session->io->sendToPeer(agentxx::agent::io::makeWireContextStats(
+        session->io->publish(agentxx::agent::io::makeWireContextStats(
             agentCtxPtr,
             sessionId,
             *session->contextStats

@@ -87,7 +87,7 @@ std::string generateUniqueSessionId() {
 
 /// 创建 ClientPluginManager 并加载到端点 (同步; 加载由调用方 co_await
 /// loadConfiguredClientPlugins):
-/// - 端点经 setEventSink 注入 (AgentIOBase 关键路径事件 → 插件订阅分发)
+/// - 端点经 setEventSink 注入 (ClientAgentIOBase 关键路径事件 → 插件订阅分发)
 /// - TUI 额外经 setPluginManager 注入 (组件渲染/命令管线读取)
 /// - 注册 lib 内置工具 (agentxx_share_store/agentxx_agent_run 等, 无对应插件)
 ///   的特化渲染器: 与插件渲染器同路径 (client io 线程执行 + 语义缓存),
@@ -183,7 +183,7 @@ static std::shared_ptr<agent::LocalHostRuntime> setupLocalUnifiedDirect(
     asio::any_io_executor               clientEx,
     std::shared_ptr<agent::CodeAgent>   agent,
     std::shared_ptr<agent::AgentHost>   host,
-    std::shared_ptr<agent::AgentIOBase> clientIO,
+    std::shared_ptr<agent::ClientAgentIOBase> clientIO,
     const std::string&                  sessionId
 ) {
     const bool isTui = dynamic_cast<TUIClientAgentIO*>(clientIO.get()) != nullptr;

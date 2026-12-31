@@ -21,7 +21,7 @@
 
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -254,7 +254,7 @@ protected:
 };
 
 /// 中断应答故意迟到的 IO: 先等一下再给结果 (模拟"用户还在看卡片")
-class DelayedInterruptIO : public agentxx::agent::AgentIOBase {
+class DelayedInterruptIO : public agentxx::agent::SessionIO {
 public:
 
     /// 应答前等待时长 (毫秒)
@@ -266,16 +266,12 @@ public:
     explicit DelayedInterruptIO(std::shared_ptr<agentxx::agent::AgentContext> ctx) :
         agentContext(ctx) {}
 
-    void onDelta(const agentxx::agent::WireDelta&) override {}
-
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
+    bool publish(agentxx::agent::WireMessage /*msg*/) override {
+        return true;
     }
 
     asio::awaitable<utilxx_base::Json>
-        handleInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
+        requestInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
             override {
         ++interruptCalls;
         asio::steady_timer timer{co_await asio::this_coro::executor};

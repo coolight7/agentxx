@@ -1,48 +1,34 @@
 #pragma once
 
-#include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/io/transport.h"
 #include "agentxx/agent/io/client_event_sink.h"
 #include "asio/awaitable.hpp"
-#include "asio/this_coro.hpp"
-#include "fmt/format.h"
 #include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 #include <atomic>
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-
-namespace agentxx::middleware {
-class EventBus;
-} // namespace agentxx::middleware
-
-namespace agentxx::events {
-class EventBus;
-} // namespace agentxx::events
+#include <string_view>
 
 namespace agentxx {
 namespace agent {
 
-/// Agent 端点基类: 定义 client/server 之间的操作约定
+/// Agent 端点基类: 端点与它的对端之间的连接处理
 ///
 /// 连接方式 (强制 transport: 两端点之间必须经 transport 连接, 进程内用 Channel):
 ///
-///   BaseAgent ──进程内直调──▶ server 端点 (HostEndpoint / AgentEndpoint / SessionRuntime)
-///            sendToPeer(事件)/        │ transport (Channel | WebSocket)
-///            getInput/handleInterrupt ▼
-///                                client 端点 (TUIClientAgentIO / StdIOClientAgentIO)
+///   client 端点 (ClientAgentIOBase 的子类) ◀── transport (Channel | WebSocket) ──▶ server 端点 (HostEndpoint)
 ///
-/// 两端点之间为对称的消息传递模型:
-/// - 发送: 本端调用 sendToPeer() 经 transport 发送 WireMessage 到对端
-/// - 接收: runTransportLoop() 收对端消息 → onPeerMessage() 分发到 onXXX 被动回调
+/// 基类只放"一个端点与它的对端之间的连接处理":
+/// - 收包循环 serveConnection(): 从 transport 读消息交给 onConnectionMessage(), 关闭后调 onConnectionClosed()
+/// - 按连接发送 sendOnConnection(): 判空、判活、比较发送状态
+/// - 请求序号 nextReqId()
 ///
-/// 子类:
-/// - TUIClientAgentIO / StdIOClientAgentIO: 客户端渲染端点
-/// - SessionRuntime: 服务端会话运行时 (被 BaseAgent 驱动; 由 AgentEndpoint 持有, 经 HostEndpoint 分发)
+/// 连接状态归各自子类: client 端点只连一个 server (ClientAgentIOBase 的 transport_),
+/// server 端点 (HostEndpoint) 同时连接多个 client-io, 连接表在它自己那里。
 ///
 /// 下文按接口角色标注:
 /// - [双向]   client/server 端点都可用/需实现
@@ -66,14 +52,58 @@ public:
 
     virtual ~AgentIOBase();
 
+    /// 分配一个请求序号 (请求必须带 reqId 且必有一条应答; 不关心应答的调用方
+    /// 用完丢弃即可, 应答会被应答分发器按 reqId 丢弃)
+    uint64_t nextReqId() noexcept {
+        return ++reqIdSeq_;
+    }
+
+    /// 经一条连接发送消息 (判空、判活、比较发送状态; 不依赖端点实例)
+    /// - 返回 false = 未发送 (连接为空、连接已断开, 或传输队列满 / 已关闭)
+    static bool sendOnConnection(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        WireMessage                                  msg
+    );
+
+    /// 收包循环: 从 transport 读消息交给 onConnectionMessage(), 循环结束后调 onConnectionClosed()
+    /// - 应在协程中 co_await 调用; transport 关闭时自然退出
+    /// - transport 为空时立即返回
+    asio::awaitable<void> serveConnection(std::shared_ptr<AgentIOTransportBase> transport);
+
+protected:
+
+    /// 收到一条消息 (子类按连接分发)
+    virtual void onConnectionMessage(
+        const std::shared_ptr<AgentIOTransportBase>& from,
+        WireMessage                                  msg
+    ) = 0;
+
+    /// 连接已结束 (transport 不再可读; 子类清理该连接的状态)
+    virtual void onConnectionClosed(const std::shared_ptr<AgentIOTransportBase>& from) {}
+
+    /// 请求序号: 连接上的请求共用这一套号 (定时器 / 界面 / FFI 调用), 可能跨线程分配
+    std::atomic<uint64_t> reqIdSeq_{0};
+};
+
+/// client 端点基类: 只连接一个 server 的端点 (界面与嵌入式)
+///
+/// 两端点之间为对称的消息传递模型:
+/// - 发送: 本端调用 sendToPeer() 经 transport 发送 WireMessage 到对端
+/// - 接收: runTransportLoop() 收对端消息 → onPeerMessage() 分发到 onXXX 被动回调
+///
+/// 子类: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedClientAgentIO
+class ClientAgentIOBase : public AgentIOBase {
+public:
+
+    virtual ~ClientAgentIOBase();
+
     // -----------------------------------------------------------------------
-    // 主动发送 [双向] (唯一出站口)
+    // 主动发送 [client] (唯一出站口)
     // -----------------------------------------------------------------------
 
     /// 向对端发送消息 (经 transport)
     /// - 必须先 setTransport; 未设置时记录错误日志并返回 false
     /// - 返回 false = 未发送 (未设置传输, 或传输队列满 / 已关闭)
-    /// - virtual: 会话 IO 适配器 (SessionIOAdapter) 覆写以把消息交给所属的会话运行时
     virtual bool sendToPeer(WireMessage msg);
 
     /// 默认根 id (客户端在 hello_ack.agents 里取 primary 的那个; 缺省 `root`)
@@ -81,12 +111,6 @@ public:
     void               setAgentId(std::string agentId);
     const std::string& agentId() const noexcept {
         return agentId_;
-    }
-
-    /// 分配一个请求序号 (请求必须带 reqId 且必有一条应答; 不关心应答的调用方
-    /// 用完丢弃即可, 应答会被应答分发器按 reqId 丢弃)
-    uint64_t nextReqId() noexcept {
-        return ++reqIdSeq_;
     }
 
     /// 请求取消指定会话当前轮次 [client]
@@ -170,52 +194,21 @@ public:
     ///   通知上层不再有事件 —— 关掉 transport 之后这些动作都发不出去
     virtual void onRuntimeStopping() {}
 
-    /// 中断等待超时 (服务端会话端点覆写: 等待客户端应答的中断询问超时; <=0 = 不限)
-    /// - 默认 0: 不是会话驱动端点的实现不提供超时
-    virtual std::chrono::milliseconds interruptTimeout() const {
-        return std::chrono::milliseconds{0};
-    }
-
-    /// 展示历史被整段替换后通知 [server] (默认空实现, 服务端端点按需覆写)
-    /// - 插件接口表的 `set_view_messages` 改写展示历史后调用: 旧行已全部删掉重写,
-    ///   id 也重新分配过, 客户端副本没有可用的增量, 只能整段重建
-    /// - 实现见 [SessionRuntime::onViewMessagesReplaced] (重推一次尾部同步)
-    virtual void onViewMessagesReplaced() {}
-
     /// 服务端启动进度通知 [client] (默认空实现, 客户端端点按需覆写):
-    /// - 本地模式: server-io 的 init() 各启动阶段 (加载 MCP/Skill/Memory/
-    ///   RAG/CodeGraph 等) 经 AgentContext::initNotifier → 本接口逐步上报,
+    /// - 本地模式: 启动阶段的各步 (加载 MCP/Skill/Memory/RAG/CodeGraph 等)
+    ///   经 AgentContext::initNotifier → 本接口逐步上报,
     ///   客户端 (TUI) 据此在"启动中"banner 中展示当前正在执行的操作
     /// - 由 agent 线程同步调用, 实现须自行加锁同步
     virtual void onServerProgress(std::string_view /*step*/) {}
 
     // -----------------------------------------------------------------------
-    // 拉取接口 [双向] (调用方: server 侧由 BaseAgent 驱动循环调用,
-    //                   client 侧由本端输入循环/onPeerMessage 调用)
-    // -----------------------------------------------------------------------
-
-    /// 获取用户输入 (协程阻塞直到有输入; nullopt 表示输入结束)
-    virtual asio::awaitable<std::optional<std::string>> getInput() = 0;
-
-    /// 统一的 HIL 处理: 用于权限询问、中断输入收集等所有用户交互场景
-    /// - server 侧: 经会话总线 (registerOnBus) 被 BaseAgent 的中断流程调用, 由容器
-    ///   待处理中断表汇总并等待界面应答
-    /// - client 侧: 由 onPeerMessage 按服务端推送的待处理中断列表调用
-    virtual asio::awaitable<utilxx_base::Json> handleInterrupt(
-        std::string_view sessionId,
-        std::string_view interruptNode,
-        std::string_view interruptValue,
-        std::string_view interruptArgJson
-    ) = 0;
-
-    // -----------------------------------------------------------------------
-    // Transport 管理 [双向]
+    // Transport 管理 [client]
     // -----------------------------------------------------------------------
 
     /// 设置传输层 (构造后注入; 端点间通信前必须设置)
     virtual void setTransport(std::shared_ptr<AgentIOTransportBase> transport);
 
-    /// 获取传输层 (可能为 nullptr; 服务端支持多客户端时返回当前/首个传输层)
+    /// 获取传输层 (可能为 nullptr)
     virtual std::shared_ptr<AgentIOTransportBase> transport() const noexcept;
 
     /// 设置事件接收器 (client 插件系统等扩展点的被动回调入口)
@@ -231,20 +224,6 @@ public:
     /// - 应在协程中 co_await 调用; transport 关闭时自然退出
     /// - 未设置 transport 时立即返回
     virtual asio::awaitable<void> runTransportLoop();
-
-    // -----------------------------------------------------------------------
-    // 事件总线 [server] (仅被 BaseAgent 驱动的端点使用)
-    // -----------------------------------------------------------------------
-
-    /// 在会话总线上注册本 IO 的事件处理器 (interrupt / permission)
-    /// - 由 BaseAgent::runTurnAsync 调用
-    /// - 重复调用会先移除上一次注册的处理器, 避免 handler 累积、泄漏与悬空 this
-    virtual void registerOnBus(std::shared_ptr<agentxx::events::EventBus> sessionBus);
-
-    /// 中断结果是否包含已确认的输入值 (空对象 = 取消/过期, 不注册规则)
-    /// - 权限应答据此判定用户是否真的提交了表单: 结果为已确认的输入值时,
-    ///   应答中的 remember (是否"记住本次选择") 才有效
-    static bool confirmedValues(const utilxx_base::Json& values);
 
 protected:
 
@@ -263,7 +242,6 @@ protected:
 
     // -----------------------------------------------------------------------
     // 被动接收回调 [client] (仅由 onPeerMessage 分发调用, 外部不应直接调用)
-    // - server 端点不会从 client 收到这些消息, 以空实现满足纯虚约定即可
     // -----------------------------------------------------------------------
 
     /// 增量事件推送 (流式 token、tool 生命周期、轮次边界)
@@ -278,22 +256,20 @@ protected:
     /// 上下文统计更新
     virtual void onContextStats(const WireContextStats& /*stats*/) {}
 
-    /// 处理从 transport 收到的对端消息 [双向] (子类覆写以分发到具体处理器)
+    /// 处理从 transport 收到的对端消息 [client] (子类覆写以分发到具体处理器)
     /// - 默认实现: 按消息类型分发到 onDelta/onSync/onTurnResult/onContextStats
-    /// - 客户端子类额外处理 InterruptRequest; 服务端子类额外处理 UserInput/Cancel 等
+    /// - 客户端子类额外处理 InterruptRequest 等消息
     virtual void onPeerMessage(WireMessage msg);
 
-    /// 从已注册的总线上移除本 IO 的处理器 (若总线仍存活)
-    void unregisterFromBus();
+    /// 收到一条连接消息: client 端点只有一个对端, 直接交给 onPeerMessage
+    void onConnectionMessage(
+        const std::shared_ptr<AgentIOTransportBase>& from,
+        WireMessage                                  msg
+    ) override;
 
-    std::string                              agentId_ = "root";
-    /// 请求序号: 连接上的请求共用这一套号 (定时器 / 界面 / FFI 调用), 可能跨线程分配
-    std::atomic<uint64_t>                    reqIdSeq_{0};
-    std::shared_ptr<AgentIOTransportBase>    transport_;
-    std::shared_ptr<ClientEventSink>         eventSink_;
-    std::weak_ptr<agentxx::events::EventBus> registeredBus_;
-    size_t                                   interruptServerId_  = 0;
-    size_t                                   permissionServerId_ = 0;
+    std::string                           agentId_ = "root";
+    std::shared_ptr<AgentIOTransportBase> transport_;
+    std::shared_ptr<ClientEventSink>      eventSink_;
 };
 
 } // namespace agent

@@ -2,7 +2,7 @@
 #include "agentxx-test/fixtures/foreign_writer_lock.h" // ForeignWriterLock
 
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "utilxx_base/log.h"
@@ -70,14 +70,14 @@ ViewMessage makeMsg(std::string id, std::string text) {
 }
 
 /// 记录收到的增量 (验证降级提示只推一条 Role::Tip 行)
-class RecordingIO : public agentxx::agent::AgentIOBase {
+class RecordingIO : public agentxx::agent::SessionIO {
 public:
 
     std::vector<agentxx::agent::WireDelta> deltas;
 
-    /// 提示经 [sendToPeer] 发出 (WireDelta::InsertMessage, role == Tip): 直接记录,
+    /// 提示经 [publish] 发出 (WireDelta::InsertMessage, role == Tip): 直接记录,
     /// 不做传输
-    bool sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool publish(agentxx::agent::WireMessage msg) override {
         std::visit(
             [this](auto&& m) {
                 using T = std::decay_t<decltype(m)>;
@@ -90,18 +90,8 @@ public:
         return true;
     }
 
-    void onDelta(const agentxx::agent::WireDelta& delta) override {
-        deltas.push_back(delta);
-    }
-
-    void onSync(const agentxx::agent::WireSyncPayload&) override {}
-
-    asio::awaitable<std::optional<std::string>> getInput() override {
-        co_return std::nullopt;
-    }
-
     asio::awaitable<utilxx_base::Json>
-        handleInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
+        requestInterrupt(std::string_view, std::string_view, std::string_view, std::string_view)
             override {
         co_return utilxx_base::Json{};
     }

@@ -1,5 +1,5 @@
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -177,7 +177,7 @@ void Session::emitViewDelta(const ViewMessage& msg, bool isAppend) {
     delta.message = std::make_shared<ViewMessage>(std::move(out));
     delta.type    = isAppend ? WireDelta::Type::InsertMessage : WireDelta::Type::UpdateMessage;
     delta.seq     = nextDeltaSeq();
-    io->sendToPeer(std::move(delta));
+    io->publish(std::move(delta));
 }
 
 void Session::setStoreHooks(SessionStoreHooks hooks) {

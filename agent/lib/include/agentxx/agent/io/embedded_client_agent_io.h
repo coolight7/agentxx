@@ -37,7 +37,7 @@ namespace agent {
 ///
 /// 线程约定: 本类状态 (`pending_` / `sessionId_` / 合批缓冲) 只在 client io 线程
 /// 读写; 挂起的中断 id 另在互斥锁保护的集合里存一份, 任意线程可查询。
-class EmbeddedClientAgentIO : public AgentIOBase {
+class EmbeddedClientAgentIO : public ClientAgentIOBase {
 public:
 
     using RespChannel
@@ -70,22 +70,6 @@ public:
     /// 注入自身弱引用: 子类构造完成后 (已有 shared_ptr 时) 调用一次
     /// - 基础类内部的异步回调 (合批定时器) 据此保活, 不会在对象销毁后执行
     void initSelf(const std::shared_ptr<EmbeddedClientAgentIO>& self);
-
-    // -----------------------------------------------------------------------
-    // AgentIOBase 实现: 嵌入式端点不参与"从自己这里读输入"
-    // -----------------------------------------------------------------------
-
-    /// 输入由上层主动投递 (sendToPeer), 不从本端点拉取: 恒返回 nullopt
-    asio::awaitable<std::optional<std::string>> getInput() override;
-
-    /// 本端点不注册会话总线 (HIL 走 onPeerMessage → awaitInterruptResponse),
-    /// 此实现只满足纯虚约定
-    asio::awaitable<utilxx_base::Json> handleInterrupt(
-        std::string_view sessionId,
-        std::string_view interruptNode,
-        std::string_view interruptValue,
-        std::string_view interruptArgJson
-    ) override;
 
     // -----------------------------------------------------------------------
     // 中断应答

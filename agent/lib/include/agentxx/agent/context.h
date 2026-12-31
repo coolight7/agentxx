@@ -84,7 +84,7 @@ class ValueStore;
 
 namespace agent {
 
-class AgentIOBase;
+class SessionIO;
 class ModelProviderRegistry;
 class SessionStore;
 class AgentHost;
@@ -181,8 +181,8 @@ public:
     Session();
     ~Session();
 
-    /// 本会话的 IO
-    std::shared_ptr<AgentIOBase> io = nullptr;
+    /// 本会话的输出口
+    std::shared_ptr<SessionIO> io = nullptr;
 
     /// 当前驱动这个会话的端点的输入入口 (事件投递用它往会话里塞一轮输入)
     /// - 弱引用: 端点停止时必须清空, 否则会话会握着已停的端点

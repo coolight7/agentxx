@@ -1,7 +1,6 @@
 #pragma once
 
 #include "agentxx/agent/io/connection_table.h"
-#include "agentxx/agent/io/focus_table.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "utilxx_base/json.h"
 #include <cstddef>
@@ -20,7 +19,7 @@ class AgentIOTransportBase;
 ///
 /// - 定向发送 (应答 / host tool 调用 / 广播值) 与按关注集合、按全部连接推送
 /// - 会话级推送会先通知已登记的观察者 (控制面事件流用), 再发给关注该会话的连接
-/// - 只做分发, 不保存连接状态 (见 [ConnectionTable] / [FocusTable])
+/// - 只做分发, 不保存连接状态 (见 [ConnectionTable])
 class SessionEventFanout {
 public:
 
@@ -32,22 +31,13 @@ public:
         const WireMessage& msg
     )>;
 
-    SessionEventFanout(ConnectionTable& connections, FocusTable& focuses) :
-        connections_(connections),
-        focuses_(focuses) {}
+    explicit SessionEventFanout(ConnectionTable& connections) : connections_(connections) {}
 
     /// 注册会话事件观察者, 返回编号 (0 = 失败)
     size_t addObserver(SessionEventObserver observer);
 
     /// 注销会话事件观察者
     void removeObserver(size_t id);
-
-    /// 定向发送 (应答只回发起连接)
-    /// - 返回 false = 连接不可用或发送队列满 / 已关闭
-    bool sendToConnection(
-        const std::shared_ptr<AgentIOTransportBase>& transport,
-        WireMessage                                  msg
-    );
 
     /// 统一应答 (ok=true)
     void replyOk(
@@ -77,7 +67,6 @@ public:
 private:
 
     ConnectionTable& connections_;
-    FocusTable&      focuses_;
     std::map<size_t, SessionEventObserver> observers_;
     size_t                                 nextObserverId_ = 1;
 };
