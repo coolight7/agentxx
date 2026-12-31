@@ -3,19 +3,28 @@
 ## 进度
 
 - [x] 现状调查与方案规划（2026-12-31）：读代码并写出 [plan.md](plan.md)，未改代码
-- [ ] 第 1 步：`SessionRuntime` 支持外部指定的 agent 与会话属性
-- [ ] 第 2 步：agent 会话改由 `SessionRuntime` 驱动
-- [ ] 第 3 步：子代理与后台任务会话接入运行时
-- [ ] 第 4 步：列表、线协议与回收规则
-- [ ] 第 5 步：client 展示
-- [ ] 第 6 步：插件接口
-- [ ] 第 7 步：文档
+- [x] 按用户意见重做方案（2026-12-31，第一轮）：一次性子代理纯内存、后台任务与各入口会话统一、
+      kind 归类、工具启动方式
+- [x] 按用户意见定稿方案（2026-12-31，第二轮）：一次性子代理复用统一创建入口、扩展 `ReqAgentRun`、
+      运行超时改取消、插件工具用 flags 声明启动方式、旧数据不兼容；重写 [plan.md](plan.md) §3 与 §7
+- [x] 整体核对整理任务文档（2026-12-31）：三份文件对读，补漏项与不一致的说法（第 3 步的会话
+      工厂用统一创建实现、`AsyncWorkSpec` 的 `workDir` 改名、插件 `submit_async_work` 删字段列表、
+      TUI 种类筛选、会话库格式版本 meta 写具体值、范围里的文件路径）
+- [ ] 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
+- [ ] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
+- [ ] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
+- [ ] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
+- [ ] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
+- [ ] 第 6 步：会话列表、线协议、旧数据不兼容与回收
+- [ ] 第 7 步：client 展示
+- [ ] 第 8 步：插件接口
+- [ ] 第 9 步：文档
 
 ## 现状调查与方案规划
 
 - 阅读：`agent/lib/include/agentxx/agent/agent_host.h`、`agent/lib/src/agent/agent_host.cpp`
   （`runAgentSession`、`createAgentSession`、`loadAgentSession`、`driveAgentSession`、
-  `AgentSessionInputSink`、`sweepAgentSessions`、`spawnOneTask`、`registerAgentService`、
+  `AgentSessionInputSink`、`sweepAgentSessions`、`spawnOneTask`、`spawnBatch`、`registerAgentService`、
   `registerAgentSessionInterruptResponders`）、`agent/lib/include/agentxx/agent/io/host_endpoint.h`、
   `agent/lib/src/agent/io/session_endpoint.cpp`、`agent/lib/include/agentxx/agent/io/agent_session_directory.h`、
   `agent/lib/include/agentxx/agent/session_input_sink.h`、`agent/lib/include/agentxx/agent/pending_interrupt.h`、
@@ -27,6 +36,78 @@
 - 产出：分析写入 [index.md](index.md) 与 [plan.md](plan.md)（§2 现状调查、§3 方案、§4 边界、§6 风险、§7 待确认）
 - 验证：未改代码，没有构建与测试
 
+## 按用户意见重做方案（第一轮）
+
+- 用户意见：一次性子代理不存储、只在内存跑一次（如压缩上下文）；后台任务 `kind=agent` 与
+  `agentxx_agent_run`、主会话、插件构造 agent、代码构造 agent 全部统一，仅入口不同、预设参数可能
+  不同，模型工具不开放更多自定义，代码和插件可自定义 kind、存储等；`agentxx_agent_run` 归类
+  `subagent`，主会话归类 `agent`，不再置空；工具加启动方式参数（同步 / 异步 / 仅同步 / 仅异步），
+  `agentxx_agent_run` 改为仅异步；破坏性改动允许，不保留旧程序、旧插件兼容
+- 这一轮核对的事实：
+  - 一次性子代理谁在用：`service.subagent.execute`（上下文压缩 `summarization.cpp` 自动与手动两条
+    路，同一上下文，不写库）、`agent.spawn`（`ReqHostSpawn`，无调用方）、`spawnBatch` 的 `task.async`
+    分支（工具路径无生产者）、插件 `submit_async_work` kind=0（独立会话，写库）、测试
+  - `spawnOneTask` 现在会写库：`subStoreRoot` 跟随创建者会话存储开关，写 meta `session_kind=subagent`；
+    `resumeSessionId`（`session_id`）现在只有测试用
+  - `AsyncWorkKind::Agent` 的来源：`spawnBatch` 的 `task.async` 分支（无调用方）、插件
+    `submit_async_work` kind=0（`AgentxxPluginAsyncWorkSpec::kind` 默认 0）、测试；
+    `agentxx_async_run` 恒 `kind=Tool`；`kind` 只用来分岔 `runToolWork` / `spawnOneTask`、区分运行
+    超时语义与显示文本，TUI 没有显示 `kind`
+  - 插件构造 agent：`mount_root` 建一个新根（与主会话的根同一工厂），`open_channel` 在该根上开
+    会话（`PluginChannelAgentIO` + `LocalHostRuntime`，与主会话同一套 `SessionRuntime`）；
+    `submit_async_work` kind=0 是唯一不在会话运行时里跑的路径
+  - 代码构造 agent：`AgentHost::create` / `createAgent(config)` / `createAgentInstance` /
+    `mountRoot` / `attachRoot`，agent 会话经 `events::ReqAgentRun` 或 `runAgentSession`
+  - 列表现状：`SessionListDb` / `SessionCatalog` 跳过 `kind` 非空行；`list.db` 可在缺失时扫描会话
+    目录重建
+- 产出：重写 [plan.md](plan.md) 的 §3（9 步）与 §7（11 项决策），更新 [index.md](index.md) 与本文
+- 验证：未改代码，没有构建与测试
+
+## 按用户意见定稿方案（第二轮）
+
+- 用户意见：一次性子代理是不是也能复用其他会话的构造路径（只是参数预设为不存储、无需外部输入）；
+  权限冒泡可行；查一下 `XXToolBase` 是否已有相关参数（记得 `agentxx_async_run` 已有不允许作为
+  异步目标的设计）；插件工具也要能声明启动方式，默认 `both` 不用改；`async_only` 错误提示改用
+  `agentxx_async_run` 可行；运行超时现在是不是继续执行，为什么不直接取消——预期
+  `agentxx_async_await` 的等待超时不影响任务，但任务自己设了超时后到点应当取消并通知订阅者，
+  默认 0 不限制；创建入口统一用扩展后的 `ReqAgentRun`，命名尽量不用缩写、完整写；重构前的旧会话
+  数据不用管，加载报错不兼容；`agent.progress` / `agent.done` 改由会话事件；其他按推荐
+- 这一轮核对的事实：
+  - `XXToolBase` 现有参数：`autoSummaryOutput` / `canDelayLoad` / `maxRetry` / `repeatCallCheck` /
+    `supportsParallel`（写进 `neograph::Tool::extra`），没有异步启动相关参数；「`agentxx_async_run`
+    不能当异步目标」只是 `AsyncRunTool::execute_async` 里的硬编码检查（`tools/async_tools.cpp:434`）
+    与 prompt 里的一句话（`prompt.cpp:411`）
+  - 插件工具的声明方式：`AgentxxPluginToolSpec::flags` 位（`AUTO_SUMMARY` / `PARALLEL_SAFE` /
+    `REPEAT_CALL_CHECK`，`plugin_api.h:227`），在 `PluginTool` 构造时转给 `XXToolBase`
+  - 运行超时现状：`kind=tool` 由 `runToolWork` 自己在等待循环里计时，到点按失败收尾
+    （`canceled=false`）、不置取消令牌，工具执行体继续跑、结果丢弃；`kind=agent` 由 `runner` 挂
+    定时器置取消令牌；`agentxx_async_await` 的 `timeoutMs` 只结束等待，不影响任务；手动取消
+    （`AsyncWorkManager::cancel`）置取消令牌并叫醒等待方，`finishEntry` 按取消收尾并发事件、回调与
+    通知
+  - 旧数据现状：会话库 meta 没有格式版本字段；`list.db` 的 kind 由 meta `session_kind` 或
+    `agent_type` 推出，索引缺失时扫描会话目录重建
+  - `ReqAgentRun` 现有字段：`agentSessionId` / `agentType` / `message` / `attachments` /
+    `callerSessionId` / `callerAgentId`
+- 定稿后的方案要点：
+  - 一次性子代理复用统一创建实现（扩展后的 `ReqAgentRun` 字段），预设 `enableSessionStore=false`、
+    `acceptExternalInput=false`，跑一轮后释放；删 `session_id` 续跑与它自己的构造分支
+  - 代码、插件、模型工具、一次性子代理都用扩展后的 `ReqAgentRun`；新增字段用完整单词
+    （`sessionKind` / `enableSessionStore` / `acceptExternalInput` / `sameContextSessionId` /
+    `workingDirectory` / `ragDocuments` 等），`SubagentTask::sessionId` 改名 `sameContextSessionId`、
+    `SubagentTask::name` 改名 `agentType`
+  - 启动方式：`XXToolBase` 构造参数 `launchMode`（`Both` / `SynchronousOnly` / `AsynchronousOnly`）
+    + `extra["launchMode"]`；插件用 `AgentxxPluginToolSpec::flags` 两个新位（未置位 = `both`）；
+    `agentxx_agent_run` = `AsynchronousOnly`；`agentxx_async_run` = `SynchronousOnly`（取代硬编码
+    检查）
+  - 运行超时改取消：`runner` 到点置取消令牌并叫醒，收尾按取消（`canceled`，错误写运行超时），
+    结果事件、回调与通知照发；`agentxx_async_await` 等待超时不变
+  - 旧数据不兼容：会话库加格式版本 meta、`list.db` 用 `PRAGMA user_version`，不符直接报错，
+    不迁移、不重建旧索引
+  - 删除 `HostTopic::AgentProgress` / `AgentDone`，进度与完成走会话事件
+- 产出：重写 [plan.md](plan.md)（§2.7 核对结果、§3 九步、§4、§5、§6、§7 已确认决策），更新
+  [index.md](index.md) 与本文
+- 验证：未改代码，没有构建与测试
+
 ## 遗留事项
 
-- plan.md §7 的 8 个决策项等用户确认后开工。
+- 方案已确认，无待确认项；下一步按 plan.md 第 1 步开工。
