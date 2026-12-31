@@ -11,11 +11,8 @@
 - [x] 第 3 步：`HostEndpoint` 继承 `AgentIOBase`，收包循环与发送合并
 - [x] 第 4 步：StdIO 的中断应答改走 `pending_interrupts`
 - [x] 第 5 步：连接状态三张表合并
-- [ ] 第 6 步：client 端重复逻辑上提（未开工，只读了相关代码）
-- [ ] 第 7 步：更新设计文档与 `AGENTS.md`
-
-> 2026-12-31 暂停在第 5 步完成后：当前工作区可编译、相关测试全过，由另一个会话把改动分类提交，
-> 第 6、7 步待提交后再做。
+- [x] 第 6 步：client 端重复逻辑上提
+- [x] 第 7 步：更新设计文档与 `AGENTS.md`
 
 ## 现状调查与重构规划
 
@@ -176,18 +173,56 @@
 - 编译时 `agent_io.h` 的 `onConnectionClosed` 未命名参数报警告 C4100（第 2 步引入），留到第 6 步
   改 `agent_io.h` 时一并消掉。
 
-## 第 6 步：client 端重复逻辑上提（待做，已读相关代码）
+## 第 6 步：client 端重复逻辑上提（2026-12-31）
 
-已定下的做法：
-- `ClientAgentIOBase` 在 `requestSessionFocus` 里记下关注参数（会话 id -> `historyTail` / `language`），
-  `requestSessionUnfocus` 删掉对应记录；新增 `handleHelloAck(ack)`：首次只标记，传输层重连后再收到时
-  按记下的参数给每个会话重发关注（带 `transport_->lastDeltaSeq()` / `lastViewSeq()`）。
-  TUI 的 `onHelloAck` 与 StdIO 的 `WireHelloAck` 分支改调它，删各自的 `helloAckSeen_` 与手写的重关注。
-- `ClientAgentIOBase` 保存最新一份待处理中断全量列表，`handlePendingInterrupts(list)` 对比新旧后调
-  虚函数 `onInterruptAppeared(item)` / `onInterruptDisappeared(item)`；`PluginChannelAgentIO`、
-  `FfiClientAgentIO`、`StdIOClientAgentIO` 改实现这两个回调，删各自的 `seenPendingInterrupts_` /
-  `pendingInterrupts_` 与对比代码；TUI 只把全量列表放进渲染状态，不改。
-- 顺手消掉 `agent_io.h` 里 `onConnectionClosed` 未命名参数的 C4100 警告。
+改动：
+- `agent_io.h`：`ClientAgentIOBase` 新增 `handleHelloAck`（首次只记下；重连后再收到时按上次关注的参数
+  给每个会话重发关注，带 `transport_->lastDeltaSeq()` / `lastViewSeq()`）、
+  `handlePendingInterrupts`（对比新旧全量列表，新出现的先调 `onInterruptAppeared`，消失的再调
+  `onInterruptDisappeared`），两个虚回调默认空实现；新增成员 `focusRequests_`（会话 id ->
+  `historyTail` / `language`）、`helloAckSeen_`、`pendingInterrupts_`；`onConnectionClosed` 的未命名参数
+  顺带消掉 C4100 警告。
+- `client_io.cpp`：`requestSessionFocus` 记下参数（`language` 为空归一成 `en`）、`requestSessionUnfocus`
+  删掉记录；新增 `handleHelloAck` / `handlePendingInterrupts` 的实现。
+- TUI：`onHelloAck` 删掉手写的重关注与 `helloAckSeen_`，改调 `ClientAgentIOBase::handleHelloAck`；
+  `agent_tui.h` 删 `helloAckSeen_`。
+- StdIO：`WireHelloAck` 分支改调基类 `handleHelloAck`，删 `helloAckSeen_`；`WirePendingInterrupts` 分支改调
+  `handlePendingInterrupts` 后 `startNextInterruptQuestion`；`updatePendingInterrupts` 拆成
+  `onInterruptAppeared`（入队）/ `onInterruptDisappeared`（关掉正在问的 channel、从队列去掉），
+  删 `pendingInterrupts_`。
+- `PluginChannelAgentIO` / `FfiClientAgentIO`：`WirePendingInterrupts` 分支改调 `handlePendingInterrupts`，
+  原来的新增 / 过期处理搬进 `onInterruptAppeared` / `onInterruptDisappeared`（前者仍只关心本通道会话），
+  删 `seenPendingInterrupts_`。
+- `tui_context.h`：补上第 2 步漏提交的一行注释（`AgentIOBase::requestRenameSession` →
+  `ClientAgentIOBase::requestRenameSession`）。
+
+验证：
+- `agentxx_static` / `agentxx_client` / `agentxx_test` 均编译链接通过。
+- `ffi_c_api` 630、`tui_settings` 2041、`tui_interrupt` 155、`jsonl_runner` 18、`agent_host` 350、
+  `local_host_runtime` 95、`control_commands` 446、`remote_agent` 451、`session_sync` 61、
+  `plugin_agent_runtime` 218、`jsonl_mode` 78，共 4543 通过 0 失败。
+- `boundaries` 26 通过 0 失败。
+
+## 第 7 步：设计文档与 `AGENTS.md`（2026-12-31）
+
+改动：
+- `docs/zh-cn/design/index.md`：远程通信一节（连接表、`ConnectionTable` 含关注集合与广播订阅）；
+  整体架构图与两节数据流（`ClientAgentIOBase`、`onConnectionMessage`、`SessionIO::publish`）；
+  第 3 节重写为 `AgentIOBase`（只做连接处理）/ `ClientAgentIOBase`（client 端点操作与被动回调，含
+  `handleHelloAck` / `handlePendingInterrupts`）/ `SessionRuntime` 实现 `SessionIO` / `HostEndpoint`
+  （连接表带关注集合与广播订阅）；事件产出路径改成 `SessionIO`；`Session::io` 类型、
+  `sendToPeer` 返回 false 的说明、源码目录树（删 `focus_table.h` / `broadcast_watch_table.h`，加
+  `session_io.h`）与文末类图。
+- `docs/en/design/index.md`：同步上述各节。
+- `docs/zh-cn/design/ffi.md` 与 `docs/en/design/ffi.md`：端点框名改成 `ClientAgentIOBase`。
+- `docs/zh-cn/design/verification.md` 与 `docs/en/design/verification.md`：`AgentIOBase::registerOnBus`
+  改为 `SessionIO::registerSessionBus`。
+- `AGENTS.md` §2：`HostEndpoint` / `SessionRuntime` 一条补连接表位置与 `SessionIO`；`AgentIOBase` 一条
+  拆成 `AgentIOBase` / `ClientAgentIOBase`，另加 `SessionIO` 一条。
+
+验证：
+- `boundaries`（含用词规则 15 扫 docs）跑一次全过。
+- 未新增或改动链接，没有链接检查项；协议字段未变，生成物不用重生成。
 
 ## 遗留事项
 
