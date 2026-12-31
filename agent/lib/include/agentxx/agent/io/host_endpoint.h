@@ -188,8 +188,42 @@ public:
         return running_.load(std::memory_order_acquire);
     }
 
+    /// 等驱动循环退出 (已退出时立即返回)
+    /// - 回收会话时先等它退出, 再销毁该会话的 agent 节点
+    asio::awaitable<void> waitDriverExit();
+
     /// 运行时是否空闲: 没有轮次在跑也没有排队输入 (回收判定用)
     bool idle() const;
+
+    /// 是否有轮次正在执行 (不含排队输入)
+    bool turnInProgress() const noexcept {
+        return turnActive_.load(std::memory_order_acquire);
+    }
+
+    /// 已受理、还没开始执行的排队输入条数
+    size_t queueSize() const noexcept {
+        return inbox_.size();
+    }
+
+    /// 消息队列是否停在暂停态 (上一轮失败或取消后不自动继续)
+    bool queueHalted() const noexcept {
+        return inbox_.isHalted();
+    }
+
+    /// 当前会话对象 (还没加载或运行时已停止时为空)
+    std::shared_ptr<Session> currentSession() {
+        return session();
+    }
+
+    /// 已推送的轮次结果序号 (每推一条轮次结果加一; 等下一轮结果用)
+    uint64_t turnResultSeq() const noexcept {
+        return turnResultSeq_;
+    }
+
+    /// 最近一轮的流式正文 (本轮流式片段拼起来; 没有流式片段时为空)
+    const std::string& lastTurnText() const noexcept {
+        return lastTurnStreamText_;
+    }
 
     /// 最近一次活动时刻 (轮次开始/结束与输入受理时更新; 回收计时用)
     std::chrono::steady_clock::time_point lastActiveAt() const noexcept {
@@ -307,6 +341,11 @@ public:
     asio::awaitable<std::optional<WireTurnResult>>
         waitTurnResult(int64_t afterStartMs, int64_t timeoutMs);
 
+    /// 等一条序号大于 afterSeq 的轮次结果 (直接服务接口用)
+    /// - `timeoutMs` <= 0 表示不限; 超时或运行时停止时返回空
+    asio::awaitable<std::optional<WireTurnResult>>
+        waitNextTurnResult(uint64_t afterSeq, int64_t timeoutMs);
+
     /// 发起一次上下文压缩并等它结束
     asio::awaitable<ServiceResult> compactContext();
 
@@ -415,6 +454,8 @@ private:
     using LocalReplyChannel = asio::experimental::concurrent_channel<void(ErrorCode, ServiceResult)>;
     /// 等一轮轮次结束的等待信号 (true = 有新结果, false = 超时)
     using TurnWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
+    /// 等驱动循环退出的等待信号 (true = 循环已退出)
+    using DriverExitWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
     /// 等会话预加载结束的等待信号 (true = 预加载结束)
     using SessionLoadedWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
 
@@ -575,7 +616,15 @@ private:
     uint64_t                                               nextLocalReplyId_ = 1;
     /// 最近一次轮次结果 (直接调用等本轮结束时读)
     std::optional<WireTurnResult>            lastTurnResult_;
+    /// 轮次结果序号 (每收到一条轮次结果加一; 等下一轮结果用)
+    uint64_t                                 turnResultSeq_ = 0;
+    /// 当前轮已收到的流式正文 (TextToken 拼接; 轮次开始时清空)
+    std::string                              turnStreamText_;
+    /// 最近一轮的流式正文 (收到轮次结果时从 turnStreamText_ 抄存)
+    std::string                              lastTurnStreamText_;
     std::vector<std::shared_ptr<TurnWaiter>> turnWaiters_;
+    /// 等驱动循环退出的调用 (驱动循环退出时逐个唤醒)
+    std::vector<std::shared_ptr<DriverExitWaiter>> driverExitWaiters_;
 
     /// 等会话预加载结束的等待者 (预加载结束或运行停止时全部唤醒; 见 [awaitSessionLoaded])
     std::vector<std::shared_ptr<SessionLoadedWaiter>> sessionLoadedWaiters_;
@@ -981,6 +1030,9 @@ public:
         const std::shared_ptr<AgentIOTransportBase>& transport,
         const std::string&                           agentId
     ) const;
+
+    /// 是否有存活连接正在关注该根下的该会话 (回收判定用)
+    bool hasSessionFocus(const std::string& agentId, const std::string& sessionId) const;
 
     /// 连接断开: 清掉它的关注项、广播订阅与 host tool 注册
     void onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport);

@@ -12,7 +12,7 @@
       TUI 种类筛选、会话库格式版本 meta 写具体值、范围里的文件路径）
 - [x] 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
 - [x] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
-- [ ] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
+- [x] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
 - [ ] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
 - [ ] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
 - [ ] 第 6 步：会话列表、线协议、旧数据不兼容与回收
@@ -78,6 +78,40 @@
   async_work async_tools plugin_sdk plugin_agent_runtime control_commands local_host_runtime
   session_sync summarization remote_agent agent toolcall_parallel cancel permission boundaries
   config_keys session_persistence storage_consistency` 全部通过
+
+## 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
+
+- 改动：
+  - `agent/lib/include/agentxx/agent/io/host_endpoint.h`、`agent/lib/src/agent/io/session_endpoint.cpp`：
+    `SessionRuntime` 新增 `turnInProgress` / `queueSize` / `queueHalted` / `currentSession` /
+    `turnResultSeq` / `lastTurnText` / `waitNextTurnResult` / `waitDriverExit`，记录每轮流式正文与
+    序号，驱动循环退出时唤醒等待者；`run()` 在预热后写会话库 meta `session_kind`（已有值不覆盖）；
+    `HostEndpoint::hasSessionFocus`
+  - `agent/lib/include/agentxx/agent/agent_host.h`、`agent/lib/src/agent/agent_host.cpp`：
+    `AgentSessionRecord` 只留登记字段（加 `rootAgentId` / `sessionKind`）；`runAgentSession` 改为
+    解析目标根 → 找/建会话运行时 → `submitUserInput`（运行中且无附件按 next-step）→ 等本轮结束
+    （含后续排队轮次）→ 按最近一轮结果组装应答；`cancelAgentSession` 调 `cancelTurn()`；
+    `queryAgentSession` 读运行时状态与最近一轮结果（冷会话仍读库）；`sweepAgentSessions` 跳过
+    有轮次/排队/有关注的会话，回收走 `AgentEndpoint::stopSession` 并等驱动循环退出后销毁节点；
+    删除 `driveAgentSession`、`ensureAgentSessionDriver`、`AgentSessionInputSink`、
+    `submitAgentSessionInput`、`resumeAgentSessionInterrupt`、`agentSessionTurnActive`、
+    `publishProgress` / `publishDone`、`registerAgentSessionInterruptResponders`、
+    `createAgentSession` / `loadAgentSession`；`createAgentSessionFromRequest` 补会话库存在性
+    检查、解析 `sessionKind`、不再注册会话中断应答（由运行时的会话总线注册负责）
+  - `agent/lib/include/agentxx/event/event_host.h`：删 `HostTopic::AgentProgress` / `AgentDone` 与
+    `EventHostProgress` / `EventHostDone`
+  - `agent/lib/src/agent/session_catalog.cpp`：列表与检索只跳过 `subagent` 行，根会话（`agent`）
+    照常列出
+  - 测试：`test_agent_session.cpp` 改接运行时（`submitTurnInput`、节点查找、`pendingInputCount`）、
+    重写进度事件用例为关注/同步/delta/轮次结果 + 线协议取消 + 线协议中断应答，平级存储用例改
+    `kind=subagent`；`test_agent_host.cpp` 删进度/结束事件订阅与断言；
+    `test_session_persistence.cpp` 列表索引用例改按根会话/派生会话区分
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn agent_host
+  agent_session plugin_agent_runtime control_commands session_persistence` 通过；后续回归
+  `events subagent_bus event_subagent subagent_tool prompt_cache_prefix persist_semantics async_work
+  async_tools plugin_sdk local_host_runtime session_sync remote_agent boundaries config_keys` 通过；
+  `agent event_bridge interrupt_bus message_supplement race_guards jsonl_mode jsonl_runner
+  session_admin` 通过
 
 ## 现状调查与方案规划
 

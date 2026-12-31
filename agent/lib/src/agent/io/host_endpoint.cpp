@@ -1243,6 +1243,19 @@ bool HostEndpoint::focusesAnySessionOf(
 ) const {
     return connections_.focusesAnyOf(transport, agentId);
 }
+bool HostEndpoint::hasSessionFocus(const std::string& agentId, const std::string& sessionId) const {
+    bool focused = false;
+    connections_.forEachFocused(
+        agentId,
+        sessionId,
+        [&](const std::shared_ptr<AgentIOTransportBase>& transport, const FocusState&) {
+            if (!focused && transport && transport->alive()) {
+                focused = true;
+            }
+        }
+    );
+    return focused;
+}
 // ---------------------------------------------------------------------------
 // 消息路由
 // ---------------------------------------------------------------------------

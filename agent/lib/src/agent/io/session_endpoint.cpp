@@ -7,6 +7,7 @@
 #include "agentxx/agent/pending_interrupt.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/io/service_result.h"
+#include "agentxx/agent/session_db.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/interrupt_handle_arg.h"
 #include "agentxx/control/identity.h"
@@ -404,6 +405,10 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
     // 重放路径重新发布的旧 seq 不重复入缓冲
     if (const auto* d = std::get_if<WireDelta>(&msg)) {
         deltaBuffer_.push(*d, sessionId_);
+        // 拼出本轮流式正文 (直接调用方读最近一轮回复用; 思考片段不算正文)
+        if (d->type == WireDelta::Type::TextToken && !d->text.empty()) {
+            turnStreamText_ += d->text;
+        }
         // 受检订阅模块: 新 delta 的序号公布给每条已关注的连接
         // - 只公布序号前进的 delta (重放路径重新发布的旧序号不重复公布)
         if constexpr (verify::kRuntimeChecks) {
@@ -427,7 +432,9 @@ bool SessionRuntime::publishFromSession(WireMessage msg) {
     }
     // 轮次结果留给直接调用方等本轮结束用 (见 waitTurnResult)
     if (const auto* result = std::get_if<WireTurnResult>(&msg)) {
-        lastTurnResult_ = *result;
+        lastTurnResult_     = *result;
+        lastTurnStreamText_ = turnStreamText_;
+        ++turnResultSeq_;
         for (auto& waiter : turnWaiters_) {
             if (waiter) {
                 waiter->try_send(ErrorCode{}, true);
@@ -953,6 +960,7 @@ asio::awaitable<void> SessionRuntime::runInterruptResumeTurn() {
     }
     turnActive_.store(true, std::memory_order_release);
     touchActive();
+    turnStreamText_.clear();
     if (auto sess = session()) {
         sess->setTurnActive(true);
     }
@@ -1576,6 +1584,60 @@ asio::awaitable<std::optional<WireTurnResult>>
             co_return std::nullopt;
         }
     }
+}
+
+asio::awaitable<std::optional<WireTurnResult>>
+    SessionRuntime::waitNextTurnResult(uint64_t afterSeq, int64_t timeoutMs) {
+    const auto deadline = timeoutMs > 0
+                              ? std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds{timeoutMs}
+                              : std::chrono::steady_clock::time_point::max();
+    for (;;) {
+        if (turnResultSeq_ > afterSeq && lastTurnResult_.has_value()) {
+            co_return lastTurnResult_;
+        }
+        if (stopped_.load(std::memory_order_acquire)) {
+            co_return std::nullopt;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            co_return std::nullopt;
+        }
+        auto waiter = std::make_shared<TurnWaiter>(ex_, 1);
+        turnWaiters_.push_back(waiter);
+        std::shared_ptr<asio::steady_timer> timer;
+        if (timeoutMs > 0) {
+            timer = std::make_shared<asio::steady_timer>(ex_);
+            timer->expires_after(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)
+            );
+            timer->async_wait([waiter](const ErrorCode& ec) {
+                if (!ec) {
+                    waiter->try_send(ErrorCode{}, false);
+                }
+            });
+        }
+        auto [ec, changed] = co_await waiter->async_receive(asio::as_tuple(asio::use_awaitable));
+        if (timer) {
+            timer->cancel();
+        }
+        turnWaiters_.erase(
+            std::remove(turnWaiters_.begin(), turnWaiters_.end(), waiter),
+            turnWaiters_.end()
+        );
+        if (ec || !changed) {
+            co_return std::nullopt;
+        }
+    }
+}
+
+asio::awaitable<void> SessionRuntime::waitDriverExit() {
+    if (!running_.load(std::memory_order_acquire)) {
+        co_return;
+    }
+    auto waiter = std::make_shared<DriverExitWaiter>(ex_, 1);
+    driverExitWaiters_.push_back(waiter);
+    co_await waiter->async_receive(asio::as_tuple(asio::use_awaitable));
 }
 
 WireMessageQueueUpdate SessionRuntime::queueUpdateSnapshot() const {
@@ -2322,6 +2384,12 @@ asio::awaitable<void> SessionRuntime::run() {
             co_await agent->agentContext->getSessionAsync(sessionId_);
         }
     }
+    // 会话种类写进会话库 meta: 列表索引按它区分根会话与派生会话
+    // - 还没写过时补上 (已有值的会话保留原值)
+    if (auto sess = session();
+        sess && sess->metaText(session_store_detail::kMetaSessionKind).empty()) {
+        sess->setMetaText(session_store_detail::kMetaSessionKind, sessionKindText(sessionKind_));
+    }
     // 重启恢复: 会话库里留着上次未完的待处理中断记录时恢复回表 (按原截止时间计时)
     // - Tip 消息已在展示历史里; 答完由 submitInterruptResume 驱动一轮恢复轮次
     if (auto sess = session()) {
@@ -2389,6 +2457,7 @@ asio::awaitable<void> SessionRuntime::run() {
 
         turnActive_.store(true, std::memory_order_release);
         touchActive();
+        turnStreamText_.clear();
         if (auto sess = session()) {
             sess->setTurnActive(true);
         }
@@ -2542,6 +2611,14 @@ asio::awaitable<void> SessionRuntime::run() {
         touchActive();
     }
     running_.store(false, std::memory_order_release);
+    // 唤醒等驱动循环退出的调用 (会话回收先等这里退出, 再销毁 agent 节点)
+    auto exitWaiters = std::move(driverExitWaiters_);
+    driverExitWaiters_.clear();
+    for (auto& waiter : exitWaiters) {
+        if (waiter) {
+            waiter->try_send(ErrorCode{}, true);
+        }
+    }
 }
 
 void SessionRuntime::stop() {

@@ -1123,25 +1123,32 @@ static TestResult testSessionListIndex() {
         // 改名: 索引行跟着变
         XX_TEST_EXPECT_TRUE(store.setSessionTitle("main-1", "改过的标题"));
 
-        // 一次性子代理会话 (meta session_kind=subagent) 与 agent 会话 (meta agent_type 非空):
-        // 只登记在索引里, 不进会话列表
+        // 派生会话 (meta session_kind=subagent) 只登记在索引里, 不进默认会话列表;
+        // 根会话 (meta session_kind=agent) 照常列出
         addMsg("sub-1", "子代理消息 needle-hidden", 600);
         XX_TEST_EXPECT_TRUE(store.setMetaText("sub-1", "session_kind", "subagent"));
         addMsg("agent-1", "agent 会话消息 needle-hidden", 700);
+        XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "session_kind", "agent"));
         XX_TEST_EXPECT_TRUE(store.setMetaText("agent-1", "agent_type", "agentxx.agent_task"));
 
         auto all = store.listSessions();
-        XX_TEST_EXPECT_EQ(all.size(), size_t{1});
-        if (all.size() == 1) {
-            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"main-1"});
-            XX_TEST_EXPECT_EQ(all[0].title, std::string{"改过的标题"});
-            XX_TEST_EXPECT_EQ(all[0].lastActiveMs, int64_t{500});
+        XX_TEST_EXPECT_EQ(all.size(), size_t{2});
+        if (all.size() == 2) {
+            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"agent-1"});
+            XX_TEST_EXPECT_EQ(all[1].sessionId, std::string{"main-1"});
+            XX_TEST_EXPECT_EQ(all[1].title, std::string{"改过的标题"});
+            XX_TEST_EXPECT_EQ(all[1].lastActiveMs, int64_t{500});
         }
         auto page = store.listSessionsPage(0, "", 10);
-        XX_TEST_EXPECT_EQ(page.totalCount, uint64_t{1});
-        XX_TEST_EXPECT_EQ(page.sessions.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(page.totalCount, uint64_t{2});
+        XX_TEST_EXPECT_EQ(page.sessions.size(), size_t{2});
         XX_TEST_EXPECT_FALSE(page.hasMore);
-        XX_TEST_EXPECT_EQ(store.searchSessions("needle-hidden").size(), size_t{0});
+        // 子代理会话不参与列表检索; 根会话照常命中
+        auto hiddenHits = store.searchSessions("needle-hidden");
+        XX_TEST_EXPECT_EQ(hiddenHits.size(), size_t{1});
+        if (hiddenHits.size() == 1) {
+            XX_TEST_EXPECT_EQ(hiddenHits[0].info.sessionId, std::string{"agent-1"});
+        }
         {
             auto hits = store.searchSessions("改过的标题");
             XX_TEST_EXPECT_EQ(hits.size(), size_t{1});
@@ -1175,12 +1182,15 @@ static TestResult testSessionListIndex() {
         XX_TEST_EXPECT_FALSE(fs::exists(listDb));
         SessionStore store(root);
         auto         all = store.listSessions();
-        XX_TEST_EXPECT_EQ(all.size(), size_t{1});
-        if (all.size() == 1) {
-            XX_TEST_EXPECT_EQ(all[0].sessionId, std::string{"main-1"});
-            XX_TEST_EXPECT_EQ(all[0].title, std::string{"改过的标题"});
-            XX_TEST_EXPECT_EQ(all[0].lastActiveMs, int64_t{500});
+        XX_TEST_EXPECT_EQ(all.size(), size_t{2});
+        bool sawMainRebuilt = false;
+        for (const auto& item : all) {
+            if (item.sessionId == "main-1" && item.title == "改过的标题"
+                && item.lastActiveMs == 500) {
+                sawMainRebuilt = true;
+            }
         }
+        XX_TEST_EXPECT_TRUE(sawMainRebuilt);
         XX_TEST_EXPECT_TRUE(fs::exists(listDb));
         // 重建后行数不变 (隐藏会话仍在索引里)
         auto rows = SessionListDb{root}.loadAll();

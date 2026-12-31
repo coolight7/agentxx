@@ -122,7 +122,6 @@ asio::awaitable<void> test_host_registry() {
 /// agent)
 /// - 子代理使用独立 AgentContext (配置为轻量: 不建 MCP 连接)
 /// - 输出 = 模拟 LLM 响应; 子代理节点运行后回收 (registry 仅剩 root)
-/// - agent.progress / agent.done 事件发布
 asio::awaitable<void> test_host_spawn_e2e() {
     auto sim     = startDaSimServer();
     auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
@@ -138,24 +137,7 @@ asio::awaitable<void> test_host_spawn_e2e() {
     auto                                       host = agentxx::agent::AgentHost::create(hostCfg);
     std::shared_ptr<agentxx::agent::CodeAgent> agent;
     std::expected<agentxx::events::RespSubagentBatch, std::string> resp;
-    std::atomic<int>                                               progressCount{0};
-    std::atomic<int>                                               doneCount{0};
     std::atomic<bool>                                              finished{false};
-
-    host->hostBus()
-        ->get<agentxx::events::EventHostProgress>(agentxx::events::HostTopic::AgentProgress)
-        .subscribe([&](const agentxx::events::EventHostProgress& e) -> asio::awaitable<void> {
-            if (e.kind == "token") {
-                progressCount++;
-            }
-            co_return;
-        });
-    host->hostBus()
-        ->get<agentxx::events::EventHostDone>(agentxx::events::HostTopic::AgentDone)
-        .subscribe([&](const agentxx::events::EventHostDone&) -> asio::awaitable<void> {
-            doneCount++;
-            co_return;
-        });
 
     asio::co_spawn(
         *io,
@@ -207,9 +189,6 @@ asio::awaitable<void> test_host_spawn_e2e() {
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
     XX_TEST_EXPECT_TRUE(host->registry().contains("root"));
     XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
-    // 进度与结束事件
-    XX_TEST_EXPECT_TRUE(progressCount.load() > 0);
-    XX_TEST_EXPECT_EQ(doneCount.load(), 1);
 
     co_return;
 }

@@ -18,8 +18,8 @@
 ///     与 LLM 输入 (模型未声明该类型时正文里补未投递说明); 超过 5 个报参数错误
 /// 11. agent 类型模板: 代码登记的模板带系统提示词 (新会话用它); 未知 agent_type
 ///     在工具参数校验与主程序两侧都被拒绝并列出可用名
-/// 12. 运行进度事件: agent 会话的流式片段经主程序总线作为 token 进度发布,
-///     每轮结束发 turn_end, 驱动循环退出后发一条 agent.done
+/// 12. 会话事件: agent 会话能被关注, 收到同步与流式 delta / 轮次结果;
+///     运行中能经线协议取消; 能收到待处理中断列表并在线应答
 /// 13. 平级存储与全局会话表: agent 会话落在 {会话存储根}/{会话 id}, 只登记在 list.db
 ///     (kind=agent) 不进会话列表; 从这个 agent 会话的 agent 再建立会话也落同一层
 #include "agentxx-test/fixtures/bounded_wait.h"
@@ -414,7 +414,7 @@ asio::awaitable<void> test_agent_session_interrupted_next_step() {
                 }
 
                 // 目标会话对象 (看待注入输入)
-                auto node = fx.host->registry().get(item.agentId);
+                auto node = firstAgentSessionNode(fx.host);
                 XX_TEST_EXPECT_TRUE(node != nullptr && node->agent != nullptr);
                 auto subSession
                     = (node && node->agent) ? node->agent->getContext()->getSession(aId) : nullptr;
@@ -441,7 +441,7 @@ asio::awaitable<void> test_agent_session_interrupted_next_step() {
                 // 没有新开轮次: 模型请求数不变
                 XX_TEST_EXPECT_EQ(g_da_sim_request_count.load(), requestsBefore);
                 if (subSession) {
-                    XX_TEST_EXPECT_EQ(subSession->pendingInputCount("agent"), size_t{1});
+                    XX_TEST_EXPECT_EQ(subSession->pendingInputCount(), size_t{1});
                 }
                 {
                     const auto info = co_await queryData(tools.query, aId, "info");
@@ -611,7 +611,7 @@ asio::awaitable<void> test_agent_session_next_step_while_running() {
                 bool gotPendingInput = false;
                 if (subSession) {
                     gotPendingInput = co_await asWaitUntil(
-                        [&] { return subSession->pendingInputCount("agent") >= 1; },
+                        [&] { return subSession->pendingInputCount() >= 1; },
                         2000
                     );
                 }
@@ -717,9 +717,13 @@ asio::awaitable<void> test_agent_session_cancel_pauses_queue() {
                 XX_TEST_EXPECT_TRUE(subSession != nullptr);
 
                 // 运行期间再往队列里放一条输入 (暂停后它要留在队列里)
-                XX_TEST_EXPECT_TRUE(
-                    fx.host->submitAgentSessionInput(aId, "queued message", "test", false)
-                );
+                auto hostEp = fx.host->endpoint();
+                auto agentEp = hostEp ? hostEp->findAgentEndpoint("root") : nullptr;
+                auto runtime = agentEp ? agentEp->findSession(aId) : nullptr;
+                XX_TEST_EXPECT_TRUE(runtime != nullptr);
+                if (runtime) {
+                    XX_TEST_EXPECT_TRUE(runtime->submitTurnInput("queued message", "test", false));
+                }
 
                 // 取消当前轮
                 auto cancelRes = co_await tools.cancel->execute_async(
@@ -1509,7 +1513,7 @@ asio::awaitable<void> test_agent_session_restart_restores_interrupt() {
                     XX_TEST_EXPECT_TRUE(fx.host->interrupts().pendingList().empty());
 
                     // 源会话展示历史里的等待提示更新为已处理
-                    auto node = fx.host->registry().get(item.agentId);
+                    auto node = firstAgentSessionNode(fx.host);
                     bool sawHandled = false;
                     if (node && node->agent) {
                         auto sess = node->agent->getContext()->getSession(pending1->sessionId);
@@ -2086,9 +2090,9 @@ asio::awaitable<void> test_agent_session_agent_type_templates() {
     co_return;
 }
 
-/// 12. 运行进度事件: agent 会话的流式片段作为 token 进度发布, 每轮结束发 turn_end,
-///     驱动循环退出后发一条 agent.done (agentId 为会话节点, parentAgentId 为创建者)
-asio::awaitable<void> test_agent_session_progress_events() {
+/// 12. agent 会话经会话运行时推送会话事件: 关注后收到同步与流式 delta / 轮次结果;
+///     运行中能经线协议取消; 中断能收到待处理列表并在线应答应答
+asio::awaitable<void> test_agent_session_wire_events() {
     auto sim     = startDaSimServer();
     auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
     g_da_sim_response_content     = "SIM";
@@ -2097,110 +2101,207 @@ asio::awaitable<void> test_agent_session_progress_events() {
     g_da_sim_fail_count           = 0;
     g_da_sim_tool_calls_remaining = -1;
     g_da_sim_requests.clear();
-    g_da_sim_response_script = std::vector<Json>{scriptText("PROGRESS ANSWER")};
+    g_da_sim_response_script = std::vector<Json>{
+        scriptText("FIRST ANSWER"),
+        scriptText("SECOND ANSWER"),
+        scriptText("CANCEL ME"),
+        scriptToolCall("HIL_PRE", "call_h1", "agentxx_share_store", storeNewArgs("wire-hil")),
+        scriptText("WIRE_HIL_FINAL"),
+    };
 
-    auto              io = std::make_shared<asio::io_context>();
-    std::atomic<bool> finished{false};
-    auto              call = std::make_shared<RunCall>();
+    agentxx::test::EndpointIoScope endpointIoScope;
+    auto                          cfg = makeSimConfig(baseUrl);
+    // 工具调用前发起重复调用确认 (HIL 中断)
+    cfg->toolcallRepeatCheckThreshold = 1;
+    auto agent                        = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+    co_await agent->init();
+    auto fx = agentxx::test::EndpointFixture::create(agent);
+    XX_TEST_EXPECT_TRUE(fx != nullptr && fx->host() != nullptr);
+    fx->hello();
+    const auto ex  = co_await asio::this_coro::executor;
+    auto       ctx = agent->getContext();
 
-    // 进度 / 结束事件都在容器总线的 io 线程上收, 与用例协程同一条线程
-    std::string tokenText;
-    std::string progressAgentId;
-    std::string progressParentId;
-    std::string doneAgentId;
-    std::string doneParentAgentId;
-    std::string nodeAgentId;
-    int         tokenCount    = 0;
-    int         turnEndCount  = 0;
-    int         doneCount     = 0;
-    bool        doneHasError  = true;
+    // ---- 阶段 A: 建立一个 agent 会话, 拿到会话 id ----
+    agentxx::events::RespAgentRun firstResp;
+    co_await fx->awaitPumping<int>([&]() -> asio::awaitable<int> {
+        agentxx::events::ReqAgentRun req;
+        req.agentType       = "agentxx.agent_task";
+        req.message         = "first message";
+        req.callerSessionId = "parent-session";
+        firstResp           = co_await fx->host()->runAgentSession(std::move(req), ctx);
+        co_return 1;
+    });
+    XX_TEST_EXPECT_FALSE(firstResp.hasError);
+    XX_TEST_EXPECT_TRUE(contains(firstResp.content, "FIRST ANSWER"));
+    const std::string aId = firstResp.agentSessionId;
+    XX_TEST_EXPECT_FALSE(aId.empty());
+    if (aId.empty()) {
+        g_da_sim_response_script = std::vector<Json>{};
+        co_return;
+    }
+    {
+        auto agentEp = fx->endpoint()->findAgentEndpointForTest("root");
+        XX_TEST_EXPECT_TRUE(agentEp != nullptr);
+        auto rt = agentEp ? agentEp->findSession(aId) : nullptr;
+        XX_TEST_EXPECT_TRUE(rt != nullptr);
+        if (rt) {
+            XX_TEST_EXPECT_TRUE(rt->sessionKind() == agentxx::agent::SessionKind::Subagent);
+            XX_TEST_EXPECT_EQ(rt->agentType(), std::string{"agentxx.agent_task"});
+            XX_TEST_EXPECT_TRUE(rt->hasOwnAgent());
+        }
+    }
 
-    asio::co_spawn(
-        *io,
-        keepAliveRun(
-            [&]() -> asio::awaitable<void> {
-                auto fx = co_await buildHost(io, baseUrl, nullptr, nullptr);
-                XX_TEST_EXPECT_TRUE(fx.host != nullptr && fx.ctx != nullptr);
-                if (!fx.host || !fx.ctx) {
-                    finished = true;
-                    co_return;
-                }
-                fx.host->hostBus()
-                    ->get<agentxx::events::EventHostProgress>(
-                        agentxx::events::HostTopic::AgentProgress
-                    )
-                    .subscribe(
-                        [&](const agentxx::events::EventHostProgress& e)
-                            -> asio::awaitable<void> {
-                            progressAgentId  = e.agentId;
-                            progressParentId = e.parentAgentId;
-                            if (e.kind == "token") {
-                                ++tokenCount;
-                                tokenText += e.data;
-                            } else if (e.kind == "turn_end") {
-                                ++turnEndCount;
-                            }
-                            co_return;
-                        }
-                    );
-                fx.host->hostBus()
-                    ->get<agentxx::events::EventHostDone>(agentxx::events::HostTopic::AgentDone)
-                    .subscribe([&](const agentxx::events::EventHostDone& e)
-                                   -> asio::awaitable<void> {
-                        ++doneCount;
-                        doneAgentId       = e.agentId;
-                        doneParentAgentId = e.parentAgentId;
-                        doneHasError      = e.hasError;
-                        co_return;
-                    });
-
-                auto tools = toolsOf(fx);
-                spawnRun(
-                    io,
-                    tools.run,
-                    Json{
-                        {"message", "progress please"},
-                        {"sessionId", "parent-session"},
-                        {"tool_call_id", "call_progress"},
-                    },
-                    call
-                );
-                const bool ran = co_await asWaitUntil([&] { return call->done->load(); }, 8000);
-                XX_TEST_EXPECT_TRUE(ran);
-                // 结束事件在驱动循环退出之后才投到容器总线: 等它送到
-                const bool gotDone = co_await asWaitUntil([&] { return doneCount >= 1; }, 3000);
-                XX_TEST_EXPECT_TRUE(gotDone);
-                auto node = firstAgentSessionNode(fx.host);
-                if (node) {
-                    nodeAgentId = node->agentId;
-                }
-                finished = true;
-            }
-        ),
-        asio::detached
+    // ---- 阶段 B: 关注会话 -> 收到同步; 再跑一轮 -> 收到流式 delta 与轮次结果 ----
+    fx->focus(aId, /*historyTail=*/0);
+    auto sync = co_await fx->waitFor<agentxx::agent::WireSyncPayload>(
+        [&](const agentxx::agent::WireSyncPayload& payload) {
+            return payload.agentId == "root" && payload.sessionId == aId;
+        },
+        3000
     );
-    pumpIoUntil(io, finished);
+    XX_TEST_EXPECT_HAS_VALUE(sync);
 
-    XX_TEST_EXPECT_TRUE(*call->status == static_cast<int>(agentxx::util::ToolStatus::Ok));
-    XX_TEST_EXPECT_TRUE(contains(*call->text, "PROGRESS ANSWER"));
-    XX_TEST_EXPECT_FALSE(nodeAgentId.empty());
-    // 流式片段: 逐片 token 进度拼起来就是本轮正文
-    XX_TEST_EXPECT_TRUE(tokenCount > 0);
-    XX_TEST_EXPECT_TRUE(contains(tokenText, "PROGRESS ANSWER"));
-    XX_TEST_EXPECT_EQ(turnEndCount, 1);
-    XX_TEST_EXPECT_EQ(doneCount, 1);
-    XX_TEST_EXPECT_FALSE(doneHasError);
-    XX_TEST_EXPECT_EQ(progressAgentId, nodeAgentId);
-    XX_TEST_EXPECT_EQ(progressParentId, std::string{"root"});
-    XX_TEST_EXPECT_EQ(doneAgentId, nodeAgentId);
-    XX_TEST_EXPECT_EQ(doneParentAgentId, std::string{"root"});
+    agentxx::events::RespAgentRun secondResp;
+    co_await fx->awaitPumping<int>([&]() -> asio::awaitable<int> {
+        agentxx::events::ReqAgentRun req;
+        req.agentSessionId  = aId;
+        req.message         = "second question";
+        req.callerSessionId = "parent-session";
+        secondResp          = co_await fx->host()->runAgentSession(std::move(req), ctx);
+        co_return 1;
+    });
+    XX_TEST_EXPECT_FALSE(secondResp.hasError);
+    XX_TEST_EXPECT_TRUE(contains(secondResp.content, "SECOND ANSWER"));
+    {
+        auto turnResult = co_await fx->waitFor<agentxx::agent::WireTurnResult>(
+            [&](const agentxx::agent::WireTurnResult& r) {
+                return r.agentId == "root" && r.sessionId == aId;
+            },
+            5000
+        );
+        XX_TEST_EXPECT_HAS_VALUE(turnResult);
+        if (turnResult) {
+            XX_TEST_EXPECT_FALSE(turnResult->hasError);
+        }
+        co_await fx->sleepFor(std::chrono::milliseconds{30});
+        bool        sawTurnEnd = false;
+        std::string tokenText;
+        for (;;) {
+            auto msg = fx->take();
+            if (!msg.has_value()) {
+                break;
+            }
+            if (const auto* d = std::get_if<agentxx::agent::WireDelta>(&*msg)) {
+                if (d->agentId == "root" && d->sessionId == aId) {
+                    if (d->type == agentxx::agent::WireDelta::Type::TextToken) {
+                        tokenText += d->text;
+                    } else if (d->type == agentxx::agent::WireDelta::Type::TurnEnd) {
+                        sawTurnEnd = true;
+                    }
+                }
+            }
+        }
+        XX_TEST_EXPECT_TRUE(sawTurnEnd);
+        XX_TEST_EXPECT_TRUE(contains(tokenText, "SECOND ANSWER"));
+    }
+
+    // ---- 阶段 C: 运行中经线协议取消当前轮 ----
+    {
+        g_da_sim_delay_ms          = 300;
+        const int requestsBefore   = g_da_sim_request_count.load();
+        agentxx::events::RespAgentRun cancelResp;
+        auto cancelDone = std::make_shared<bool>(false);
+        asio::co_spawn(
+            ex,
+            [&]() -> asio::awaitable<void> {
+                agentxx::events::ReqAgentRun req;
+                req.agentSessionId  = aId;
+                req.message         = "cancel me";
+                req.callerSessionId = "parent-session";
+                cancelResp = co_await fx->host()->runAgentSession(std::move(req), ctx);
+                *cancelDone = true;
+                co_return;
+            },
+            asio::detached
+        );
+        const bool inFlight = co_await fx->waitUntil(
+            [&] { return g_da_sim_request_count.load() > requestsBefore; },
+            5000
+        );
+        XX_TEST_EXPECT_TRUE(inFlight);
+        g_da_sim_delay_ms = 0;
+        fx->cancel(aId);
+        const bool done = co_await fx->waitUntil([&] { return *cancelDone; }, 8000);
+        XX_TEST_EXPECT_TRUE(done);
+        XX_TEST_EXPECT_TRUE(cancelResp.canceled);
+        XX_TEST_EXPECT_TRUE(contains(cancelResp.errorMessage, "Canceled"));
+    }
+
+    // ---- 阶段 D: 运行中触发 HIL 中断 -> 收到待处理中断列表 -> 在线应答应答 ----
+    {
+        agentxx::events::RespAgentRun hilResp;
+        auto hilDone = std::make_shared<bool>(false);
+        asio::co_spawn(
+            ex,
+            [&]() -> asio::awaitable<void> {
+                agentxx::events::ReqAgentRun req;
+                req.agentSessionId  = aId;
+                req.message         = "trigger interrupt";
+                req.callerSessionId = "parent-session";
+                hilResp = co_await fx->host()->runAgentSession(std::move(req), ctx);
+                *hilDone = true;
+                co_return;
+            },
+            asio::detached
+        );
+        auto pending = co_await fx->waitFor<agentxx::agent::WirePendingInterrupts>(
+            [&](const agentxx::agent::WirePendingInterrupts& list) {
+                for (const auto& item : list.items) {
+                    if (item.sessionId == aId) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            8000
+        );
+        XX_TEST_EXPECT_HAS_VALUE(pending);
+        int64_t interruptId = 0;
+        if (pending) {
+            for (const auto& item : pending->items) {
+                if (item.sessionId == aId) {
+                    XX_TEST_EXPECT_EQ(item.agentId, std::string{"root"});
+                    XX_TEST_EXPECT_EQ(item.agentType, std::string{"agentxx.agent_task"});
+                    interruptId = item.interruptId;
+                    break;
+                }
+            }
+        }
+        XX_TEST_EXPECT_TRUE(interruptId > 0);
+        XX_TEST_EXPECT_FALSE(*hilDone);
+
+        fx->drain();
+        agentxx::agent::WireInterruptResponse answer;
+        answer.agentId     = "root";
+        answer.sessionId   = aId;
+        answer.interruptId = interruptId;
+        answer.result      = Json{{"allow", "true"}};
+        answer.reqId       = fx->nextReqId();
+        fx->send(agentxx::agent::WireMessage{std::move(answer)});
+
+        const bool done = co_await fx->waitUntil([&] { return *hilDone; }, 10000);
+        XX_TEST_EXPECT_TRUE(done);
+        XX_TEST_EXPECT_FALSE(hilResp.hasError);
+        XX_TEST_EXPECT_TRUE(contains(hilResp.content, "WIRE_HIL_FINAL"));
+        XX_TEST_EXPECT_TRUE(fx->host()->interrupts().pendingList().empty());
+    }
 
     g_da_sim_response_script = std::vector<Json>{};
     co_return;
 }
 
-/// 13. 平级存储与全局会话表: agent 会话与主会话同层, 只登记在 list.db 不进会话列表;
-///     从 agent 会话的 agent 再建立 agent 会话也落同一层
+/// 13. 平级存储与全局会话表: agent 会话与主会话同层, 只登记在 list.db (kind=subagent)
+///     不进会话列表; 从 agent 会话的 agent 再建立 agent 会话也落同一层
 asio::awaitable<void> test_agent_session_flat_store_and_list() {
 #if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
@@ -2274,7 +2375,7 @@ asio::awaitable<void> test_agent_session_flat_store_and_list() {
                                     / "session.db";
                 XX_TEST_EXPECT_TRUE(std::filesystem::exists(dbFile, ec));
 
-                // 普通会话列表不包含 agent 会话; list.db 里有一条 kind=agent 的行
+                // 普通会话列表不包含 agent 会话; list.db 里有一条 kind=subagent 的行
                 {
                     agentxx::agent::SessionStore store{storeRoot, /*enableWriterLease=*/false};
                     for (const auto& item : store.listSessions()) {
@@ -2285,7 +2386,7 @@ asio::awaitable<void> test_agent_session_flat_store_and_list() {
                     auto rows = agentxx::agent::SessionListDb{storeRoot}.loadAll();
                     if (rows) {
                         for (const auto& row : *rows) {
-                            if (row.sessionId == *firstId && row.kind == "agent"
+                            if (row.sessionId == *firstId && row.kind == "subagent"
                                 && row.agentType == "agentxx.agent_task") {
                                 indexHasAgentRow = true;
                             }
@@ -2340,7 +2441,7 @@ asio::awaitable<void> test_agent_session_flat_store_and_list() {
                     auto rows = agentxx::agent::SessionListDb{storeRoot}.loadAll();
                     if (rows) {
                         for (const auto& row : *rows) {
-                            if (row.sessionId == *nestedId && row.kind == "agent") {
+                            if (row.sessionId == *nestedId && row.kind == "subagent") {
                                 nestedIndexHasRow = true;
                             }
                         }
@@ -2382,7 +2483,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_root_session_restart_restores_interrupt();
         co_await test_agent_session_run_attachments();
         co_await test_agent_session_agent_type_templates();
-        co_await test_agent_session_progress_events();
+        co_await test_agent_session_wire_events();
         co_await test_agent_session_flat_store_and_list();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_session suite exception: " << e.what() << std::endl;

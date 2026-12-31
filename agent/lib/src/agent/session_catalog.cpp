@@ -282,8 +282,8 @@ void SessionCatalog::fillStoreBytes(const SessionListDb::Row& row, SessionInfo& 
 std::vector<SessionInfo> SessionCatalog::listSessions() {
     std::vector<SessionInfo> out;
     for (const auto& row : listRows()) {
-        if (!row.kind.empty()) {
-            // agent 会话与一次性子代理会话只登记, 不进会话列表
+        if (row.kind == SessionListDb::kKindSubagent) {
+            // 派生会话 (subagent) 只登记在索引里, 不进默认会话列表
             continue;
         }
         SessionInfo info;
@@ -311,7 +311,7 @@ SessionStore::SessionListPage
     SessionStore::SessionListPage page;
     std::vector<SessionListDb::Row> rows;
     for (auto& row : listRows()) {
-        if (row.kind.empty()) {
+        if (row.kind != SessionListDb::kKindSubagent) {
             rows.push_back(std::move(row));
         }
     }
@@ -361,8 +361,8 @@ std::vector<SessionStore::SessionSearchHit>
     const auto loweredKey = asciiLower(keyword);
 
     for (const auto& row : listRows()) {
-        if (!row.kind.empty()) {
-            // 只在普通会话里检索 (agent 会话与子代理会话不进会话列表)
+        if (row.kind == SessionListDb::kKindSubagent) {
+            // 只在根会话里检索 (派生会话不进会话列表)
             continue;
         }
         SessionStore::SessionSearchHit hit;
