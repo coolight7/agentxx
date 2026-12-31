@@ -1250,6 +1250,27 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(flagTool->autoSummaryOutput);
                 XX_TEST_EXPECT_TRUE(flagTool->supportsParallel);
                 XX_TEST_EXPECT_TRUE(flagTool->repeatCallCheck);
+                // 两个启动方式位都未置位 = both
+                XX_TEST_EXPECT_TRUE(flagTool->launchMode == agentxx::tools::LaunchMode::Both);
+                XX_TEST_EXPECT_EQ(
+                    flagTool->extra.at("launchMode"),
+                    std::string{"both"}
+                );
+            }
+            // 启动方式位: synchronousOnly / asynchronousOnly 转成 XXToolBase 的启动方式
+            auto syncOnlyTool = ctx->toolRegistry->find("js_sync_only_probe");
+            XX_TEST_EXPECT_TRUE(syncOnlyTool != nullptr);
+            if (syncOnlyTool) {
+                XX_TEST_EXPECT_TRUE(
+                    syncOnlyTool->launchMode == agentxx::tools::LaunchMode::SynchronousOnly
+                );
+            }
+            auto asyncOnlyTool = ctx->toolRegistry->find("js_async_only_probe");
+            XX_TEST_EXPECT_TRUE(asyncOnlyTool != nullptr);
+            if (asyncOnlyTool) {
+                XX_TEST_EXPECT_TRUE(
+                    asyncOnlyTool->launchMode == agentxx::tools::LaunchMode::AsynchronousOnly
+                );
             }
             // 默认超时 (timeoutMs: 120): 工具跑 1s, 主程序按超时失败收尾
             auto cancelTool = ctx->toolRegistry->find("js_cancel_probe");

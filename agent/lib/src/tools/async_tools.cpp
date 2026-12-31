@@ -129,6 +129,29 @@ bool creatorHasTool(
     return ctx->toolRegistry && ctx->toolRegistry->contains(toolName);
 }
 
+/// 目标工具的启动方式: 创建者身上的内置工具或动态注册工具
+/// - 找不到工具时按 `Both`: 工具是否存在由调用方单独检查并报错
+LaunchMode targetToolLaunchMode(
+    const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
+    std::string_view                                     toolName
+) {
+    if (!ctx || toolName.empty()) {
+        return LaunchMode::Both;
+    }
+    if (ctx->engine.lock()) {
+        if (auto it = agentxx::util::findByNameIgnoreCase(ctx->builtinToolIndex, toolName);
+            it != ctx->builtinToolIndex.end() && it->second != nullptr) {
+            return launchModeOf(*it->second);
+        }
+    }
+    if (ctx->toolRegistry) {
+        if (auto tool = ctx->toolRegistry->find(toolName)) {
+            return tool->launchMode;
+        }
+    }
+    return LaunchMode::Both;
+}
+
 /// 单条任务详情 (任务表 JSON → 文本)
 /// - `withResult=false`: 不带 `result:` 段 (结果正文已经进过会话, 再贴一遍就是重复)
 std::string renderEntryDetail(const Json& entry, bool withResult = true) {
@@ -352,7 +375,8 @@ AsyncRunTool::AsyncRunTool(std::weak_ptr<agentxx::agent::AgentContext> in_agentC
         /*canDelayLoad=*/false,
         /*maxRetry=*/0,
         /*repeatCallCheck=*/false,
-        /*supportsParallel=*/false
+        /*supportsParallel=*/false,
+        /*launchMode=*/LaunchMode::SynchronousOnly
     ) {}
 
 neograph::ChatTool AsyncRunTool::get_definition() const {
@@ -426,12 +450,12 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     if (toolName.empty()) {
         throw std::invalid_argument{"Arg `tool` is required and must be a non-empty string"};
     }
-    // 只拦"把本工具自己套进去": 那样只会变成无意义的递归, 且外层立即返回、内层再提交一条
-    // 同样的任务, 模型看不到任何有用信息。其余工具 (含其他后台任务管理工具、内置工具、
-    // 插件工具、子代理) 都允许异步启动
-    if (toolName == get_name()) {
+    // 启动方式: 只允许直接调用的工具 (`synchronous_only`, 本工具自己就是)
+    // 不能放后台; 这是参数错误, 在权限询问之前拒绝并说明原因
+    if (targetToolLaunchMode(state.ctx, toolName) == LaunchMode::SynchronousOnly) {
         throw std::invalid_argument{fmt::format(
-            "Arg `tool` must not be `{}` itself (that only nests the same call)",
+            "Arg `tool`: `{}` can only be called directly (`synchronous_only`) and cannot be "
+            "started in the background",
             toolName
         )};
     }
@@ -512,8 +536,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     spec.name           = label;
 
     // 普通工具: 内置/中间件工具 (图引擎持有) 与插件/动态注册工具都可以
-    // - `agentxx_agent_run` 不特殊处理: 后台执行时工具自己直接经总线请求容器,
-    //   参数与结果与直接调用一致
+    // - `agentxx_agent_run` 是普通的后台目标: 启动方式为 `asynchronous_only`, 只阻止直接调用
     if (!creatorHasTool(state.ctx, toolName)) {
         throw std::invalid_argument{fmt::format(
             "tool `{}` is not available to this agent (not a built-in tool and not in the "

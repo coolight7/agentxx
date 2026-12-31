@@ -309,19 +309,19 @@ Useful for passing large content between tool calls without repeating it in mess
           "agentxx_agent_run",
           ToolPrompt{
               .depict =
-                  R"_(Run a message on an agent session; the call returns when the turn that includes the message finishes.
-The agent session keeps its own message context, so it cannot see this conversation; its final text reply becomes this tool's result.
+                  R"_(Run a message on an agent session and return when the turn that includes the message finishes.
+This tool is asynchronous-only: a direct call fails. Start it with `agentxx_async_run` (`tool:"agentxx_agent_run"`, the arguments below in `args`); the background task runs the agent session and its result arrives later as an input starting with `[Event] agentxx.agent.async.done`.
+The agent session keeps its own message context, so it cannot see this conversation; its final text reply becomes the task result.
 
 ## Notes
-- This call waits for the session to finish: the caller turn pauses until the reply comes back.
 - Pass `agentSessionId` (from a previous result's `[agent session: <id>]` line) to continue that agent session; omit it to start a new session.
 - A session that is already idle starts a new turn for this message. While the target is running or waiting for an interrupt, the message is delivered as next-step input: it joins the context at the next model call instead of starting a new turn.
 - A session that has its own session storage returns a result ending with `[agent session: <id>]`; pass that id as `agentSessionId` to continue it. Without session storage the id still works while the session is alive in memory.
 - The agent session always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
 - `agent_type` selects the agent template (default `agentxx.agent_task`; see the enum values in the parameter description). Built-in templates are named `agentxx.<name>`; plugin-provided templates are named `plugin.<plugin name>.<name>`.
 - `attachments` sends media files (images, audio, video) with the message: local absolute paths or http(s) URLs, at most 5. A file is delivered only when the target session's model declares that input type.
-- To run it in the background instead, call `agentxx_async_run` with `tool:"agentxx_agent_run"` and the same arguments; the result then arrives later as an input starting with `[Event] agentxx.agent.async.done`.
-- Use `agentxx_agent_query` to inspect a session and `agentxx_agent_cancel` to stop its running turn.)_",
+- Use `agentxx_agent_query` to inspect a session and `agentxx_agent_cancel` to stop its running turn.
+- Use the background task tools (`agentxx_async_query` / `agentxx_async_await` / `agentxx_async_manager`) to follow, wait for or cancel the background task.)_",
               .args =
                   {
                       {"agentSessionId",
@@ -407,8 +407,8 @@ The agent session keeps its own message context, so it cannot see this conversat
 
 ## When to use
 - The call takes long (a slow command, a big search, a long fetch) and you want to keep working instead of blocking the turn.
-- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_agent_run`. `args` is exactly what you would pass to that tool.
-- The only tool you cannot start in the background is `agentxx_async_run` itself.
+- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_agent_run`. `args` is exactly what you would pass to that tool. `agentxx_agent_run` can only be started here: its direct call fails.
+- Tools declared `synchronous_only` (for example `agentxx_async_run` itself) cannot be started in the background: such a call is rejected with a parameter error, so call those tools directly.
 - `args` is handed to that tool unchanged.
 
 ## What happens to the result
@@ -433,7 +433,7 @@ The agent session keeps its own message context, so it cannot see this conversat
               .args =
                   {
                       {"tool",
-                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_agent_run`). `agentxx_async_run` itself is rejected."},
+                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_agent_run`), except tools declared `synchronous_only` (such as `agentxx_async_run` itself)."},
                       {"args",
                        "Argument object for that tool, passed through unchanged (same schema as calling it directly)."},
                       {"notify",

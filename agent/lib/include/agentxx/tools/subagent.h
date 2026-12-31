@@ -77,7 +77,8 @@ public:
 
     AgentSessionToolBase(
         std::string_view                            in_nodeName,
-        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
+        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
+        LaunchMode                                  in_launchMode = LaunchMode::Both
     );
 
 protected:
@@ -90,13 +91,18 @@ protected:
 };
 
 /// `agentxx_agent_run`: 在 agent 会话上跑一条 user 消息
+/// - 只能经 `agentxx_async_run` 启动 (启动方式 `AsynchronousOnly`): 模型直接调用由执行层
+///   返回失败结果, 不执行; 后台任务里照常调用
 /// - `agentSessionId` 空 = 新建会话; 非空 = 在该会话上继续 (内存没有则从会话库加载)
 /// - `agent_type` 选 agent 模板 (缺省 `agentxx.agent_task`)
 /// - 工具等这条消息所属的轮次跑完才返回; 结果末尾附 `[agent session: <id>]`
 class AgentRunTool : public AgentSessionToolBase {
 public:
 
-    using AgentSessionToolBase::AgentSessionToolBase;
+    AgentRunTool(
+        std::string_view                            in_nodeName,
+        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
+    );
 
     std::string get_name() const override;
     neograph::ChatTool get_definition() const override;

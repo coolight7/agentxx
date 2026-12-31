@@ -58,6 +58,19 @@ agentxx::util::ToolResult mapPluginOpResult(pluginxx::PluginOpResult result) {
     return toolResult;
 }
 
+/// 插件工具 flags 里的启动方式位 → `XXToolBase` 的启动方式
+/// - 两个位都没置位 = `Both` (插件不改代码即保持直接调用与放后台都可以)
+/// - 同时置位时按 `SynchronousOnly` 处理 (保守: 不把工具放到后台)
+agentxx::tools::LaunchMode pluginToolLaunchMode(int32_t flags) {
+    if ((flags & AGENTXX_PLUGIN_TOOL_FLAG_SYNCHRONOUS_ONLY) != 0) {
+        return agentxx::tools::LaunchMode::SynchronousOnly;
+    }
+    if ((flags & AGENTXX_PLUGIN_TOOL_FLAG_ASYNCHRONOUS_ONLY) != 0) {
+        return agentxx::tools::LaunchMode::AsynchronousOnly;
+    }
+    return agentxx::tools::LaunchMode::Both;
+}
+
 } // namespace
 
 // =====================================================================
@@ -79,7 +92,8 @@ PluginTool::PluginTool(
         false,
         0,
         (spec.flags & AGENTXX_PLUGIN_TOOL_FLAG_REPEAT_CALL_CHECK) != 0,
-        (spec.flags & AGENTXX_PLUGIN_TOOL_FLAG_PARALLEL_SAFE) != 0
+        (spec.flags & AGENTXX_PLUGIN_TOOL_FLAG_PARALLEL_SAFE) != 0,
+        pluginToolLaunchMode(spec.flags)
     ),
     name_{spec.name.data ? spec.name.data : "", spec.name.size},
     description_{spec.description.data ? spec.description.data : "", spec.description.size},

@@ -699,6 +699,23 @@ if (SIDE === "client") {
     execute: () => ({ ok: true }),
   });
 
+  // ---- 工具 11b: 启动方式 (synchronousOnly / asynchronousOnly) ----
+  await agentxx.registerTool({
+    name: "js_sync_only_probe",
+    description: "JS plugin demo: synchronous-only tool (cannot be started with agentxx_async_run).",
+    parameters: {},
+    synchronousOnly: true,
+    execute: () => ({ ok: true }),
+  });
+
+  await agentxx.registerTool({
+    name: "js_async_only_probe",
+    description: "JS plugin demo: asynchronous-only tool (only starts through agentxx_async_run).",
+    parameters: {},
+    asynchronousOnly: true,
+    execute: () => ({ ok: true }),
+  });
+
   // ---- 工具 12: 协作式取消 (ctx.isCanceled() 轮询, 与 C++ SDK 同语义) ----
   // - 主程序取消 (会话取消 / timeoutMs 到点) 只置标记, 脚本不查就继续跑完
   let cancelProbeObservation = -1;

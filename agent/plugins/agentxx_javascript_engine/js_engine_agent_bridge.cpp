@@ -445,6 +445,7 @@ JSValue JsEngine::bridgeCall(
             // 与 C++ kit 的 tool 同一组可选项:
             // - timeoutMs: 本次调用的默认超时 (0 = 不限), 超时按普通失败结束
             // - autoSummary / parallelSafe / repeatCallCheck: 工具行为标志 (见 plugin_api.h)
+            // - synchronousOnly / asynchronousOnly: 启动方式 (都未声明 = 直接调用与放后台都可以)
             spec.default_timeout_ms = propInt64(ctx, specObj, "timeoutMs", 0);
             int32_t flags           = AGENTXX_PLUGIN_TOOL_FLAG_NONE;
             if (propBool(ctx, specObj, "autoSummary", false)) {
@@ -455,6 +456,12 @@ JSValue JsEngine::bridgeCall(
             }
             if (propBool(ctx, specObj, "repeatCallCheck", false)) {
                 flags |= AGENTXX_PLUGIN_TOOL_FLAG_REPEAT_CALL_CHECK;
+            }
+            if (propBool(ctx, specObj, "synchronousOnly", false)) {
+                flags |= AGENTXX_PLUGIN_TOOL_FLAG_SYNCHRONOUS_ONLY;
+            }
+            if (propBool(ctx, specObj, "asynchronousOnly", false)) {
+                flags |= AGENTXX_PLUGIN_TOOL_FLAG_ASYNCHRONOUS_ONLY;
             }
             spec.flags = flags;
             // 统一异步操作模型: 异步桥 (JS 线程完成时经通知器上报)

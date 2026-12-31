@@ -17,14 +17,16 @@ namespace tools {
 
 /// 运行一条后台任务 (`agentxx_async_run`)
 ///
-/// - 参数 `tool`（必填，**只有 `agentxx_async_run` 自己不允许** —— 套自己只会变成无意义
-///   的递归; 其余工具全部可用: 内置、插件/动态注册、其他后台任务管理工具）
+/// - 参数 `tool`（必填）：创建者身上可调用的工具（内置、插件/动态注册、其他后台任务
+///   管理工具、`agentxx_agent_run`）；启动方式为 `synchronous_only` 的工具（包括
+///   `agentxx_async_run` 自己）不能放后台，按参数错误拒绝
 /// - `args`（原样转交）+ `notify`（默认 true）+ `label` + `delayMs`（起跑延时，
 ///   未到之前一直算排队中）
 /// - `queueTimeoutMs`（排队超时，延时不计入）+ `runTimeoutMs`（运行超时，排队/延时不计入），
 ///   默认都是 0 = 不限制
 /// - `tool` 是任意已注册的工具名 (`agentxx_agent_run` 也一样), 统一走 `kind=tool`
 /// - 提交前按目标工具问一次权限（与前台同一套权限中间件）。
+/// - 本工具自己声明 `SynchronousOnly`: 只能直接调用，不能嵌套放后台。
 class AsyncRunTool : public XXToolBase {
 public:
 

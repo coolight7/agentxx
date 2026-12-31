@@ -13,7 +13,7 @@
 - [x] 第 1 步：`SessionRuntime` 支持自带 agent 与会话属性
 - [x] 第 2 步：统一会话创建入口（扩展 `ReqAgentRun`）
 - [x] 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
-- [ ] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
+- [x] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
 - [ ] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
 - [ ] 第 6 步：会话列表、线协议、旧数据不兼容与回收
 - [ ] 第 7 步：client 展示
@@ -78,6 +78,55 @@
   async_work async_tools plugin_sdk plugin_agent_runtime control_commands local_host_runtime
   session_sync summarization remote_agent agent toolcall_parallel cancel permission boundaries
   config_keys session_persistence storage_consistency` 全部通过
+
+## 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
+
+- 改动：
+  - `agent/lib/include/agentxx/tools/tool.h`、`agent/lib/src/tools/tool.cpp`：新增 `LaunchMode`
+    （`Both` / `SynchronousOnly` / `AsynchronousOnly`）与 `launchModeText` / `parseLaunchMode` /
+    `launchModeOf`；`XXToolBase` 构造参数末尾加 `launchMode` 并写 `extra["launchMode"]`
+    （`both` / `synchronous_only` / `asynchronous_only`）；`XXToolWrap` 同样传给基类
+  - `agent/lib/include/agentxx/tools/subagent.h`、`agent/lib/src/tools/subagent.cpp`：
+    `AgentSessionToolBase` 构造参数加 `launchMode`（默认 `Both`）；`AgentRunTool` 改为显式构造并取
+    `AsynchronousOnly`（`agentxx_agent_cancel` / `agentxx_agent_query` 保持 `Both`）
+  - `agent/lib/src/tools/async_tools.cpp`、`agent/lib/include/agentxx/tools/async_tools.h`：
+    `AsyncRunTool` 取 `SynchronousOnly`；`execute_async` 用 `targetToolLaunchMode` 拒绝目标为
+    `SynchronousOnly` 的工具（参数错误，写明不能放后台），取代原来自我嵌套的硬编码检查
+  - `agent/lib/src/nodes/toolcall.cpp`：`prepareToolCall` 对 `AsynchronousOnly` 工具直接返回失败结果
+    （提示改用 `agentxx_async_run`），不询问权限也不执行
+  - `agent/lib/include/agentxx/plugin/api/plugin_api.h`：`AgentxxPluginToolSpec::flags` 追加
+    `AGENTXX_PLUGIN_TOOL_FLAG_SYNCHRONOUS_ONLY (1 << 3)` 与
+    `AGENTXX_PLUGIN_TOOL_FLAG_ASYNCHRONOUS_ONLY (1 << 4)`（两个位都未置位 = both；同时置位按
+    synchronous 处理）
+  - `agent/lib/src/plugin/plugin_manager_adapters.cpp`：`PluginTool` 构造按 flags 转成
+    `XXToolBase` 的启动方式
+  - `agent/plugins/agentxx_javascript_engine/js_engine_agent_bridge.cpp`：JS `registerTool` 识别
+    `synchronousOnly` / `asynchronousOnly` 并置对应 flags（与 C++ kit 的启动方式声明同一份位）
+  - `agent/plugins/example_js/plugin.js`：新增 `js_sync_only_probe` / `js_async_only_probe` 演示工具
+  - `agent/lib/src/agent/prompt.cpp`：`agentxx_agent_run` 描述改为"只能经 `agentxx_async_run`
+    启动，直接调用失败"；`agentxx_async_run` 描述说明 `synchronous_only` 的工具不能放后台并被参数
+    错误拒绝
+  - 测试：
+    - `agent/test/core/test_async_tools.cpp`：更新 `test_start_errors` 对目标为 `agentxx_async_run`
+      的期望（`synchronous_only` 拒绝）；新增 `test_start_sync_only_target`（自定义
+      `SynchronousOnly` 工具：后台启动被拒、直接调用照常）
+    - `agent/test/plugin/test_plugins.cpp`：`js_flag_probe` / `js_sync_only_probe` /
+      `js_async_only_probe` 断言 `launchMode` 与 `extra["launchMode"]`
+    - `agent/test/core/test_agent_host.cpp`：模型侧用例改为 `agentxx_async_run` 或直接
+      `AgentHost::runAgentSession`：嵌套委派改为 `agentxx_async_run` + `agentxx_async_await`；
+      前台权限用例改为异步启动后等任务结束并断言任务结果；继承授权/工作目录、子代理内后台任务、
+      HIL 冒泡用例改为直接调 `runAgentSession`（子代理模型请求保持顺序确定）；新增
+      `test_host_agent_run_direct_call_rejected`（模型直接调用 `agentxx_agent_run` 被拒、不建会话）
+- 验证：`windows_debug_build.bat --quick` 通过；在 `agent/build/windows-debug/exec` 下运行
+  `agentxx_test --log-level warn agent_host async_tools async_work agent agent_session subagent_tool
+  event_subagent plugins plugin_runtime plugin_sdk plugin_bridge plugin_agent_runtime
+  plugin_example_runtime boundaries config_keys toolcall_parallel prompt_stability prompt_sources
+  prompt_stability_io assembly_snapshot assembly_snapshot_io tui_tool_header client_plugins
+  message_supplement interrupt_bus event_bridge session_persistence persist_semantics remote_agent
+  control_commands local_host_runtime session_sync jsonl_runner summarization` 全部通过
+- 说明：`test_agent_session` 与 `test_host_oneoff_subagent_not_stored` 仍在 C++ 里直接调用
+  `AgentRunTool::execute_async`（测工具本身的参数校验、结果与会话标识行，后台任务执行也是这条路径），
+  模型直接调用被拒的路径由新用例覆盖
 
 ## 第 3 步：`agentxx_agent_run` 会话改由 `SessionRuntime` 驱动
 

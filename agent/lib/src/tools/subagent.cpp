@@ -491,9 +491,10 @@ void SubAgentManagerTool::unregisterFromBus() {
 
 AgentSessionToolBase::AgentSessionToolBase(
     std::string_view                            in_nodeName,
-    std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
+    std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
+    LaunchMode                                  in_launchMode
 ) :
-    XXToolBase(in_nodeName, in_agentContext, false, false) {}
+    XXToolBase(in_nodeName, in_agentContext, false, false, 0, false, false, in_launchMode) {}
 
 std::vector<std::string> AgentSessionToolBase::agentTypeNames() const {
     auto ctx = agentContext.lock();
@@ -575,6 +576,12 @@ std::vector<agentxx::agent::MediaAttachment> parseAttachmentsArg(const utilxx_ba
 std::string AgentRunTool::get_name() const {
     return "agentxx_agent_run";
 }
+
+AgentRunTool::AgentRunTool(
+    std::string_view                            in_nodeName,
+    std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
+) :
+    AgentSessionToolBase(in_nodeName, in_agentContext, LaunchMode::AsynchronousOnly) {}
 
 neograph::ChatTool AgentRunTool::get_definition() const {
     auto        agentPtr = agentContext.lock();

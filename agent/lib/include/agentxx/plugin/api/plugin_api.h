@@ -238,6 +238,12 @@ typedef void(PLUGINXX_CALL* AgentxxPluginToolCallback)(
 ///   调用时, 主程序经用户确认通道询问, 确认后才继续执行, 拒绝则中止本次调用
 /// - 未置位 = 关闭 (默认): 只给"模型可能以同一参数反复调用"的工具置位
 #define AGENTXX_PLUGIN_TOOL_FLAG_REPEAT_CALL_CHECK (1 << 2)
+/// 启动方式: 只能直接调用, 不能经 `agentxx_async_run` 放后台
+/// - 同时置位 SYNCHRONOUS_ONLY 与 ASYNCHRONOUS_ONLY 时按 SYNCHRONOUS_ONLY 处理
+#define AGENTXX_PLUGIN_TOOL_FLAG_SYNCHRONOUS_ONLY (1 << 3)
+/// 启动方式: 只能经 `agentxx_async_run` 放后台, 模型直接调用被拒绝
+/// - 两个启动方式位都未置位 = both (直接调用与放后台都可以, 默认)
+#define AGENTXX_PLUGIN_TOOL_FLAG_ASYNCHRONOUS_ONLY (1 << 4)
 
 /// 工具调用上下文 (一次工具调用的入参侧; 供 `execute_start_invoke` 使用)
 ///

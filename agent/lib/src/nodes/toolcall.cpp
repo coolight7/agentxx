@@ -667,6 +667,19 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
     // 工具名统一用工具自己的写法: 结果消息、工具事件与展示侧按它找特化渲染器
     out.name = out.tool->get_name();
 
+    // 只能异步启动的工具 (启动方式 `asynchronous_only`, 如 `agentxx_agent_run`):
+    // 模型直接调用按失败返回, 不询问权限也不执行; 提示改用 `agentxx_async_run`
+    if (agentxx::tools::launchModeOf(*out.tool)
+        == agentxx::tools::LaunchMode::AsynchronousOnly) {
+        out.shortCircuit = formattedShortCircuit(agentxx::util::ToolResult::fail(fmt::format(
+            "tool `{}` can only be started asynchronously: call `agentxx_async_run` with "
+            "`tool` set to `{}` and the same arguments",
+            out.name,
+            out.name
+        )));
+        co_return false;
+    }
+
     // 参数: 解析模型给出的 JSON 后注入会话标识 (与旧实现一致)
     // - 解析失败按"本次调用失败"处理 (结果消息回给模型), 不影响同批其他调用
     utilxx_base::Json args;

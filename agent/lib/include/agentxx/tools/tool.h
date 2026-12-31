@@ -8,6 +8,7 @@
 #include "fmt/format.h"
 #include "neograph/graph/cancel.h"
 #include "utilxx_base/json.h"
+#include <cstdint>
 #include <functional>
 #include <neograph/llm/rate_limited_provider.h>
 #include <neograph/llm/schema_provider.h>
@@ -21,6 +22,25 @@ namespace asio = ::boost::asio;
 
 namespace agentxx {
 namespace tools {
+
+/// 工具启动方式: 模型直接调用与经 `agentxx_async_run` 放后台两条路
+/// - `Both`: 直接调用与后台启动都可以 (默认; 插件不改代码即保持这一档)
+/// - `SynchronousOnly`: 只能直接调用; 经 `agentxx_async_run` 放后台时按参数错误拒绝
+/// - `AsynchronousOnly`: 只能经 `agentxx_async_run` 启动; 模型直接调用由执行层返回失败
+enum class LaunchMode : uint8_t {
+    Both = 0,
+    SynchronousOnly,
+    AsynchronousOnly,
+};
+
+/// 启动方式的文本形式 (写进 `tool.extra["launchMode"]`)
+std::string_view launchModeText(LaunchMode mode) noexcept;
+
+/// 解析启动方式文本; 不认识的取值按 `Both`
+LaunchMode parseLaunchMode(std::string_view text) noexcept;
+
+/// 读取工具的启动方式: 读 `tool.extra["launchMode"]`, 缺失或未知按 `Both`
+LaunchMode launchModeOf(const neograph::Tool& tool);
 
 /// 后台任务执行工具时注入的任务 id 参数
 ///
@@ -86,6 +106,11 @@ public:
     ///   并发上限见 [agentxx::agent::AgentConfig::toolParallelMaxConcurrency]
     const bool supportsParallel;
 
+    /// - 启动方式 (默认 `Both`): `SynchronousOnly` 不能经 `agentxx_async_run` 放后台,
+    ///   `AsynchronousOnly` 不能由模型直接调用
+    /// - 同步写进 `extra["launchMode"]`, 执行层按它判断
+    const LaunchMode launchMode;
+
     XXToolBase(
         std::string_view                            in_name,
         std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
@@ -93,7 +118,8 @@ public:
         bool                                        in_canDelayLoad      = true,
         size_t                                      in_maxRetry          = 0,
         bool                                        in_repeatCallCheck   = false,
-        bool                                        in_supportsParallel  = false
+        bool                                        in_supportsParallel  = false,
+        LaunchMode                                  in_launchMode        = LaunchMode::Both
     );
 
     std::string get_name() const override;
@@ -147,7 +173,8 @@ public:
         std::optional<agentxx::middleware::SummarizationToolHandle> in_summarizationHandle
         = std::nullopt,
         bool in_repeatCallCheck  = false,
-        bool in_supportsParallel = false
+        bool in_supportsParallel = false,
+        LaunchMode in_launchMode = LaunchMode::Both
     );
 
     std::string get_name() const override;

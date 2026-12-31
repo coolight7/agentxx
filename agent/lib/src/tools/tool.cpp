@@ -12,6 +12,36 @@
 namespace agentxx {
 namespace tools {
 
+std::string_view launchModeText(LaunchMode mode) noexcept {
+    switch (mode) {
+        case LaunchMode::SynchronousOnly:
+            return "synchronous_only";
+        case LaunchMode::AsynchronousOnly:
+            return "asynchronous_only";
+        case LaunchMode::Both:
+        default:
+            return "both";
+    }
+}
+
+LaunchMode parseLaunchMode(std::string_view text) noexcept {
+    if (text == "synchronous_only") {
+        return LaunchMode::SynchronousOnly;
+    }
+    if (text == "asynchronous_only") {
+        return LaunchMode::AsynchronousOnly;
+    }
+    return LaunchMode::Both;
+}
+
+LaunchMode launchModeOf(const neograph::Tool& tool) {
+    const auto it = tool.extra.find("launchMode");
+    if (it == tool.extra.end()) {
+        return LaunchMode::Both;
+    }
+    return parseLaunchMode(it->second);
+}
+
 std::shared_ptr<neograph::graph::CancelToken> getSessionCancelToken(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentCtx,
     const utilxx_base::Json&                             args
@@ -47,7 +77,8 @@ XXToolBase::XXToolBase(
     bool                                        in_canDelayLoad,
     size_t                                      in_maxRetry,
     bool                                        in_repeatCallCheck,
-    bool                                        in_supportsParallel
+    bool                                        in_supportsParallel,
+    LaunchMode                                  in_launchMode
 ) :
     name(in_name),
     agentContext(in_agentContext),
@@ -55,12 +86,14 @@ XXToolBase::XXToolBase(
     canDelayLoad(in_canDelayLoad),
     maxRetry(in_maxRetry),
     repeatCallCheck(in_repeatCallCheck),
-    supportsParallel(in_supportsParallel) {
+    supportsParallel(in_supportsParallel),
+    launchMode(in_launchMode) {
     extra["autoSummaryOutput"] = autoSummaryOutput ? "true" : "false";
     extra["canDelayLoad"]      = canDelayLoad ? "true" : "false";
     extra["maxRetry"]          = std::to_string(maxRetry);
     extra["repeatCallCheck"]   = repeatCallCheck ? "true" : "false";
     extra["supportsParallel"]  = supportsParallel ? "true" : "false";
+    extra["launchMode"]        = std::string{launchModeText(launchMode)};
 }
 
 std::string XXToolBase::get_name() const {
@@ -131,7 +164,8 @@ XXToolWrap::XXToolWrap(
     size_t                                                      in_maxRetry,
     std::optional<agentxx::middleware::SummarizationToolHandle> in_summarizationHandle,
     bool                                                        in_repeatCallCheck,
-    bool                                                        in_supportsParallel
+    bool                                                        in_supportsParallel,
+    LaunchMode                                                  in_launchMode
 ) :
     XXToolBase(
         in_inner->get_name(),
@@ -140,7 +174,8 @@ XXToolWrap::XXToolWrap(
         in_canDelayLoad,
         in_maxRetry,
         in_repeatCallCheck,
-        in_supportsParallel
+        in_supportsParallel,
+        in_launchMode
     ),
     inner(std::move(in_inner)),
     summarizationHandle(in_summarizationHandle) {}

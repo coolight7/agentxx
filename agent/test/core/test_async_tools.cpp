@@ -693,7 +693,7 @@ asio::awaitable<void> test_start_errors() {
                 {"sessionId", fx->sessionId  }
         }
         ));
-        // 只能拦"把本工具自己套进去"
+        // 只能直接调用的工具 (`synchronous_only`) 不能放后台: 本工具自己就是
         texts.push_back(co_await execTool(
             tool,
             Json{
@@ -718,9 +718,72 @@ asio::awaitable<void> test_start_errors() {
     XX_TEST_EXPECT_TRUE(texts[1].starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(texts[1], "args"));
     XX_TEST_EXPECT_TRUE(texts[2].starts_with("[threw] "));
-    XX_TEST_EXPECT_TRUE(contains(texts[2], "itself"));
+    XX_TEST_EXPECT_TRUE(contains(texts[2], "synchronous_only"));
+    XX_TEST_EXPECT_TRUE(contains(texts[2], "cannot be started in the background"));
     XX_TEST_EXPECT_TRUE(texts[3].starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(texts[3], "not available"));
+    co_return;
+}
+
+/// 4a. 声明 synchronous_only 的工具: 不能经 agentxx_async_run 放后台, 直接调用照常
+asio::awaitable<void> test_start_sync_only_target() {
+    auto fx = std::make_shared<AtFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx));
+
+    class SyncOnlyTool final : public agentxx::tools::XXToolBase {
+    public:
+
+        explicit SyncOnlyTool(std::weak_ptr<agentxx::agent::AgentContext> in_ctx) :
+            XXToolBase(
+                "at_sync_only",
+                std::move(in_ctx),
+                /*autoSummaryOutput=*/false,
+                /*canDelayLoad=*/false,
+                /*maxRetry=*/0,
+                /*repeatCallCheck=*/false,
+                /*supportsParallel=*/false,
+                agentxx::tools::LaunchMode::SynchronousOnly
+            ) {}
+
+        neograph::ChatTool get_definition() const override {
+            return {
+                get_name(),
+                "Sync only test tool.",
+                neograph::json::parse(R"({"type":"object","properties":{}})")
+            };
+        }
+
+        asio::awaitable<agentxx::util::ToolResult>
+            execute_async(const utilxx_base::Json&) override {
+            co_return agentxx::util::ToolResult::ok("ran directly");
+        }
+    };
+
+    auto        syncTool = std::make_shared<SyncOnlyTool>(fx->ctx());
+    std::string text;
+    std::string direct;
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        if (!fx->ctx()->toolRegistry->registerTool(syncTool->get_name(), syncTool)) {
+            co_return false;
+        }
+        agentxx::tools::AsyncRunTool runTool{fx->ctx()};
+        text = co_await execTool(
+            runTool,
+            Json{
+                {"tool",      "at_sync_only"  },
+                {"args",      Json::object()  },
+                {"sessionId", fx->sessionId   },
+            }
+        );
+        direct = co_await execTool(*syncTool, Json::object());
+        co_return true;
+    }));
+    XX_TEST_EXPECT_EQ(syncTool->extra.at("launchMode"), std::string{"synchronous_only"});
+    XX_TEST_EXPECT_TRUE(text.starts_with("[threw] "));
+    XX_TEST_EXPECT_TRUE(contains(text, "synchronous_only"));
+    XX_TEST_EXPECT_TRUE(contains(text, "at_sync_only"));
+    XX_TEST_EXPECT_TRUE(contains(text, "cannot be started in the background"));
+    XX_TEST_EXPECT_EQ(direct, std::string{"ran directly"});
     co_return;
 }
 
@@ -2017,6 +2080,7 @@ asio::awaitable<TestResult> run_async_tools_tests() {
     co_await test_start_subagent_target();
     co_await test_start_subagent_invalid_args();
     co_await test_start_errors();
+    co_await test_start_sync_only_target();
     co_await test_start_builtin_and_async_tools();
     co_await test_delay();
     co_await test_await_delayed_task();
