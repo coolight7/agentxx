@@ -10,7 +10,7 @@
   var kit = ui.kit || (ui.kit = {});
   // 版本常量：由生成器从同一份定义写入（kit 定义 + ui.def.json）
   kit.kitVersion = 2;
-  kit.apiVersion = 6;
+  kit.apiVersion = 7;
   kit.defaultGap = 12;
   kit.cell = { width: 8, height: 20 };
 
@@ -217,11 +217,11 @@
   // 参数：buttons(items, 必填)
   kit.actionsRow = function (params, env) { return expand("actionsRow", params || {}, env); };
 
-  // 内容块（覆盖基础 kit：终端卡片的留白更紧）
+  // 内容块，覆盖基础 kit：终端卡片的留白更紧
   // 参数：title(text)、variant(string, 默认 card)、padding(edges, 默认 {horizontal: 8, vertical: 4})、margin(edges)、child(item)
   kit.card = function (params, env) { return expand("card", params || {}, env); };
 
-  // 卡片里的一行（覆盖基础 kit：终端行更紧，右侧文字用说明色调）
+  // 卡片里的一行，覆盖基础 kit：终端行更紧，右侧文字用说明色调
   // 参数：title(text, 必填)、subtitle(text)、trailing(text)、action(action)
   kit.listRow = function (params, env) { return expand("listRow", params || {}, env); };
 
@@ -253,7 +253,7 @@
   // 参数：data(numbers, 必填)、height(int, 默认 1)、glyphStyle(enum:sparkStyle, 默认 block)、showLast(bool, 默认 true)、color(color, 默认 accent)
   kit.sparkline = function (params, env) { return expand("sparkline", params || {}, env); };
 
-  // 一行进度（覆盖基础 kit：agentxx 默认按百分比显示数值）
+  // 一行进度，覆盖基础 kit：agentxx 默认按百分比显示数值
   // 参数：label(text)、value(float, 必填)、total(float, 默认 100)、unit(string, 默认 %)
   kit.progressRow = function (params, env) { return expand("progressRow", params || {}, env); };
 
@@ -277,19 +277,19 @@
   // 参数：content(text, 必填)、label(text)
   kit.thinkingBlock = function (params, env) { return expand("thinkingBlock", params || {}, env); };
 
-  // 统计表：可选标题 + 表格（列宽由客户端自动分配）
+  // 统计表：可选标题 + 表格，列宽由客户端自动分配
   // 参数：title(text)、columns(columns, 必填)、rows(rows, 必填)
   kit.sessionStats = function (params, env) { return expand("sessionStats", params || {}, env); };
 
-  // 路径差异：可选标题 + 差异对比（目标不支持 `agentxx.Diff` 时退化成等宽文本）
+  // 路径差异：可选标题 + 差异对比，目标不支持 `agentxx.Diff` 时退化成等宽文本
   // 参数：path(string, 必填)、oldStr(string, 必填)、newStr(string, 必填)、title(text)
   kit.pathDiffRow = function (params, env) { return expand("pathDiffRow", params || {}, env); };
 
-  // 状态图：可选标题 + mermaid 描述（目标不支持 `agentxx.Diagram` 时退化成等宽源码）
+  // 状态图：可选标题 + mermaid 描述，目标不支持 `agentxx.Diagram` 时退化成等宽源码
   // 参数：mermaid(string, 必填)、title(text)
   kit.diagramBlock = function (params, env) { return expand("diagramBlock", params || {}, env); };
 
-  // 确认 / 取消行（动作名缺省用中断域内约定：__submit / __cancel）
+  // 确认 / 取消行，动作名缺省用中断域内约定：__submit / __cancel
   // 参数：confirmLabel(text, 必填)、cancelLabel(text, 必填)、confirmAction(action, 默认 __submit)、cancelAction(action, 默认 __cancel)
   kit.interruptRow = function (params, env) { return expand("interruptRow", params || {}, env); };
 })(
