@@ -16,7 +16,7 @@
 - [x] 第 4 步：工具启动方式，`agentxx_agent_run` 改仅异步
 - [x] 第 5 步：后台任务只留工具任务，删 `AsyncWorkKind`，运行超时改为取消
 - [x] 第 6 步：会话列表、线协议、旧数据不兼容与回收
-- [ ] 第 7 步：client 展示
+- [x] 第 7 步：client 展示
 - [ ] 第 8 步：插件接口
 - [ ] 第 9 步：文档
 
@@ -259,6 +259,30 @@
   wire_roundtrip wire_schema` 与 `remote_agent agent_host agent_session control_commands
   tui_settings tui_interrupt tui_lazy_view tui_input input_delivery local_host_runtime` 与
   `boundaries config_keys persist_semantics` 全部通过
+
+## 第 7 步：client 展示
+
+- 改动：
+  - `agent_io.h` / `client_io.cpp`：`requestSessionListPage` 末尾加 `kinds` 参数，填进
+    `WireListSessions.kinds`
+  - `tui_state.h`：`TUIRenderState` 加 `sessionListKind`（默认 `agent`）
+  - `agent_tui_ui_actions.cpp`：`requestFirstSessionListPage` 按 `sessionListKind` 带 `kinds`
+    请求；`openSessionSelector` 接 `overlay->onKindChange`（记下新筛选并重新取首页）
+  - `agent_tui_endpoint.cpp`：`requestNextSessionListPage` 续页也带当前 `kinds`
+  - `session_selector_overlay.h/.cpp`：Tab 在 `agent` / `subagent` 两个种类筛选间切换
+    （回调 `onKindChange`）；顶部加种类提示行；列表项提示里显示 `agentType` 与
+    最近活动时间；重建特征包含 `sessionListKind` / `kind` / `agentType`
+  - `tui_i18n.cpp`：新增 `session.kindAgent` / `session.kindSubagent` / `session.kindFilter`，
+    `session.hint` 补上 `[Tab] 种类`
+  - 测试：`test_tui_settings.cpp` 首屏请求断言带 `kinds=[agent]`；新增
+    `test_session_selector_kind_toggle`（种类提示与 `agentType` 展示、Tab 回调切换）
+- 验证：`windows_debug_build.bat --quick` 通过；在 `agent/build/windows-debug/exec` 下运行
+  `agentxx_test --log-level warn tui_settings tui_input tui_interrupt tui_lazy_view` 与
+  `tui_sidebar tui_context_overlay tui_widget tui_stream tui_surface tui_theme tui_tool_header
+  tui_ui_items tui_model ui_snapshot client_plugins tui_form` 全部通过
+- 说明：关注派生会话、收到同步与增量（含取消/中断）已在第 1 步的
+  `test_subagent_session_runtime` 与远程用例里覆盖；中断弹窗的 `agentId` 本就是所属根 id；
+  后台任务清单已无 `kind`（第 5 步删掉），侧边栏只显示名字与状态，未改
 
 ## 现状调查与方案规划
 

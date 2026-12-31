@@ -141,10 +141,11 @@ uint64_t ClientAgentIOBase::requestViewMessagesPage(
 }
 
 uint64_t ClientAgentIOBase::requestSessionListPage(
-    int64_t     beforeMs,
-    std::string beforeId,
-    uint32_t    count,
-    std::string keyword
+    int64_t                         beforeMs,
+    std::string                     beforeId,
+    uint32_t                        count,
+    std::string                     keyword,
+    const std::vector<std::string>& kinds
 ) {
     const uint64_t reqId = nextReqId();
     sendToPeer(WireListSessions{
@@ -153,6 +154,7 @@ uint64_t ClientAgentIOBase::requestSessionListPage(
         .beforeId = std::move(beforeId),
         .limit    = count,
         .keyword  = std::move(keyword),
+        .kinds    = kinds,
         .reqId    = reqId,
     });
     return reqId;

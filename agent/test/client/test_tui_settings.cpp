@@ -2502,6 +2502,11 @@ void test_tui_session_list_first_page_pending_reply() {
         if (auto* req = std::get_if<agentxx::agent::WireListSessions>(&msg)) {
             reqId = req->reqId;
             XX_TEST_EXPECT_EQ(req->limit, uint32_t{50});
+            // 默认只列根会话: 首屏请求带 kinds=[agent]
+            XX_TEST_EXPECT_EQ(req->kinds.size(), size_t{1});
+            if (req->kinds.size() == 1) {
+                XX_TEST_EXPECT_EQ(req->kinds[0], std::string{"agent"});
+            }
         }
     }
     XX_TEST_EXPECT_TRUE(reqId != 0);
@@ -2529,6 +2534,63 @@ void test_tui_session_list_first_page_pending_reply() {
         }
         XX_TEST_EXPECT_TRUE(snap->sessionListError.empty());
     }
+}
+
+/// 会话选择弹窗: 种类筛选 (Tab 切换) 与列表项的 agentType 展示
+void test_session_selector_kind_toggle() {
+    ScopedLanguage lang(TuiLanguage::ZhCn);
+
+    TUISharedState sharedState;
+    TUITheme       theme = TUITheme::darkTheme();
+    TUICtx         ctx;
+    ctx.state      = &sharedState;
+    ctx.theme      = &theme;
+    ctx.sessionId  = "s1";
+    ctx.postRedraw = [] {};
+
+    sharedState.mutate([](TUIRenderState& st) {
+        st.sessionListLoaded = true;
+        st.sessionListKind   = "agent";
+        agentxx::agent::SessionInfo root;
+        root.sessionId      = "s1";
+        root.title          = "根会话";
+        root.kind           = "agent";
+        root.lastActiveMs   = 1700000000000LL;
+        agentxx::agent::SessionInfo derived;
+        derived.sessionId    = "d1";
+        derived.title        = "派生会话";
+        derived.kind         = "subagent";
+        derived.agentType    = "agentxx.agent_task";
+        derived.lastActiveMs = 1700000000000LL;
+        st.sessionList.push_back(root);
+        st.sessionList.push_back(derived);
+    });
+    ctx.frameState = sharedState.readSnapshot();
+
+    auto overlay = std::make_shared<SessionSelectorOverlay>(ctx);
+    std::vector<std::string> kinds;
+    overlay->onKindChange([&](std::string kind) {
+        kinds.push_back(kind);
+        sharedState.mutate([&kind](TUIRenderState& st) {
+            st.sessionListKind = kind;
+        });
+        ctx.frameState = sharedState.readSnapshot();
+    });
+
+    // 渲染: 提示当前筛选为根会话, 派生会话的 agentType 显示在列表项里
+    const auto text = screenText(renderOnce(overlay, 100, 40));
+    XX_TEST_EXPECT_TRUE(text.find("根会话") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("agentxx.agent_task") != std::string::npos);
+
+    // Tab 切换筛选: 回调收到 subagent, 再按一次切回 agent
+    XX_TEST_EXPECT_TRUE(overlay->OnEvent(ftxui::Event::Tab));
+    XX_TEST_EXPECT_EQ(kinds.size(), size_t{1});
+    if (kinds.size() == 1) {
+        XX_TEST_EXPECT_EQ(kinds[0], std::string{"subagent"});
+    }
+    XX_TEST_EXPECT_EQ(sharedState.readSnapshot()->sessionListKind, std::string{"subagent"});
+    XX_TEST_EXPECT_TRUE(overlay->OnEvent(ftxui::Event::Tab));
+    XX_TEST_EXPECT_EQ(sharedState.readSnapshot()->sessionListKind, std::string{"agent"});
 }
 
 /// 请求应答表: 超时与断线都按失败处理并清掉表项
@@ -2816,6 +2878,7 @@ TestResult testTuiSettings() {
     test_tui_add_model_result_switches_model();
     test_tui_pending_request_timeout_and_disconnect();
     test_tui_session_list_first_page_pending_reply();
+    test_session_selector_kind_toggle();
     test_tui_focus_reply_matched_by_reqid();
     test_tui_plugin_data_up_message_fields();
     test_tui_sync_keeps_session_independent_state();

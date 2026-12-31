@@ -780,6 +780,7 @@ void TUIClientAgentIO::onSessionListPage(
 void TUIClientAgentIO::requestNextSessionListPage() {
     int64_t     beforeMs = 0;
     std::string beforeId;
+    std::string kind;
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
@@ -792,11 +793,14 @@ void TUIClientAgentIO::requestNextSessionListPage() {
         // 游标取已加载列表最后一条 (排序最旧), 服务端返回严格排在其后的至多一页
         beforeMs = st.sessionList.back().lastActiveMs;
         beforeId = st.sessionList.back().sessionId;
+        kind     = st.sessionListKind;
     }
     const uint64_t reqId = requestSessionListPage(
         beforeMs,
         std::move(beforeId),
-        kSessionListPageSize
+        kSessionListPageSize,
+        {},
+        {kind}
     );
     notePendingReply(
         reqId,

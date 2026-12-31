@@ -591,16 +591,24 @@ void TUIClientAgentIO::requestFirstSessionListPage() {
     // 请求服务端持久化会话列表首页 (应答按 reqId 配对写回 sharedState);
     // 重置分页状态使弹窗先显示 loading; keyset 游标 beforeMs=0 表示从最新开始,
     // 仅取 kSessionListPageSize 条, 浏览到末尾时经 ctx.requestMoreSessions 续取
-    sharedState_.mutate([](TUIRenderState& st) {
+    std::string kind;
+    sharedState_.mutate([&kind](TUIRenderState& st) {
         st.sessionList.clear();
         st.sessionListLoaded      = false;
         st.sessionListHasMore     = false;
         st.sessionListLoadingMore = false;
         st.sessionListTotalCount  = 0;
+        kind                      = st.sessionListKind;
     });
     // 应答必须与请求登记配对: 未登记的 reqId 在 onReply 里被当成别处的应答丢弃,
     // 会话列表会一直停在 loading
-    const uint64_t reqId = requestSessionListPage(0, "", kSessionListPageSize);
+    const uint64_t reqId = requestSessionListPage(
+        0,
+        "",
+        kSessionListPageSize,
+        {},
+        {kind}
+    );
     notePendingReply(
         reqId,
         PendingReply{PendingReplyKind::SessionList, currentSessionId()}
@@ -649,6 +657,14 @@ void TUIClientAgentIO::openSessionSelector() {
             reqId,
             PendingReply{PendingReplyKind::RenameSession, sessionId, title}
         );
+    });
+    // 切换种类筛选 (根会话 / 派生会话): 记下筛选后重新取首页
+    overlay->onKindChange([this](std::string kind) {
+        sharedState_.mutate([&kind](TUIRenderState& st) {
+            st.sessionListKind = kind;
+        });
+        requestFirstSessionListPage();
+        postRedraw();
     });
     modal_->pushModal(overlay);
     postRedraw();

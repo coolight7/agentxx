@@ -861,10 +861,13 @@ void SessionSelectorOverlay::ensureItems() {
     const auto& st   = *ctx_.frameState;
     uint64_t    sign = jsonHashMix(0, static_cast<uint64_t>(TUISettings::instance().effectiveLanguage()));
     sign             = jsonHashString(sign, ctx_.sessionId);
+    sign             = jsonHashString(sign, st.sessionListKind);
     sign             = jsonHashMix(sign, st.sessionList.size());
     for (const auto& s : st.sessionList) {
         sign = jsonHashString(sign, s.sessionId);
         sign = jsonHashString(sign, s.title);
+        sign = jsonHashString(sign, s.kind);
+        sign = jsonHashString(sign, s.agentType);
         sign = jsonHashMix(sign, static_cast<uint64_t>(s.lastActiveMs));
         sign = jsonHashMix(sign, static_cast<uint64_t>(s.storeBytes));
     }
@@ -898,6 +901,9 @@ void SessionSelectorOverlay::buildItems() {
         const bool        isCurrent = (s.sessionId == ctx_.sessionId);
         const std::string title     = s.title.empty() ? s.sessionId : s.title;
         std::string       hint      = utilxx_base::formatDateTimeMilliseconds(s.lastActiveMs);
+        if (!s.agentType.empty()) {
+            hint = s.agentType + "  " + hint;
+        }
         if (const auto size = sessionSizeText(s.storeBytes); !size.empty()) {
             hint += "  " + size;
         }
@@ -1003,6 +1009,15 @@ Element SessionSelectorOverlay::OnRender() {
     }
 
     Elements rows;
+    // 会话种类筛选提示行 (Tab 切换根会话 / 派生会话)
+    const bool subagentKind = st.sessionListKind == "subagent";
+    rows.push_back(
+        text(trf(
+            "session.kindFilter",
+            std::string{tr(subagentKind ? "session.kindSubagent" : "session.kindAgent")}
+        ))
+        | theme.dim()
+    );
     // 改名编辑态: 输入行显示正在编辑的标题 (非编辑态没有输入行)
     if (renameMode_) {
         rows.push_back(hbox({
@@ -1058,6 +1073,17 @@ bool SessionSelectorOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
         requestClose();
+        return true;
+    }
+    // Tab: 切换会话种类筛选 (根会话 / 派生会话), 切换后由实现方重新取列表
+    if (event == Event::Tab) {
+        const std::string current
+            = ctx_.frameState ? ctx_.frameState->sessionListKind : std::string{"agent"};
+        const std::string next = current == "subagent" ? std::string{"agent"} : std::string{"subagent"};
+        if (onKindChange_) {
+            onKindChange_(next);
+        }
+        ctx_.postRedraw();
         return true;
     }
     // Ctrl+R: 重命名选中会话

@@ -158,11 +158,14 @@ public:
     ///   hasMore, totalBytes}` 回应
     /// - `keyword` 非空时按关键词检索 (标题或正文子串): 服务端忽略
     ///   游标字段, 一次返回命中项 (含命中片段), 客户端按"检索结果"整体替换列表
+    /// - [kinds] 会话种类过滤: 空 = 只列根会话 (`agent`); 带 `subagent` 时
+    ///   一并列出派生会话
     virtual uint64_t requestSessionListPage(
-        int64_t     beforeMs,
-        std::string beforeId,
-        uint32_t    count,
-        std::string keyword = {}
+        int64_t                         beforeMs,
+        std::string                     beforeId,
+        uint32_t                        count,
+        std::string                     keyword = {},
+        const std::vector<std::string>& kinds   = {}
     );
 
     /// 重命名会话 [client]

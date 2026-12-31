@@ -12,6 +12,8 @@ namespace agentxx::client {
 ///   自己正在哪个会话里
 /// - 交互: Up/Down 选择, Enter/鼠标点击切换会话, Esc 关闭
 ///   - Ctrl+R = 重命名选中会话 (编辑态: 输入标题, Enter 提交, Esc 取消)
+///   - Tab = 切换会话种类筛选 (根会话 `agent` / 派生会话 `subagent`), 切换后重新取列表
+/// - 列表项显示最近活动时间; 派生会话额外显示 agentType
 /// - 列表分页加载: 打开弹窗先加载最新一页; 选择项下移接近已加载列表末尾时
 ///   经 ctx_.requestMoreSessions 自动预取下一页, 尾部显示加载进度提示行
 /// - 首页未到达时显示 loading (sessionListLoaded == false)
@@ -33,6 +35,11 @@ public:
     /// 改名回调 (编辑态确认时触发: sessionId + 新标题)
     void onRename(std::function<void(std::string, std::string)> fn) {
         onRename_ = std::move(fn);
+    }
+
+    /// 切换会话种类筛选回调 (参数: 目标种类 `agent` / `subagent`)
+    void onKindChange(std::function<void(std::string)> fn) {
+        onKindChange_ = std::move(fn);
     }
 
     bool           OnEvent(ftxui::Event event) override;
@@ -90,6 +97,7 @@ private:
     std::function<void(std::string)>              onSelect_;
     std::function<void()>                         onNewSession_;
     std::function<void(std::string, std::string)> onRename_;
+    std::function<void(std::string)>              onKindChange_;
 
     /// 是否已经为当前会话自动移动过选中项 (只做一次: 之后用户的选择不再被打断)
     bool currentSessionAutoSelected_ = false;

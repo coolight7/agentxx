@@ -278,6 +278,9 @@ struct TUIRenderState : TUISyncKeptState {
     std::string                         genToolName;
 
     bool sessionListLoaded  = false;
+    /// 会话列表种类筛选: `agent` (根会话, 默认) / `subagent` (派生会话)
+    /// - 弹窗里切换筛选后重新请求首页 (服务端按 kinds 过滤)
+    std::string sessionListKind = "agent";
     /// 会话列表取数失败的原因 (WireSessionList.error; 空 = 列表可用)
     /// - 弹窗在列表为空时优先显示这句, 而不是"没有会话"
     std::string sessionListError;

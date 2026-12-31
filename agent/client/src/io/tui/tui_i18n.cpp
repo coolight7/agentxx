@@ -209,7 +209,10 @@ constexpr TuiI18nEntry kTable[] = {
     {"session.loadedMore",              "Loaded {}/{}  ↓ Scroll down for more",                                        "已加载 {}/{}  ↓ 下移加载更多"                                                                  },
     {"session.loadMore",                "↓ Scroll down for more",                                                      "↓ 下移加载更多"                                                                                   },
     {"session.hint",
-     " [Up/Down] Move [Enter] Switch [Ctrl+R] Rename [Esc] Cancel ",                                                     " [方向键] 移动 [Enter] 切换 [Ctrl+R] 改名 [Esc] 取消 "                                         },
+     " [Up/Down] Move [Enter] Switch [Ctrl+R] Rename [Tab] Kind [Esc] Cancel ",                                  " [方向键] 移动 [Enter] 切换 [Ctrl+R] 改名 [Tab] 种类 [Esc] 取消 "                                      },
+    {"session.kindAgent",               "Root sessions",                                                                 "根会话"                                                                                                 },
+    {"session.kindSubagent",            "Subagent sessions",                                                             "派生会话"                                                                                               },
+    {"session.kindFilter",              "Kind: {} (Tab to switch)",                                                      "种类: {} (Tab 切换)"                                                                                    },
     {"session.renamePrompt",            "[Rename]",                                                                      "[改名]"                                                                                                 },
     {"session.renameFailed",            "rename failed",                                                                 "会话改名失败"                                                                                       },
 
