@@ -69,6 +69,53 @@
 
 ## 遗留事项
 
-- 展开态的 live 行仍是每条 token 重建整条 markdown (与定稿行一致), 没有接流式增量
-  渲染器; 长思考中途重试时这条的绘制成本比纯流式高。
+- ~~展开态的 live 行仍逐 token 重建整条 markdown~~ → 第二轮已改 (见下)
 - `boundaries` 的用词失败要由 paddle_ocr 那边清理。
+
+## 第二轮 (2027-01-01): md 渲染复用与提示后另起一段
+
+- [x] 第一步：live 行的正文走增量 markdown 渲染
+- [x] 第二步：定稿消息之后再追加的文本另起一段
+- [x] 第三步：测试与文档
+
+### 第一步：live 行增量渲染
+
+- `agent/client/include/agentxx-client/io/tui/components/message_list.h` /
+  `message_list.cpp`: 新增 `liveRowStream` (按行 id 复用 `IncrementalRenderer`,
+  只喂新增字节; 文本变短时重置重喂) 与 `renderRowMarkdown` (live 行走增量:
+  稳定块 + 末尾块, 块间空行; 其余行走 `renderMarkdown`), Assistant / Think(展开)
+  两处改走它。`OnRender` 在 `liveRowId` 清空时重置渲染器, `invalidateCache`
+  一并失效, live 行一律 `cacheable = false`。
+- 遇到一个编译错误: `renderRowMarkdown` 的参数名 `color` 遮住了 ftxui 的
+  `color()` 函数 (`color(color)` 编译不过), 已改为 `rowColor`。
+
+### 第二步：定稿后追加另起一段
+
+- `agent/lib/include/agentxx/agent/stream/event_bridge_rows.h`: `StepRow::messageBoundary`
+  + `StepRowTable::markMessageBoundary` / `takeMessageBoundary`。
+- `agent/lib/src/agent/stream/event_bridge.cpp`: `reconcileSegment` 在非空定稿文本
+  落到该角色的行上时置位; `appendToStepRow` 置位且行文本不以换行结尾时, 在追加
+  文本前加 `"\n\n"` (下发的 token 增量同样带上这段空行)。
+
+### 第三步：测试与文档
+
+- `agent/test/core/test_event_bridge.cpp`: 流程 5 —— 回退消息正文
+  `part-1\n\n[Exception aborted]` 落定后, 重试 token 得到
+  `part-1\n\n[Exception aborted]\n\npart-2`, 后续 token 不重复加空行, 且有一个
+  `text_token` 增量的文本恰好是 `"\n\npart-2"`。
+- `agent/test/client/test_tui_scroll.cpp`: 场景 19f —— 展开的 live 行多块 markdown
+  都画出来, 追加后旧内容只出现一次, 结束后回到整条解析。
+- 文档: `docs/zh-cn/design/tui.md` (§2.19 增量渲染与测试清单)、
+  `docs/zh-cn/design/index.md` 与 `docs/en/design/index.md` (定稿后追加另起一段)。
+
+### 验证 (第二轮)
+
+- `windows_debug_build.bat --quick` 通过。
+- `agentxx_test --log-level warn event_bridge tui_stream markdown_block`:
+  267 / 207 / 69 全通过。
+- `tui_scroll`: 1080 全通过。
+- `view_replica` (111) / `tui_lazy_view` (3851) / `tui_tool_header` (180) /
+  `agent` (247) 全通过。
+- `boundaries`: 25 项通过, 1 项失败 —— 仍然全在 `agent/plugins/agentxx_ggml/engines/paddle_ocr/`
+  (工作区里另一个未提交任务的用词), 本次改动未命中。
+

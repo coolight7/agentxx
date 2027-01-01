@@ -84,4 +84,42 @@ LLM API 请求中途网络失败时会自动重试。重试前 agent 会往展�
 
 - 客户端多了一个"瞬态归属"字段, 若漏清会一直显示点阵: 已在所有流式状态切换点清空,
   并由场景测试覆盖。
-- live 行展开时每个 token 重建整条 markdown (已有行为, 本次不引入增量渲染)。
+- live 行展开时每个 token 重建整条 markdown (第二轮改掉)。
+
+## 7. 第二轮：md 渲染复用与提示后另起一段
+
+### 7.1 现状
+
+- `MessageListComponent::buildMessageBlock` 的 Assistant / Think(展开) 分支都调
+  `renderMarkdown`: 整条 cmark 解析 + DomBuilder 重建。流式区有 `streamRenderer_`
+  (`markdown::IncrementalRenderer`: 已闭合的块缓存 Element, 每帧只重建末尾一块),
+  live 行却没有 —— 长思考重试后每条 token 一次全量解析。
+- `EventBridge::appendToStepRow` 直接 `updated.text.append(text)`: 回退消息带
+  `[Exception aborted]` 落到行尾后, 重试的文本紧接在提示后面 (同一行)。
+
+### 7.2 方案
+
+1. `agent/client/src/io/tui/components/message_list.cpp`
+   - 新增 `liveRowStream(st, msg)`: 按行 id 复用 `IncrementalRenderer`, 只喂新增字节
+     (文本变短 = 行被整条覆盖, 重置后重新喂)。
+   - 新增 `renderRowMarkdown(msg, rowColor, maxWidth, mdBuilders)`: live 行用增量
+     渲染器 (稳定块 + 末尾块, 块间空行), 其余行仍然是 `renderMarkdown`; Assistant /
+     Think(展开) 两处改走它。
+   - `OnRender` 在 `liveRowId` 清空时重置 live 渲染器; `invalidateCache` 一并失效;
+     live 行一律不缓存 (`buildMessageItem` 的 `cacheable`)。
+2. `agent/lib/include/agentxx/agent/stream/event_bridge_rows.h`
+   - `StepRow::messageBoundary`: 该行的正文已经落成定稿消息的文本。
+3. `agent/lib/src/agent/stream/event_bridge.cpp`
+   - `reconcileSegment` 在非空定稿文本落到该角色的行上时置位;
+   - `appendToStepRow` 置位且行文本不以换行结尾时, 在追加文本前加 `"\n\n"`
+     (增量也跟着带这段空行)。
+
+### 7.3 验证
+
+- `event_bridge` 新增流程 5: 回退消息正文 `part-1\n\n[Exception aborted]` 落定后,
+  重试 token 变成 `...\n\npart-2`, 后续 token 不再重复加空行; `TextToken` 增量
+  等于 `"\n\npart-2"`。
+- `tui_scroll` 新增 19f: 展开的 live 行多块 markdown 都画出来, 追加后旧内容不重复,
+  结束后回到整条解析。
+- `tui_stream` / `markdown_block` / `view_replica` / `tui_lazy_view` /
+  `tui_tool_header` / `agent` 跟跑。
