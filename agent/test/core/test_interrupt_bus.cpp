@@ -63,7 +63,7 @@ public:
     bool        permissionAllow = true;
     /// 权限询问是否勾选"记住本次选择" (结果 values.remember = true)
     bool permissionRemember = false;
-    /// 权限询问是否勾选"完全授权所有权限" (结果 values.fullAuth = true)
+    /// 权限询问是否勾选"完全授权所有权限" (结果 values.allowAll = true)
     bool permissionFullAuth = false;
     int  interruptCalls     = 0;
     /// 最近一次中断请求参数 (InterruptHandleArg JSON; 供断言 UI 描述下发)
@@ -89,11 +89,11 @@ public:
         // 结果恒为对象形态 {"values": {控件 id: 值}} (客户端约定:
         // agentxx::middleware::makeInterruptResult)
         if (interruptNode == "permission") {
-            // 权限卡片控件: decision (允许/拒绝) + remember (勾选项) + fullAuth (完全授权)
+            // 权限卡片控件: decision (允许/拒绝) + remember (勾选项) + allowAll (完全授权)
             co_return agentxx::middleware::makeInterruptResult(utilxx_base::Json{
                 {"decision", permissionAllow ? "true" : "false"},
                 {"remember", permissionRemember                },
-                {"fullAuth", permissionFullAuth                },
+                {"allowAll", permissionFullAuth                },
             });
         }
         // 通用确认卡片控件: allow
@@ -441,7 +441,7 @@ asio::awaitable<void> test_permission_path_query_decisions() {
     );
     permission->addConfigDenyPath(cwd + "/blacklist");
     // ask 模式: 未命中规则时需要询问
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
 
     const std::vector<std::string> paths{
         cwd + "/a.txt",              // Allow: 工作目录规则覆盖
@@ -478,7 +478,7 @@ asio::awaitable<void> test_permission_path_query_decisions() {
 
     // 完全授权后: 规则表不再拦截 (记住的拒绝一并放开, 与工具调用级检查一致),
     // 配置黑名单仍然拒绝
-    permission->setFullAuthorized(true);
+    permission->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
     auto fullDecisions = permission->decidePaths(paths, Mw::FilesystemPermissionREAD, "path_query");
     XX_TEST_EXPECT_EQ(fullDecisions.size(), paths.size());
     if (fullDecisions.size() == paths.size()) {
@@ -535,7 +535,7 @@ asio::awaitable<void> test_permission_declared_category_and_tool_level() {
     auto permission
         = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(agentContext);
     // 无任何已注册规则 → 一律询问 (走 HIL 权限询问路径)
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
 
     // 1. 声明分类文本的工具 (由插件声明; 如命令执行类工具)
     agentxx::middleware::ToolPermissionSpec textSpec;
@@ -617,7 +617,7 @@ asio::awaitable<void> test_permission_declared_category_and_tool_level() {
     arraySpec.targetKind = agentxx::middleware::ToolPermissionTargetKind::Path;
     arraySpec.targetArgs = {"file_patterns"};
     permission->registerToolPermission("plugin_glob", std::move(arraySpec));
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::ALLOW;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::ALLOW;
     permission->setFilesystemPermission(
         "/data/deny_dir",
         agentxx::middleware::PermissionOperator::DENY,
@@ -764,7 +764,7 @@ asio::awaitable<void> test_permission_remember_across_bus_and_dir_subtree() {
         = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(agentContext);
     permission->registerOnBus(agentBus);
     // 无任何已注册规则 → 一律询问
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
 
     // 真实临时目录树: <tmp>/agentxx_perm_remember/{allowed/{file.txt,sub/deep.txt},
     // wdir/{file.txt,sub/deep.txt}, other/, denied/inner.txt}
@@ -893,7 +893,7 @@ asio::awaitable<void> test_permission_subdir_deny_over_wildcard_allow() {
     auto makePermission = [&]() {
         auto permission
             = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(agentContext);
-        permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+        permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
         declareFilesystemPermissions(*permission);
         return permission;
     };
@@ -980,7 +980,7 @@ asio::awaitable<void> test_permission_worktree_isolation_subtree() {
     auto permission
         = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(agentContext);
     // 未命中任何规则 → 询问 (无 prompter 时拒绝, 用于断言"未放行")
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
 
     // 真实目录布局: <tmp>/agentxx_wt_iso/repo/{src, .agentxx/agent/worktrees/wt-1/src}
     const auto      tmpRoot = std::filesystem::temp_directory_path() / "agentxx_wt_iso";
@@ -1172,8 +1172,8 @@ asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
                 ++checkbox;
                 if (block.id == "remember") {
                     XX_TEST_EXPECT_EQ(block.labelKey, std::string("interrupt.remember"));
-                } else if (block.id == "fullAuth") {
-                    XX_TEST_EXPECT_EQ(block.labelKey, std::string("interrupt.fullAuth"));
+                } else if (block.id == "allowAll") {
+                    XX_TEST_EXPECT_EQ(block.labelKey, std::string("interrupt.allowAll"));
                 }
             } else if (block.kind == "control" && block.control == "buttons") {
                 ++buttons;
@@ -1367,7 +1367,7 @@ asio::awaitable<void> test_permission_remember_via_result_options() {
     // 规则表归权限中间件所有, 记住选择经应答 (RespPermission.remember) 由本中间件注册
     permission->registerOnBus(agentBus);
     // 无任何已注册规则 → 一律询问 (走 HIL 权限询问路径)
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
 
     const std::string targetPath = "/data/projects/remember_opts/out.txt";
     // 权限声明由插件提供 (测试中等效声明): 写作用域, 目标参数 `path`
@@ -1410,8 +1410,8 @@ asio::awaitable<void> test_permission_remember_via_result_options() {
     co_return;
 }
 
-/// 完全授权所有权限 (fullAuth):
-/// - 用户在权限询问中勾选 "完全授权所有权限" (fullAuth) 并确认 (Allow)
+/// 完全授权所有权限 (allowAll):
+/// - 用户在权限询问中勾选 "完全授权所有权限" (allowAll) 并确认 (Allow)
 /// - 激活后不再询问权限, 允许任意权限访问
 /// - 但配置文件中显式拒绝的路径 (addConfigDenyPath) 仍然保持拒绝且不询问
 asio::awaitable<void> test_permission_full_auth_rule() {
@@ -1437,7 +1437,7 @@ asio::awaitable<void> test_permission_full_auth_rule() {
     permission->addConfigDenyPath("/data/secret.pem");
 
     // 默认模式: 无规则即询问
-    permission->noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
+    permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::INTERRUPT;
 
     MockTool writeItem("agentxx_filesystem_write");
     MockTool readItem("agentxx_filesystem_read");
@@ -1452,13 +1452,15 @@ asio::awaitable<void> test_permission_full_auth_rule() {
         co_return co_await permission->checkToolPermission(item.get_name(), args);
     };
 
-    XX_TEST_EXPECT_FALSE(permission->isFullAuthorized());
+    XX_TEST_EXPECT_TRUE(permission->rootAccessPolicy() == agentxx::base::AccessPolicy::Ask);
 
     // 1. 首次访问常规路径: 触发询问, MockIO 返回允许 + 完全授权所有权限
     bool ok = co_await check(writeItem, "/data/workspace/src/main.cpp");
     XX_TEST_EXPECT_TRUE(ok);
     XX_TEST_EXPECT_EQ(io->interruptCalls, 1);
-    XX_TEST_EXPECT_TRUE(permission->isFullAuthorized());
+    XX_TEST_EXPECT_TRUE(
+        permission->rootAccessPolicy() == agentxx::base::AccessPolicy::Allow
+    );
 
     // 2. 任意其它非黑名单路径: 直接放行, 不再询问权限
     ok = co_await check(writeItem, "/data/workspace/docs/readme.md");

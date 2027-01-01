@@ -371,12 +371,17 @@ struct WireModelRemove {
     uint64_t    requestId = 0;
 };
 
-/// 设置"完全授权"状态 (Client -> Server 请求)
-/// - `reply.data`: `{fullAuth}`; 随后向所有连接推 `permission_state`
-struct WirePermissionSet {
+/// 设置授权策略 (Client -> Server 请求)
+/// - `accessPolicy`: `ask` / `allow` / `deny`; 给了 `sessionId` 时写的是该会话的覆盖
+///   (`inherit` 或空串 = 清掉覆盖, 回到继承创建者)
+/// - `sessionId` 为空: 改根默认 (同一根下没覆盖的会话与派生 agent 立即跟着变)
+/// - `reply.data`: `{accessPolicy}` (操作完成后的根默认); 随后向所有连接推 `permission_state`
+struct WireSetAccessPolicy {
     std::string agentId;
-    /// true = 完全授权 (后续不再询问权限), false = 恢复询问
-    bool        fullAuth = true;
+    /// 空 = 根默认; 非空 = 改该会话的授权策略覆盖
+    std::string sessionId;
+    /// 授权策略文本 (`ask` / `allow` / `deny`; 空或 `inherit` = 清掉会话覆盖)
+    std::string accessPolicy = "ask";
     uint64_t    requestId    = 0;
 };
 
@@ -443,7 +448,8 @@ struct WireModelList {
 /// 权限状态 (Server -> Client 推送; 关注某根第一个会话时补一次, 变更时广播)
 struct WirePermissionState {
     std::string agentId;
-    bool        fullAuth = false;
+    /// 根默认授权策略文本 (`ask` / `allow` / `deny`)
+    std::string accessPolicy = "ask";
 };
 
 /// 根总线事件转发 (Server -> Client 推送)
@@ -696,7 +702,7 @@ using WireMessage = std::variant<
     WireRenameSession,
     WireModelAdd,
     WireModelRemove,
-    WirePermissionSet,
+    WireSetAccessPolicy,
     WireHostToolRegister,
     WireHostToolUnregister,
     WireHostToolCall,
@@ -770,7 +776,8 @@ struct WireDataTitle {
 
 /// `permission_set` 的应答数据
 struct WireDataPermission {
-    bool fullAuth = false;
+    /// 操作完成后的根默认授权策略文本 (`ask` / `allow` / `deny`)
+    std::string accessPolicy = "ask";
 };
 
 /// `host_tool_register` 的应答数据

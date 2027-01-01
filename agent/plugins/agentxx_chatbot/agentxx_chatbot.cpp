@@ -1247,7 +1247,7 @@ void onTaskChannelEventOnIo(
             const auto        payload = parseTaskPayload(payloadJson);
             const std::string node    = payload.value("node", std::string{});
             const std::string values  = node == "permission"
-                                            ? R"_({"values":{"decision":"true","remember":false,"fullAuth":false}})_"
+                                            ? R"_({"values":{"decision":"true","remember":false,"allowAll":false}})_"
                                             : R"_({"values":{}})_";
             ctx.spawnIo(detachedLog(
                 "respond_interrupt",

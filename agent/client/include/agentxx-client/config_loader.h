@@ -172,12 +172,10 @@ struct YamlSessionConfig {
     int64_t viewWindowMessages = 400;
 };
 
-/// 后台任务段 (`async_work.*`): 开关、并发额度与中断策略
+/// 后台任务段 (`async_work.*`): 开关与并发额度
 struct YamlAsyncWorkConfig {
     /// 每个队列的并发额度 (yaml `async_work.max_concurrent`, 默认 3)
     int64_t maxConcurrent = 3;
-    /// 后台任务的权限询问/中断策略 (yaml `async_work.interrupt_policy`, 默认 bubble)
-    std::string interruptPolicy = "bubble";
     /// 异步任务开关 (yaml `async_work.enable`, 默认 true)
     /// - 关 = 模型委派同步执行, 插件提交被拒
     bool enable = true;

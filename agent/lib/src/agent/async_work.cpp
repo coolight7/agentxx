@@ -35,52 +35,6 @@
 namespace agentxx {
 namespace agent {
 
-void installAsyncInterruptResponders(
-    const std::shared_ptr<agentxx::events::EventBus>& bus,
-    AsyncInterruptPolicy                              policy
-) {
-    if (!bus || policy == AsyncInterruptPolicy::Bubble) {
-        return;
-    }
-    const bool allow = policy == AsyncInterruptPolicy::Allow;
-    // 权限询问: 按策略直接作答, 不让询问流向前台界面 (后台任务不一定有界面)
-    bus->getRR<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
-           agentxx::events::Topic::Permission
-    )
-        .registerServer([allow](const agentxx::events::RequestPermission&, size_t)
-                            -> asio::awaitable<agentxx::events::RespPermission> {
-            co_return agentxx::events::RespPermission{
-                .reason   = allow ? "async work: interrupt_policy=allow (auto approved)"
-                                 : "async work: interrupt_policy=deny (auto denied)",
-                .decision = allow ? agentxx::events::RespPermission::Decision::Allow
-                                  : agentxx::events::RespPermission::Decision::Deny,
-                .remember = false,
-                .fullAuth = false,
-            };
-        });
-    // 其他 HIL 中断: allow 用空结果恢复, deny 按取消收尾
-    bus->getRR<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
-           agentxx::events::Topic::Interrupt
-    )
-        .registerServer([allow](const agentxx::events::RequestInterrupt& req, size_t)
-                            -> asio::awaitable<agentxx::events::RespInterrupt> {
-            if (allow) {
-                co_return agentxx::events::RespInterrupt{
-                    .handled    = true,
-                    .resultJson = "{}",
-                    .requestId      = req.requestId,
-                    .epoch      = req.epoch,
-                };
-            }
-            co_return agentxx::events::RespInterrupt{
-                .handled    = false,
-                .resultJson = R"_({"__Canceled__":true})_",
-                .requestId      = req.requestId,
-                .epoch      = req.epoch,
-            };
-        });
-}
-
 namespace {
 
 /// 等终态时每次分片等待的上限 (毫秒)
@@ -576,37 +530,6 @@ std::string_view toString(AsyncWorkState state) noexcept {
             return "canceled";
     }
     return "unknown";
-}
-
-std::string_view toString(AsyncInterruptPolicy policy) noexcept {
-    switch (policy) {
-        case AsyncInterruptPolicy::Bubble:
-            return "bubble";
-        case AsyncInterruptPolicy::Deny:
-            return "deny";
-        case AsyncInterruptPolicy::Allow:
-            return "allow";
-    }
-    return "bubble";
-}
-
-bool parseInterruptPolicy(std::string_view text, AsyncInterruptPolicy* out) noexcept {
-    if (out == nullptr) {
-        return false;
-    }
-    if (text.empty() || text == "bubble") {
-        *out = AsyncInterruptPolicy::Bubble;
-        return true;
-    }
-    if (text == "deny") {
-        *out = AsyncInterruptPolicy::Deny;
-        return true;
-    }
-    if (text == "allow") {
-        *out = AsyncInterruptPolicy::Allow;
-        return true;
-    }
-    return false;
 }
 
 // ===========================================================================

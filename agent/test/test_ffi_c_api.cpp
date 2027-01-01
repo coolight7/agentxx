@@ -870,8 +870,11 @@ void testLifecycleAndConversation() {
     {
         auto reply = client.call("permission.get_state");
         XX_TEST_EXPECT_TRUE(reply.ok);
-        XX_TEST_EXPECT_TRUE(reply.result.contains("fullAuth"));
-        XX_TEST_EXPECT_FALSE(reply.result.value("fullAuth", true));
+        XX_TEST_EXPECT_TRUE(reply.result.contains("accessPolicy"));
+        XX_TEST_EXPECT_EQ(
+            reply.result.value("accessPolicy", std::string{"x"}),
+            std::string{"ask"}
+        );
     }
 
     // 日志 drain (至少返回合法 JSON 数组)

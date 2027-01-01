@@ -363,7 +363,7 @@ void TUIClientAgentIO::handleShellHit(std::string_view id) {
         return;
     }
     if (id == kAuthToggleHitId) {
-        toggleFullAuth();
+        toggleAccessPolicy();
         return;
     }
     if (id == kUpdateNoticeHitId) {
@@ -780,23 +780,25 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
     }
 }
 
-void TUIClientAgentIO::toggleFullAuth() {
-    const bool next = !(ctx_.frameState && ctx_.frameState->fullAuthorized);
+void TUIClientAgentIO::toggleAccessPolicy() {
+    // 按钮只在 allow 与 ask 之间切换; deny 来自创建参数或命令, 点了也回到 allow
+    const std::string current = (ctx_.frameState != nullptr) ? ctx_.frameState->accessPolicy : "ask";
+    const bool        allow   = current != "allow";
     // 乐观更新本地界面: 按钮即刻切换 (服务端应用后经 permission_state
     // 广播真实状态, 二者一致)
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
-        st.fullAuthorized              = next;
+        st.accessPolicy                = allow ? "allow" : "ask";
     }
     if (transport_) {
-        agentxx::agent::WirePermissionSet set;
-        set.agentId  = agentId();
-        set.fullAuth = next;
+        agentxx::agent::WireSetAccessPolicy set;
+        set.agentId      = agentId();
+        set.accessPolicy = allow ? "allow" : "ask";
         set.requestId    = nextReqId();
         sendToPeer(std::move(set));
     }
-    uiToast(next ? std::string{tr("toast.fullAuthOn")} : std::string{tr("toast.fullAuthOff")}, 0);
+    uiToast(allow ? std::string{tr("toast.accessPolicyAllow")} : std::string{tr("toast.accessPolicyAsk")}, 0);
     postRedraw();
 }
 

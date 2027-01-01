@@ -18,7 +18,7 @@
 
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-键数: 67
+键数: 66
 
 | 键路径 | 归属 | 类型 | 默认值 |
 |---|---|---|---|
@@ -34,7 +34,6 @@
 | `verify.on_fail` | 服务端 | enum (warn | assert) | warn |
 | `async_work.enable` | 服务端 | bool | true |
 | `async_work.max_concurrent` | 服务端 | int | 3 |
-| `async_work.interrupt_policy` | 服务端 | enum (bubble | deny | allow) | bubble |
 | `session.view_window_messages` | 服务端 | int (0 = 不淘汰) | 400 |
 | `dev_mode` | 服务端 | bool | false |
 | `server.host` | 服务端 | string | 0.0.0.0 |
@@ -173,13 +172,6 @@ async_work:
 ```yaml
 async_work:
   max_concurrent: 2
-```
-
-### `async_work.interrupt_policy`
-
-```yaml
-async_work:
-  interrupt_policy: allow
 ```
 
 ### `session.view_window_messages`

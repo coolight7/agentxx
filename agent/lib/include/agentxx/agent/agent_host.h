@@ -477,7 +477,7 @@ private:
     /// - `callerSessionId`: 创建者会话 id (用量记账 / 共享存储 / 工作目录继承)
     /// - `baseConfig`: 显式基准配置 (空 = callerCtx 的配置)
     /// - `creatorAgentIdHint`: 节点登记的创建者节点 id (空 = callerCtx->agentId)
-    /// - `interruptPolicy`: 一次性子代理的权限/中断策略 (可寻址会话不看它)
+    /// - 授权策略覆盖取自请求字段 `accessPolicy` (空 = 继承创建者会话)
     /// - `error`: 失败原因
     /// - 参数按值接收: 协程挂起后调用方传的临时量已被销毁, 引用会悬空
     asio::awaitable<std::shared_ptr<CreatedAgentSession>> createAgentSessionFromRequest(
@@ -488,7 +488,6 @@ private:
         std::string                   callerSessionId,
         std::shared_ptr<AgentConfig>  baseConfig,
         std::string                   creatorAgentIdHint,
-        AsyncInterruptPolicy          interruptPolicy,
         std::string&                  error
     );
 
@@ -506,6 +505,11 @@ private:
 
     /// 把一条记录从登记表摘掉 (同步): 清 inputSink、停运行时、失效中断
     DetachedAgentSession detachAgentSessionRecord(std::string_view agentSessionId);
+
+    /// 清掉权限组里某个会话的策略覆盖与创建者关系 (会话移除时调)
+    /// - 权限组按根共享, 会话条目留在组里会让后来的同名会话挖到旧条目
+    /// - `agentId` 是该会话所属的 agent (派生的会话属性在它自己的 agent 上)
+    void forgetPermissionSession(std::string_view agentId, std::string_view agentSessionId);
 
     /// 异步销毁一条已摘掉的记录 (等驱动循环退出后关闭它的 agent 节点)
     void scheduleAgentSessionCollapse(DetachedAgentSession detached);

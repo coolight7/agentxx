@@ -73,7 +73,7 @@ AGENTXX_WIRE_ROUTE(WireListSessions, Agent);
 AGENTXX_WIRE_ROUTE(WireRenameSession, Agent);
 AGENTXX_WIRE_ROUTE(WireModelAdd, Agent);
 AGENTXX_WIRE_ROUTE(WireModelRemove, Agent);
-AGENTXX_WIRE_ROUTE(WirePermissionSet, Agent);
+AGENTXX_WIRE_ROUTE(WireSetAccessPolicy, Agent);
 AGENTXX_WIRE_ROUTE(WireHostToolRegister, Agent);
 AGENTXX_WIRE_ROUTE(WireHostToolUnregister, Agent);
 AGENTXX_WIRE_ROUTE(WirePluginDataUp, Agent);
@@ -123,7 +123,7 @@ template<typename T>
 constexpr bool isAgentWireHandler() {
     return std::is_same_v<T, WireListSessions> || std::is_same_v<T, WireRenameSession>
            || std::is_same_v<T, WireModelAdd> || std::is_same_v<T, WireModelRemove>
-           || std::is_same_v<T, WirePermissionSet> || std::is_same_v<T, WireHostToolRegister>
+           || std::is_same_v<T, WireSetAccessPolicy> || std::is_same_v<T, WireHostToolRegister>
            || std::is_same_v<T, WireHostToolUnregister>
            || std::is_same_v<T, WireGetAppendComponentInfo>
            || std::is_same_v<T, WirePluginDataUp>;
@@ -691,19 +691,20 @@ void AgentEndpoint::handleModelRemove(
     replyServiceResult(*ep, sender, requestId, removeModel(req.name, req.sessionId));
 }
 
-ServiceResult AgentEndpoint::setFullAuthorized(bool fullAuth) {
-    return modelPermissions_.setFullAuthorized(fullAuth);
+ServiceResult
+    AgentEndpoint::setAccessPolicy(const std::string& accessPolicy, const std::string& sessionId) {
+    return modelPermissions_.setAccessPolicy(accessPolicy, sessionId);
 }
 void AgentEndpoint::handlePermissionSet(
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    const WirePermissionSet&                     req,
+    const WireSetAccessPolicy&                   req,
     uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
-    replyServiceResult(*ep, sender, requestId, setFullAuthorized(req.fullAuth));
+    replyServiceResult(*ep, sender, requestId, setAccessPolicy(req.accessPolicy, req.sessionId));
     // 状态变更事件也会广播 (含本根的其他连接), 这里只保证发起方先拿到应答
 }
 
@@ -1402,7 +1403,7 @@ void HostEndpoint::onConnectionMessage(
                     ep->handleModelAdd(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireModelRemove>) {
                     ep->handleModelRemove(transport, m, requestId);
-                } else if constexpr (std::is_same_v<T, WirePermissionSet>) {
+                } else if constexpr (std::is_same_v<T, WireSetAccessPolicy>) {
                     ep->handlePermissionSet(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireHostToolRegister>) {
                     ep->handleHostToolRegister(transport, m, requestId);

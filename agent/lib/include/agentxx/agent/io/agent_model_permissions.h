@@ -38,8 +38,10 @@ public:
     /// 权限状态快照
     WirePermissionState permissionStateSnapshot() const;
 
-    /// 设置完全授权状态; 没有权限中间件时失败
-    ServiceResult setFullAuthorized(bool fullAuth);
+    /// 设置授权策略; 没有权限中间件时失败
+    /// - `sessionId` 为空: 改根默认; 非空: 改该会话的覆盖 (`accessPolicy` 为空或
+    ///   `inherit` 时清掉覆盖)
+    ServiceResult setAccessPolicy(const std::string& accessPolicy, const std::string& sessionId);
 
     /// 模型清单快照
     WireModelList modelListSnapshot() const;
@@ -69,7 +71,7 @@ public:
     void unsubscribePermissionEvents(const std::shared_ptr<events::EventBus>& bus);
 
     /// 广播当前权限状态 (订阅回调在端点 io 线程上调用)
-    void publishPermissionState(bool fullAuth);
+    void publishPermissionState(const std::string& accessPolicy);
 
 private:
 

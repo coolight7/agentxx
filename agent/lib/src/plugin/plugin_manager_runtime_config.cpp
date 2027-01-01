@@ -350,13 +350,6 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
                 std::max<int64_t>(1, aw.value("maxConcurrent", int64_t{3}))
             );
         }
-        if (aw.contains("interruptPolicy") && aw["interruptPolicy"].is_string()) {
-            // 非法取值退回 bubble (与 yaml 加载期同一套取值)
-            agentxx::agent::AsyncInterruptPolicy parsed{};
-            const auto policy = aw.value("interruptPolicy", std::string{"bubble"});
-            cfg->asyncWorkInterruptPolicy
-                = agentxx::agent::parseInterruptPolicy(policy, &parsed) ? policy : "bubble";
-        }
     }
 
     // ---- 模型 ----

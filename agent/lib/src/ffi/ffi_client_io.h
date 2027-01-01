@@ -96,9 +96,9 @@ public:
     /// 会话当前模型 (最近一次 model_info 推送)
     std::string currentModel(const std::string& sessionId) const;
 
-    /// 权限状态 (最近一次 permission_state 推送; 没收到过为空)
-    std::optional<bool> fullAuth() const {
-        return fullAuth_;
+    /// 根默认授权策略 (最近一次 permission_state 推送; 没收到过为空)
+    std::optional<std::string> accessPolicy() const {
+        return accessPolicy_;
     }
 
     // -----------------------------------------------------------------------
@@ -173,7 +173,7 @@ private:
     std::vector<std::string>              models_;
     std::vector<agent::ModelCapabilityInfo> capabilities_;
     std::map<std::string, std::string>    currentModels_;
-    std::optional<bool>                   fullAuth_;
+    std::optional<std::string>            accessPolicy_;
 
     /// 就绪与初始状态 (均在 client io 线程读写)
     bool serverReady_       = false; ///< 运行期已报告服务端就绪

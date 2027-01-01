@@ -421,13 +421,13 @@ TestResult testUiItems() {
             ui.header.segments[0].labelKey, std::string{"interrupt.permissionBadge"}
         );
         bool hasRemember  = false;
-        bool hasFullAuth  = false;
+        bool hasAllowAll  = false;
         bool hasDecision  = false;
         bool hasDirTip    = false;
         for (const auto& b : ui.blocks) {
             if (b.kind == "control") {
                 hasRemember = hasRemember || b.id == "remember";
-                hasFullAuth = hasFullAuth || b.id == "fullAuth";
+                hasAllowAll = hasAllowAll || b.id == "allowAll";
                 if (b.id == "decision") {
                     hasDecision = true;
                     XX_TEST_EXPECT_EQ(b.control, std::string{"buttons"});
@@ -439,7 +439,7 @@ TestResult testUiItems() {
             }
         }
         XX_TEST_EXPECT_TRUE(hasRemember);
-        XX_TEST_EXPECT_TRUE(hasFullAuth);
+        XX_TEST_EXPECT_TRUE(hasAllowAll);
         XX_TEST_EXPECT_TRUE(hasDecision);
         XX_TEST_EXPECT_TRUE(hasDirTip);
     }

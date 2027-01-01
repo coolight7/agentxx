@@ -1,5 +1,6 @@
 #include "agentxx/middlewares/permission.h"
 
+#include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/verify/runtime.h"
@@ -14,91 +15,16 @@
 namespace agentxx {
 namespace middleware {
 
-namespace {
-
-/// 受检策略模块与完全授权状态核对（中等）
-/// - 完全授权开着时，模块里要记着来源询问编号（`set_full_auth_needs_source`）
-void verifyPolicyFullAuth(const verify::PolicyModule& mod, bool productFullAuth, std::string_view when) {
-    if constexpr (verify::kRuntimeChecks) {
-        if (mod.full_auth() != productFullAuth) {
-            verify::reportMismatch(
-                verify::CheckLevel::Medium,
-                "policy model record",
-                std::string{when},
-                fmt::format("fullAuth model={} product={}", mod.full_auth(), productFullAuth)
-            );
-        }
-        if (productFullAuth && !mod.resolved_ask().has_value()) {
-            verify::reportMismatch(
-                verify::CheckLevel::Medium,
-                "policy model record",
-                std::string{when},
-                "fullAuth without resolvedAsk in model"
-            );
-        }
-    }
+void PermissionMiddlewareHandle::setRootAccessPolicy(agentxx::base::AccessPolicy policy) {
+    group_->setRootAccessPolicy(policy);
 }
 
-/// 受检策略模块与一次判定核对（中等）
-/// - 判定成立时绑定当前策略代次（`decide_binds_generation`）
-void verifyPolicyDecision(const verify::PolicyModule& mod, verify::Code code, std::string_view when) {
-    if constexpr (verify::kRuntimeChecks) {
-        if (code != verify::Code::Ok) {
-            return;
-        }
-        if (!mod.has_decision() || mod.decision_generation() != mod.policy_generation()) {
-            verify::reportMismatch(
-                verify::CheckLevel::Medium,
-                "policy model record",
-                std::string{when},
-                fmt::format(
-                    "decide: hasDecision={} decisionGen={} policyGen={}",
-                    mod.has_decision(),
-                    mod.decision_generation(),
-                    mod.policy_generation()
-                )
-            );
-        }
-    }
+void PermissionMiddlewareHandle::setSessionAccessPolicy(
+    std::string_view                            sessionId,
+    std::optional<agentxx::base::AccessPolicy> policy
+) {
+    group_->setSessionAccessPolicy(sessionId, policy);
 }
-
-} // namespace
-
-void PermissionMiddlewareHandle::setFullAuthorized(bool authorized) noexcept {
-    if (isFullAuthorized() == authorized) {
-        return;
-    }
-    if (authorized) {
-        // 完全授权保留，但置位要有来源：记下一次已处理的询问，再打开
-        const uint64_t source = ++nextAskSource_;
-        (void)policy_.resolve_ask(source);
-        (void)policy_.set_full_auth(source);
-    } else {
-        // 随时可以关
-        (void)policy_.disable_full_auth();
-    }
-    verifyPolicyFullAuth(policy_, authorized, authorized ? "set_full_auth" : "disable_full_auth");
-    // 状态变更广播: 会话运行时 (SessionRuntime) 订阅本事件后向所有
-    // 已连接客户端广播 WirePermissionState, 使多端界面的授权按钮保持一致
-    // - 来源两条: 权限询问卡片勾选"完全授权所有权限", 客户端 (TUI) 切换请求
-    auto bus = registeredBus_.lock();
-    if (!bus) {
-        return;
-    }
-    asio::co_spawn(
-        bus->executor(),
-        [bus, authorized]() -> asio::awaitable<void> {
-            co_await bus->publish<events::EventPermissionFullAuthChanged>(
-                events::Topic::PermissionFullAuth,
-                events::EventPermissionFullAuthChanged{.fullAuth = authorized}
-            );
-            co_return;
-        },
-        asio::detached
-    );
-}
-
-namespace {
 
 /// 判断规范化路径 path 是否位于指定目录 dir 子树内 (或就是目录自身)
 inline bool isUnderDir(std::string_view dir, std::string_view path) {
@@ -120,8 +46,6 @@ inline bool isUnderDir(std::string_view dir, std::string_view path) {
     return path.size() > dir.size() && path[dir.size()] == '/'
            && path.compare(0, dir.size(), dir) == 0;
 }
-
-} // namespace
 
 /// 权限路径规范化: 绝对路径 + Unix 分隔符 (+ Windows 转小写)
 /// - 目录路径 (在文件系统中实际存在且为目录, 或原路径以 '/' 或 '\\' 结尾) 追加/保留尾斜杠
@@ -192,146 +116,38 @@ void PermissionMiddlewareHandle::setSessionIsolation(
     // 边界不生效 (主检出内写操作未被拒绝)
     isolation.allowPath     = normalizePermissionPath(isolation.allowPath, sessionId);
     isolation.denyWritePath = normalizePermissionPath(isolation.denyWritePath, sessionId);
-    sessionIsolations_.insert_or_assign(std::string{sessionId}, std::move(isolation));
+    group_->setSessionIsolation(sessionId, std::move(isolation));
 }
 
 void PermissionMiddlewareHandle::clearSessionIsolation(std::string_view sessionId) {
-    sessionIsolations_.erase(std::string(sessionId));
+    group_->clearSessionIsolation(sessionId);
 }
 
 const SessionFsIsolation* PermissionMiddlewareHandle::sessionIsolation(std::string_view sessionId
 ) const {
-    auto it = sessionIsolations_.find(std::string(sessionId));
-    return it == sessionIsolations_.end() ? nullptr : &it->second;
+    return group_->sessionIsolation(sessionId);
 }
 
 PermissionMiddlewareHandle::PermissionMiddlewareHandle(
     std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
 ) :
     BaseMiddlewareHandle<PermissionMiddlewareState>("PermissionMiddlewareHandle", in_agentContext) {
-}
-
-void PermissionMiddlewareHandle::verifyPolicyMode(
-    uint32_t modeId, bool requiresAsk, std::string_view when
-) const {
-    if constexpr (verify::kRuntimeChecks) {
-        if (policy_.current_mode() != modeId) {
-            verify::reportMismatch(
-                verify::CheckLevel::Medium,
-                "policy model record",
-                fmt::format("mode={} at {}", modeId, when),
-                fmt::format("currentMode model={} product={}", policy_.current_mode(), modeId)
-            );
-        }
-        const auto* slot = policy_.find_mode(modeId);
-        if (slot == nullptr) {
-            verify::reportMismatch(
-                verify::CheckLevel::Medium,
-                "policy model record",
-                fmt::format("mode={} at {}", modeId, when),
-                "missing mode in model"
-            );
-            return;
-        }
-        if (slot->requiresAsk != requiresAsk || slot->source != verify::ModeSource::Builtin) {
-            verify::reportMismatch(
-                verify::CheckLevel::Medium,
-                "policy model record",
-                fmt::format("mode={} at {}", modeId, when),
-                fmt::format(
-                    "requiresAsk model={} product={} source={}",
-                    slot->requiresAsk,
-                    requiresAsk,
-                    slot->source == verify::ModeSource::Builtin ? "builtin" : "plugin"
-                )
-            );
+    // 派生 agent: 创建者已经把自己的权限组放进上下文, 直接沿用同一份
+    // 根 agent (或单独构造的中间件): 新建一份组状态
+    if (auto ctx = agentContext.lock()) {
+        group_ = ctx->permissionGroup;
+        if (!group_) {
+            group_              = std::make_shared<PermissionGroupState>(ctx);
+            ctx->permissionGroup = group_;
         }
     }
-}
-
-void PermissionMiddlewareHandle::selectPolicyMode(uint32_t modeId, bool requiresAsk) {
-    if constexpr (verify::kRuntimeChecks) {
-        if (registeredModeId_ != 0 && registeredModeId_ != modeId) {
-            // 换用另一个模式：先撤销上一个登记的模式（登记与撤销成对）
-            const auto before = policy_.mode_generation();
-            const auto code   = policy_.unregister_mode(registeredModeId_);
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "policy model unregister_mode",
-                code,
-                "mode={}",
-                registeredModeId_
-            );
-            if (code == verify::Code::Ok && policy_.mode_generation() <= before) {
-                verify::reportMismatch(
-                    verify::CheckLevel::Medium,
-                    "policy model record",
-                    fmt::format("mode={} at unregister_mode", registeredModeId_),
-                    fmt::format(
-                        "modeGen did not advance: {} -> {}",
-                        before,
-                        policy_.mode_generation()
-                    )
-                );
-            }
-            registeredModeId_ = 0;
-        }
-        if (registeredModeId_ == 0 && policy_.find_mode(modeId) == nullptr) {
-            const auto before = policy_.mode_generation();
-            const auto code
-                = policy_.register_mode(modeId, verify::ModeSource::Builtin, requiresAsk);
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "policy model register_mode",
-                code,
-                "mode={}",
-                modeId
-            );
-            if (code == verify::Code::Ok) {
-                registeredModeId_ = modeId;
-                if (policy_.mode_generation() <= before) {
-                    verify::reportMismatch(
-                        verify::CheckLevel::Medium,
-                        "policy model record",
-                        fmt::format("mode={} at register_mode", modeId),
-                        fmt::format(
-                            "modeGen did not advance: {} -> {}",
-                            before,
-                            policy_.mode_generation()
-                        )
-                    );
-                }
-            }
-        }
-        verify::checkf(
-            verify::CheckLevel::Low,
-            "policy model set_mode",
-            policy_.set_mode(modeId),
-            "mode={}",
-            modeId
-        );
-        verifyPolicyMode(modeId, requiresAsk, "select");
+    if (!group_) {
+        group_ = std::make_shared<PermissionGroupState>(std::weak_ptr<agentxx::agent::AgentContext>{});
     }
 }
 
 void PermissionMiddlewareHandle::applyPermissionMode(agentxx::agent::PermissionMode mode) {
-    const uint32_t modeId = policyModeId(mode);
-    const bool     requiresAsk
-        = (mode == agentxx::agent::PermissionMode::Ask || mode == agentxx::agent::PermissionMode::AllAsk);
-    selectPolicyMode(modeId, requiresAsk);
-    switch (mode) {
-        case agentxx::agent::PermissionMode::Pass:
-            noRuleOperator = PermissionOperator::ALLOW;
-            break;
-        case agentxx::agent::PermissionMode::Deny:
-            noRuleOperator = PermissionOperator::DENY;
-            break;
-        case agentxx::agent::PermissionMode::AllAsk:
-        case agentxx::agent::PermissionMode::Ask:
-        default:
-            noRuleOperator = PermissionOperator::INTERRUPT;
-            break;
-    }
+    group_->applyPermissionMode(mode);
 }
 
 void PermissionMiddlewareHandle::setFilesystemPermission(
@@ -341,108 +157,14 @@ void PermissionMiddlewareHandle::setFilesystemPermission(
 ) {
     assert(index == 0 || index == 1);
     const auto norm = normalizePermissionPath(path);
-    filesystemPermission.add(
-        norm,
-        static_cast<int>(index),
-        std::make_shared<PermissionOperator>(op)
-    );
-    // 记录注册历史: 派生权限相同的子代理时按原顺序重放
-    // (后注册覆盖先注册的语义保持一致)
-    if (!norm.empty()) {
-        ruleHistory_.push_back(RuleRecord{.path = norm, .op = op, .index = index});
-        // 规则变更推进策略代次（旧代次上的判定按过期处理）
-        if constexpr (verify::kRuntimeChecks) {
-            const auto genBefore = policy_.policy_generation();
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "policy model remember_rule",
-                policy_.remember_rule(),
-                "scope={}",
-                index
-            );
-            if (policy_.policy_generation() <= genBefore) {
-                verify::reportMismatch(
-                    verify::CheckLevel::Medium,
-                    "policy model record",
-                    fmt::format("scope={} at remember_rule", index),
-                    fmt::format(
-                        "policyGen did not advance: {} -> {}",
-                        genBefore,
-                        policy_.policy_generation()
-                    )
-                );
-            }
-        }
-    }
+    group_->registerRule(norm, op, index);
 }
 
-void PermissionMiddlewareHandle::inheritRuntimeStateFrom(
-    const PermissionMiddlewareHandle& parent,
-    std::string_view                  parentSessionId,
-    std::string_view                  childSessionId
+void PermissionMiddlewareHandle::copySessionIsolationFrom(
+    std::string_view parentSessionId,
+    std::string_view childSessionId
 ) {
-    // 规则历史: 按原注册顺序重放 (含配置规则与"记住本次选择"注册的规则);
-    // 同时记进自己的注册历史, 让嵌套委派的下一层能继续沿同一份规则继承
-    for (const auto& rule : parent.ruleHistory_) {
-        filesystemPermission.add(
-            rule.path,
-            static_cast<int>(rule.index),
-            std::make_shared<PermissionOperator>(rule.op)
-        );
-        ruleHistory_.push_back(rule);
-    }
-    // 配置拒绝路径: 同时补进拒绝表和常规规则表 (与 addConfigDenyPath 一致)
-    for (const auto& path : parent.configDenyPaths_) {
-        if (std::find(configDenyPaths_.begin(), configDenyPaths_.end(), path)
-            == configDenyPaths_.end()) {
-            configDenyPaths_.push_back(path);
-        }
-        configDenyPermission_.add(
-            path,
-            static_cast<int>(FilesystemPermissionREAD),
-            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-        );
-        configDenyPermission_.add(
-            path,
-            static_cast<int>(FilesystemPermissionWRITE),
-            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-        );
-        filesystemPermission.add(
-            path,
-            static_cast<int>(FilesystemPermissionREAD),
-            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-        );
-        filesystemPermission.add(
-            path,
-            static_cast<int>(FilesystemPermissionWRITE),
-            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-        );
-    }
-    // 未命中规则时的默认动作: 与父代理保持一致
-    noRuleOperator = parent.noRuleOperator;
-    // 权限模式: 父代理当前用的那个模式也在自己的策略模块里登记并切过去
-    // (内置模式 0 是模块的初始状态，不需要登记)
-    {
-        const uint32_t parentMode = parent.policy_.current_mode();
-        const auto*    parentSlot = parent.policy_.find_mode(parentMode);
-        if (parentSlot != nullptr && parentMode != verify::PolicyModule::kBuiltinRulesMode) {
-            selectPolicyMode(parentMode, parentSlot->requiresAsk);
-        }
-    }
-    // 规则表已重放：推进策略代次
-    (void)policy_.remember_rule();
-    // 完全授权状态: 父代理打开时用自己的询问来源重新置位（不走 setFullAuthorized，
-    // 入口会向总线发布状态变更，子代理的授权状态不由客户端界面观察）
-    if (parent.isFullAuthorized()) {
-        const uint64_t source = ++nextAskSource_;
-        (void)policy_.resolve_ask(source);
-        (void)policy_.set_full_auth(source);
-    }
-    // worktree 会话隔离边界: 父会话的隔离复制给子会话 id
-    if (auto it = parent.sessionIsolations_.find(std::string{parentSessionId});
-        it != parent.sessionIsolations_.end()) {
-        sessionIsolations_.insert_or_assign(std::string{childSessionId}, it->second);
-    }
+    group_->copySessionIsolation(parentSessionId, childSessionId);
 }
 
 void PermissionMiddlewareHandle::addConfigDenyPath(std::string_view path) {
@@ -450,45 +172,11 @@ void PermissionMiddlewareHandle::addConfigDenyPath(std::string_view path) {
         return;
     }
     const auto norm = normalizePermissionPath(path);
-    if (norm.empty()) {
-        return;
-    }
-    // 记录进配置拒绝路径表: 派生权限相同的子代理时补上 (保持不同于可被覆盖的规则)
-    if (std::find(configDenyPaths_.begin(), configDenyPaths_.end(), norm)
-        == configDenyPaths_.end()) {
-        configDenyPaths_.push_back(norm);
-    }
-    configDenyPermission_.add(
-        norm,
-        static_cast<int>(FilesystemPermissionREAD),
-        std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-    );
-    configDenyPermission_.add(
-        norm,
-        static_cast<int>(FilesystemPermissionWRITE),
-        std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-    );
-    // 同时注册到常规 filesystemPermission 规则表 (保持统一)
-    filesystemPermission.add(
-        norm,
-        static_cast<int>(FilesystemPermissionREAD),
-        std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-    );
-    filesystemPermission.add(
-        norm,
-        static_cast<int>(FilesystemPermissionWRITE),
-        std::make_shared<PermissionOperator>(PermissionOperator::DENY)
-    );
+    group_->addConfigDenyPath(norm);
 }
 
 bool PermissionMiddlewareHandle::isConfigDenied(std::string_view path, size_t index) const {
-    if (index >= 2 || path.empty()) {
-        return false;
-    }
-    std::string re_path;
-    auto        handle = const_cast<XXRouter<PermissionOperator, 2>&>(configDenyPermission_)
-                      .get(std::string{path}, static_cast<int>(index), re_path, true);
-    return handle != nullptr && *handle == PermissionOperator::DENY;
+    return group_->isConfigDenied(path, index);
 }
 
 /// 权限分类文本: 声明未指定 category 时按作用域生成
@@ -611,24 +299,7 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
         }
         if (allow) {
             // 判定结论记入策略模块（绑定当前策略代次）
-            if constexpr (verify::kRuntimeChecks) {
-                const auto decision = policy_.decide(verify::PolicyVerdict::Allow);
-                verify::checkf(
-                    verify::CheckLevel::Low,
-                    "policy model decide",
-                    decision.code,
-                    "tool={}",
-                    toolName
-                );
-                verifyPolicyDecision(policy_, decision.code, toolName);
-                if (decision.code == verify::Code::Ok) {
-                    // 记下这次判定绑定的代次（授权派发前核对用）
-                    decisionGenBySession_.insert_or_assign(
-                        args.value("sessionId", std::string{}),
-                        policy_.decision_generation()
-                    );
-                }
-            }
+            group_->noteAllowedDecision(args.value("sessionId", std::string{}), toolName);
         }
         co_return allow;
     }
@@ -673,21 +344,7 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
 
     // 判定通过: 结论记入策略模块 (绑定当前策略代次; 授权本身由一次性 grant 表示,
     // 不在这里保存已批准目标，判定之后改参数是预期行为)
-    if constexpr (verify::kRuntimeChecks) {
-        const auto decision = policy_.decide(verify::PolicyVerdict::Allow);
-        verify::checkf(
-            verify::CheckLevel::Low,
-            "policy model decide",
-            decision.code,
-            "tool={}",
-            toolName
-        );
-        verifyPolicyDecision(policy_, decision.code, toolName);
-        if (decision.code == verify::Code::Ok) {
-            // 记下这次判定绑定的代次（授权派发前核对用）
-            decisionGenBySession_.insert_or_assign(sessionId, policy_.decision_generation());
-        }
-    }
+    group_->noteAllowedDecision(sessionId, toolName);
     co_return true;
 }
 
@@ -702,7 +359,7 @@ asio::awaitable<bool> PermissionMiddlewareHandle::checkTargetPermission(
     const auto sessionId = args.value("sessionId", std::string{});
     if (target.empty()) {
         // 工具级判定 (无目标): 规则表按空目标查询恒不命中, 直接按 noRuleOperator 处理
-        switch (noRuleOperator) {
+        switch (group_->noRuleOperator) {
             case PermissionOperator::ALLOW:
                 co_return true;
             case PermissionOperator::DENY:
@@ -747,110 +404,12 @@ PathDecision PermissionMiddlewareHandle::decideTarget(
     return explainTarget(path, index, sessionId).decision;
 }
 
-PermissionDecision PermissionMiddlewareHandle::explainTargetRaw(
-    std::string_view path,
-    size_t           index,
-    std::string_view sessionId
-) const {
-    // TODO(符号链接跟随): 本判定基于词法规范化路径, 不解析符号链接 —— 允许范围
-    // 内的链接 (如 <root>/link -> <root>/deny) 被读取/写入时会跟随链接进入被拒目录,
-    // 逐路径过滤接口也看不到链接目标 (枚举出的只是链接自身路径)。彻底处理需对
-    // 已存在路径取 std::filesystem::weakly_canonical 后再判定一次 (影响所有工具
-    // 与查询接口, 需评估性能与 Windows 语义), 暂不处理。
-    PermissionDecision out;
-    out.target = std::string{path};
-    if (path.empty()) {
-        // 空目标无法判定: 不按"已批准"处理 (调用方按未获批准丢弃)
-        out.decision = PathDecision::Ask;
-        out.reason   = PermissionReason::Unresolved;
-        return out;
-    }
-    // worktree 会话隔离边界 (优先于一切已注册规则):
-    // - worktree 子树 (allowPath) 内读写照常处理 (不参与下面的主检出写拒绝):
-    //   该子树是本会话自己的工作区, 而真实 worktree 位于主检出的
-    //   `.agentxx/agent/worktrees/` 下 (见 agentxx::tools::worktree::worktreesRoot),
-    //   即 allowPath 本身就在 denyWritePath 子树内 —— 必须先于 denyWritePath
-    //   判定, 否则会话对自身工作区的写操作也会被命中, 表现为绑定 worktree 后
-    //   无法写任何文件
-    // - 主检出子树 (denyWritePath) 内其余位置的写操作直接拒绝 (读不受限),
-    //   保证多会话并行开发互不干扰; 拒绝以 tool 结果形式反馈给模型
-    const SessionFsIsolation* iso = sessionIsolation(sessionId);
-    const bool insideWorktree = iso && !iso->allowPath.empty() && isUnderDir(iso->allowPath, path);
-    if (index == FilesystemPermissionWRITE && !insideWorktree) {
-        if (iso && !iso->denyWritePath.empty() && isUnderDir(iso->denyWritePath, path)) {
-            XX_LOGD(
-                "Permission: session '{}' isolated by worktree, deny write to main checkout: {}",
-                sessionId,
-                path
-            );
-            out.decision = PathDecision::Deny;
-            out.reason   = PermissionReason::WorktreeIsolation;
-            out.rule     = iso->denyWritePath;
-            return out;
-        }
-    }
-
-    // 配置文件显式拒绝的路径: 无论后续是否完全授权, 始终保持拒绝且不询问
-    if (isConfigDenied(path, index)) {
-        XX_LOGD("Permission: path '{}' matches config deny rule, denied", path);
-        out.decision = PathDecision::Deny;
-        out.reason   = PermissionReason::ConfigDeny;
-        return out;
-    }
-
-    // 若用户已完全授权所有权限: 允许任意权限访问, 不再询问
-    if (isFullAuthorized()) {
-        out.decision = PathDecision::Allow;
-        out.reason   = PermissionReason::FullAuth;
-        return out;
-    }
-
-    std::string re_path;
-    // 最长前缀匹配: 注册的文件夹规则 (如 /data/projects) 对其下任意子路径生效
-    auto handle = const_cast<XXRouter<PermissionOperator, 2>&>(filesystemPermission)
-                      .get(std::string{path}, static_cast<int>(index), re_path, true);
-    if (nullptr != handle) {
-        out.rule = re_path;
-        switch (*handle) {
-            case PermissionOperator::ALLOW:
-                out.decision = PathDecision::Allow;
-                out.reason   = PermissionReason::Rule;
-                return out;
-            case PermissionOperator::DENY:
-                out.decision = PathDecision::Deny;
-                out.reason   = PermissionReason::Rule;
-                return out;
-            case PermissionOperator::INTERRUPT:
-                out.decision = PathDecision::Ask;
-                out.reason   = PermissionReason::Rule;
-                return out;
-        }
-    }
-    // 未命中任何规则: 按 noRuleOperator 处理 (CodeAgent 按 permission.mode 设置;
-    // 默认 ALLOW 与历史行为一致, 无规则即放行)
-    out.reason = PermissionReason::NoRuleDefault;
-    switch (noRuleOperator) {
-        case PermissionOperator::ALLOW:
-            out.decision = PathDecision::Allow;
-            return out;
-        case PermissionOperator::DENY:
-            out.decision = PathDecision::Deny;
-            return out;
-        case PermissionOperator::INTERRUPT:
-            out.decision = PathDecision::Ask;
-            return out;
-    }
-    out.decision = PathDecision::Allow;
-    out.reason   = PermissionReason::NoRuleDefault;
-    return out;
-}
-
 PermissionDecision PermissionMiddlewareHandle::explainTarget(
     std::string_view path,
     size_t           index,
     std::string_view sessionId
 ) const {
-    auto decision = explainTargetRaw(path, index, sessionId);
+    auto decision = group_->explainTargetRaw(path, index, sessionId);
     verifyPathVerdict(decision, path, sessionId);
     return decision;
 }
@@ -864,12 +423,16 @@ void PermissionMiddlewareHandle::verifyPathVerdict(
         if (path.empty() || !verify::levelEnabled(verify::CheckLevel::Medium)) {
             return;
         }
-        // 模块的路径判定顺序: 被拒目录 → 根外拒绝 → 解析结果不一致要求批准 → 放行
-        // - 被拒目录: 配置显式拒绝的路径，或工作区隔离下对主检出的写操作（产品一定判拒绝）
-        // - 根: 会话生效工作目录；产品只按词法规范化路径判定、不解析符号链接，
+        // 模块的路径判定顺序: 被拒目录 → 授权策略 → 根外拒绝 → 解析结果不一致
+        // 要求批准 → 放行
+        // - 被拒目录: 配置显式拒绝的路径, 或工作区隔离下对主检出的写操作 (产品一定判拒绝)
+        // - 授权策略: allow 时除被拒目录之外一律放行, deny 时不会留下"要询问"的结果,
+        //   两者都能与产品判定直接对上
+        // - 根: 会话生效工作目录; 产品只按词法规范化路径判定、不解析符号链接,
         //   所以「解析结果一致」恒为真
-        // - 产品的规则表与模式允许放行工作目录之外的路径，模块的「根外」在这些规则之前
-        //   生效，所以只核对两种能对上的情形：被拒目录必须拒绝；根内且没被拒的路径放行
+        // - 产品的规则表与模式允许放行工作目录之外的路径, 模块的「根外」在这些规则之前
+        //   生效, 所以只核对两种能对上的情形: 被拒目录必须拒绝; 策略为 ask 时
+        //   根内且没被拒的路径放行
         const bool blocked = decision.decision == PathDecision::Deny
                              && (decision.reason == PermissionReason::ConfigDeny
                                  || decision.reason == PermissionReason::WorktreeIsolation);
@@ -881,7 +444,8 @@ void PermissionMiddlewareHandle::verifyPathVerdict(
                 inRoot              = isUnderDir(normRoot, path);
             }
         }
-        const auto verdict = policy_.check_path(blocked, inRoot, true);
+        const auto access  = group_->effectiveAccessPolicy(sessionId);
+        const auto verdict = group_->checkPath(sessionId, blocked, inRoot, true);
         if (blocked) {
             if (verdict != verify::PathVerdict::Deny) {
                 verify::reportMismatch(
@@ -889,6 +453,35 @@ void PermissionMiddlewareHandle::verifyPathVerdict(
                     "policy model path",
                     fmt::format("session={}", sessionId),
                     fmt::format("blocked: model={}", static_cast<int>(verdict))
+                );
+            }
+            return;
+        }
+        if (access == agentxx::base::AccessPolicy::Allow) {
+            // 完全授权: 没被拒的路径一律放行, 模型与产品都要给 Allow
+            if (verdict != verify::PathVerdict::Allow
+                || decision.decision != PathDecision::Allow) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "policy model path",
+                    fmt::format("session={}", sessionId),
+                    fmt::format(
+                        "access=allow: model={} product={}",
+                        static_cast<int>(verdict),
+                        static_cast<int>(decision.decision)
+                    )
+                );
+            }
+            return;
+        }
+        if (access == agentxx::base::AccessPolicy::Deny) {
+            // deny: 要询问的判定已经改判拒绝, 不能再留下 Ask
+            if (decision.decision == PathDecision::Ask) {
+                verify::reportMismatch(
+                    verify::CheckLevel::Medium,
+                    "policy model path",
+                    fmt::format("session={}", sessionId),
+                    fmt::format("access=deny: product=ask model={}", static_cast<int>(verdict))
                 );
             }
             return;
@@ -915,12 +508,14 @@ std::string_view permissionReasonText(PermissionReason reason) noexcept {
             return "blocked by workspace isolation (write outside the session worktree)";
         case PermissionReason::ConfigDeny:
             return "blocked by configuration deny rule";
-        case PermissionReason::FullAuth:
-            return "allowed by full authorization";
+        case PermissionReason::AccessAllow:
+            return "allowed by the access policy (allow)";
         case PermissionReason::Rule:
             return "matched a registered permission rule";
         case PermissionReason::NoRuleDefault:
             return "no rule matched, using the configured default";
+        case PermissionReason::AccessDeny:
+            return "denied by the access policy (deny)";
     }
     return "unknown reason";
 }
@@ -975,6 +570,12 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
         co_return false;
     }
     auto sessionId = args.value("sessionId", std::string{});
+    // 授权策略为 allow / deny 时直接作答: 不问处理链, 也不发总线请求
+    // - 自动应答也算处理过询问, 按结果记进受检工具模块
+    if (auto decided = accessPolicyAnswer(ctxPtr, sessionId); decided.has_value()) {
+        noteAsk(*decided ? verify::AskOutcome::AllowedOnce : verify::AskOutcome::Rejected);
+        co_return *decided;
+    }
     auto session   = ctxPtr->sessions->get(sessionId);
     auto bus       = session ? session->bus : nullptr;
     if (!bus) {
@@ -1003,12 +604,13 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     }
     const bool allow = resp->decision == events::RespPermission::Decision::Allow;
     noteAsk(allow ? verify::AskOutcome::AllowedOnce : verify::AskOutcome::Rejected);
-    // 记住本次选择: 应答者只回传用户意图 (RespPermission.remember), 规则表归本
-    // 中间件所有, 因此在此注册 —— 目录规则按最长前缀匹配自动覆盖其全部子目录与
+    // 记住本次选择: 应答者只回传用户意图 (RespPermission.remember), 规则表归权限组
+    // 所有, 因此在此注册 —— 目录规则按最长前缀匹配自动覆盖其全部子目录与
     // 文件 (如 /data/proj 的规则对 /data/proj/src/main.cpp 生效)
     // - 不能改由 IO 端点注册: 端点经会话总线 (session->bus) 发布规则事件, 而本
     //   中间件订阅的是 agent 全局总线 (agentContext->bus), 事件不会到达, 表现为
     //   "勾选记住后下次访问仍反复询问"
+    // - 规则表按根共享: 任一会话记住的选择对同一根下的所有会话生效
     if (resp->remember && !target.empty()) {
         setFilesystemPermission(
             target,
@@ -1022,11 +624,11 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
             index
         );
     }
-    // 选择启用"完全授权所有权限"并确认允许后, 切换为全授权状态,
-    // 后续不再询问权限, 允许任意权限访问 (配置文件中拒绝的路径仍然保持拒绝)
-    if (resp->fullAuth && allow) {
-        setFullAuthorized(true);
-        XX_LOGI("Permission: fully authorized all permissions (config denied paths remain denied)");
+    // 选择启用"完全授权所有权限"并确认允许后, 把根默认授权策略切成 allow,
+    // 后续不再询问权限 (配置文件中拒绝的路径仍保持拒绝)
+    if (resp->allowAll && allow) {
+        setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
+        XX_LOGI("Permission: root access policy set to allow (config denied paths remain denied)");
     }
     co_return allow;
 }
@@ -1037,39 +639,15 @@ asio::awaitable<void> PermissionMiddlewareHandle::onToolcallArgsAfterApprovalFun
     utilxx_base::Json& args
 ) {
     if constexpr (verify::kRuntimeChecks) {
-        // 授权派发前核对判定代次: 判定之后策略（规则、模式、完全授权）不能变过
-        // - 代次在判定时记下（见 checkToolPermission），之后任何变化都让它过期
+        // 授权派发前核对判定代次: 判定之后策略（规则、模式、授权策略）不能变过
+        // - 代次在判定时记下（见 noteAllowedDecision），之后任何变化都让它过期
         // - 没经过权限判定的工具（没声明权限）不核对
-        const auto sessionId = args.value("sessionId", std::string{});
-        const auto it        = decisionGenBySession_.find(sessionId);
-        if (it != decisionGenBySession_.end()) {
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "policy model check_decision",
-                policy_.check_decision(it->second),
-                "tool={} session={}",
-                toolName,
-                sessionId
-            );
-        }
+        group_->verifyDecisionGeneration(args.value("sessionId", std::string{}), toolName);
     }
     co_return;
 }
 
 PermissionMiddlewareHandle::~PermissionMiddlewareHandle() {
-    if constexpr (verify::kRuntimeChecks) {
-        if (registeredModeId_ != 0) {
-            // 中间件销毁时撤销自己登记的模式（登记与撤销成对）
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "policy model unregister_mode",
-                policy_.unregister_mode(registeredModeId_),
-                "mode={}",
-                registeredModeId_
-            );
-            registeredModeId_ = 0;
-        }
-    }
     unregisterFromBus();
 }
 

@@ -470,8 +470,8 @@ int32_t opPermissionGetState(
 ) {
     // 权限状态是服务端推送 (permission_state): 直接回端点里存着的最近一份
     utilxx_base::Json result = utilxx_base::Json::object();
-    const auto        state  = ctx.clientIO ? ctx.clientIO->fullAuth() : std::nullopt;
-    result["fullAuth"]       = state.value_or(false);
+    const auto        state  = ctx.clientIO ? ctx.clientIO->accessPolicy() : std::nullopt;
+    result["accessPolicy"]   = state.value_or(std::string{"ask"});
     result["available"]      = state.has_value();
     if (ctx.completeLocal) {
         ctx.completeLocal(std::move(result));
@@ -479,20 +479,24 @@ int32_t opPermissionGetState(
     return 0;
 }
 
-int32_t opPermissionSetFullAuth(
+int32_t opPermissionSetAccessPolicy(
     FfiAgentRuntime&         /*rt*/,
     const utilxx_base::Json& args,
     const CallContext&       ctx,
     std::string&             err
 ) {
-    bool fullAuth = true;
-    if (!optionalBool(args, "fullAuth", fullAuth, err)) {
+    agent::WireSetAccessPolicy msg;
+    msg.agentId       = ctx.agentId;
+    msg.accessPolicy  = {};
+    if (!optionalString(args, "accessPolicy", msg.accessPolicy, err)
+        || !optionalString(args, "sessionId", msg.sessionId, err)) {
         return AGENTXX_FFI_ERROR_INVALID;
     }
-    agent::WirePermissionSet msg;
-    msg.agentId  = ctx.agentId;
-    msg.fullAuth = fullAuth;
-    msg.requestId    = ctx.requestId;
+    if (msg.accessPolicy.empty()) {
+        err = "缺少参数 'accessPolicy'";
+        return AGENTXX_FFI_ERROR_INVALID;
+    }
+    msg.requestId = ctx.requestId;
     ctx.send(std::move(msg));
     return 0;
 }
@@ -1211,11 +1215,11 @@ const std::vector<FfiOpDef>& opsDefinition() {
          0,
          AGENTXX_FFI_ERROR_REJECTED,
          &opPermissionGetState},
-        {"permission.set_full_auth",
+        {"permission.set_access_policy",
          FfiCompletion::TypedResponse,
          10000,
          AGENTXX_FFI_ERROR_REJECTED,
-         &opPermissionSetFullAuth},
+         &opPermissionSetAccessPolicy},
         // ---- 文件系统 ----
         {"fs.list_dir",
          FfiCompletion::TypedResponse,

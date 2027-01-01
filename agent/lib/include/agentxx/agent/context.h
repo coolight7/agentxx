@@ -49,6 +49,7 @@ class Tool;
 namespace agentxx {
 namespace middleware {
 class MiddlewareContext;
+class PermissionGroupState;
 class SubagentManagerMiddlewareHandle;
 } // namespace middleware
 
@@ -944,6 +945,12 @@ public:
     /// - 由 BaseAgent::init 创建 (与事件总线同一生命周期), 诊断包与加载快照可读
     /// - 只记"发生了什么"的计数与耗时, 不含任何内容, 因此可安全导出 (见 diagnostics.h)
     std::shared_ptr<agentxx::util::KeyMetrics> metrics = nullptr;
+
+    /// 权限组 (规则表 / 权限模式 / 授权策略 / 会话隔离)
+    /// - 根 agent 建权限中间件时新建一份; 派生 agent 在 init 之前拿到创建者的
+    ///   同一份 (同一个指针), 所以主会话的改动立即对派生会话生效
+    /// - 没挂权限中间件的上下文为空
+    std::shared_ptr<agentxx::middleware::PermissionGroupState> permissionGroup = nullptr;
 
     /// 功能埋点注册表 (点 / 实现 / 调用; 见
     /// [feature.h](/agent/lib/include/agentxx/feature/feature.h))

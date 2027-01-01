@@ -3,6 +3,7 @@
 #include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/event/event_bus.h"
+#include "agentxx/middlewares/permission_group.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/verify/runtime.h"
@@ -342,7 +343,10 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
             } else {
                 // HIL: 等待用户应答 (由会话总线上的中断应答者处理, 待处理中断表负责
                 // 展示提示与列表推送)
-                if (session && session->bus) {
+                // - 先看会话的有效授权策略: allow 按已处理 (空结果) 继续, deny 按取消
+                //   处理, 两种都不发总线请求; 只有 ask 才走处理链与界面
+                const auto policyAnswer = middleware::accessPolicyAnswer(ctx, sessionId);
+                if (session && (session->bus || policyAnswer.has_value())) {
                     // 受检会话模块 (verify::SessionModule, 对应 Lean 模型 M1Session):
                     // 一个中断询问占当前代次的一个位置。应答要带请求编号与代次;
                     // 取消推进代次并清掉位置, 推迟到这里的应答被判失效 (Stale)
@@ -365,6 +369,17 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     auto resp = co_await
                         [&](
                         ) -> asio::awaitable<std::expected<events::RespInterrupt, std::string>> {
+                        if (policyAnswer.has_value()) {
+                            // 授权策略直接作答: allow 按已处理 (空结果), deny 按取消
+                            co_return events::RespInterrupt{
+                                .handled = *policyAnswer,
+                                .resultJson
+                                = *policyAnswer ? std::string{"{}"}
+                                                : std::string{R"({"__Canceled__":true})"},
+                                .requestId = interruptReqId,
+                                .epoch     = interruptEpoch,
+                            };
+                        }
                         auto req = events::RequestInterrupt{
                             .agentName
                             = ctx->agentConfig ? ctx->agentConfig->agentName : std::string{},

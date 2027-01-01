@@ -854,7 +854,6 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
         std::string                   callerSessionId,
         std::shared_ptr<AgentConfig>  baseConfig,
         std::string                   creatorAgentIdHint,
-        AsyncInterruptPolicy          interruptPolicy,
         std::string&                  error
     ) {
     // 父配置取**发起请求那一个根 / 那个创建者**的: 多根时子代理的工具继承/记账/提示词
@@ -880,6 +879,20 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
             req.sessionKind
         );
         co_return nullptr;
+    }
+
+    // 授权策略覆盖: 请求给了值就写会话覆盖, 空 = 继承创建者会话 (不写覆盖)
+    std::optional<agentxx::base::AccessPolicy> accessPolicyOverride;
+    if (!req.accessPolicy.empty()) {
+        agentxx::base::AccessPolicy parsed = agentxx::base::AccessPolicy::Ask;
+        if (!agentxx::base::parseAccessPolicy(req.accessPolicy, &parsed)) {
+            error = fmt::format(
+                "Arg `access_policy` must be one of [ask, allow, deny] (got `{}`)",
+                req.accessPolicy
+            );
+            co_return nullptr;
+        }
+        accessPolicyOverride = parsed;
     }
 
     // ---- 环境继承 (插件 / MCP / Skill / Memory / RAG) ----
@@ -980,16 +993,6 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
     for (const auto& path : req.ragDocuments) {
         if (!path.empty()) {
             subCfg->ragDocsPaths.push_back(path);
-        }
-    }
-    for (const auto& path : req.permissionAllowPaths) {
-        if (!path.empty()) {
-            subCfg->permissionAllowPaths.push_back(path);
-        }
-    }
-    for (const auto& path : req.permissionDenyPaths) {
-        if (!path.empty()) {
-            subCfg->permissionDenyPaths.push_back(path);
         }
     }
 
@@ -1289,6 +1292,25 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
             );
     }
 
+    // 权限组: 派生 agent 沿用创建者的那一份 (init 之前接入, 权限中间件初始化时
+    // 看到已有的组就不再按配置重新注册)
+    // - 同一个指针: 规则表、权限模式与根默认授权策略对整棵树只有一份, 主会话的
+    //   改动立即对派生会话生效
+    // - 授权策略按会话记: 子会话没有自己的覆盖时沿着创建者会话往上找
+    // - 创建者上下文已不在时拿不到共享组, init 时会给派生 agent 新建一份
+    const bool sharedPermissionGroup = requestCtx && requestCtx->permissionGroup;
+    if (sharedPermissionGroup) {
+        subCtx->permissionGroup = requestCtx->permissionGroup;
+        subCtx->permissionGroup->noteSessionCreator(agentSessionId, callerSessionId);
+    }
+
+    // 创建者会话: 一次性子代理的询问投递目标; 创建者已销毁时为空
+    // - 与总线共享无关, 授权策略与界面投递都要看它还在不在
+    std::shared_ptr<Session> parentSession;
+    if (!callerSessionId.empty() && requestCtx && requestCtx->sessions) {
+        parentSession = requestCtx->sessions->get(callerSessionId);
+    }
+
     bool initOk = co_await agentxx::util::catchErrorAsync<bool>(
         [&]() -> asio::awaitable<bool> {
             co_await agent->init();
@@ -1305,15 +1327,31 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
         co_return nullptr;
     }
 
-    // 继承创建者的运行时权限状态: 记住的规则、完全授权、会话工作区隔离
+    // 会话隔离边界按会话 id 记在权限组里: 把创建者会话那条抄给子会话
+    // - 规则表与授权策略是共享的, 不需要再拷一遍
     if (requestCtx) {
-        auto* parentPermission = findPermissionMiddleware(requestCtx);
-        auto* childPermission  = findPermissionMiddleware(subCtx);
-        if (parentPermission != nullptr && childPermission != nullptr) {
-            childPermission->inheritRuntimeStateFrom(
-                *parentPermission,
-                callerSessionId,
-                agentSessionId
+        if (auto* childPermission = findPermissionMiddleware(subCtx); childPermission != nullptr) {
+            childPermission->copySessionIsolationFrom(callerSessionId, agentSessionId);
+        }
+    }
+
+    // 授权策略: 会话覆盖取自请求字段 `access_policy`, 没有覆盖时沿创建者会话继承
+    // - 创建者不在 (没共享到权限组, 或一次性子代理找不到创建者会话) 时没人可问,
+    //   把该会话的覆盖写成 deny 并记警告, 与旧中断策略的兜底相同
+    if (subCtx->permissionGroup) {
+        if (accessPolicyOverride.has_value()) {
+            subCtx->permissionGroup->setSessionAccessPolicy(agentSessionId, accessPolicyOverride);
+        } else if (!sharedPermissionGroup || (!addressable && !parentSession)) {
+            XX_LOGW(
+                "[subagent] `{}` ({}): creator session `{}` is unavailable, access policy "
+                "falls back to deny",
+                agentType,
+                agentSessionId,
+                callerSessionId
+            );
+            subCtx->permissionGroup->setSessionAccessPolicy(
+                agentSessionId,
+                agentxx::base::AccessPolicy::Deny
             );
         }
     }
@@ -1342,46 +1380,21 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
             session->bus = std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor());
         }
     } else {
-        // ---- HIL / 权限策略 (一次性子代理) ----
-        // - `bubble` (默认): 子会话共享父会话的总线, 询问冒泡到创建者会话
+        // ---- 一次性子代理的询问投递 ----
+        // - 子会话不注册应答者: 有创建者会话时共享它的总线, 询问冒泡到创建者会话
         //   (父 IO 已在该总线上注册 interrupt/permission 处理器); HIL 超时取
         //   父会话 IO 端点的配置, 由派生方传给 AgentRunner
-        // - `deny` / `allow`: 不冒泡, 在本会话自己的总线上注册固定应答器
-        // - `bubble` 但创建者会话已销毁: 无人可问, 按 `deny` 处理
-        if (!callerSessionId.empty() && interruptPolicy == AsyncInterruptPolicy::Bubble
-            && requestCtx && requestCtx->sessions) {
-            auto parentSession = requestCtx->sessions->get(callerSessionId);
-            if (parentSession) {
-                session->bus = parentSession->bus;
-                hilBubbled   = true;
-                if (sameContext) {
-                    // 同上下文模式: 强制使用父会话当前模型 (忽略 subagentModel),
-                    // 与父会话相同模型 + 相同 session + 相同上下文前缀,
-                    // 三条件共同保证命中 provider KV/prefix cache
-                    session->setModelName(parentSession->getModelName());
-                }
+        // - 要不要自动作答由会话的有效授权策略决定, 与总线无关; 创建者会话已
+        //   销毁时不共享总线, 该会话的覆盖上面已写成 deny
+        if (parentSession) {
+            session->bus = parentSession->bus;
+            hilBubbled   = true;
+            if (sameContext) {
+                // 同上下文模式: 强制使用父会话当前模型 (忽略 subagentModel),
+                // 与父会话相同模型 + 相同 session + 相同上下文前缀,
+                // 三条件共同保证命中 provider KV/prefix cache
+                session->setModelName(parentSession->getModelName());
             }
-        }
-        if (!hilBubbled) {
-            // 策略指定不冒泡, 或创建者已销毁: 固定作答 (创建者已销毁也按 deny)
-            const auto effective = interruptPolicy == AsyncInterruptPolicy::Allow
-                                       ? AsyncInterruptPolicy::Allow
-                                       : AsyncInterruptPolicy::Deny;
-            if (interruptPolicy == AsyncInterruptPolicy::Bubble) {
-                XX_LOGW(
-                    "[subagent] `{}` ({}): creator session `{}` is gone, HIL falls back to deny",
-                    agentType,
-                    agentSessionId,
-                    callerSessionId
-                );
-            }
-            // 会话总线可能还没建 (正常由跑轮次时创建): 这里先建一份,
-            // 后续跑轮次看到非空就直接用
-            if (!session->bus) {
-                session->bus
-                    = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
-            }
-            installAsyncInterruptResponders(session->bus, effective);
         }
     }
 
@@ -1468,7 +1481,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         std::string{parentSessionId},
         nullptr,
         {},
-        AsyncInterruptPolicy::Bubble,
         error
     );
     if (!creation) {
@@ -1660,6 +1672,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         cancelToken
     );
     if (cleanup.host) {
+        // 一次性子代理不写会话库: 它的会话特属性记在权限组里, 收尾时清掉
+        cleanup.host->forgetPermissionSession(agentId, subagentSessionId);
         if (!co_await cleanup.host->destroyAgentAsync(agentId)) {
             XX_LOGE("AgentHost: deferred shutdown failed for agent `{}`", agentId);
         }
@@ -2154,7 +2168,6 @@ asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
             req.callerSessionId,
             nullptr,
             {},
-            AsyncInterruptPolicy::Bubble,
             error
         );
         if (!creation) {
@@ -2509,6 +2522,8 @@ AgentHost::DetachedAgentSession
     detached.record = it->second;
     agentSessions_.erase(it);
     if (detached.record) {
+        // 权限组里该会话的策略覆盖与创建者关系一并清掉
+        forgetPermissionSession(detached.record->agentId, detached.record->agentSessionId);
         // 停掉会话运行时: 驱动循环退出前, 运行时留在端点的退役列表里
         if (endpoint_) {
             if (auto ep = endpoint_->findAgentEndpoint(detached.record->rootAgentId); ep) {
@@ -2519,6 +2534,19 @@ AgentHost::DetachedAgentSession
         interrupts_->invalidateSession(detached.record->agentSessionId);
     }
     return detached;
+}
+
+void AgentHost::forgetPermissionSession(std::string_view agentId, std::string_view agentSessionId) {
+    if (agentId.empty() || agentSessionId.empty()) {
+        return;
+    }
+    auto node = registry_.get(std::string{agentId});
+    if (!node || !node->agent || !node->agent->agentContext) {
+        return;
+    }
+    if (auto& group = node->agent->agentContext->permissionGroup; group) {
+        group->forgetSession(agentSessionId);
+    }
 }
 
 void AgentHost::scheduleAgentSessionCollapse(DetachedAgentSession detached) {

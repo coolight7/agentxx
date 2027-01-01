@@ -3665,7 +3665,7 @@ throw new Error("top-level rollback probe");
             }
 
             // 3. 判定: 已声明工具按规则表回退 (无规则 = noRuleOperator); 未声明工具直接放行
-            permission->noRuleOperator = agentxx::middleware::PermissionOperator::DENY;
+            permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::DENY;
             auto writeArgs             = utilxx_base::Json{
                             {"path", "/tmp/agentxx_permission_decl/x.txt"}
             };
@@ -3791,7 +3791,7 @@ throw new Error("top-level rollback probe");
         auto permission = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(ctx);
         ctx->middlewareHandleContext->handles.push_back(permission);
         // 无规则即放行 (对照用例先验证"未拒绝时全部可见")
-        permission->noRuleOperator = agentxx::middleware::PermissionOperator::ALLOW;
+        permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::ALLOW;
 
         auto fsPath = findPluginDir("agentxx_filesystem");
         auto fsInst = co_await ctx->pluginManager->loadPluginAsync(fsPath);

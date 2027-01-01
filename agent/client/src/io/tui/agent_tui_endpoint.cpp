@@ -1207,9 +1207,9 @@ void TUIClientAgentIO::onPermissionState(const agentxx::agent::WirePermissionSta
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
-        if (st.fullAuthorized != state.fullAuth) {
-            st.fullAuthorized = state.fullAuth;
-            changed           = true;
+        if (st.accessPolicy != state.accessPolicy) {
+            st.accessPolicy = state.accessPolicy;
+            changed         = true;
         }
     }
     if (changed) {

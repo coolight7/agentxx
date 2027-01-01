@@ -395,17 +395,18 @@ WireModelRemove modelRemoveFromJson(const utilxx_base::Json& j) {
     return m;
 }
 
-utilxx_base::Json toJson(const WirePermissionSet& msg) {
+utilxx_base::Json toJson(const WireSetAccessPolicy& msg) {
     utilxx_base::Json j = {{"type", MsgType::PermissionSet}};
-    putAddr(j, msg.agentId, {});
-    j["fullAuth"] = msg.fullAuth;
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["accessPolicy"] = msg.accessPolicy;
     return withReqId(std::move(j), msg);
 }
 
-WirePermissionSet permissionSetFromJson(const utilxx_base::Json& j) {
-    WirePermissionSet p;
-    p.agentId  = readAgentId(j);
-    p.fullAuth = j.value("fullAuth", true);
+WireSetAccessPolicy accessPolicySetFromJson(const utilxx_base::Json& j) {
+    WireSetAccessPolicy p;
+    p.agentId      = readAgentId(j);
+    p.sessionId    = readSessionId(j);
+    p.accessPolicy = j.value("accessPolicy", std::string{"ask"});
     return p;
 }
 
@@ -521,14 +522,14 @@ WireModelList modelListFromJson(const utilxx_base::Json& j) {
 utilxx_base::Json toJson(const WirePermissionState& msg) {
     utilxx_base::Json j = {{"type", MsgType::PermissionState}};
     putAddr(j, msg.agentId, {});
-    j["fullAuth"] = msg.fullAuth;
+    j["accessPolicy"] = msg.accessPolicy;
     return j;
 }
 
 WirePermissionState permissionStateFromJson(const utilxx_base::Json& j) {
     WirePermissionState state;
-    state.agentId  = readAgentId(j);
-    state.fullAuth = j.value("fullAuth", false);
+    state.agentId      = readAgentId(j);
+    state.accessPolicy = j.value("accessPolicy", std::string{"ask"});
     return state;
 }
 
@@ -1026,7 +1027,7 @@ static const std::unordered_map<std::string_view, DeserializerFn>& getDeserializ
          }},
         {MsgType::PermissionSet,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return WireMessage{permissionSetFromJson(j)};
+             return WireMessage{accessPolicySetFromJson(j)};
          }},
         {MsgType::HostToolRegister,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {

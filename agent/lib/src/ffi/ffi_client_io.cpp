@@ -275,10 +275,10 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 }
                 emitEvent(AGENTXX_FFI_EVENT_MODEL_INFO, dump(agent::io::toJson(m)));
             } else if constexpr (std::is_same_v<T, agent::WirePermissionState>) {
-                fullAuth_            = m.fullAuth;
+                accessPolicy_        = m.accessPolicy;
                 utilxx_base::Json ev = utilxx_base::Json::object();
                 ev["agentId"]        = m.agentId;
-                ev["fullAuth"]       = m.fullAuth;
+                ev["accessPolicy"]   = m.accessPolicy;
                 emitEvent(AGENTXX_FFI_EVENT_PERMISSION_STATE, dump(ev));
             } else if constexpr (std::is_same_v<T, agent::WireMessageQueueUpdate>) {
                 if (!wantsEvents()) {

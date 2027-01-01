@@ -912,7 +912,7 @@ void test_overlay_permission_form_header() {
     XX_TEST_EXPECT_TRUE(hasText(text, trimSpaces(tr("interrupt.permission.read"))));
     XX_TEST_EXPECT_TRUE(hasText(text, "/tmp/x.txt"));
     XX_TEST_EXPECT_TRUE(hasText(text, trimSpaces(tr("interrupt.remember"))));
-    XX_TEST_EXPECT_TRUE(hasText(text, trimSpaces(tr("interrupt.fullAuth"))));
+    XX_TEST_EXPECT_TRUE(hasText(text, trimSpaces(tr("interrupt.allowAll"))));
     XX_TEST_EXPECT_TRUE(hasText(text, trimSpaces(tr("interrupt.allow"))));
     XX_TEST_EXPECT_TRUE(hasText(text, trimSpaces(tr("interrupt.deny"))));
 }

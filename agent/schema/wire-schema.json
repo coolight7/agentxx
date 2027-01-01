@@ -342,13 +342,15 @@
       "fields": {
         "type": "string",
         "agentId": "string",
-        "fullAuth": "boolean",
+        "sessionId": "string",
+        "accessPolicy": "string",
         "requestId": "integer"
       },
       "sample": {
         "type": "permission_set",
         "agentId": "root",
-        "fullAuth": true,
+        "sessionId": "sess-1",
+        "accessPolicy": "allow",
         "requestId": 10
       }
     },
@@ -494,12 +496,12 @@
       "fields": {
         "type": "string",
         "agentId": "string",
-        "fullAuth": "boolean"
+        "accessPolicy": "string"
       },
       "sample": {
         "type": "permission_state",
         "agentId": "root",
-        "fullAuth": true
+        "accessPolicy": "allow"
       }
     },
     {

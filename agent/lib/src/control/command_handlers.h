@@ -50,7 +50,7 @@ public:
     asio::awaitable<CommandOutcome> cmdInputQueueRemove(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdInputQueueRunNext(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdPermissionGetState(CommandCall& call);
-    asio::awaitable<CommandOutcome> cmdPermissionSetFullAuth(CommandCall& call);
+    asio::awaitable<CommandOutcome> cmdPermissionSetAccessPolicy(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdInterruptList(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdInterruptRespond(CommandCall& call);
 

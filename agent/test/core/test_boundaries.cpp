@@ -259,6 +259,8 @@ struct LibModuleRule {
 /// - 去掉某条边要同时改代码与这张表; 只改表不算
 /// - `feature` / `tools` / `middlewares` / `nodes` / `plugin` 仍有指向 agent 的边
 ///   (要读 AgentContext / 配置开关), 其余方向都已收敛到"只依赖下面一层或并列"
+/// - `middlewares` 也引用 `base`: 授权策略 (`base::AccessPolicy`) 同时出现在
+///   事件结构与权限中间件里, `base` 是最底层的公共取值类型
 /// - 新增子模块时要在这里登记, 否则规则直接报违规 (不静默放行)
 constexpr LibModuleRule kLibModuleRules[] = {
     {"base",        ""                                                                     },
@@ -272,7 +274,7 @@ constexpr LibModuleRule kLibModuleRules[] = {
     {"tools",       "agent event middlewares plugin store util"                            },
     {"nodes",       "agent base event middlewares protocol tools ui_desc util verify"          },
     {"protocol",    "agent tools util"                                                     },
-    {"middlewares", "agent event feature nodes tools ui_desc util verify"                    },
+    {"middlewares", "agent base event feature nodes tools ui_desc util verify"               },
     {"plugin",      "agent event feature middlewares store tools util verify"              },
     {"control",     "agent base event plugin tools util"                                   },
     {"ffi",         "agent control plugin util"                                            },

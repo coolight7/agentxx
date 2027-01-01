@@ -502,25 +502,62 @@ asio::awaitable<void> testPermissionInterruptAsync() {
     auto perm = co_await runControlCommand(fx, "permission.get_state", {}, session);
     XX_TEST_EXPECT_TRUE(perm.ok);
     XX_TEST_EXPECT_TRUE(perm.data.value("available", false));
-    XX_TEST_EXPECT_FALSE(perm.data.value("fullAuth", true));
+    XX_TEST_EXPECT_EQ(perm.data.value("accessPolicy", std::string{"x"}), std::string{"ask"});
 
     // 切换为完全授权后再查状态
-    auto setFull
-        = co_await runControlCommand(fx, "permission.set_full_auth", {{"enable", true}}, session);
-    XX_TEST_EXPECT_TRUE(setFull.ok);
-    XX_TEST_EXPECT_TRUE(setFull.data.value("fullAuth", false));
+    auto setAllow = co_await runControlCommand(
+        fx,
+        "permission.set_access_policy",
+        {{"accessPolicy", "allow"}},
+        session
+    );
+    XX_TEST_EXPECT_TRUE(setAllow.ok);
+    XX_TEST_EXPECT_EQ(
+        setAllow.data.value("accessPolicy", std::string{"x"}),
+        std::string{"allow"}
+    );
     auto afterSet = co_await runControlCommand(fx, "permission.get_state", {}, session);
     XX_TEST_EXPECT_TRUE(afterSet.ok);
-    XX_TEST_EXPECT_TRUE(afterSet.data.value("fullAuth", false));
+    XX_TEST_EXPECT_EQ(
+        afterSet.data.value("accessPolicy", std::string{"x"}),
+        std::string{"allow"}
+    );
 
     // 再切回来
-    auto clearFull
-        = co_await runControlCommand(fx, "permission.set_full_auth", {{"enable", false}}, session);
-    XX_TEST_EXPECT_TRUE(clearFull.ok);
-    XX_TEST_EXPECT_FALSE(clearFull.data.value("fullAuth", true));
+    auto setAsk = co_await runControlCommand(
+        fx,
+        "permission.set_access_policy",
+        {{"accessPolicy", "ask"}},
+        session
+    );
+    XX_TEST_EXPECT_TRUE(setAsk.ok);
+    XX_TEST_EXPECT_EQ(setAsk.data.value("accessPolicy", std::string{"x"}), std::string{"ask"});
     auto afterClear = co_await runControlCommand(fx, "permission.get_state", {}, session);
     XX_TEST_EXPECT_TRUE(afterClear.ok);
-    XX_TEST_EXPECT_FALSE(afterClear.data.value("fullAuth", true));
+    XX_TEST_EXPECT_EQ(
+        afterClear.data.value("accessPolicy", std::string{"x"}),
+        std::string{"ask"}
+    );
+
+    // 会话覆盖: 只改这个会话, 根默认不变; inherit 清掉覆盖回到继承
+    auto setScoped = co_await runControlCommand(
+        fx,
+        "permission.set_access_policy",
+        {{"accessPolicy", "deny"}, {"sessionId", session}},
+        session
+    );
+    XX_TEST_EXPECT_TRUE(setScoped.ok);
+    XX_TEST_EXPECT_EQ(
+        setScoped.data.value("accessPolicy", std::string{"x"}),
+        std::string{"ask"}
+    );
+    auto clearScoped = co_await runControlCommand(
+        fx,
+        "permission.set_access_policy",
+        {{"accessPolicy", "inherit"}, {"sessionId", session}},
+        session
+    );
+    XX_TEST_EXPECT_TRUE(clearScoped.ok);
 
     auto interrupts = co_await runControlCommand(fx, "interrupt.list", {}, session);
     XX_TEST_EXPECT_TRUE(interrupts.ok);

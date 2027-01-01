@@ -133,10 +133,10 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
                 throw neograph::graph::CancelledException("permission interrupted by cancel");
             }
             // 结果恒为对象形态 {"values": {控件 id: 值}} (见 makeInterruptResult);
-            // 非对象形态按"未应答"处理并告警。权限卡片控件: decision + remember + fullAuth
+            // 非对象形态按"未应答"处理并告警。权限卡片控件: decision + remember + allowAll
             bool              allowed  = false;
             bool              remember = false;
-            bool              fullAuth = false;
+            bool              allowAll = false;
             utilxx_base::Json values   = utilxx_base::Json::object();
             if (!result.is_object() || !result.contains("values")) {
                 XX_LOGW(
@@ -150,20 +150,20 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
                 }
                 allowed  = agentxx::middleware::interruptValueBool(valueObj, "decision", false);
                 remember = agentxx::middleware::interruptValueBool(valueObj, "remember", false);
-                fullAuth = agentxx::middleware::interruptValueBool(valueObj, "fullAuth", false);
+                allowAll = agentxx::middleware::interruptValueBool(valueObj, "allowAll", false);
             }
             // 记住本次选择: 客户端只回传表单值 (是否勾选 remember), 规则注册由
             // 请求方 ([PermissionMiddlewareHandle]) 按响应中的 remember 自行完成
             // —— 规则表归中间件所有, 它订阅的是 agent 全局总线, 而本输出口注册的权限
             // 服务在会话总线上, 输出口不能跨总线直接改规则表 (会丢失)
             const bool rememberRule = remember && hasConfirmedValues(values);
-            const bool fullAuthRule = fullAuth && allowed && hasConfirmedValues(values);
+            const bool allowAllRule = allowAll && allowed && hasConfirmedValues(values);
             co_return events::RespPermission{
                 .reason   = allowed ? "" : "user denied",
                 .decision = allowed ? events::RespPermission::Decision::Allow
                                     : events::RespPermission::Decision::Deny,
                 .remember = rememberRule,
-                .fullAuth = fullAuthRule,
+                .allowAll = allowAllRule,
             };
         }
     );

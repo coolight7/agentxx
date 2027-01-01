@@ -275,10 +275,10 @@ struct TUIRenderState : TUISyncKeptState {
     /// 消息队列镜像 (队列快照/状态/投递应答记账见 [MessageQueueMirror])
     MessageQueueMirror queue;
 
-    /// 当前是否已"完全授权所有权限" (服务端 WirePermissionState 下发/广播):
-    /// - 由 agent 侧权限中间件持有 (权限切换按钮或权限询问卡片勾选 fullAuth 由客户端切换)
+    /// 根默认授权策略 (服务端 WirePermissionState 下发/广播): ask / allow / deny
+    /// - 由 agent 侧权限组持有 (侧边栏授权按钮或权限询问卡片勾选 allowAll 切换的是它)
     /// - Info 侧边栏底部的授权按钮显示与点击切换依据此值
-    bool fullAuthorized = false;
+    std::string accessPolicy = "ask";
     bool isStreaming    = false;
 
     // ---- 生成占位提示 (服务端 GenStatus 增量) ----

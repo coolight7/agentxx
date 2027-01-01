@@ -576,10 +576,8 @@ public:
     /// - 队列默认按创建者分组; 唯一的并发约束 (不设排队条数/嵌套深度/全局上限)
     size_t asyncWorkMaxConcurrent = 3;
 
-    /// 后台任务遇到权限询问/人工中断时的处理策略 (yaml `async_work.interrupt_policy`)
-    /// - `bubble` (默认): 冒泡到创建者会话; 创建者已销毁时按拒绝
-    /// - `deny`: 一律拒绝; `allow`: 一律允许
-    std::string asyncWorkInterruptPolicy = "bubble";
+    /// 后台任务遇到权限询问/人工中断时按会话的授权策略处理 (见 AccessPolicy)
+    /// - 没有消费者的旧配置键 `async_work.interrupt_policy` 已删除
 
     /// 是否启用 git worktree 模式 (yaml `worktree.enable`, 默认关闭)
     /// - 开启后注册 `agentxx_git_worktree` 工具 + 程序初始化时一次性追加

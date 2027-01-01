@@ -40,11 +40,14 @@ WirePermissionState AgentModelPermissions::permissionStateSnapshot() const {
     WirePermissionState state;
     state.agentId          = owner_.agentId();
     auto* permission       = permissionMiddleware();
-    state.fullAuth         = permission != nullptr && permission->isFullAuthorized();
+    state.accessPolicy     = permission != nullptr
+                                 ? std::string{agentxx::base::accessPolicyText(permission->rootAccessPolicy())}
+                                 : std::string{"ask"};
     return state;
 }
 
-ServiceResult AgentModelPermissions::setFullAuthorized(bool fullAuth) {
+ServiceResult
+    AgentModelPermissions::setAccessPolicy(const std::string& accessPolicy, const std::string& sessionId) {
     auto* permission = permissionMiddleware();
     if (permission == nullptr) {
         XX_LOGW("[agent_endpoint] permission_set ignored: permission middleware not assembled");
@@ -53,17 +56,52 @@ ServiceResult AgentModelPermissions::setFullAuthorized(bool fullAuth) {
             "permission middleware is not assembled"
         );
     }
-    permission->setFullAuthorized(fullAuth);
-    XX_LOGI("[agent_endpoint] full authorization set to {}", fullAuth ? "true" : "false");
-    return ServiceResult::success(
-        io::replyDataPermissionToJson(WireDataPermission{.fullAuth = fullAuth})
-    );
+    const bool clear = accessPolicy.empty() || accessPolicy == "inherit";
+    if (sessionId.empty()) {
+        // 根默认: 整棵树生效, 不接受“清掉”
+        agentxx::base::AccessPolicy policy{};
+        if (clear || !agentxx::base::parseAccessPolicy(accessPolicy, &policy)) {
+            return ServiceResult::failure(
+                WireReplyReason::InvalidArgs,
+                fmt::format(
+                    "accessPolicy must be one of [ask, allow, deny] (got `{}`)",
+                    accessPolicy
+                )
+            );
+        }
+        permission->setRootAccessPolicy(policy);
+        XX_LOGI("[agent_endpoint] root access policy set to {}", accessPolicy);
+    } else if (clear) {
+        permission->setSessionAccessPolicy(sessionId, std::nullopt);
+        XX_LOGI("[agent_endpoint] session `{}` access policy override cleared", sessionId);
+    } else {
+        agentxx::base::AccessPolicy policy{};
+        if (!agentxx::base::parseAccessPolicy(accessPolicy, &policy)) {
+            return ServiceResult::failure(
+                WireReplyReason::InvalidArgs,
+                fmt::format(
+                    "accessPolicy must be one of [ask, allow, deny, inherit] (got `{}`)",
+                    accessPolicy
+                )
+            );
+        }
+        permission->setSessionAccessPolicy(sessionId, policy);
+        XX_LOGI(
+            "[agent_endpoint] session `{}` access policy set to {}",
+            sessionId,
+            accessPolicy
+        );
+    }
+    const auto root = std::string{agentxx::base::accessPolicyText(permission->rootAccessPolicy())};
+    return ServiceResult::success(io::replyDataPermissionToJson(WireDataPermission{
+        .accessPolicy = root,
+    }));
 }
 
-void AgentModelPermissions::publishPermissionState(bool fullAuth) {
+void AgentModelPermissions::publishPermissionState(const std::string& accessPolicy) {
     owner_.publishAgent(WirePermissionState{
-        .agentId  = owner_.agentId(),
-        .fullAuth = fullAuth,
+        .agentId      = owner_.agentId(),
+        .accessPolicy = accessPolicy,
     });
 }
 
@@ -75,10 +113,10 @@ void AgentModelPermissions::subscribePermissionEvents(
         return;
     }
     fullAuthSubId_
-        = bus->get<events::EventPermissionFullAuthChanged>(events::Topic::PermissionFullAuth)
+        = bus->get<events::EventAccessPolicyChanged>(events::Topic::PermissionAccessPolicy)
               .subscribe(
                   [weakSelf = std::weak_ptr<AgentEndpoint>{self}](
-                      const events::EventPermissionFullAuthChanged& evt
+                      const events::EventAccessPolicyChanged& evt
                   ) -> asio::awaitable<void> {
                       auto sp = weakSelf.lock();
                       if (!sp) {
@@ -90,8 +128,11 @@ void AgentModelPermissions::subscribePermissionEvents(
                       }
                       asio::post(
                           hostEndpoint->executor(),
-                          [sp, fullAuth = evt.fullAuth] {
-                              sp->modelPermissions_.publishPermissionState(fullAuth);
+                          [sp,
+                           accessPolicy = std::string{
+                               agentxx::base::accessPolicyText(evt.accessPolicy)
+                           }] {
+                              sp->modelPermissions_.publishPermissionState(accessPolicy);
                           }
                       );
                       co_return;
@@ -103,7 +144,7 @@ void AgentModelPermissions::unsubscribePermissionEvents(
     const std::shared_ptr<events::EventBus>& bus
 ) {
     if (bus && fullAuthSubId_ != 0) {
-        bus->get<events::EventPermissionFullAuthChanged>(events::Topic::PermissionFullAuth)
+        bus->get<events::EventAccessPolicyChanged>(events::Topic::PermissionAccessPolicy)
             .unsubscribe(fullAuthSubId_);
     }
     fullAuthSubId_ = 0;

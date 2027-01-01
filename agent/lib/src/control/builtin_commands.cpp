@@ -333,20 +333,21 @@ void registerModelCommands(BuiltinRegistrar& reg) {
 void registerPermissionCommands(BuiltinRegistrar& reg) {
     reg.add(
         "permission.get_state",
-        "权限状态 (是否完全授权)",
+        "权限状态 (根默认授权策略)",
         CommandSafety::RemoteSafe,
         {},
         &ControlCommands::cmdPermissionGetState,
         kAllFaces
     );
     reg.add(
-        "permission.set_full_auth",
-        "切换完全授权",
+        "permission.set_access_policy",
+        "设置授权策略 (根默认或指定会话的覆盖)",
         CommandSafety::Local,
         params({
-            {"enable", "boolean", true, "true = 完全授权"}
+            {"accessPolicy", "string", true,  "ask / allow / deny; 给了 sessionId 时可写 inherit 清掉覆盖"},
+            {"sessionId",    "string", false, "只改这个会话的覆盖 (空 = 根默认)"}
     }),
-        &ControlCommands::cmdPermissionSetFullAuth,
+        &ControlCommands::cmdPermissionSetAccessPolicy,
         kAllFaces
     );
     reg.add(

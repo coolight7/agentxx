@@ -1,22 +1,21 @@
 import AgentxxVerify.Common
 
 /-!
-PolicyModule：权限模式登记与切换、判定代次、完全授权与路径判定规则。
+PolicyModule：权限模式登记与切换、判定代次、授权策略与路径判定规则。
 
 对应的 C++ 头文件是 `agent/lib/include/agentxx/verify/policy_module.h`：
 
 | Lean              | C++                                 |
 |-------------------|-------------------------------------|
 | `ModeSlot`        | `verify::ModeSlot`                  |
+| `PolicyAccess`    | `verify::PolicyAccess`              |
 | `State`           | `verify::PolicyModule`              |
 | `Verdict`         | `verify::PolicyVerdict`             |
 | `PathVerdict`     | `verify::PathVerdict`               |
 | `registerMode`    | `PolicyModule::register_mode`       |
 | `unregisterMode`  | `PolicyModule::unregister_mode`     |
 | `setMode`         | `PolicyModule::set_mode`            |
-| `resolveAsk`      | `PolicyModule::resolve_ask`         |
-| `setFullAuth`     | `PolicyModule::set_full_auth`       |
-| `disableFullAuth` | `PolicyModule::disable_full_auth`   |
+| `setAccess`       | `PolicyModule::set_access`          |
 | `rememberRule`    | `PolicyModule::remember_rule`       |
 | `decide`          | `PolicyModule::decide`              |
 | `checkDecisionGen`| `PolicyModule::check_decision`      |
@@ -26,16 +25,25 @@ PolicyModule：权限模式登记与切换、判定代次、完全授权与路�
 
 - `decide_binds_generation`：判定记录绑定当前的 policy generation；
 - `set_mode_advances` / `unregister_mode_advances` / `register_mode_advances` /
-  `remember_rule_advances`：模式切换、模式登记或移除、规则变更都推进代次；
+  `remember_rule_advances` / `set_access_advances`：模式切换、模式登记或移除、规则变更、
+  授权策略设置都推进代次；
 - `*_stales_old_decision`：代次推进之后，旧代次上的判定按过期处理；
-- `set_full_auth_needs_source` / `set_full_auth_other_refused` / `disable_full_auth_advances`：
-  完全授权保留，置位要有一次已处理的询问作来源，随时可以关闭；
+- `decide_access_allow` / `decide_access_ask` / `decide_access_deny_ask` /
+  `decide_access_deny_keep`：授权策略决定判定结论，`allow` 直接允许，`ask` 按事实，
+  `deny` 只把"要询问"的改判拒绝；
 - `decide_stale_when_mode_removed`：当前模式被移除之后，判定返回过期并按拒绝处理；
-- `check_path_*`：路径判定的先后顺序是拒绝优先，其次是根外拒绝，再其次是解析结果
-  不一致时要求批准，最后放行。
+- `check_path_*`：路径判定的先后顺序是被拒目录、授权策略、根外拒绝、解析结果不一致时
+  要求批准，最后放行。
 -/
 
 namespace AgentxxVerify.Policy
+
+/-- 授权策略：同时决定权限判定的结果与需要询问时怎么处理 -/
+inductive PolicyAccess
+  | ask
+  | allow
+  | deny
+  deriving DecidableEq, Repr
 
 /-- 权限模式表里的一项 -/
 structure ModeSlot where
@@ -46,9 +54,9 @@ structure ModeSlot where
   requiresAsk : Bool := false
   deriving DecidableEq, Repr
 
-/-- 权限策略状态，一个会话一份 -/
+/-- 权限策略状态，一个根 agent 一份 -/
 structure State where
-  /-- 判定代次：规则、模式、完全授权有变化就加一 -/
+  /-- 判定代次：规则、模式、授权策略有变化就加一 -/
   policyGen    : Nat := 0
   /-- 模式表代次：模式的登记与移除会加一 -/
   modeGen      : Nat := 0
@@ -56,10 +64,8 @@ structure State where
   currentMode  : Nat := 0
   /-- 模式表：按编号取，未登记的位置 `used = false` -/
   modes        : Nat → ModeSlot := fun _ => {}
-  /-- 是否完全授权 -/
-  fullAuth     : Bool := false
-  /-- 最近一次已处理的询问编号，完全授权由它而来 -/
-  resolvedAsk  : Option Nat := none
+  /-- 根默认授权策略 -/
+  access       : PolicyAccess := .ask
   /-- 最近一次判定绑定的代次 -/
   decisionGen  : Nat := 0
   /-- 是否做过判定 -/
@@ -90,19 +96,9 @@ def setMode (s : State) (id : Nat) : State × Code :=
     ({ s with currentMode := id, policyGen := s.policyGen + 1 }, .ok)
   else (s, .unknown)
 
-/-- 记录一次已经处理完的询问，完全授权由它而来 -/
-def resolveAsk (s : State) (askId : Nat) : State × Code :=
-  ({ s with resolvedAsk := some askId }, .ok)
-
-/-- 打开完全授权：必须引用最近一次已处理的询问 -/
-def setFullAuth (s : State) (askId : Nat) : State × Code :=
-  if s.resolvedAsk = some askId then
-    ({ s with fullAuth := true, policyGen := s.policyGen + 1 }, .ok)
-  else (s, .stale)
-
-/-- 关闭完全授权：随时可以关 -/
-def disableFullAuth (s : State) : State × Code :=
-  ({ s with fullAuth := false, policyGen := s.policyGen + 1 }, .ok)
+/-- 设置授权策略：每次都推进策略代次 -/
+def setAccess (s : State) (access : PolicyAccess) : State × Code :=
+  ({ s with access := access, policyGen := s.policyGen + 1 }, .ok)
 
 /-- 规则变更：记住或忘掉一条规则 -/
 def rememberRule (s : State) : State × Code :=
@@ -115,9 +111,16 @@ inductive Verdict
   | ask
   deriving DecidableEq, Repr
 
-/-- 完全授权打开时直接允许，否则按调用方给的事实 -/
+/-- 授权策略对判定结论的作用：
+`allow` 直接允许，`ask` 按调用方给的事实，`deny` 把"要询问"的改判拒绝 -/
 def effective (s : State) (fact : Verdict) : Verdict :=
-  if s.fullAuth then .allow else fact
+  match s.access with
+  | .allow => .allow
+  | .deny =>
+    match fact with
+    | .ask => .deny
+    | v => v
+  | .ask => fact
 
 /-- 判定一个目标：当前模式必须还在；判定记录绑定当前代次 -/
 def decide (s : State) (fact : Verdict) : State × Verdict × Code :=
@@ -136,12 +139,18 @@ inductive PathVerdict
   | deny
   deriving DecidableEq, Repr
 
-/-- 路径判定：被拒目录优先，其次根外拒绝，再其次解析结果不一致要求批准，最后放行 -/
-def checkPath (blocked inRoot resolvedSame : Bool) : PathVerdict :=
+/-- 路径判定：被拒目录优先，其次按授权策略，再其次根外拒绝，
+再其次解析结果不一致要求批准，最后放行 -/
+def checkPath (access : PolicyAccess) (blocked inRoot resolvedSame : Bool) : PathVerdict :=
   if blocked then .deny
-  else if inRoot = false then .deny
-  else if resolvedSame = false then .requiresApproval
-  else .allow
+  else
+    match access with
+    | .allow => .allow
+    | .deny => .deny
+    | .ask =>
+      if inRoot = false then .deny
+      else if resolvedSame = false then .requiresApproval
+      else .allow
 
 /-! ### 安全性质 -/
 
@@ -192,34 +201,11 @@ theorem set_mode_unknown (s : State) (id : Nat) (h : (s.modes id).used = false) 
   unfold setMode
   simp [h]
 
-/-- 打开完全授权必须引用最近一次已处理的询问。 -/
-theorem set_full_auth_needs_source (s : State) (askId : Nat)
-    (h : (setFullAuth s askId).2 = .ok) : s.resolvedAsk = some askId := by
-  unfold setFullAuth at h
-  by_cases hs : s.resolvedAsk = some askId
-  · exact hs
-  · simp [hs] at h
-
-/-- 引用别的询问编号打开完全授权被拒。 -/
-theorem set_full_auth_other_refused (s : State) (askId : Nat)
-    (h : s.resolvedAsk ≠ some askId) : (setFullAuth s askId).2 = .stale := by
-  unfold setFullAuth
-  simp [h]
-
-/-- 打开完全授权推进策略代次。 -/
-theorem set_full_auth_advances (s : State) (askId : Nat)
-    (h : (setFullAuth s askId).2 = .ok) :
-    s.policyGen < (setFullAuth s askId).1.policyGen := by
-  unfold setFullAuth at h ⊢
-  by_cases hs : s.resolvedAsk = some askId
-  · simp [hs]
-  · simp [hs] at h
-
-/-- 关闭完全授权推进策略代次，并且之后完全授权是关着的。 -/
-theorem disable_full_auth_advances (s : State) :
-    s.policyGen < (disableFullAuth s).1.policyGen ∧
-      (disableFullAuth s).1.fullAuth = false := by
-  unfold disableFullAuth
+/-- 设置授权策略推进策略代次，并且策略变成设置的那个值。 -/
+theorem set_access_advances (s : State) (access : PolicyAccess) :
+    s.policyGen < (setAccess s access).1.policyGen ∧
+      (setAccess s access).1.access = access := by
+  unfold setAccess
   simp
 
 /-- 规则变更推进策略代次。 -/
@@ -244,19 +230,34 @@ theorem decide_stale_when_mode_removed (s : State) (fact : Verdict)
   unfold decide
   simp [h]
 
-/-- 完全授权打开时，判定直接允许。 -/
-theorem decide_full_auth_allows (s : State) (fact : Verdict)
-    (hm : (s.modes s.currentMode).used = true) (hf : s.fullAuth = true) :
+/-- 授权策略为 allow 时，判定直接允许。 -/
+theorem decide_access_allow (s : State) (fact : Verdict)
+    (hm : (s.modes s.currentMode).used = true) (ha : s.access = .allow) :
     (decide s fact).2.1 = .allow := by
   unfold decide effective
-  simp [hm, hf]
+  simp [hm, ha]
 
-/-- 没有完全授权时，判定按调用方给的事实。 -/
-theorem decide_passes_fact (s : State) (fact : Verdict)
-    (hm : (s.modes s.currentMode).used = true) (hf : s.fullAuth = false) :
+/-- 授权策略为 ask 时，判定按调用方给的事实。 -/
+theorem decide_access_ask (s : State) (fact : Verdict)
+    (hm : (s.modes s.currentMode).used = true) (ha : s.access = .ask) :
     (decide s fact).2.1 = fact := by
   unfold decide effective
-  simp [hm, hf]
+  simp [hm, ha]
+
+/-- 授权策略为 deny 时，要询问的判定改判拒绝。 -/
+theorem decide_access_deny_ask (s : State)
+    (hm : (s.modes s.currentMode).used = true) (ha : s.access = .deny) :
+    (decide s .ask).2.1 = .deny := by
+  unfold decide effective
+  simp [hm, ha]
+
+/-- 授权策略为 deny 时，已经允许的判定仍按允许。 -/
+theorem decide_access_deny_keep (s : State) (fact : Verdict)
+    (hm : (s.modes s.currentMode).used = true) (ha : s.access = .deny)
+    (hf : fact ≠ .ask) :
+    (decide s fact).2.1 = fact := by
+  unfold decide effective
+  simp [hm, ha]
 
 /-- 代次不是当前代次时，判定代次校验返回过期。 -/
 theorem check_decision_gen_stale (s : State) (g : Nat) (h : g ≠ s.policyGen) :
@@ -297,45 +298,47 @@ theorem remember_rule_stales_old_decision (s : State) (g : Nat)
   have hgrow := remember_rule_advances s
   omega
 
-/-- 打开完全授权之后，旧代次上的判定过期。 -/
-theorem set_full_auth_stales_old_decision (s : State) (askId g : Nat)
-    (h : (setFullAuth s askId).2 = .ok) (hg : g = s.policyGen) :
-    checkDecisionGen (setFullAuth s askId).1 g = .stale := by
-  apply check_decision_gen_stale
-  have hgrow := set_full_auth_advances s askId h
-  omega
-
-/-- 关闭完全授权之后，旧代次上的判定过期。 -/
-theorem disable_full_auth_stales_old_decision (s : State) (g : Nat)
+/-- 设置授权策略之后，旧代次上的判定过期。 -/
+theorem set_access_stales_old_decision (s : State) (access : PolicyAccess) (g : Nat)
     (hg : g = s.policyGen) :
-    checkDecisionGen (disableFullAuth s).1 g = .stale := by
+    checkDecisionGen (setAccess s access).1 g = .stale := by
   apply check_decision_gen_stale
-  have hgrow := (disable_full_auth_advances s).1
+  have hgrow := (set_access_advances s access).1
   omega
 
-/-- 路径判定：被拒目录优先拒绝。 -/
-theorem check_path_deny_when_blocked (inRoot resolvedSame : Bool) :
-    checkPath true inRoot resolvedSame = .deny := by
+/-- 路径判定：被拒目录优先拒绝 -/
+theorem check_path_deny_when_blocked (access : PolicyAccess) (inRoot resolvedSame : Bool) :
+    checkPath access true inRoot resolvedSame = .deny := by
   simp [checkPath]
 
-/-- 路径判定：根外拒绝。 -/
+/-- 路径判定：授权策略为 allow 时直接放行 -/
+theorem check_path_allow_when_access_allow (inRoot resolvedSame : Bool) :
+    checkPath .allow false inRoot resolvedSame = .allow := by
+  simp [checkPath]
+
+/-- 路径判定：授权策略为 deny 时直接拒绝 -/
+theorem check_path_deny_when_access_deny (inRoot resolvedSame : Bool) :
+    checkPath .deny false inRoot resolvedSame = .deny := by
+  simp [checkPath]
+
+/-- 路径判定：根外拒绝 -/
 theorem check_path_deny_outside_root (resolvedSame : Bool) :
-    checkPath false false resolvedSame = .deny := by
+    checkPath .ask false false resolvedSame = .deny := by
   simp [checkPath]
 
-/-- 路径判定：词法路径与解析路径不一致时要求批准。 -/
+/-- 路径判定：词法路径与解析路径不一致时要求批准 -/
 theorem check_path_requires_when_differs :
-    checkPath false true false = .requiresApproval := by
+    checkPath .ask false true false = .requiresApproval := by
   simp [checkPath]
 
-/-- 路径判定：没被拒、在根内、解析一致时放行。 -/
+/-- 路径判定：没被拒、在根内、解析一致时放行 -/
 theorem check_path_allow_when_same :
-    checkPath false true true = .allow := by
+    checkPath .ask false true true = .allow := by
   simp [checkPath]
 
-/-- 路径判定：词法路径与解析路径不一致时一定不放行。 -/
+/-- 路径判定：授权策略为 ask 时，词法路径与解析路径不一致就不放行 -/
 theorem check_path_differs_not_allow (blocked inRoot : Bool) :
-    checkPath blocked inRoot false ≠ .allow := by
+    checkPath .ask blocked inRoot false ≠ .allow := by
   cases blocked <;> cases inRoot <;> simp [checkPath]
 
 end AgentxxVerify.Policy

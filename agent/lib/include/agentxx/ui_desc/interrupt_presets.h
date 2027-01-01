@@ -258,11 +258,11 @@ InterruptUi confirmCard(const ConfirmCardOptions& opts);
 ///   (textKey = `interrupt.rememberDir`, hint, 硬折行): 点击授权或完全授权均表示
 ///   同时授权子目录与文件
 ///   + 空行 + "记住此选择" 勾选 (id = "remember", i18n `interrupt.remember`)
-///   + "完全授权所有权限" 勾选 (id = "fullAuth", i18n `interrupt.fullAuth`)
+///   + "完全授权所有权限" 勾选 (id = "allowAll", i18n `interrupt.allowAll`)
 ///   + 空行 + 允许/拒绝提交按钮
 ///   (控件 id = "decision", 点击即提交, i18n `interrupt.allow`/`interrupt.deny`)
 /// - 文案只给 i18n 键, 不携带字面文本 (见命名空间说明)
-/// - 结果形态: `{"values": {"decision": "true", "remember": false, "fullAuth": false}}`
+/// - 结果形态: `{"values": {"decision": "true", "remember": false, "allowAll": false}}`
 InterruptUi
     permissionCard(std::string_view toolName, std::string_view category, std::string_view target);
 

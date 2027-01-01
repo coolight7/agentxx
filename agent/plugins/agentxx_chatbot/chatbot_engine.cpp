@@ -808,8 +808,8 @@ void ChatbotEngine::onChannelInterrupt(
     if (node == "permission") {
         const bool allow = config_.behavior.humanInLoop != "auto-deny";
         const std::string values = allow
-                                       ? R"_({"values":{"decision":"true","remember":false,"fullAuth":false}})_"
-                                       : R"_({"values":{"decision":"false","remember":false,"fullAuth":false}})_";
+                                       ? R"_({"values":{"decision":"true","remember":false,"allowAll":false}})_"
+                                       : R"_({"values":{"decision":"false","remember":false,"allowAll":false}})_";
         if (runtime_.respondInterrupt) {
             runtime_.respondInterrupt(channelId, interruptId, values);
         }

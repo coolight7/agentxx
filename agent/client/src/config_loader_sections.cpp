@@ -262,12 +262,11 @@ void parseSessionSection(YamlAppConfig& cfg, const ConfigDoc& doc) {
     }
 }
 
-/// 解析 async_work 段: 后台任务开关 / 并发额度 / 中断策略
+/// 解析 async_work 段: 后台任务开关 / 并发额度
 void parseAsyncWorkSection(YamlAppConfig& cfg, const ConfigDoc& doc) {
     // 异步任务 (yaml `async_work` 块):
     // - enable:               是否启用后台任务 (默认 true; 关 = 委派同步执行)
     // - max_concurrent:       每队列并发额度 (默认 3; 唯一的并发约束)
-    // - interrupt_policy:     权限询问/中断处理策略 bubble|deny|allow (默认 bubble)
     // 开关与数字的取值规则在 config_map.h (布尔宽松档 / 整数带下限), 告警带字段名
     if (const auto v = agent::configBool(
             doc,
@@ -288,24 +287,6 @@ void parseAsyncWorkSection(YamlAppConfig& cfg, const ConfigDoc& doc) {
         );
         v.has_value()) {
         cfg.asyncWork.maxConcurrent = static_cast<size_t>(*v);
-    }
-    if (const auto policyText = agent::configString(
-            doc,
-            agent::config_keys::kAsyncWorkInterruptPolicy,
-            agent::ConfigKeyStyle::Yaml
-        );
-        policyText.has_value()) {
-        const auto val = utilxx_base::toLower(*policyText);
-        if (val == "bubble" || val == "deny" || val == "allow") {
-            cfg.asyncWork.interruptPolicy = val;
-        } else {
-            XX_LOGW(
-                "[Config] Warning: unknown async_work.interrupt_policy '{}' "
-                "(bubble|deny|allow), keeping default {}",
-                val,
-                cfg.asyncWork.interruptPolicy
-            );
-        }
     }
 }
 

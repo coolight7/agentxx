@@ -627,8 +627,8 @@ typedef struct AgentxxPluginPermissionInterface {
     /// 批量查询路径权限判定 (**异步**; advisory, 只读已生效规则)
     /// - **不发起权限询问、不产生中断、不弹任何界面、不做阻塞等待**: 纯只读判定,
     ///   用于支持模式/前缀参数的插件工具 (如 glob/grep) 在枚举出实际路径后逐项过滤
-    /// - 判定规则与工具调用权限检查一致 (工作区隔离 → 配置拒绝 → 完全授权 →
-    ///   规则表 → noRuleOperator); 区别仅在于"应询问(INTERRUPT)"以 ASK 返回而不询问
+    /// - 判定规则与工具调用权限检查一致 (工作区隔离 → 配置拒绝 → 会话有效授权策略
+    ///   → 规则表 → noRuleOperator); 区别仅在于"应询问(INTERRUPT)"以 ASK 返回而不询问
     /// - 工具侧建议: DENY 丢弃; ASK 表示"未获批准"同样不应访问 (按未批准处理)
     /// - 单次批量不宜过大, 建议按需分批 (如 512 项)
     ///
@@ -996,8 +996,9 @@ typedef struct AgentxxPluginSessionInterface {
     ///   inherit / model / system_prompt / tools_json / enable_summarization /
     ///   keep_provided_system_message / inherit_request_tools / tool_execution_disabled /
     ///   plugin_mount_json / mcp_servers_json / skills_json / memory_files_json /
-    ///   rag_documents_json / working_directory / language / permission_allow_json /
-    ///   permission_deny_json / caller_session_id
+    ///   rag_documents_json / working_directory / language / access_policy /
+    ///   caller_session_id
+    /// - `access_policy` 是派生会话的授权策略覆盖 (ask / allow / deny), 缺省 = 继承创建者
     /// - `*_json` 字段既可以是 JSON 文本, 也可以直接写 JSON 值 (数组 / 对象);
     ///   `inherit` 是对象 {"plugins":bool,"mcp":bool,"skills":bool,"memory":bool,"rag":bool}
     ///   或缺省 (缺省 = 全继承)

@@ -728,8 +728,10 @@ public:
     /// 删除模型配置: 写配置文件并注销; 正在使用的模型不允许删除
     ServiceResult removeModel(const std::string& name, const std::string& sessionId);
 
-    /// 设置完全授权状态; 没有权限中间件时失败
-    ServiceResult setFullAuthorized(bool fullAuth);
+    /// 设置授权策略; 没有权限中间件时失败
+    /// - `sessionId` 为空: 改根默认; 非空: 改该会话的覆盖 (`accessPolicy` 为空或
+    ///   `inherit` 时清掉覆盖)
+    ServiceResult setAccessPolicy(const std::string& accessPolicy, const std::string& sessionId);
 
     /// 模型清单快照
     WireModelList modelListSnapshot() const;
@@ -766,7 +768,7 @@ public:
     );
     void handlePermissionSet(
         const std::shared_ptr<AgentIOTransportBase>& sender,
-        const WirePermissionSet&                     req,
+        const WireSetAccessPolicy&                   req,
         uint64_t                                     requestId
     );
     void handleHostToolRegister(

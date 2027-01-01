@@ -922,142 +922,84 @@ inductive Reachable : State → Prop
   | unregisterMode (s : State) (id : Nat) :
       Reachable s → Reachable (unregisterMode s id).1
   | setMode (s : State) (id : Nat) : Reachable s → Reachable (setMode s id).1
-  | resolveAsk (s : State) (askId : Nat) : Reachable s → Reachable (resolveAsk s askId).1
-  | setFullAuth (s : State) (askId : Nat) :
-      Reachable s → Reachable (setFullAuth s askId).1
-  | disableFullAuth (s : State) : Reachable s → Reachable (disableFullAuth s).1
+  | setAccess (s : State) (access : PolicyAccess) :
+      Reachable s → Reachable (setAccess s access).1
   | rememberRule (s : State) : Reachable s → Reachable (rememberRule s).1
   | decide (s : State) (fact : Verdict) :
       Reachable s → Reachable (AgentxxVerify.Policy.decide s fact).1
 
-/-- 状态不变量：完全授权一定来自最近一次已处理的询问；判定代次不超过策略代次 -/
-def Inv (s : State) : Prop :=
-  (s.fullAuth = true → ∃ id, s.resolvedAsk = some id) ∧ s.decisionGen ≤ s.policyGen
+/-- 状态不变量：判定代次不超过策略代次 -/
+def Inv (s : State) : Prop := s.decisionGen ≤ s.policyGen
 
 theorem inv_init : Inv State.init := by
-  constructor
-  · intro h
-    simp [State.init] at h
-  · simp [State.init]
+  simp [Inv, State.init]
 
 theorem registerMode_inv (s : State) (id source : Nat) (requiresAsk : Bool) (h : Inv s) :
     Inv (registerMode s id source requiresAsk).1 := by
   unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes id).used = true
-  · simpa [registerMode, hc] using And.intro hfull hgen
+  · simpa [registerMode, hc] using h
   · have hres : (registerMode s id source requiresAsk).1
         = { s with modes := upd s.modes id
                            { used := true, source := source, requiresAsk := requiresAsk },
                    modeGen := s.modeGen + 1, policyGen := s.policyGen + 1 } := by
       simp [registerMode, hc]
     rw [hres]
-    refine ⟨?_, ?_⟩
-    · intro hf
-      exact hfull hf
-    · simp
-      omega
+    simp
+    omega
 
 theorem unregisterMode_inv (s : State) (id : Nat) (h : Inv s) :
     Inv (unregisterMode s id).1 := by
   unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes id).used = true
   · have hres : (unregisterMode s id).1
         = { s with modes := upd s.modes id { (s.modes id) with used := false },
                    modeGen := s.modeGen + 1, policyGen := s.policyGen + 1 } := by
       simp [unregisterMode, hc]
     rw [hres]
-    refine ⟨?_, ?_⟩
-    · intro hf
-      exact hfull hf
-    · simp
-      omega
-  · simpa [unregisterMode, hc] using And.intro hfull hgen
+    simp
+    omega
+  · simpa [unregisterMode, hc] using h
 
 theorem setMode_inv (s : State) (id : Nat) (h : Inv s) : Inv (setMode s id).1 := by
   unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes id).used = true
   · have hres : (setMode s id).1
         = { s with currentMode := id, policyGen := s.policyGen + 1 } := by
       simp [setMode, hc]
     rw [hres]
-    refine ⟨?_, ?_⟩
-    · intro hf
-      exact hfull hf
-    · simp
-      omega
-  · simpa [setMode, hc] using And.intro hfull hgen
-
-theorem resolveAsk_inv (s : State) (askId : Nat) (h : Inv s) :
-    Inv (resolveAsk s askId).1 := by
-  unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
-  have hres : (resolveAsk s askId).1 = { s with resolvedAsk := some askId } := by
-    simp [resolveAsk]
-  rw [hres]
-  refine ⟨?_, ?_⟩
-  · intro _
-    exact ⟨askId, rfl⟩
-  · simpa using hgen
-
-theorem setFullAuth_inv (s : State) (askId : Nat) (h : Inv s) :
-    Inv (setFullAuth s askId).1 := by
-  unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
-  by_cases hc : s.resolvedAsk = some askId
-  · have hres : (setFullAuth s askId).1
-        = { s with fullAuth := true, policyGen := s.policyGen + 1 } := by
-      simp [setFullAuth, hc]
-    rw [hres]
-    refine ⟨?_, ?_⟩
-    · intro _
-      exact ⟨askId, hc⟩
-    · simp
-      omega
-  · simpa [setFullAuth, hc] using And.intro hfull hgen
-
-theorem disableFullAuth_inv (s : State) (h : Inv s) :
-    Inv (disableFullAuth s).1 := by
-  unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
-  have hres : (disableFullAuth s).1
-      = { s with fullAuth := false, policyGen := s.policyGen + 1 } := by
-    simp [disableFullAuth]
-  rw [hres]
-  refine ⟨?_, ?_⟩
-  · intro hf
-    simp at hf
-  · simp
+    simp
     omega
+  · simpa [setMode, hc] using h
+
+theorem setAccess_inv (s : State) (access : PolicyAccess) (h : Inv s) :
+    Inv (setAccess s access).1 := by
+  unfold Inv at h ⊢
+  have hres : (setAccess s access).1
+      = { s with access := access, policyGen := s.policyGen + 1 } := by
+    simp [setAccess]
+  rw [hres]
+  simp
+  omega
 
 theorem rememberRule_inv (s : State) (h : Inv s) : Inv (rememberRule s).1 := by
   unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
   have hres : (rememberRule s).1 = { s with policyGen := s.policyGen + 1 } := by
     simp [rememberRule]
   rw [hres]
-  refine ⟨?_, ?_⟩
-  · intro hf
-    exact hfull hf
-  · simp
-    omega
+  simp
+  omega
 
 theorem decide_inv (s : State) (fact : Verdict) (h : Inv s) :
     Inv (AgentxxVerify.Policy.decide s fact).1 := by
   unfold Inv at h ⊢
-  rcases h with ⟨hfull, hgen⟩
   by_cases hc : (s.modes s.currentMode).used = true
   · have hres : (AgentxxVerify.Policy.decide s fact).1
         = { s with hasDecision := true, decisionGen := s.policyGen } := by
       simp [AgentxxVerify.Policy.decide, hc]
     rw [hres]
-    refine ⟨?_, ?_⟩
-    · intro hf
-      exact hfull hf
-    · simp
-  · simpa [AgentxxVerify.Policy.decide, hc] using And.intro hfull hgen
+    simp
+  · simpa [AgentxxVerify.Policy.decide, hc] using h
 
 /-- 所有可达状态都满足不变量 -/
 theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
@@ -1067,11 +1009,10 @@ theorem reachable_inv (s : State) (h : Reachable s) : Inv s := by
     exact registerMode_inv s id source requiresAsk ih
   | unregisterMode s id _ ih => exact unregisterMode_inv s id ih
   | setMode s id _ ih => exact setMode_inv s id ih
-  | resolveAsk s askId _ ih => exact resolveAsk_inv s askId ih
-  | setFullAuth s askId _ ih => exact setFullAuth_inv s askId ih
-  | disableFullAuth s _ ih => exact disableFullAuth_inv s ih
+  | setAccess s access _ ih => exact setAccess_inv s access ih
   | rememberRule s _ ih => exact rememberRule_inv s ih
   | decide s fact _ ih => exact decide_inv s fact ih
+
 
 /-! ### 两个代次只增 -/
 
@@ -1095,24 +1036,11 @@ theorem setMode_policyGen_mono (s : State) (id : Nat) :
   unfold setMode
   by_cases hc : (s.modes id).used = true <;> simp [hc]
 
-/-- 登记一次询问：两个代次都不变 -/
-theorem resolveAsk_policyGen (s : State) (askId : Nat) :
-    (resolveAsk s askId).1.policyGen = s.policyGen ∧
-      (resolveAsk s askId).1.modeGen = s.modeGen := by
-  simp [resolveAsk]
-
-/-- 打开完全授权：策略代次不减，成功时加一；模式代次不变 -/
-theorem setFullAuth_policyGen_mono (s : State) (askId : Nat) :
-    s.policyGen ≤ (setFullAuth s askId).1.policyGen ∧
-      (setFullAuth s askId).1.modeGen = s.modeGen := by
-  unfold setFullAuth
-  by_cases hc : s.resolvedAsk = some askId <;> simp [hc]
-
-/-- 关闭完全授权：策略代次加一，模式代次不变 -/
-theorem disableFullAuth_policyGen_mono (s : State) :
-    s.policyGen ≤ (disableFullAuth s).1.policyGen ∧
-      (disableFullAuth s).1.modeGen = s.modeGen := by
-  simp [disableFullAuth]
+/-- 设置授权策略：策略代次加一，模式代次不变 -/
+theorem setAccess_policyGen_mono (s : State) (access : PolicyAccess) :
+    s.policyGen ≤ (setAccess s access).1.policyGen ∧
+      (setAccess s access).1.modeGen = s.modeGen := by
+  simp [setAccess]
 
 /-- 规则变更：策略代次加一，模式代次不变 -/
 theorem rememberRule_policyGen_mono (s : State) :
@@ -1129,7 +1057,7 @@ theorem decide_policyGen (s : State) (fact : Verdict) :
 /-- 判定代次超过策略代次的状态不可达 -/
 theorem unreachable_decisionGen_gt (s : State) (h : Reachable s) :
     ¬ (s.policyGen < s.decisionGen) := by
-  have hi := (reachable_inv s h).2
+  have hi : s.decisionGen ≤ s.policyGen := reachable_inv s h
   omega
 
 end AgentxxVerify.PolicyReach

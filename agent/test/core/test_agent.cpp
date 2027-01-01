@@ -1950,8 +1950,8 @@ asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
 
 // ---------------------------------------------------------------------------
 // 权限状态 wire 接口 (Info 侧边栏授权按钮的服务端侧)
-//  1) WireGetPermissionState -> WirePermissionState (反映权限中间件当前状态)
-//  2) WireSetFullAuth(..) -> 权限中间件状态切换 + 向客户端广播新状态
+//  1) 关注会话时补发 WirePermissionState (反映根默认授权策略)
+//  2) WireSetAccessPolicy(..) -> 切换授权策略 + 向客户端广播新状态
 //     (客户端据此刷新 "[ 完全授权 ] / [ 询问授权 ]" 按钮)
 // ---------------------------------------------------------------------------
 asio::awaitable<void> test_agent_permission_state_wire() {
@@ -1967,62 +1967,94 @@ asio::awaitable<void> test_agent_permission_state_wire() {
     if (permission == nullptr) {
         co_return;
     }
-    XX_TEST_EXPECT_FALSE(permission->isFullAuthorized());
+    XX_TEST_EXPECT_TRUE(
+        permission->rootAccessPolicy() == agentxx::base::AccessPolicy::Ask
+    );
 
     auto fx = agentxx::test::EndpointFixture::create(agent);
     fx->hello();
     fx->focus("perm_state_session", 0);
 
-    // 1) 关注会话后服务端补一次权限状态 (未完全授权)
+    // 1) 关注会话后服务端补一次权限状态 (根默认是 ask)
     auto st1 = co_await fx->waitFor<agentxx::agent::WirePermissionState>();
     XX_TEST_EXPECT_TRUE(st1.has_value());
     if (st1.has_value()) {
-        XX_TEST_EXPECT_FALSE(st1->fullAuth);
+        XX_TEST_EXPECT_EQ(st1->accessPolicy, std::string{"ask"});
     }
 
-    // 2) 切换为完全授权: 中间件状态置位, 客户端收到广播的新状态
+    // 2) 切换为完全授权: 根默认变 allow, 客户端收到广播的新状态
     {
-        agentxx::agent::WirePermissionSet set;
-        set.agentId  = "root";
-        set.fullAuth = true;
+        agentxx::agent::WireSetAccessPolicy set;
+        set.agentId      = "root";
+        set.accessPolicy = "allow";
         set.requestId    = fx->nextReqId();
         fx->send(agentxx::agent::WireMessage{std::move(set)});
     }
     XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
-        return permission->isFullAuthorized();
+        return permission->rootAccessPolicy() == agentxx::base::AccessPolicy::Allow;
     }));
     auto st2 = co_await fx->waitFor<agentxx::agent::WirePermissionState>(
         [](const agentxx::agent::WirePermissionState& s) {
-            return s.fullAuth;
+            return s.accessPolicy == "allow";
         }
     );
     XX_TEST_EXPECT_TRUE(st2.has_value());
 
-    // 3) 恢复询问态: 状态回落, 客户端同样收到广播
+    // 3) 会话覆盖: 带 sessionId 写的是该会话的策略, 根默认不变
     {
-        agentxx::agent::WirePermissionSet set;
-        set.agentId  = "root";
-        set.fullAuth = false;
+        agentxx::agent::WireSetAccessPolicy set;
+        set.agentId      = "root";
+        set.sessionId    = "perm_state_session";
+        set.accessPolicy = "deny";
         set.requestId    = fx->nextReqId();
         fx->send(agentxx::agent::WireMessage{std::move(set)});
     }
     XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
-        return !permission->isFullAuthorized();
+        return permission->group().effectiveAccessPolicy("perm_state_session")
+               == agentxx::base::AccessPolicy::Deny;
+    }));
+    XX_TEST_EXPECT_TRUE(
+        permission->rootAccessPolicy() == agentxx::base::AccessPolicy::Allow
+    );
+    // 清掉覆盖 (inherit) 回到继承根默认
+    {
+        agentxx::agent::WireSetAccessPolicy set;
+        set.agentId      = "root";
+        set.sessionId    = "perm_state_session";
+        set.accessPolicy = "inherit";
+        set.requestId    = fx->nextReqId();
+        fx->send(agentxx::agent::WireMessage{std::move(set)});
+    }
+    XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
+        return permission->group().effectiveAccessPolicy("perm_state_session")
+               == agentxx::base::AccessPolicy::Allow;
+    }));
+
+    // 4) 恢复询问态: 状态回落, 客户端同样收到广播
+    {
+        agentxx::agent::WireSetAccessPolicy set;
+        set.agentId      = "root";
+        set.accessPolicy = "ask";
+        set.requestId    = fx->nextReqId();
+        fx->send(agentxx::agent::WireMessage{std::move(set)});
+    }
+    XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
+        return permission->rootAccessPolicy() == agentxx::base::AccessPolicy::Ask;
     }));
     auto st3 = co_await fx->waitFor<agentxx::agent::WirePermissionState>(
         [](const agentxx::agent::WirePermissionState& s) {
-            return !s.fullAuth;
+            return s.accessPolicy == "ask";
         }
     );
     XX_TEST_EXPECT_TRUE(st3.has_value());
 
-    // 4) 重新关注会话后服务端补发的状态与当前状态一致 (切换后不会拿到陈旧值)
+    // 5) 重新关注会话后服务端补发的状态与当前状态一致 (切换后不会拿到陈旧值)
     fx->unfocus("perm_state_session");
     fx->focus("perm_state_session", 0);
     auto st4 = co_await fx->waitFor<agentxx::agent::WirePermissionState>();
     XX_TEST_EXPECT_TRUE(st4.has_value());
     if (st4.has_value()) {
-        XX_TEST_EXPECT_FALSE(st4->fullAuth);
+        XX_TEST_EXPECT_EQ(st4->accessPolicy, std::string{"ask"});
     }
 
     fx->close();

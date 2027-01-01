@@ -9,24 +9,86 @@
   `agentxx.agent.interrupt`
 - [x] 通读整理三份任务文档（2027-01-01）：去掉“待确认”与“会话附加规则”的残留说法，核对字段、id、
   步骤与测试清单一致
-- [ ] 第 1 步：授权策略类型、权限组共享状态与会话继承
-- [ ] 第 2 步：对外状态与切换入口改成授权策略
-- [ ] 第 3 步：替换旧中断策略与询问入口
+- [x] 第 1 步：授权策略类型、权限组共享状态与会话继承
+- [x] 第 2 步：对外状态与切换入口改成授权策略
+- [x] 第 3 步：替换旧中断策略与询问入口
 - [ ] 第 4 步：中断处理链（功能埋点）
 - [ ] 第 5 步：运行时设置入口、会话清理与插件参数
 - [ ] 第 6 步：文档、生成物与整体验证
 
 ## 第 1 步：授权策略类型、权限组共享状态与会话继承
 
-未开始。
+已完成。
+
+- 新 `agent/lib/include/agentxx/base/access_policy.h` 与 `agent/lib/src/base/access_policy.cpp`：
+  `AccessPolicy{Ask,Allow,Deny}`、`accessPolicyText`、`parseAccessPolicy`。计划里打算放
+  `agentxx/agent/`，但 `boundaries` 规则 18 不允许 `event -> agent`，所以改放 `base`；
+  `agent/test/core/test_boundaries.cpp` 的 `kLibModuleRules` 给 `middlewares` 追加了 `base`。
+- 新 `agentxx/middlewares/permission_types.h`：从 `permission.h` 移出权限类型与 `PermissionReason`
+  （`FullAuth` 改名 `AccessAllow`，新增 `AccessDeny`）。
+- 新 `agentxx/middlewares/permission_group.h/.cpp`：`PermissionGroupState`（规则表、模式、根默认与
+  会话授权策略、创建者关系、会话隔离、判定代次）与 `accessPolicyAnswer`；`PermissionMiddlewareHandle`
+  改成持有共享组；`AgentContext::permissionGroup` 记录当前组。
+- `BaseAgent::initMiddleware`：没有组才新建并按配置注册白名单、黑名单、模式与工作目录放行；
+  `AgentHost::createAgentSessionFromRequest` 在 `init` 前写入创建者组并登记会话创建者；删
+  `inheritRuntimeStateFrom`，改为按会话抄工作区隔离边界；新增 `forgetPermissionSession`。
+- 删 `RequestAgentRun.permissionAllowPaths` / `permissionDenyPaths` 与插件
+  `permission_allow_json` / `permission_deny_json`。
+- 受检模型 `verify::PolicyModule`：`full_auth` 换成 `access`、`set_access`、`check_path` 带策略；
+  Lean `Policy.lean` / `Spec.lean` / `Reach.lean` / `Schema.lean` 同步，`lean_check.sh` 已重生成
+  `agent/test/fixtures/state_machine/`；`test_state_machine.cpp` 跟着改。
+- 验证：`permission`(78) `agent_host` `state_machine` `boundaries` 通过；Lean 检查通过。
 
 ## 第 2 步：对外状态与切换入口改成授权策略
 
-未开始。
+已完成。
+
+- 线协议：`WirePermissionSet` 改为 `WireSetAccessPolicy{agentId,sessionId,accessPolicy,requestId}`
+  （消息类型仍 `permission_set`），`WirePermissionState` / `WireDataPermission` 的 `fullAuth` 改
+  `accessPolicy`；`wire_protocol.h/.cpp` 同步；`agent/schema/wire-schema.json` 与
+  `docs/zh-cn/design/wire-protocol-fields.md` 已用 `AGENTXX_UPDATE_WIRE_SCHEMA=1` 重生成。
+- `AgentModelPermissions` 与 `AgentEndpoint`：`setAccessPolicy(accessPolicy, sessionId)`、
+  `state().accessPolicy`、`publishPermissionState`；订阅新事件主题
+  `agentxx.agent.service.permission.access_policy`（`EventAccessPolicyChanged`）。
+- `RespPermission.fullAuth` 改名 `allowAll`；权限卡片复选框 id、`session_io.cpp` 解析、chatbot 插件
+  硬编码 JSON、插件接口表说明同步。
+- 控制命令：`permission.get_state` 返回 `accessPolicy`；`permission.set_full_auth` 改名
+  `permission.set_access_policy`（`accessPolicy` + 可选 `sessionId`）。
+- FFI：`permission.set_access_policy`、事件载荷 `{agentId, accessPolicy}`、`ffi_client_io` 同步。
+- TUI：`tui_state.accessPolicy`、`toggleAccessPolicy`（allow <-> ask）、侧栏三种文案、i18n 文案。
+- 中间件：删 `isFullAuthorized` / `setFullAuthorized`，改 `rootAccessPolicy` /
+  `setRootAccessPolicy` / `setSessionAccessPolicy`；权限询问应答里的 `allowAll` 把根默认切 allow。
+- 验证：`wire_roundtrip`(380) `wire_schema`(1080) `control_commands`(449) `control_info`(116)
+  `tui_sidebar`(47) `tui_interrupt`(155) `session_admin`(77) `agent`(248) `permission`(78)
+  `agent_host`(342) `interrupt_bus`(217) `boundaries`(26) 等通过。
 
 ## 第 3 步：替换旧中断策略与询问入口
 
-未开始。
+已完成。
+
+- 删 `AsyncInterruptPolicy`、`toString` / `parseInterruptPolicy`、`installAsyncInterruptResponders`
+  （`async_work.h/.cpp`）。
+- 删配置键 `async_work.interrupt_policy`：`config.h`、`config_map.h`、`plugin_manager_runtime_config.cpp`、
+  `assembly_snapshot.cpp`、client `config_loader.h` / `config_loader_sections.cpp` / `main.cpp`、
+  `test_config_keys.cpp`；`AGENTXX_UPDATE_CONFIG_KEYS=1` 重生成 `config-keys.json` 与
+  `config-keys.md`。
+- `RequestAgentRun` 加 `accessPolicy` 字段；`createAgentSessionFromRequest` 解析 `req.accessPolicy`
+  （非法值报错）并在 `init` 后写会话覆盖；创建者不在（未共享到权限组，或一次性子代理找不到创建者
+  会话）时把该会话覆盖写成 `deny` 并记警告。
+- 一次性子代理：可寻址会话自己建总线；非可寻址且有创建者会话时共享创建者会话总线；删固定应答器
+  分支。`spawnOneTask` 与 `runAgentSession` 两处调用点去掉旧策略参数。
+- 询问入口：`permission::accessPolicyAnswer(ctx, sessionId)` 按有效策略返回 `true` / `false` /
+  `nullopt`；`PermissionMiddlewareHandle::requestPermission` 开头按它直接作答并记 `noteAsk`；
+  `AgentRunner` 的中断请求前同样按它作答（allow → 已处理 `{}`，deny → `{"__Canceled__":true}`）。
+- 插件 `run_agent_session` 加 `access_policy` 参数（`plugin_manager_domain_services.cpp`）。
+- 测试：`test_permission.cpp` 新增 `accessPolicyAnswer` 与 `requestPermission` 按策略直接作答用例；
+  `test_agent_host.cpp` 新增 `test_host_subagent_access_policy`（覆盖/清覆盖回继承/deny/根默认继承/
+  创建者已销毁一次性子代理/非法值）与 `test_host_subagent_access_policy_hil`（allow 恢复、deny 取消、
+  不向界面发询问）；`test_async_work.cpp` 删掉固定应答器用例；`test_plugin_agent_runtime.cpp` 去掉旧
+  配置键断言。
+- 验证：`--log-level warn permission agent_host agent_session async_work async_tools interrupt_bus
+  subagent_bus subagent_tool config_map assembly_snapshot config_keys boundaries` 全部 failed=0
+  （permission 89、agent_host 388）。
 
 ## 第 4 步：中断处理链（功能埋点）
 
@@ -42,4 +104,6 @@
 
 ## 遗留事项
 
-- 无。方案已确认，按 plan.md §3 的第 1 步开始。
+- 第 4 步（中断处理链功能埋点）、第 5 步（运行时设置入口与会话清理）、第 6 步（文档与整体验证）待做。
+- 偏离计划：`access_policy.h` 放在 `agentxx/base/`（不在 `agentxx/agent/`），因为 `boundaries`
+  规则 18 不允许 `event -> agent`。

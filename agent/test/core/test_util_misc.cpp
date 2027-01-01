@@ -584,57 +584,62 @@ void test_wire_permission_state_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. 切换请求 (permission_set: agentId + fullAuth + requestId) 往返
+    // 1. 切换请求 (permission_set: agentId + sessionId + accessPolicy + requestId) 往返
     {
-        WirePermissionSet setMsg;
-        setMsg.agentId  = "root";
-        setMsg.fullAuth = true;
+        WireSetAccessPolicy setMsg;
+        setMsg.agentId      = "root";
+        setMsg.sessionId    = "sess-1";
+        setMsg.accessPolicy = "allow";
         setMsg.requestId    = 5;
-        auto setJson    = toJson(setMsg);
+        auto setJson        = toJson(setMsg);
         XX_TEST_EXPECT_EQ(setJson["type"].get<std::string>(), std::string(MsgType::PermissionSet));
         XX_TEST_EXPECT_EQ(setJson["agentId"].get<std::string>(), std::string("root"));
-        XX_TEST_EXPECT_TRUE(setJson["fullAuth"].get<bool>());
+        XX_TEST_EXPECT_EQ(setJson["sessionId"].get<std::string>(), std::string("sess-1"));
+        XX_TEST_EXPECT_EQ(setJson["accessPolicy"].get<std::string>(), std::string("allow"));
 
         WireMessage wireMsg = setMsg;
         auto        deser   = deserialize(serialize(wireMsg));
         XX_TEST_EXPECT_TRUE(deser.has_value());
-        auto* p = std::get_if<WirePermissionSet>(&deser.value());
+        auto* p = std::get_if<WireSetAccessPolicy>(&deser.value());
         XX_TEST_EXPECT_TRUE(p != nullptr);
         if (p) {
             XX_TEST_EXPECT_EQ(p->agentId, std::string("root"));
-            XX_TEST_EXPECT_TRUE(p->fullAuth);
+            XX_TEST_EXPECT_EQ(p->sessionId, std::string("sess-1"));
+            XX_TEST_EXPECT_EQ(p->accessPolicy, std::string("allow"));
             XX_TEST_EXPECT_EQ(p->requestId, uint64_t{5});
         }
-        // 字段缺失时按"授权"处理 (与结构体默认值一致)
-        auto missing = permissionSetFromJson(utilxx_base::Json::parse(R"({"type":"permission_set"})"));
-        XX_TEST_EXPECT_TRUE(missing.fullAuth);
+        // 字段缺失时按 ask 处理 (与结构体默认值一致)
+        auto missing
+            = accessPolicySetFromJson(utilxx_base::Json::parse(R"({"type":"permission_set"})"));
+        XX_TEST_EXPECT_EQ(missing.accessPolicy, std::string("ask"));
+        XX_TEST_EXPECT_TRUE(missing.sessionId.empty());
     }
 
-    // 2. 状态推送 (permission_state: agentId + fullAuth) 往返
+    // 2. 状态推送 (permission_state: agentId + accessPolicy) 往返
     {
         WirePermissionState state;
-        state.agentId  = "root";
-        state.fullAuth = true;
-        auto stateJson = toJson(state);
+        state.agentId      = "root";
+        state.accessPolicy = "allow";
+        auto stateJson     = toJson(state);
         XX_TEST_EXPECT_EQ(
             stateJson["type"].get<std::string>(),
             std::string(MsgType::PermissionState)
         );
         XX_TEST_EXPECT_EQ(stateJson["agentId"].get<std::string>(), std::string("root"));
-        XX_TEST_EXPECT_TRUE(stateJson["fullAuth"].get<bool>());
+        XX_TEST_EXPECT_EQ(stateJson["accessPolicy"].get<std::string>(), std::string("allow"));
 
-        WireMessage wireMsg = WirePermissionState{.agentId = "root", .fullAuth = false};
+        WireMessage wireMsg = WirePermissionState{.agentId = "root", .accessPolicy = "deny"};
         auto        deser   = deserialize(serialize(wireMsg));
         XX_TEST_EXPECT_TRUE(deser.has_value());
         auto* p = std::get_if<WirePermissionState>(&deser.value());
         XX_TEST_EXPECT_TRUE(p != nullptr);
         if (p) {
-            XX_TEST_EXPECT_FALSE(p->fullAuth);
+            XX_TEST_EXPECT_EQ(p->accessPolicy, std::string("deny"));
         }
-        // 缺省值: 未携带 fullAuth 时按"未完全授权"处理 (安全考虑)
+        // 缺省值: 未携带 accessPolicy 时按 ask 处理 (安全考虑)
         auto missing
             = permissionStateFromJson(utilxx_base::Json::parse(R"({"type":"permission_state"})"));
-        XX_TEST_EXPECT_FALSE(missing.fullAuth);
+        XX_TEST_EXPECT_EQ(missing.accessPolicy, std::string("ask"));
     }
 }
 

@@ -758,11 +758,11 @@ inline WireDataName replyDataNameFromJson(const utilxx_base::Json& j) {
 }
 
 inline utilxx_base::Json replyDataPermissionToJson(const WireDataPermission& d) {
-    return utilxx_base::Json{{"fullAuth", d.fullAuth}};
+    return utilxx_base::Json{{"accessPolicy", d.accessPolicy}};
 }
 
 inline WireDataPermission replyDataPermissionFromJson(const utilxx_base::Json& j) {
-    return WireDataPermission{j.value("fullAuth", false)};
+    return WireDataPermission{j.value("accessPolicy", std::string{"ask"})};
 }
 
 inline utilxx_base::Json replyDataSessionListToJson(const WireDataSessionList& d) {
@@ -976,8 +976,8 @@ WireModelAdd      modelAddFromJson(const utilxx_base::Json& j);
 utilxx_base::Json toJson(const WireModelRemove& msg);
 WireModelRemove   modelRemoveFromJson(const utilxx_base::Json& j);
 
-utilxx_base::Json toJson(const WirePermissionSet& msg);
-WirePermissionSet permissionSetFromJson(const utilxx_base::Json& j);
+utilxx_base::Json toJson(const WireSetAccessPolicy& msg);
+WireSetAccessPolicy accessPolicySetFromJson(const utilxx_base::Json& j);
 
 utilxx_base::Json toJson(const WireHostToolRegister& msg);
 WireHostToolRegister hostToolRegisterFromJson(const utilxx_base::Json& j);

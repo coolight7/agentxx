@@ -29,14 +29,14 @@
 | 11 | rename_session | `rename_session` | `type` string, `agentId` string, `sessionId` string, `title` string, `requestId` integer |
 | 12 | model_add | `model_add` | `type` string, `agentId` string, `sessionId` string, `name` string, `modelType` string, `baseUrl` string, `apiPath` string, `apiKey` string, `modelName` string, `modelContextMaxToken` integer, `maxConcurrentConnections` integer, `connectTimeoutSeconds` integer, `readChunkTimeoutSeconds` integer, `sslVerify` integer, `sendThinking` boolean, `requestReasoningSummary` boolean, `imageInput` boolean, `audioInput` boolean, `videoInput` boolean, `extraApiConfig` object{k:integer}, `extraHeaders` object{H:string}, `requestId` integer |
 | 13 | model_remove | `model_remove` | `type` string, `agentId` string, `sessionId` string, `name` string, `requestId` integer |
-| 14 | permission_set | `permission_set` | `type` string, `agentId` string, `fullAuth` boolean, `requestId` integer |
+| 14 | permission_set | `permission_set` | `type` string, `agentId` string, `sessionId` string, `accessPolicy` string, `requestId` integer |
 | 15 | host_tool_register | `host_tool_register` | `type` string, `agentId` string, `tools` array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}>, `requestId` integer |
 | 16 | host_tool_unregister | `host_tool_unregister` | `type` string, `agentId` string, `names` array<string>, `requestId` integer |
 | 17 | host_tool_call | `host_tool_call` | `type` string, `agentId` string, `sessionId` string, `name` string, `argsJson` string, `timeoutSec` integer, `requestId` integer |
 | 18 | plugin_data_up | `plugin_data_up` | `type` string, `agentId` string, `topic` string, `data` string, `requestId` integer |
 | 19 | get_append_component_info | `get_append_component_info` | `type` string, `agentId` string, `requestId` integer |
 | 20 | model_list | `model_list` | `type` string, `agentId` string, `models` array<string>, `capabilities` array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}> |
-| 21 | permission_state | `permission_state` | `type` string, `agentId` string, `fullAuth` boolean |
+| 21 | permission_state | `permission_state` | `type` string, `agentId` string, `accessPolicy` string |
 | 22 | plugin_data | `plugin_data` | `type` string, `agentId` string, `topic` string, `data` string |
 | 23 | user_input | `user_input` | `type` string, `agentId` string, `sessionId` string, `text` string, `model` string, `delivery` string, `attachments` array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}>, `requestId` integer |
 | 24 | cancel | `cancel` | `type` string, `agentId` string, `sessionId` string, `requestId` integer |

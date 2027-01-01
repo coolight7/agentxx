@@ -56,18 +56,8 @@ enum class AsyncWorkState : uint8_t {
     Canceled,
 };
 
-/// 后台任务的中断 (权限询问/人工中断) 处理策略
-/// - `Bubble`: 冒泡到创建者会话 (创建者已销毁时按拒绝)
-/// - `Deny`:   一律拒绝
-/// - `Allow`:  一律允许 (人工中断用空结果 resume)
-enum class AsyncInterruptPolicy : uint8_t { Bubble = 0, Deny = 1, Allow = 2 };
-
-/// 状态/策略的稳定文本 (`queued`/`running`/... 用于 JSON 与日志)
+/// 状态的稳定文本 (`queued`/`running`/... 用于 JSON 与日志)
 std::string_view toString(AsyncWorkState state) noexcept;
-std::string_view toString(AsyncInterruptPolicy policy) noexcept;
-
-/// 中断策略解析 (`bubble`/`deny`/`allow`); 无法识别时返回 false
-bool parseInterruptPolicy(std::string_view text, AsyncInterruptPolicy* out) noexcept;
 
 /// 事件阶段 (提交方回调用; 与插件接口表的取值一一对应)
 /// - 队列从排队到起跑才发 `Started`; 终态只有 `Finished` 或 `Canceled` 之一
@@ -153,26 +143,6 @@ struct AsyncWorkSpec {
     /// - 持有它即保证"创建者已销毁也能派生"; 为空时退回创建者上下文取
     std::shared_ptr<AgentConfig> baseConfig;
 };
-
-/// 在会话总线上注册固定的权限/中断应答器 (`deny` / `allow` 策略)
-///
-/// 后台任务不保证有前台界面, 不能把所有询问都冒泡给人 (`bubble`)。不冒泡时
-/// 总得有人在会话总线上回答:
-/// - 权限询问 (`Topic::Permission`, 权限中间件的 INTERRUPT 分支):
-///   `allow` → 一律允许, `deny` → 一律拒绝; 两者都不"记住选择"、不切完全授权
-/// - 其他 HIL 中断 (`Topic::Interrupt`, 如询问节点): `allow` 用空结果 (`{}`) 恢复
-///   (等价跳过该询问), `deny` 应答 `handled=false` 并带 `__Canceled__` 标记
-///   (AgentRunner 据此抛取消，不会 resume)
-///
-/// 响应器只拿策略拷贝, 不引用外部对象; 总线随子会话/上下文销毁, 不需要注销。
-///
-/// - `args`:
-///     - [bus] 会话总线; 为空或 [policy] 为 `Bubble` 时什么都不做
-///     - [policy] `Deny` / `Allow`
-void installAsyncInterruptResponders(
-    const std::shared_ptr<agentxx::events::EventBus>& bus,
-    AsyncInterruptPolicy                              policy
-);
 
 /// 提交应答 (队列不限条数, 因此只有"受理/拒绝"两种)
 struct AsyncWorkSubmitResult {

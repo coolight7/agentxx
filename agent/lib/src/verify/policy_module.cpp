@@ -78,23 +78,8 @@ Code PolicyModule::set_mode(uint32_t id) noexcept {
     return Code::Ok;
 }
 
-Code PolicyModule::resolve_ask(uint64_t askId) noexcept {
-    hasResolved_ = true;
-    resolvedAsk_ = askId;
-    return Code::Ok;
-}
-
-Code PolicyModule::set_full_auth(uint64_t askId) noexcept {
-    if (!hasResolved_ || resolvedAsk_ != askId) {
-        return Code::Stale;
-    }
-    fullAuth_ = true;
-    policyGen_ += 1;
-    return Code::Ok;
-}
-
-Code PolicyModule::disable_full_auth() noexcept {
-    fullAuth_ = false;
+Code PolicyModule::set_access(PolicyAccess access) noexcept {
+    access_ = access;
     policyGen_ += 1;
     return Code::Ok;
 }
@@ -111,7 +96,20 @@ PolicyDecision PolicyModule::decide(PolicyVerdict fact) noexcept {
     }
     hasDecision_ = true;
     decisionGen_ = policyGen_;
-    const PolicyVerdict verdict = fullAuth_ ? PolicyVerdict::Allow : fact;
+    PolicyVerdict verdict = fact;
+    switch (access_) {
+        case PolicyAccess::Allow:
+            verdict = PolicyVerdict::Allow;
+            break;
+        case PolicyAccess::Deny:
+            // 只有"要询问"的结论改判拒绝，已有允许规则仍按允许
+            if (fact == PolicyVerdict::Ask) {
+                verdict = PolicyVerdict::Deny;
+            }
+            break;
+        case PolicyAccess::Ask:
+            break;
+    }
     return PolicyDecision{Code::Ok, verdict};
 }
 
@@ -119,9 +117,18 @@ Code PolicyModule::check_decision(uint64_t generation) const noexcept {
     return generation == policyGen_ ? Code::Ok : Code::Stale;
 }
 
-PathVerdict PolicyModule::check_path(bool blocked, bool inRoot, bool resolvedSame) noexcept {
+PathVerdict
+    PolicyModule::check_path(PolicyAccess access, bool blocked, bool inRoot, bool resolvedSame) noexcept {
     if (blocked) {
         return PathVerdict::Deny;
+    }
+    switch (access) {
+        case PolicyAccess::Allow:
+            return PathVerdict::Allow;
+        case PolicyAccess::Deny:
+            return PathVerdict::Deny;
+        case PolicyAccess::Ask:
+            break;
     }
     if (!inRoot) {
         return PathVerdict::Deny;

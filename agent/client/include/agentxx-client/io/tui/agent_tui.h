@@ -350,16 +350,16 @@ public:
     /// 渲染 Info 栏底部区域 (工作目录行 + 授权按钮 + 版本/连接信息; UI 线程)
     ///
     /// - 侧边栏 Info tab 的 footer 回调即本方法
-    /// - 授权按钮 (见 [toggleFullAuth]) 的可点区域登记到 shell 级命中表,
+    /// - 授权按钮 (见 [toggleAccessPolicy]) 的可点区域登记到 shell 级命中表,
     ///   因此未渲染时不会占用点击区域
     /// - 同 [renderInfoSidebar]: 调用前需保证帧快照有效
     ftxui::Element renderInfoSidebarFooter();
 
     /// 切换"完全授权所有权限"状态 (UI 线程; 点击 Info 侧边栏授权按钮时调用)
     /// - 立即在本地界面反映 (乐观更新, 按钮即刻切换), 同时向服务端发送
-    ///   WireSetFullAuth; 服务端应用后经 WirePermissionState 广播回真实状态
+    ///   WireSetAccessPolicy; 服务端应用后经 WirePermissionState 广播回真实状态
     /// - 状态本身由 agent 侧权限中间件持有, 客户端只展示与请求切换
-    void toggleFullAuth();
+    void toggleAccessPolicy();
 
     /// 发起启动更新检查 (GitHub Release; client io 线程调用, 由 [start] 触发)
     ///
@@ -856,7 +856,7 @@ private:
     /// 刷新界面语言后更新侧边栏常驻/已建 tab 标题 (UI 线程)
     void refreshSidebarTabTitles();
 
-    /// 侧边栏渲染辅助 (renderInfoSidebarFooter/toggleFullAuth 为公开接口, 见类头部)
+    /// 侧边栏渲染辅助 (renderInfoSidebarFooter/toggleAccessPolicy 为公开接口, 见类头部)
     std::vector<ScrollItem> renderLogWindow();
     ftxui::Element          renderLogSidebarFooter();
 

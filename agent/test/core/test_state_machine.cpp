@@ -1809,21 +1809,29 @@ void testPolicyModule() {
     expectCode(mod.remember_rule(), Code::Ok);
     expectCode(mod.check_decision(decidedAt), Code::Stale);
 
-    // 完全授权：要引用一次已处理的询问，引错被拒；打开后直接允许；可以随时关
-    expectCode(mod.set_full_auth(5), Code::Stale);
-    expectCode(mod.resolve_ask(5), Code::Ok);
-    expectCode(mod.set_full_auth(4), Code::Stale);
-    XX_TEST_EXPECT_FALSE(mod.full_auth());
-    expectCode(mod.set_full_auth(5), Code::Ok);
-    XX_TEST_EXPECT_TRUE(mod.full_auth());
-    d = mod.decide(PolicyVerdict::Deny);
-    expectCode(d.code, Code::Ok);
-    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Allow);
-    expectCode(mod.disable_full_auth(), Code::Ok);
-    XX_TEST_EXPECT_FALSE(mod.full_auth());
+    // 授权策略：设置推进策略代次；allow 直接允许、ask 按事实、deny 把询问改判拒绝
+    XX_TEST_EXPECT_TRUE(mod.access() == PolicyAccess::Ask);
     d = mod.decide(PolicyVerdict::Deny);
     expectCode(d.code, Code::Ok);
     XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Deny);
+    const uint64_t accessGenBefore = mod.policy_generation();
+    expectCode(mod.set_access(PolicyAccess::Allow), Code::Ok);
+    XX_TEST_EXPECT_TRUE(mod.policy_generation() > accessGenBefore);
+    XX_TEST_EXPECT_TRUE(mod.access() == PolicyAccess::Allow);
+    d = mod.decide(PolicyVerdict::Deny);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Allow);
+    expectCode(mod.set_access(PolicyAccess::Deny), Code::Ok);
+    d = mod.decide(PolicyVerdict::Ask);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Deny);
+    d = mod.decide(PolicyVerdict::Allow);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Allow);
+    expectCode(mod.set_access(PolicyAccess::Ask), Code::Ok);
+    d = mod.decide(PolicyVerdict::Ask);
+    expectCode(d.code, Code::Ok);
+    XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Ask);
 
     // 当前模式被移除之后：判定返回过期并按拒绝处理
     expectCode(mod.set_mode(2), Code::Ok);
@@ -1837,12 +1845,26 @@ void testPolicyModule() {
     expectCode(d.code, Code::Ok);
     XX_TEST_EXPECT_TRUE(d.verdict == PolicyVerdict::Allow);
 
-    // 路径判定：被拒目录 → 根外 → 解析不一致要求批准 → 放行
-    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(true, true, true) == PathVerdict::Deny);
-    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(false, false, true) == PathVerdict::Deny);
-    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(false, true, false)
-                        == PathVerdict::RequiresApproval);
-    XX_TEST_EXPECT_TRUE(PolicyModule::check_path(false, true, true) == PathVerdict::Allow);
+    // 路径判定：被拒目录 → 授权策略 → 根外 → 解析不一致要求批准 → 放行
+    XX_TEST_EXPECT_TRUE(
+        PolicyModule::check_path(PolicyAccess::Ask, true, true, true) == PathVerdict::Deny
+    );
+    XX_TEST_EXPECT_TRUE(
+        PolicyModule::check_path(PolicyAccess::Allow, false, false, false) == PathVerdict::Allow
+    );
+    XX_TEST_EXPECT_TRUE(
+        PolicyModule::check_path(PolicyAccess::Deny, false, true, true) == PathVerdict::Deny
+    );
+    XX_TEST_EXPECT_TRUE(
+        PolicyModule::check_path(PolicyAccess::Ask, false, false, true) == PathVerdict::Deny
+    );
+    XX_TEST_EXPECT_TRUE(
+        PolicyModule::check_path(PolicyAccess::Ask, false, true, false)
+        == PathVerdict::RequiresApproval
+    );
+    XX_TEST_EXPECT_TRUE(
+        PolicyModule::check_path(PolicyAccess::Ask, false, true, true) == PathVerdict::Allow
+    );
 
     // 模式表满：不再接受新模式
     PolicyModule small(2);
@@ -2100,6 +2122,11 @@ const EnumEntryDecl kPolicyVerdictEntries[] = {
     XX_ENUM_ENTRY(PolicyVerdict, "deny", Deny),
     XX_ENUM_ENTRY(PolicyVerdict, "ask", Ask),
 };
+const EnumEntryDecl kPolicyAccessEntries[] = {
+    XX_ENUM_ENTRY(PolicyAccess, "ask", Ask),
+    XX_ENUM_ENTRY(PolicyAccess, "allow", Allow),
+    XX_ENUM_ENTRY(PolicyAccess, "deny", Deny),
+};
 const EnumEntryDecl kTaskDeliveryEntries[] = {
     XX_ENUM_ENTRY(TaskDelivery, "none", None),
     XX_ENUM_ENTRY(TaskDelivery, "delivered", Delivered),
@@ -2155,6 +2182,7 @@ const EnumDecl kEnums[] = {
     {"AgentxxVerify.Tool.Decision", kToolDecisionEntries, countOf(kToolDecisionEntries)},
     {"AgentxxVerify.Tool.Phase", kCallPhaseEntries, countOf(kCallPhaseEntries)},
     {"AgentxxVerify.Policy.PathVerdict", kPathVerdictEntries, countOf(kPathVerdictEntries)},
+    {"AgentxxVerify.Policy.PolicyAccess", kPolicyAccessEntries, countOf(kPolicyAccessEntries)},
     {"AgentxxVerify.Policy.Verdict", kPolicyVerdictEntries, countOf(kPolicyVerdictEntries)},
     {"AgentxxVerify.Task.Delivery", kTaskDeliveryEntries, countOf(kTaskDeliveryEntries)},
     {"AgentxxVerify.Task.Route", kTaskRouteEntries, countOf(kTaskRouteEntries)},
@@ -2266,9 +2294,7 @@ const OpDecl kOps[] = {
     XX_OP_MEMBER("Policy", "registerMode", PolicyModule, register_mode, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "unregisterMode", PolicyModule, unregister_mode, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "setMode", PolicyModule, set_mode, kPolicyReceivers),
-    XX_OP_MEMBER("Policy", "resolveAsk", PolicyModule, resolve_ask, kPolicyReceivers),
-    XX_OP_MEMBER("Policy", "setFullAuth", PolicyModule, set_full_auth, kPolicyReceivers),
-    XX_OP_MEMBER("Policy", "disableFullAuth", PolicyModule, disable_full_auth, kPolicyReceivers),
+    XX_OP_MEMBER("Policy", "setAccess", PolicyModule, set_access, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "rememberRule", PolicyModule, remember_rule, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "decide", PolicyModule, decide, kPolicyReceivers),
     XX_OP_MEMBER("Policy", "checkDecisionGen", PolicyModule, check_decision, kPolicyReceivers),

@@ -85,7 +85,7 @@ using agentxx::agent::WireModelAdd;
 using agentxx::agent::WireModelInfo;
 using agentxx::agent::WireModelList;
 using agentxx::agent::WireModelRemove;
-using agentxx::agent::WirePermissionSet;
+using agentxx::agent::WireSetAccessPolicy;
 using agentxx::agent::WirePermissionState;
 using agentxx::agent::WirePluginData;
 using agentxx::agent::WirePluginDataUp;
@@ -306,9 +306,16 @@ std::vector<WireSample> wireSamples() {
         m.requestId     = 9;
         out.push_back({"model_remove", WireMessage{std::move(m)}});
     }
-    // 15) 设置完全授权 (请求; 回 reply.data = {fullAuth}, 随后推 permission_state)
+    // 15) 设置授权策略 (请求; 回 reply.data = {accessPolicy}, 随后推 permission_state)
+    // - 带 sessionId 时改的是该会话的覆盖, 省略 sessionId 就是改根默认
     out.push_back(
-        {"permission_set", WireMessage{WirePermissionSet{.agentId = "root", .fullAuth = true, .requestId = 10}}}
+        {"permission_set",
+         WireMessage{WireSetAccessPolicy{
+             .agentId      = "root",
+             .sessionId    = "sess-1",
+             .accessPolicy = "allow",
+             .requestId    = 10,
+         }}}
     );
     // 16) 客户端注册主程序工具 (请求; 回 reply.data = {registered[], failed[]})
     {
@@ -375,7 +382,10 @@ std::vector<WireSample> wireSamples() {
         out.push_back({"model_list", WireMessage{std::move(m)}});
     }
     // 22) 权限状态 (推送)
-    out.push_back({"permission_state", WireMessage{WirePermissionState{.agentId = "root", .fullAuth = true}}});
+    out.push_back(
+        {"permission_state",
+         WireMessage{WirePermissionState{.agentId = "root", .accessPolicy = "allow"}}}
+    );
     // 23) 插件事件转发 (推送)
     {
         WirePluginData m;

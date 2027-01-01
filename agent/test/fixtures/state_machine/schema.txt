@@ -44,12 +44,12 @@ default AgentxxVerify.Policy.ModeSlot used false
 default AgentxxVerify.Policy.ModeSlot source 0
 default AgentxxVerify.Policy.ModeSlot requiresAsk false
 enum AgentxxVerify.Policy.PathVerdict allow requiresApproval deny
-struct AgentxxVerify.Policy.State policyGen modeGen currentMode modes fullAuth resolvedAsk decisionGen hasDecision
+enum AgentxxVerify.Policy.PolicyAccess ask allow deny
+struct AgentxxVerify.Policy.State policyGen modeGen currentMode modes access decisionGen hasDecision
 default AgentxxVerify.Policy.State policyGen 0
 default AgentxxVerify.Policy.State modeGen 0
 default AgentxxVerify.Policy.State currentMode 0
-default AgentxxVerify.Policy.State fullAuth false
-default AgentxxVerify.Policy.State resolvedAsk none
+default AgentxxVerify.Policy.State access ask
 default AgentxxVerify.Policy.State decisionGen 0
 default AgentxxVerify.Policy.State hasDecision false
 enum AgentxxVerify.Policy.Verdict allow deny ask
@@ -152,9 +152,7 @@ op Tool stepEnd
 op Policy registerMode
 op Policy unregisterMode
 op Policy setMode
-op Policy resolveAsk
-op Policy setFullAuth
-op Policy disableFullAuth
+op Policy setAccess
 op Policy rememberRule
 op Policy decide
 op Policy checkDecisionGen
@@ -244,9 +242,7 @@ spec Tool stepEnd AgentxxVerify.ToolSpec.stepEnd_code
 spec Policy registerMode AgentxxVerify.PolicySpec.registerMode_code
 spec Policy unregisterMode AgentxxVerify.PolicySpec.unregisterMode_code
 spec Policy setMode AgentxxVerify.PolicySpec.setMode_code
-spec Policy resolveAsk AgentxxVerify.PolicySpec.resolveAsk_code
-spec Policy setFullAuth AgentxxVerify.PolicySpec.setFullAuth_code
-spec Policy disableFullAuth AgentxxVerify.PolicySpec.disableFullAuth_code
+spec Policy setAccess AgentxxVerify.PolicySpec.setAccess_code
 spec Policy rememberRule AgentxxVerify.PolicySpec.rememberRule_code
 spec Policy decide AgentxxVerify.PolicySpec.decide_code
 spec Policy checkDecisionGen AgentxxVerify.PolicySpec.checkDecisionGen_code

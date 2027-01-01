@@ -544,17 +544,9 @@ theorem setMode_code (s : State) (id : Nat) :
   unfold setMode
   simp [ite_snd]
 
-theorem resolveAsk_code (s : State) (askId : Nat) : (resolveAsk s askId).2 = .ok := by
-  unfold resolveAsk
-  rfl
-
-theorem setFullAuth_code (s : State) (askId : Nat) :
-    (setFullAuth s askId).2 = if s.resolvedAsk = some askId then .ok else .stale := by
-  unfold setFullAuth
-  simp [ite_snd]
-
-theorem disableFullAuth_code (s : State) : (disableFullAuth s).2 = .ok := by
-  unfold disableFullAuth
+theorem setAccess_code (s : State) (access : PolicyAccess) :
+    (setAccess s access).2 = .ok := by
+  unfold setAccess
   rfl
 
 theorem rememberRule_code (s : State) : (rememberRule s).2 = .ok := by
@@ -574,12 +566,16 @@ theorem checkDecisionGen_code (s : State) (gen : Nat) :
   unfold checkDecisionGen
   rfl
 
-theorem checkPath_spec (blocked inRoot resolvedSame : Bool) :
-    checkPath blocked inRoot resolvedSame =
+theorem checkPath_spec (access : PolicyAccess) (blocked inRoot resolvedSame : Bool) :
+    checkPath access blocked inRoot resolvedSame =
       if blocked then .deny
-      else if inRoot = false then .deny
-      else if resolvedSame = false then .requiresApproval
-      else .allow := by
+      else match access with
+        | .allow => .allow
+        | .deny => .deny
+        | .ask =>
+          if inRoot = false then .deny
+          else if resolvedSame = false then .requiresApproval
+          else .allow := by
   unfold checkPath
   rfl
 

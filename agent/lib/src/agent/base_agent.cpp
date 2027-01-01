@@ -1419,43 +1419,51 @@ asio::awaitable<void> BaseAgent::initMiddleware() {
     }
 
     {
-        auto permission
+        // 派生 agent 在 init 之前已经拿到创建者的权限组: 规则表、权限模式与
+        // 根默认授权策略都是同一份, 白名单/黑名单与权限模式由创建者注册过,
+        // 不再按自己的配置重新注册一遍 (派生配置是创建者配置的副本)
+        const bool newGroup = agentContext->permissionGroup == nullptr;
+        auto       permission
             = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(agentContext);
-        // 权限规则注册 (按 yaml 配置 permission 块: mode / whitelist / blacklist,
-        // 读写均注册同一套规则):
-        // - 白名单: 始终放行 (最长前缀匹配, 支持 * 通配符)
-        // - 黑名单: 始终拒绝 (与白名单同路径时后注册覆盖白名单, 优先生效)
-        // - 模式默认规则经 noRuleOperator 生效 (未命中任何已注册规则时的
-        //   回退处理, 见 PermissionMiddlewareHandle::noRuleOperator):
-        //   ask=工作目录内 ALLOW + 其余 INTERRUPT / all_ask=INTERRUPT /
-        //   pass=ALLOW / deny=DENY
-        // 注: 不依赖 "/*" 默认规则 — 路由最长前缀回退到深层注册子树 (如白名单
-        // 目录) 时不会命中根节点 "/*" 规则, 必须由 noRuleOperator 保证语义
-        for (const auto& p : config->permissionAllowPaths) {
-            permission->setFilesystemPermission(
-                p,
-                agentxx::middleware::PermissionOperator::ALLOW,
-                agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE
-            );
-            permission->setFilesystemPermission(
-                p,
-                agentxx::middleware::PermissionOperator::ALLOW,
-                agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionREAD
-            );
+        if (newGroup) {
+            // 权限规则注册 (按 yaml 配置 permission 块: mode / whitelist / blacklist,
+            // 读写均注册同一套规则):
+            // - 白名单: 始终放行 (最长前缀匹配, 支持 * 通配符)
+            // - 黑名单: 始终拒绝 (与白名单同路径时后注册覆盖白名单, 优先生效)
+            // - 模式默认规则经 noRuleOperator 生效 (未命中任何已注册规则时的
+            //   回退处理, 见 PermissionGroupState::noRuleOperator):
+            //   ask=工作目录内 ALLOW + 其余 INTERRUPT / all_ask=INTERRUPT /
+            //   pass=ALLOW / deny=DENY
+            // 注: 不依赖 "/*" 默认规则 — 路由最长前缀回退到深层注册子树 (如白名单
+            // 目录) 时不会命中根节点 "/*" 规则, 必须由 noRuleOperator 保证语义
+            for (const auto& p : config->permissionAllowPaths) {
+                permission->setFilesystemPermission(
+                    p,
+                    agentxx::middleware::PermissionOperator::ALLOW,
+                    agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE
+                );
+                permission->setFilesystemPermission(
+                    p,
+                    agentxx::middleware::PermissionOperator::ALLOW,
+                    agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionREAD
+                );
+            }
+            for (const auto& p : config->permissionDenyPaths) {
+                permission->addConfigDenyPath(p);
+            }
+            // 权限模式: 未命中规则时的默认动作与策略模块里的当前模式由权限组按模式设置
+            // (ask / all_ask 询问, pass 放行, deny 拒绝)
+            permission->applyPermissionMode(config->permissionMode);
         }
-        for (const auto& p : config->permissionDenyPaths) {
-            permission->addConfigDenyPath(p);
-        }
-        // 权限模式: 未命中规则时的默认动作与策略模块里的当前模式由中间件按模式设置
-        // (ask / all_ask 询问, pass 放行, deny 拒绝)
-        permission->applyPermissionMode(config->permissionMode);
         if (config->permissionMode == agentxx::agent::PermissionMode::Ask) {
-            // 会话工作目录内允许, 其他路径询问
+            // ask 模式: 工作目录内允许, 其他路径询问
             // - 工作目录取 AgentConfig::workDir (yaml work_dir; 未配置回退进程
             //   cwd), 使嵌入多实例/远程 server 场景下权限边界跟随会话配置而非
             //   进程启动目录
             // - 工作目录获取失败 (返回空串) 时不注册默认放行规则, 所有路径
             //   均询问 (出于安全考量: 注册根目录 "/" 会退化为放行所有路径)
+            // - 派生 agent 的工作目录跟随创建者会话, 可能与根的配置不同, 所以
+            //   共用权限组时也要补上自己这一条 (规则表本来就按根共享)
             const auto workPath = config->resolvedWorkDir();
             if (workPath.empty()) {
                 XX_LOGW("PermissionMode::Ask: getCurrentWorkPath failed, "

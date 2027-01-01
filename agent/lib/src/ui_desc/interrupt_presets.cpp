@@ -583,9 +583,9 @@ InterruptUi
     // 设置项: 记住此选择 (勾选后提交时按本次选择注册路径规则)
     ui.blocks.push_back(checkboxControl("remember", {}, "interrupt.remember", false));
 
-    // 设置项: 完全授权所有权限 (勾选并确认后不再询问权限, 允许任意权限访问;
-    // 配置文件拒绝的路径仍然保持拒绝)
-    ui.blocks.push_back(checkboxControl("fullAuth", {}, "interrupt.fullAuth", false));
+    // 设置项: 完全授权所有权限 (勾选并确认后把根默认授权策略切成 allow:
+    // 不再询问权限; 配置文件拒绝的路径与工作区隔离仍然保持拒绝)
+    ui.blocks.push_back(checkboxControl("allowAll", {}, "interrupt.allowAll", false));
     ui.blocks.push_back(gapBlock(1));
 
     // 取值按钮: 允许 / 拒绝 (点击即提交; 默认选中"拒绝" = 安全语义)

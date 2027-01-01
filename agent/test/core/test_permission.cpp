@@ -89,22 +89,22 @@ asio::awaitable<TestResult> run_permission_tests() {
     // ---------------- 未命中规则 → 按模式默认动作决定 ----------------
 
     {
-        perm->noRuleOperator = PermissionOperator::ALLOW;
+        perm->group().noRuleOperator = PermissionOperator::ALLOW;
         auto d               = perm->explainTarget(otherFile, readScope, "");
         XX_TEST_EXPECT_TRUE(d.decision == PathDecision::Allow);
         XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::NoRuleDefault);
         XX_TEST_EXPECT_TRUE(d.rule.empty());
 
-        perm->noRuleOperator = PermissionOperator::INTERRUPT;
+        perm->group().noRuleOperator = PermissionOperator::INTERRUPT;
         d                    = perm->explainTarget(otherFile, readScope, "");
         XX_TEST_EXPECT_TRUE(d.decision == PathDecision::Ask);
         XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::NoRuleDefault);
 
-        perm->noRuleOperator = PermissionOperator::DENY;
+        perm->group().noRuleOperator = PermissionOperator::DENY;
         d                    = perm->explainTarget(otherFile, readScope, "");
         XX_TEST_EXPECT_TRUE(d.decision == PathDecision::Deny);
         XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::NoRuleDefault);
-        perm->noRuleOperator = PermissionOperator::ALLOW;
+        perm->group().noRuleOperator = PermissionOperator::ALLOW;
     }
 
     // ---------------- 命中规则 (允许 / 拒绝 / 询问) ----------------
@@ -135,23 +135,23 @@ asio::awaitable<TestResult> run_permission_tests() {
     // ---------------- 完全授权 ----------------
 
     {
-        perm->setFullAuthorized(true);
+        perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
         const auto d = perm->explainTarget(otherFile, readScope, "");
         XX_TEST_EXPECT_TRUE(d.decision == PathDecision::Allow);
-        XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::FullAuth);
-        perm->setFullAuthorized(false);
+        XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::AccessAllow);
+        perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
     }
 
     // ---------------- 配置显式拒绝优先于完全授权 ----------------
 
     {
         perm->addConfigDenyPath(deniedFile);
-        perm->setFullAuthorized(true);
+        perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
         const auto d = perm->explainTarget(deniedFile, readScope, "");
         XX_TEST_EXPECT_TRUE(d.decision == PathDecision::Deny);
         XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::ConfigDeny);
         XX_TEST_EXPECT_TRUE(d.describe().find("configuration deny") != std::string::npos);
-        perm->setFullAuthorized(false);
+        perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
     }
 
     // ---------------- 工作区隔离写拒绝优先于白名单 ----------------
@@ -241,6 +241,237 @@ asio::awaitable<TestResult> run_permission_tests() {
             XX_TEST_EXPECT_TRUE(decisions[1] == PathDecision::Deny);
             XX_TEST_EXPECT_TRUE(decisions[2] == PathDecision::Ask);
         }
+    }
+
+    // ---------------- 授权策略: 会话覆盖与继承 ----------------
+
+    {
+        // 根默认是 ask; 给一个会话写覆盖后它生效, 清掉覆盖又回到继承
+        auto& g = perm->group();
+        XX_TEST_EXPECT_TRUE(g.rootAccessPolicy() == agentxx::base::AccessPolicy::Ask);
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-a") == agentxx::base::AccessPolicy::Ask
+        );
+
+        g.setSessionAccessPolicy("sess-a", agentxx::base::AccessPolicy::Deny);
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-a") == agentxx::base::AccessPolicy::Deny
+        );
+        // 其它会话不受影响
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-b") == agentxx::base::AccessPolicy::Ask
+        );
+
+        // 子会话没有自己的覆盖时沿创建者会话继承
+        g.noteSessionCreator("sess-child", "sess-a");
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-child") == agentxx::base::AccessPolicy::Deny
+        );
+        // 孙会话继续往上找
+        g.noteSessionCreator("sess-grand", "sess-child");
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-grand") == agentxx::base::AccessPolicy::Deny
+        );
+        // 子会话自己的覆盖盖住创建者
+        g.setSessionAccessPolicy("sess-grand", agentxx::base::AccessPolicy::Allow);
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-grand") == agentxx::base::AccessPolicy::Allow
+        );
+
+        // 根默认一改, 没覆盖的会话立即跟着变
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-b") == agentxx::base::AccessPolicy::Allow
+        );
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-a") == agentxx::base::AccessPolicy::Deny
+        );
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+
+        // 清掉覆盖回到继承
+        g.setSessionAccessPolicy("sess-a", std::nullopt);
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-a") == agentxx::base::AccessPolicy::Ask
+        );
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-child") == agentxx::base::AccessPolicy::Ask
+        );
+
+        // 会话移除: 覆盖与创建者关系都清掉
+        g.setSessionAccessPolicy("sess-grand", agentxx::base::AccessPolicy::Deny);
+        g.forgetSession("sess-grand");
+        XX_TEST_EXPECT_FALSE(g.sessionAccessPolicy("sess-grand").has_value());
+        XX_TEST_EXPECT_TRUE(
+            g.effectiveAccessPolicy("sess-grand") == agentxx::base::AccessPolicy::Ask
+        );
+    }
+
+    // ---------------- 授权策略: deny 把需要询问的判成拒绝 ----------------
+
+    {
+        auto& g = perm->group();
+        g.noRuleOperator = PermissionOperator::INTERRUPT;
+        g.setSessionAccessPolicy("sess-deny", agentxx::base::AccessPolicy::Deny);
+
+        // 需要询问 → 拒绝
+        const auto needAsk = perm->explainTarget(otherFile, readScope, "sess-deny");
+        XX_TEST_EXPECT_TRUE(needAsk.decision == PathDecision::Deny);
+        XX_TEST_EXPECT_TRUE(needAsk.reason == PermissionReason::AccessDeny);
+        XX_TEST_EXPECT_TRUE(
+            needAsk.describe().find("access policy (deny)") != std::string::npos
+        );
+        // 批量路径查询同样按会话反映授权策略
+        const std::vector<std::string> batch{otherFile};
+        XX_TEST_EXPECT_TRUE(
+            perm->decidePaths(batch, readScope, "sess-deny")[0] == PathDecision::Deny
+        );
+        XX_TEST_EXPECT_TRUE(
+            perm->decidePaths(batch, readScope, "sess-ask")[0] == PathDecision::Ask
+        );
+
+        // 规则表里明确允许的仍然允许
+        const auto allowed = perm->explainTarget(allowedFile, readScope, "sess-deny");
+        XX_TEST_EXPECT_TRUE(allowed.decision == PathDecision::Allow);
+        XX_TEST_EXPECT_TRUE(allowed.reason == PermissionReason::Rule);
+        // 规则表里明确拒绝的仍然拒绝
+        const auto ruleDenyFile = perm->normalizePermissionPath("./perm_test_base/rule_deny.txt", "");
+        perm->setFilesystemPermission(ruleDenyFile, PermissionOperator::DENY, readScope);
+        const auto denied = perm->explainTarget(ruleDenyFile, readScope, "sess-deny");
+        XX_TEST_EXPECT_TRUE(denied.decision == PathDecision::Deny);
+        XX_TEST_EXPECT_TRUE(denied.reason == PermissionReason::Rule);
+
+        // 根默认切成 deny: 没有覆盖的会话一样按 deny 判
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Deny);
+        const auto rootDeny = perm->explainTarget(otherFile, readScope, "sess-ask");
+        XX_TEST_EXPECT_TRUE(rootDeny.decision == PathDecision::Deny);
+        XX_TEST_EXPECT_TRUE(rootDeny.reason == PermissionReason::AccessDeny);
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+        g.setSessionAccessPolicy("sess-deny", std::nullopt);
+    }
+
+    // ---------------- 授权策略: allow 盖过规则表, 但不盖过配置拒绝与隔离 ----------------
+
+    {
+        auto& g = perm->group();
+        g.setSessionAccessPolicy("sess-allow", agentxx::base::AccessPolicy::Allow);
+        // 规则表里的拒绝规则在 allow 下不参与
+        const auto ruleDenyFile = perm->normalizePermissionPath("./perm_test_base/rule_deny.txt", "");
+        const auto ruleDenied   = perm->explainTarget(ruleDenyFile, readScope, "sess-allow");
+        XX_TEST_EXPECT_TRUE(ruleDenied.decision == PathDecision::Allow);
+        XX_TEST_EXPECT_TRUE(ruleDenied.reason == PermissionReason::AccessAllow);
+        // 配置拒绝路径仍然拒绝 (前面的用例已经把它加进配置拒绝表)
+        const auto configDenied = perm->explainTarget(deniedFile, readScope, "sess-allow");
+        XX_TEST_EXPECT_TRUE(configDenied.decision == PathDecision::Deny);
+        XX_TEST_EXPECT_TRUE(configDenied.reason == PermissionReason::ConfigDeny);
+        // 工作区隔离的写拒绝也在 allow 之上
+        SessionFsIsolation iso;
+        iso.allowPath     = worktreeDir;
+        iso.denyWritePath = baseDir;
+        perm->setSessionIsolation("sess-allow-iso", iso);
+        g.setSessionAccessPolicy("sess-allow-iso", agentxx::base::AccessPolicy::Allow);
+        const auto isoWrite = perm->explainTarget(allowedFile, writeScope, "sess-allow-iso");
+        XX_TEST_EXPECT_TRUE(isoWrite.decision == PathDecision::Deny);
+        XX_TEST_EXPECT_TRUE(isoWrite.reason == PermissionReason::WorktreeIsolation);
+        perm->clearSessionIsolation("sess-allow-iso");
+        g.setSessionAccessPolicy("sess-allow", std::nullopt);
+    }
+
+    // ---------------- 权限组按根共享: 两个中间件看到同一份规则与策略 ----------------
+
+    {
+        auto sharedCtx                     = makePermContext();
+        auto first                         = std::make_shared<PermissionMiddlewareHandle>(sharedCtx);
+        auto secondCtx                     = makePermContext();
+        secondCtx->permissionGroup         = sharedCtx->permissionGroup;
+        auto second                        = std::make_shared<PermissionMiddlewareHandle>(secondCtx);
+        XX_TEST_EXPECT_TRUE(&first->group() == &second->group());
+
+        // 一个中间件注册的规则, 另一个立即看到
+        first->setFilesystemPermission("/data/shared_rule", PermissionOperator::ALLOW, readScope);
+        const auto d = second->explainTarget(
+            second->normalizePermissionPath("/data/shared_rule/a.txt", ""),
+            readScope,
+            ""
+        );
+        XX_TEST_EXPECT_TRUE(d.decision == PathDecision::Allow);
+        XX_TEST_EXPECT_TRUE(d.reason == PermissionReason::Rule);
+
+        // 一个中间件改根默认授权策略, 另一个立即跟着变
+        second->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
+        XX_TEST_EXPECT_TRUE(
+            first->rootAccessPolicy() == agentxx::base::AccessPolicy::Allow
+        );
+        XX_TEST_EXPECT_TRUE(
+            first->effectiveAccessPolicy("any-session")
+            == agentxx::base::AccessPolicy::Allow
+        );
+        second->setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+        XX_TEST_EXPECT_TRUE(
+            first->rootAccessPolicy() == agentxx::base::AccessPolicy::Ask
+        );
+
+        // 会话隔离边界也共享
+        first->setSessionIsolation(
+            "sess-shared",
+            SessionFsIsolation{.allowPath = "/data/shared_rule", .denyWritePath = "/data"}
+        );
+        XX_TEST_EXPECT_TRUE(second->sessionIsolation("sess-shared") != nullptr);
+    }
+
+    // ---------------- 授权策略: 直接回答询问 (不发总线) ----------------
+
+    {
+        auto& g = perm->group();
+        // 没有权限组的上下文答不出结果 (交给处理链与界面)
+        auto plainCtx = std::make_shared<agentxx::agent::AgentContext>();
+        XX_TEST_EXPECT_FALSE(accessPolicyAnswer(plainCtx, "sess-x").has_value());
+
+        // 默认 ask: 不直接回答
+        XX_TEST_EXPECT_FALSE(accessPolicyAnswer(ctx, "sess-ask").has_value());
+
+        // 根默认 allow 直接答允许; 会话覆盖 deny 直接答拒绝
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
+        XX_TEST_EXPECT_TRUE(accessPolicyAnswer(ctx, "sess-any") == std::optional<bool>{true});
+        g.setSessionAccessPolicy("sess-deny", agentxx::base::AccessPolicy::Deny);
+        XX_TEST_EXPECT_TRUE(accessPolicyAnswer(ctx, "sess-deny") == std::optional<bool>{false});
+        // 子会话没有覆盖时沿创建者会话继承
+        g.noteSessionCreator("sess-deny-child", "sess-deny");
+        XX_TEST_EXPECT_TRUE(
+            accessPolicyAnswer(ctx, "sess-deny-child") == std::optional<bool>{false}
+        );
+        g.forgetSession("sess-deny-child");
+        g.setSessionAccessPolicy("sess-deny", std::nullopt);
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+    }
+
+    // ---------------- 授权策略: 权限询问按策略直接作答 ----------------
+
+    {
+        auto&             g    = perm->group();
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["sessionId"]      = "sess-auto-allow";
+        PermissionAskInfo ask;
+
+        // allow: 直接允许 (没有会话总线也成立), 记为已允许一次
+        g.setSessionAccessPolicy("sess-auto-allow", agentxx::base::AccessPolicy::Allow);
+        XX_TEST_EXPECT_TRUE(
+            co_await perm->requestPermission("auto_tool", args, readScope, "/tmp/x", "read", &ask)
+        );
+        XX_TEST_EXPECT_TRUE(ask.asked);
+        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::AllowedOnce);
+
+        // deny: 直接拒绝, 记为已拒绝
+        args["sessionId"] = "sess-auto-deny";
+        g.setSessionAccessPolicy("sess-auto-deny", agentxx::base::AccessPolicy::Deny);
+        ask = PermissionAskInfo{};
+        XX_TEST_EXPECT_FALSE(
+            co_await perm->requestPermission("auto_tool", args, readScope, "/tmp/x", "read", &ask)
+        );
+        XX_TEST_EXPECT_TRUE(ask.asked);
+        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::Rejected);
+
+        g.setSessionAccessPolicy("sess-auto-allow", std::nullopt);
+        g.setSessionAccessPolicy("sess-auto-deny", std::nullopt);
     }
 
     co_return TestResult{g_perm_passed, g_perm_failed};

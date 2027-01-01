@@ -347,27 +347,29 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionGetState(CommandCa
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    // 没有权限中间件的根按"未开启完全授权"回
+    // 没有权限中间件的根按 `ask` 回
     const bool        available = target->agentEndpoint->hasPermissionMiddleware();
     utilxx_base::Json data      = utilxx_base::Json::object();
-    data["fullAuth"]
-        = available && target->agentEndpoint->permissionStateSnapshot().fullAuth;
-    data["available"] = available;
+    data["accessPolicy"] = available
+                               ? target->agentEndpoint->permissionStateSnapshot().accessPolicy
+                               : std::string{"ask"};
+    data["available"]    = available;
     co_return CommandOutcome::success(std::move(data));
 }
 
-asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionSetFullAuth(CommandCall& call) {
+asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionSetAccessPolicy(CommandCall& call) {
     auto target = resolveSessionIfAny(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    const bool enable = argBool(call.args, "enable", true);
-    auto       result = target->agentEndpoint->setFullAuthorized(enable);
+    const auto accessPolicy = argString(call.args, "accessPolicy");
+    const auto sessionId    = argString(call.args, "sessionId");
+    auto       result       = target->agentEndpoint->setAccessPolicy(accessPolicy, sessionId);
     if (!result.ok) {
-        co_return failureOf(result, "切换权限状态失败");
+        co_return failureOf(result, "设置授权策略失败");
     }
     utilxx_base::Json data = utilxx_base::Json::object();
-    data["fullAuth"]       = enable;
+    data["accessPolicy"]   = result.data.value("accessPolicy", std::string{"ask"});
     co_return CommandOutcome::success(std::move(data));
 }
 

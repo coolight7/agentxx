@@ -1932,7 +1932,7 @@ struct HostMockIO : agentxx::agent::SessionIO {
                 utilxx_base::Json{
                     {"decision", "true"},
                     {"remember", remember},
-                    {"fullAuth", false},
+                    {"allowAll", false},
                 }
             );
         }
@@ -1990,7 +1990,7 @@ public:
                             values["remember"] = (sharedSt->rememberFirstPermission && n == 1)
                                                       ? "true"
                                                       : "false";
-                            values["fullAuth"] = "false";
+                            values["allowAll"] = "false";
                         } else {
                             ++sharedSt->interruptCalls;
                             values["allow"] = "true";
@@ -2484,7 +2484,7 @@ asio::awaitable<void> test_host_subagent_inherit_permission_and_workdir() {
             run1Content = r1.content;
 
             if (auto* perm = hostPermissionHandle(ctx)) {
-                perm->setFullAuthorized(true);
+                perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
             }
             auto r2     = co_await runSubagent("full auth");
             run2Error   = r2.hasError;
@@ -2729,6 +2729,424 @@ asio::awaitable<void> test_host_subagent_hil_bubble() {
     XX_TEST_EXPECT_TRUE(subContent.find("SUB_PRE") != std::string::npos);
     XX_TEST_EXPECT_TRUE(subContent.find("SUB_FINAL") != std::string::npos);
     XX_TEST_EXPECT_TRUE(mockIO->deltas.empty());
+
+    pendingResponder->stop();
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 子代理授权策略: 创建参数覆盖、清掉覆盖回继承、创建者已销毁按拒绝
+/// - `access_policy=allow`: 写外部文件不经询问直接通过
+/// - 清掉会话覆盖后回到根默认 ask: 再写要经待处理中断表询问
+/// - `access_policy=deny`: 没有允许规则的目标直接拒绝, 文件不写、不询问
+/// - 根默认 allow: 没给覆盖的子代理继承根默认, 直接放行
+/// - 一次性子代理的创建者会话已不在: 会话覆盖写成 deny, 写外部文件被拒绝、不询问
+/// - 无法识别的 access_policy 值在创建时报错
+asio::awaitable<void> test_host_subagent_access_policy() {
+    const std::string pluginDir = findPluginDirForHost("agentxx_filesystem");
+    if (pluginDir.empty()) {
+        TEST_INFO << "agentxx_filesystem plugin not found, skip" << std::endl;
+        co_return;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto      base    = fs::temp_directory_path(ec) / "agentxx_subagent_access_policy";
+    fs::remove_all(base, ec);
+    const auto wd      = base / "wd";
+    const auto outside = base / "outside";
+    fs::create_directories(wd, ec);
+    fs::create_directories(outside, ec);
+
+    auto writeArgs = [](const std::string& path, const std::string& content) {
+        utilxx_base::Json a = utilxx_base::Json::object();
+        a["path"]           = path;
+        a["content"]        = content;
+        a["overwrite"]      = true;
+        return a;
+    };
+
+    const std::string allowFile   = (outside / "allow.txt").string();
+    const std::string clearedFile = (outside / "cleared.txt").string();
+    const std::string denyFile    = (outside / "deny.txt").string();
+    const std::string inheritFile = (outside / "inherit.txt").string();
+    const std::string goneFile    = (outside / "gone.txt").string();
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+    g_da_sim_response_script      = std::vector<utilxx_base::Json>{
+        hostScriptCalls(
+            "A_PRE",
+            {{"call_a", "agentxx_filesystem_write", writeArgs(allowFile, "A")}}
+        ),
+        hostScriptText("RUN_ALLOW_OK"),
+        hostScriptCalls(
+            "C_PRE",
+            {{"call_c", "agentxx_filesystem_write", writeArgs(clearedFile, "C")}}
+        ),
+        hostScriptText("RUN_CLEAR_OK"),
+        hostScriptCalls(
+            "D_PRE",
+            {{"call_d", "agentxx_filesystem_write", writeArgs(denyFile, "D")}}
+        ),
+        hostScriptText("RUN_DENY_OK"),
+        hostScriptCalls(
+            "I_PRE",
+            {{"call_i", "agentxx_filesystem_write", writeArgs(inheritFile, "I")}}
+        ),
+        hostScriptText("RUN_INHERIT_OK"),
+        hostScriptCalls(
+            "G_PRE",
+            {{"call_g", "agentxx_filesystem_write", writeArgs(goneFile, "G")}}
+        ),
+        hostScriptText("RUN_GONE_OK"),
+    };
+
+    auto                                     io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto host             = agentxx::agent::AgentHost::create(hostCfg);
+    auto pendingResponder = std::make_shared<HostPendingResponder>(host, false);
+    pendingResponder->start(io);
+
+    std::atomic<bool> finished{false};
+    bool              badHasError  = false;
+    std::string       badError;
+    bool              allowHasError   = false;
+    bool              allowCanceled   = false;
+    std::string       allowContent;
+    std::string       allowSessionId;
+    bool              allowPolicyIsAllow = false;
+    int               pendingAfterAllow  = -1;
+    bool              clearPolicyIsAsk  = false;
+    bool              clearHasError     = false;
+    bool              clearCanceled     = false;
+    std::string       clearContent;
+    int               pendingAfterClear = -1;
+    bool              denyHasError   = false;
+    bool              denyCanceled   = false;
+    std::string       denyContent;
+    bool              denyPolicyIsDeny = false;
+    int               pendingAfterDeny = -1;
+    bool              inheritHasError   = false;
+    bool              inheritCanceled   = false;
+    std::string       inheritContent;
+    bool              inheritPolicyIsAllow = false;
+    int               pendingAfterInherit = -1;
+    bool              goneBatchOk     = false;
+    bool              goneHasError    = true;
+    bool              goneCanceled    = true;
+    std::string       goneContent;
+    int               pendingAfterGone = -1;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Ask;
+            cfg->workDir                      = wd.string();
+            cfg->toolcallRepeatCheckThreshold = 0;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto ctx = agent->getContext();
+            (void)ctx->getSession("parent-session");
+            auto* perm = hostPermissionHandle(ctx);
+
+            // 0) 无法识别的 access_policy 值: 创建时报错, 不发起模型请求
+            {
+                agentxx::events::RequestAgentRun req;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = "bad policy";
+                req.callerSessionId = "parent-session";
+                req.accessPolicy    = "bogus";
+                auto resp = co_await host->runAgentSession(std::move(req), ctx);
+                badHasError = resp.hasError;
+                badError    = resp.errorMessage;
+            }
+
+            // 1) access_policy=allow 覆盖
+            {
+                agentxx::events::RequestAgentRun req;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = "write allow";
+                req.callerSessionId = "parent-session";
+                req.accessPolicy    = "allow";
+                auto resp           = co_await host->runAgentSession(std::move(req), ctx);
+                allowHasError       = resp.hasError;
+                allowCanceled       = resp.canceled;
+                allowContent        = resp.content;
+                allowSessionId      = resp.agentSessionId;
+                allowPolicyIsAllow  = perm != nullptr && !allowSessionId.empty()
+                                   && perm->group().effectiveAccessPolicy(allowSessionId)
+                                          == agentxx::base::AccessPolicy::Allow;
+                pendingAfterAllow = pendingResponder->permissionCalls();
+            }
+
+            // 2) 清掉会话覆盖: 回到继承 (根默认 ask), 再写外部文件要询问
+            {
+                if (perm != nullptr && !allowSessionId.empty()) {
+                    perm->setSessionAccessPolicy(allowSessionId, std::nullopt);
+                    clearPolicyIsAsk = perm->group().effectiveAccessPolicy(allowSessionId)
+                                       == agentxx::base::AccessPolicy::Ask;
+                }
+                agentxx::events::RequestAgentRun req;
+                req.agentSessionId  = allowSessionId;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = "write cleared";
+                req.callerSessionId = "parent-session";
+                auto resp           = co_await host->runAgentSession(std::move(req), ctx);
+                clearHasError       = resp.hasError;
+                clearCanceled       = resp.canceled;
+                clearContent        = resp.content;
+                pendingAfterClear   = pendingResponder->permissionCalls();
+            }
+
+            // 3) access_policy=deny 覆盖: 需要询问的目标直接拒绝, 不问人
+            {
+                agentxx::events::RequestAgentRun req;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = "write deny";
+                req.callerSessionId = "parent-session";
+                req.accessPolicy    = "deny";
+                auto resp           = co_await host->runAgentSession(std::move(req), ctx);
+                denyHasError        = resp.hasError;
+                denyCanceled        = resp.canceled;
+                denyContent         = resp.content;
+                denyPolicyIsDeny    = perm != nullptr && !resp.agentSessionId.empty()
+                                   && perm->group().effectiveAccessPolicy(resp.agentSessionId)
+                                          == agentxx::base::AccessPolicy::Deny;
+                pendingAfterDeny = pendingResponder->permissionCalls();
+            }
+
+            // 4) 根默认 allow: 子代理没给覆盖时继承, 直接放行
+            if (perm != nullptr) {
+                perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
+            }
+            {
+                agentxx::events::RequestAgentRun req;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = "write inherit";
+                req.callerSessionId = "parent-session";
+                auto resp           = co_await host->runAgentSession(std::move(req), ctx);
+                inheritHasError     = resp.hasError;
+                inheritCanceled     = resp.canceled;
+                inheritContent      = resp.content;
+                inheritPolicyIsAllow
+                    = perm != nullptr && !resp.agentSessionId.empty()
+                      && perm->group().effectiveAccessPolicy(resp.agentSessionId)
+                             == agentxx::base::AccessPolicy::Allow;
+                pendingAfterInherit = pendingResponder->permissionCalls();
+            }
+            if (perm != nullptr) {
+                perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+            }
+
+            // 5) 创建者已销毁的一次性子代理: 会话覆盖写成 deny
+            {
+                agentxx::events::SubagentBatchItem item{
+                    .agentType    = "subagent_task",
+                    .systemPrompt = "You are a worker.",
+                    .message      = "write gone",
+                    .resultId     = "call_gone",
+                };
+                item.inherit = agentxx::agent::SubagentInherit::full();
+                agentxx::events::RequestSubagentBatch batchReq{
+                    .parentAgentName = "root",
+                    .parentSessionId = "gone-parent",
+                    .cancelToken     = nullptr,
+                    .tasks           = {item},
+                };
+                auto batch = co_await ctx->bus->request<
+                    agentxx::events::RequestSubagentBatch,
+                    agentxx::events::RespSubagentBatch>(
+                    agentxx::events::Topic::Subagent,
+                    batchReq,
+                    std::chrono::seconds(30)
+                );
+                goneBatchOk = batch.has_value() && batch->results.size() == 1;
+                if (goneBatchOk) {
+                    const auto& itemResult = batch->results[0];
+                    goneHasError           = itemResult.hasError;
+                    goneCanceled           = itemResult.Canceled;
+                    goneContent            = itemResult.content;
+                }
+                pendingAfterGone = pendingResponder->permissionCalls();
+            }
+
+            co_await shutdownHostAgent(host, agent);
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(badHasError);
+    XX_TEST_EXPECT_TRUE(badError.find("access_policy") != std::string::npos);
+
+    XX_TEST_EXPECT_FALSE(allowHasError);
+    XX_TEST_EXPECT_FALSE(allowCanceled);
+    XX_TEST_EXPECT_TRUE(allowPolicyIsAllow);
+    XX_TEST_EXPECT_TRUE(allowContent.find("RUN_ALLOW_OK") != std::string::npos);
+    XX_TEST_EXPECT_EQ(hostReadFile(allowFile), std::string{"A"});
+    XX_TEST_EXPECT_EQ(pendingAfterAllow, 0);
+
+    XX_TEST_EXPECT_TRUE(clearPolicyIsAsk);
+    XX_TEST_EXPECT_FALSE(clearHasError);
+    XX_TEST_EXPECT_FALSE(clearCanceled);
+    XX_TEST_EXPECT_TRUE(clearContent.find("RUN_CLEAR_OK") != std::string::npos);
+    XX_TEST_EXPECT_EQ(hostReadFile(clearedFile), std::string{"C"});
+    // 覆盖清掉后回到根默认 ask: 这一次走界面询问 (由待处理中断表应答)
+    XX_TEST_EXPECT_EQ(pendingAfterClear, 1);
+
+    XX_TEST_EXPECT_FALSE(denyHasError);
+    XX_TEST_EXPECT_FALSE(denyCanceled);
+    XX_TEST_EXPECT_TRUE(denyPolicyIsDeny);
+    XX_TEST_EXPECT_TRUE(denyContent.find("RUN_DENY_OK") != std::string::npos);
+    XX_TEST_EXPECT_FALSE(fs::exists(denyFile, ec));
+    XX_TEST_EXPECT_EQ(pendingAfterDeny, 1);
+
+    XX_TEST_EXPECT_FALSE(inheritHasError);
+    XX_TEST_EXPECT_FALSE(inheritCanceled);
+    XX_TEST_EXPECT_TRUE(inheritPolicyIsAllow);
+    XX_TEST_EXPECT_TRUE(inheritContent.find("RUN_INHERIT_OK") != std::string::npos);
+    XX_TEST_EXPECT_EQ(hostReadFile(inheritFile), std::string{"I"});
+    XX_TEST_EXPECT_EQ(pendingAfterInherit, 1);
+
+    XX_TEST_EXPECT_TRUE(goneBatchOk);
+    XX_TEST_EXPECT_FALSE(goneHasError);
+    XX_TEST_EXPECT_FALSE(goneCanceled);
+    XX_TEST_EXPECT_TRUE(goneContent.find("RUN_GONE_OK") != std::string::npos);
+    XX_TEST_EXPECT_FALSE(fs::exists(goneFile, ec));
+    XX_TEST_EXPECT_EQ(pendingAfterGone, 1);
+
+    pendingResponder->stop();
+    fs::remove_all(base, ec);
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 子代理授权策略与中断询问: allow 按已处理 (空结果) 恢复, deny 按取消收尾,
+/// 两者都不发界面询问
+asio::awaitable<void> test_host_subagent_access_policy_hil() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    utilxx_base::Json storeArgs = utilxx_base::Json::object();
+    storeArgs["opt"]            = "new";
+    storeArgs["text"]           = "hello";
+    g_da_sim_response_script    = std::vector<utilxx_base::Json>{
+        hostScriptCalls("SUB_A_PRE", {{"call_sa", "agentxx_share_store", storeArgs}}),
+        hostScriptText("SUB_A_FINAL"),
+        // deny 那次在中断处取消, 不会再请求下一条回复
+        hostScriptCalls("SUB_D_PRE", {{"call_sd", "agentxx_share_store", storeArgs}}),
+        hostScriptCalls("SUB_I_PRE", {{"call_si", "agentxx_share_store", storeArgs}}),
+        hostScriptText("SUB_I_FINAL"),
+    };
+
+    auto io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    auto host             = agentxx::agent::AgentHost::create(hostCfg);
+    auto pendingResponder = std::make_shared<HostPendingResponder>(host, false);
+    pendingResponder->start(io);
+
+    std::atomic<bool> finished{false};
+    bool              allowHasError    = true;
+    bool              allowCanceled    = true;
+    std::string       allowContent;
+    bool              denyHasError  = true;
+    bool              denyCanceled  = false;
+    std::string       denyContent;
+    bool              inheritHasError = true;
+    bool              inheritCanceled = true;
+    std::string       inheritContent;
+    int               interruptCalls  = -1;
+    int               permissionCalls = -1;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Pass;
+            cfg->toolcallRepeatCheckThreshold = 1;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto ctx   = agent->getContext();
+            auto* perm = hostPermissionHandle(ctx);
+
+            auto runSubagent = [&](std::string message, std::string accessPolicy)
+                -> asio::awaitable<agentxx::events::RespAgentRun> {
+                agentxx::events::RequestAgentRun req;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = std::move(message);
+                req.callerSessionId = "parent-session";
+                req.accessPolicy    = std::move(accessPolicy);
+                co_return co_await host->runAgentSession(std::move(req), ctx);
+            };
+
+            // allow: 中断按已处理 (空结果) 恢复, 回合继续跑完
+            auto r1          = co_await runSubagent("save note a", "allow");
+            allowHasError    = r1.hasError;
+            allowCanceled    = r1.canceled;
+            allowContent     = r1.content;
+
+            // deny: 中断按取消收尾
+            auto r2       = co_await runSubagent("save note d", "deny");
+            denyHasError  = r2.hasError;
+            denyCanceled  = r2.canceled;
+            denyContent   = r2.content;
+
+            // 根默认 allow: 没给覆盖的子代理继承, 同样按已处理恢复
+            if (perm != nullptr) {
+                perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Allow);
+            }
+            auto r3          = co_await runSubagent("save note i", "");
+            inheritHasError  = r3.hasError;
+            inheritCanceled  = r3.canceled;
+            inheritContent   = r3.content;
+            if (perm != nullptr) {
+                perm->setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+            }
+
+            interruptCalls  = pendingResponder->interruptCalls();
+            permissionCalls = pendingResponder->permissionCalls();
+            co_await shutdownHostAgent(host, agent);
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(allowHasError);
+    XX_TEST_EXPECT_FALSE(allowCanceled);
+    XX_TEST_EXPECT_TRUE(allowContent.find("SUB_A_PRE") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(allowContent.find("SUB_A_FINAL") != std::string::npos);
+
+    XX_TEST_EXPECT_FALSE(denyHasError);
+    XX_TEST_EXPECT_TRUE(denyCanceled);
+    XX_TEST_EXPECT_TRUE(denyContent.find("SUB_I_FINAL") == std::string::npos);
+
+    XX_TEST_EXPECT_FALSE(inheritHasError);
+    XX_TEST_EXPECT_FALSE(inheritCanceled);
+    XX_TEST_EXPECT_TRUE(inheritContent.find("SUB_I_PRE") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(inheritContent.find("SUB_I_FINAL") != std::string::npos);
+
+    // 三次询问全由授权策略自动作答, 没有发到界面
+    XX_TEST_EXPECT_EQ(interruptCalls, 0);
+    XX_TEST_EXPECT_EQ(permissionCalls, 0);
+    // 模型请求次数: allow 2 次 (调用 + 收尾), deny 1 次 (在中断处取消), 继承 2 次
+    XX_TEST_EXPECT_EQ(g_da_sim_requests.size(), size_t{5});
 
     pendingResponder->stop();
     g_da_sim_response_script = std::vector<utilxx_base::Json>{};
@@ -3403,6 +3821,8 @@ asio::awaitable<TestResult> run_agent_host_tests() {
         co_await test_host_subagent_inherit_permission_and_workdir();
         co_await test_host_subagent_async_task_view_not_leaked();
         co_await test_host_subagent_hil_bubble();
+        co_await test_host_subagent_access_policy();
+        co_await test_host_subagent_access_policy_hil();
         co_await test_host_agent_run_direct_call_rejected();
         co_await test_subagent_summarization_switch();
         co_await test_host_spawn_nested_delegation();

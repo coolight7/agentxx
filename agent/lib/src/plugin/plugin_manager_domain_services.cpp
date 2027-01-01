@@ -887,8 +887,7 @@ bool parseAgentRunParams(
         "rag_documents_json",
         "working_directory",
         "language",
-        "permission_allow_json",
-        "permission_deny_json",
+        "access_policy",
         "caller_session_id",
     };
     for (const auto& [key, value] : params.items()) {
@@ -918,6 +917,7 @@ bool parseAgentRunParams(
         || !readJsonParam(params, "plugin_mount_json", req.pluginMount, error)
         || !readStringParam(params, "working_directory", req.workingDirectory, error)
         || !readStringParam(params, "language", req.language, error)
+        || !readStringParam(params, "access_policy", req.accessPolicy, error)
         || !readStringParam(params, "caller_session_id", req.callerSessionId, error)) {
         return false;
     }
@@ -932,19 +932,7 @@ bool parseAgentRunParams(
         || !readStringArrayParam(params, "mcp_servers_json", req.mcpServers, error)
         || !readStringArrayParam(params, "skills_json", req.skills, error)
         || !readStringArrayParam(params, "memory_files_json", req.memoryFiles, error)
-        || !readStringArrayParam(params, "rag_documents_json", req.ragDocuments, error)
-        || !readStringArrayParam(
-            params,
-            "permission_allow_json",
-            req.permissionAllowPaths,
-            error
-        )
-        || !readStringArrayParam(
-            params,
-            "permission_deny_json",
-            req.permissionDenyPaths,
-            error
-        )) {
+        || !readStringArrayParam(params, "rag_documents_json", req.ragDocuments, error)) {
         return false;
     }
     if (const auto* inherit = jsonField(params, "inherit")) {

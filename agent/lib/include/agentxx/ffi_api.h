@@ -244,7 +244,7 @@ typedef enum AgentxxFFIEventType {
     AGENTXX_FFI_EVENT_MODEL_INFO,         ///< 模型状态广播 (非应答): wire model_info JSON
     AGENTXX_FFI_EVENT_COMPONENTS,         ///< 启动组件 (MCP/Skill/Memory/插件): wire JSON
     AGENTXX_FFI_EVENT_MESSAGE_QUEUE,      ///< 消息队列变化: {sessionId, items[], state}
-    AGENTXX_FFI_EVENT_PERMISSION_STATE,   ///< 权限状态广播 (非应答): {fullAuth}
+    AGENTXX_FFI_EVENT_PERMISSION_STATE,   ///< 权限状态广播 (非应答): {agentId, accessPolicy}
     AGENTXX_FFI_EVENT_INTERRUPT_REQUEST,  ///< HIL 中断询问: {interruptId, agentId, sessionId, agentType, sessionTitle, node, handle, argJson, createdAtMs, deadlineMs}
     AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED,  ///< 中断已过期/已取消: {interruptId}
     AGENTXX_FFI_EVENT_HOST_TOOL_CALL,     ///< 嵌入方程序工具调用请求

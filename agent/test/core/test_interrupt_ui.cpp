@@ -358,20 +358,20 @@ void test_preset_permission_and_confirm_card() {
         XX_TEST_EXPECT_EQ(remember->labelKey, std::string("interrupt.remember"));
         XX_TEST_EXPECT_TRUE(remember->label.empty());
     }
-    const InterruptUiBlock* fullAuth = nullptr;
+    const InterruptUiBlock* allowAll = nullptr;
     for (const auto& b : perm.blocks) {
-        if (b.kind == "control" && b.control == "checkbox" && b.id == "fullAuth") {
-            fullAuth = &b;
+        if (b.kind == "control" && b.control == "checkbox" && b.id == "allowAll") {
+            allowAll = &b;
             break;
         }
     }
-    XX_TEST_EXPECT_TRUE(fullAuth != nullptr);
-    if (fullAuth) {
-        XX_TEST_EXPECT_EQ(fullAuth->id, std::string("fullAuth"));
-        XX_TEST_EXPECT_EQ(fullAuth->labelKey, std::string("interrupt.fullAuth"));
-        XX_TEST_EXPECT_TRUE(fullAuth->label.empty());
+    XX_TEST_EXPECT_TRUE(allowAll != nullptr);
+    if (allowAll) {
+        XX_TEST_EXPECT_EQ(allowAll->id, std::string("allowAll"));
+        XX_TEST_EXPECT_EQ(allowAll->labelKey, std::string("interrupt.allowAll"));
+        XX_TEST_EXPECT_TRUE(allowAll->label.empty());
         XX_TEST_EXPECT_FALSE(
-            fullAuth->defaultValue.is_boolean() && fullAuth->defaultValue.get<bool>()
+            allowAll->defaultValue.is_boolean() && allowAll->defaultValue.get<bool>()
         );
     }
     const auto* decision = findControl(perm, "buttons");
@@ -391,7 +391,7 @@ void test_preset_permission_and_confirm_card() {
     }
 
     // 权限卡片 (目录目标): 紧随目标描述后附加生效范围提示行 (interrupt.rememberDir)
-    // 且勾选项 remember/fullAuth 均无 help (提示归属路径本身)
+    // 且勾选项 remember/allowAll 均无 help (提示归属路径本身)
     const auto permDir      = preset::permissionCard("list_dir", "filesystem_read", "/tmp/dir/");
     XX_TEST_EXPECT_EQ(permDir.summary.detail, std::string("/tmp/dir/"));
     size_t     dirHintTexts = 0;

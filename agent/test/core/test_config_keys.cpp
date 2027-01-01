@@ -381,19 +381,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          }}
     );
     out.push_back(
-        {"async_work.interrupt_policy",
-         "enum (bubble | deny | allow)",
-         "bubble",
-         "async_work:\n  interrupt_policy: allow\n",
-         "",
-         false,
-         "bubble",
-         "allow",
-         [](const YamlAppConfig& cfg) {
-             return cfg.asyncWork.interruptPolicy;
-         }}
-    );
-    out.push_back(
         {"session.view_window_messages",
          "int (0 = 不淘汰)",
          "400",

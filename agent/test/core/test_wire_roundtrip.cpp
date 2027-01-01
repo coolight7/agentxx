@@ -361,11 +361,11 @@ TestResult testWireRoundtrip() {
     }
     {
         const auto back = roundTripData(
-            WireDataPermission{.fullAuth = true},
+            WireDataPermission{.accessPolicy = "allow"},
             io::replyDataPermissionToJson,
             io::replyDataPermissionFromJson
         );
-        XX_TEST_EXPECT_TRUE(back.fullAuth);
+        XX_TEST_EXPECT_EQ(back.accessPolicy, std::string{"allow"});
     }
     {
         const auto back = roundTripData(
@@ -494,14 +494,24 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(back.requestId, uint64_t{42});
     }
     {
-        auto on = roundTrip(WirePermissionSet{.agentId = "root", .fullAuth = true, .requestId = 11});
-        XX_TEST_EXPECT_TRUE(on.fullAuth);
+        auto on = roundTrip(WireSetAccessPolicy{
+            .agentId      = "root",
+            .accessPolicy = "allow",
+            .requestId    = 11,
+        });
+        XX_TEST_EXPECT_EQ(on.accessPolicy, std::string{"allow"});
         XX_TEST_EXPECT_EQ(on.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(on.requestId, uint64_t{11});
-        auto off = roundTrip(WirePermissionSet{.agentId = "root", .fullAuth = false});
-        XX_TEST_EXPECT_FALSE(off.fullAuth);
-        auto st = roundTrip(WirePermissionState{.agentId = "root", .fullAuth = true});
-        XX_TEST_EXPECT_TRUE(st.fullAuth);
+        // 带 sessionId 时写的是该会话的覆盖
+        auto scoped = roundTrip(WireSetAccessPolicy{
+            .agentId      = "root",
+            .sessionId    = "sess-1",
+            .accessPolicy = "inherit",
+        });
+        XX_TEST_EXPECT_EQ(scoped.sessionId, std::string{"sess-1"});
+        XX_TEST_EXPECT_EQ(scoped.accessPolicy, std::string{"inherit"});
+        auto st = roundTrip(WirePermissionState{.agentId = "root", .accessPolicy = "deny"});
+        XX_TEST_EXPECT_EQ(st.accessPolicy, std::string{"deny"});
         XX_TEST_EXPECT_EQ(st.agentId, std::string{"root"});
     }
 

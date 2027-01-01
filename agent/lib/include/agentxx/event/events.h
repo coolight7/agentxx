@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agentxx/base/access_policy.h"
 #include "agentxx/base/media_attachment.h"
 #include "agentxx/base/subagent_task.h"
 #include "agentxx/util/tool_result.h"
@@ -86,9 +87,9 @@ struct Topic {
         "agentxx.agent.service.permission.clear_isolation"
     };
 
-    /// "完全授权所有权限"状态变更 (单向事件): EventPermissionFullAuthChanged
-    inline static constexpr std::string_view PermissionFullAuth{
-        "agentxx.agent.service.permission.full_auth"
+    /// 授权策略变更 (单向事件): EventAccessPolicyChanged
+    inline static constexpr std::string_view PermissionAccessPolicy{
+        "agentxx.agent.service.permission.access_policy"
     };
 
     /// subagent 工具执行 (请求-响应): RequestSubagentExecute / RespSubagentExecute
@@ -304,10 +305,11 @@ struct RespPermission {
     /// - 应答者只回传用户意图, 不参与规则注册 (规则表归权限中间件所有);
     ///   取消/未提交 (结果无 values) 时应答者需保持为 false
     bool remember = false;
-    /// 用户是否选择"完全授权所有权限" (权限询问卡片的 fullAuth 勾选项):
-    /// - true 时由请求方 ([PermissionMiddlewareHandle]) 切换为全授权模式,
-    ///   后续不再询问权限, 允许任意权限访问; 但配置文件中显式拒绝的路径仍然保持拒绝
-    bool fullAuth = false;
+    /// 用户是否选择"完全授权所有权限" (权限询问卡片的 allowAll 勾选项):
+    /// - true 时由请求方 ([PermissionMiddlewareHandle]) 把根默认授权策略切成
+    ///   allow, 后续不再询问权限, 允许任意权限访问; 但配置文件中显式拒绝的
+    ///   路径与工作区隔离保持拒绝
+    bool allowAll = false;
 };
 
 /// ===== 请求-响应: subagent 委派 (统一批量) =====
@@ -436,10 +438,8 @@ struct RequestAgentRun {
     std::string workingDirectory;
     /// 语言 (空 = 跟随创建者)
     std::string language;
-    /// 追加的权限允许路径
-    std::vector<std::string> permissionAllowPaths;
-    /// 追加的权限拒绝路径
-    std::vector<std::string> permissionDenyPaths;
+    /// 派生会话的授权策略覆盖 (空 = 继承创建者会话; 取值 `ask` / `allow` / `deny`)
+    std::string accessPolicy;
 };
 
 struct RespAgentRun {
@@ -512,14 +512,16 @@ struct EventClearSessionIsolation {
     std::string sessionId;
 };
 
-/// "完全授权所有权限"状态变更 (service.permission.full_auth; 单向事件)
+/// 授权策略变更 (service.permission.access_policy; 单向事件)
 ///
-/// 发布方: [PermissionMiddlewareHandle] (切换状态时; 来源可能是权限询问卡片的
-/// 勾选, 也可能是客户端 (TUI Info 侧边栏) 经 WireSetFullAuth 的切换请求)。
+/// 发布方: [PermissionGroupState] (根默认授权策略变化时; 来源可能是权限询问卡片
+/// 的"完全授权"勾选, 也可能是客户端 (TUI Info 侧边栏) 经 WireSetAccessPolicy
+/// 的切换请求)。
 /// 订阅方: 会话运行时 (SessionRuntime) —— 由 AgentEndpoint 转发为 WirePermissionState
 /// 广播给所有已连接客户端, 使多端界面同时更新。
-struct EventPermissionFullAuthChanged {
-    bool fullAuth = false;
+struct EventAccessPolicyChanged {
+    /// 根默认授权策略 (`ask` / `allow` / `deny`)
+    agentxx::base::AccessPolicy accessPolicy = agentxx::base::AccessPolicy::Ask;
 };
 
 /// ===== subagent 工具执行 =====

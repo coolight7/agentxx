@@ -1140,7 +1140,7 @@ void test_tui_model_change_broadcast_adopted() {
 // ---------------------------------------------------------------------------
 
 /// 服务端权限状态消息应写入帧状态 (按钮显示依据); 点击切换按钮应发送
-/// WireSetFullAuth 并立即在本地反映新状态 (乐观更新)
+/// WireSetAccessPolicy 并立即在本地反映新状态 (乐观更新)
 void test_tui_permission_state_sync_and_toggle() {
     asio::io_context ioc;
     auto             ex = ioc.get_executor();
@@ -1149,50 +1149,51 @@ void test_tui_permission_state_sync_and_toggle() {
     auto transport = std::make_shared<MockTestTransport>();
     tui->setTransport(transport);
 
-    // 1. 初始未完全授权
-    XX_TEST_EXPECT_FALSE(tui->sharedState().readSnapshot()->fullAuthorized);
+    // 1. 初始是 ask
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
 
     // 2. 收到服务端状态 (完全授权): 界面状态同步
     tui->onPeerMessage(agentxx::agent::WireMessage{
-        agentxx::agent::WirePermissionState{.agentId = "root", .fullAuth = true}
+        agentxx::agent::WirePermissionState{.agentId = "root", .accessPolicy = "allow"}
     });
-    XX_TEST_EXPECT_TRUE(tui->sharedState().readSnapshot()->fullAuthorized);
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"allow"});
 
     // 3. 收到状态 (恢复询问): 同步回落
     tui->onPeerMessage(agentxx::agent::WireMessage{
-        agentxx::agent::WirePermissionState{.agentId = "root", .fullAuth = false}
+        agentxx::agent::WirePermissionState{.agentId = "root", .accessPolicy = "ask"}
     });
-    XX_TEST_EXPECT_FALSE(tui->sharedState().readSnapshot()->fullAuthorized);
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
 
-    // 4. 点击切换: 本地状态立即切换, 且发送 permission_set(true)
+    // 4. 点击切换: 本地状态立即切换, 且发送 permission_set(allow)
     transport->sentMessages.clear();
     tui->refreshRenderContext();
-    tui->toggleFullAuth();
-    XX_TEST_EXPECT_TRUE(tui->sharedState().readSnapshot()->fullAuthorized);
-    bool sawSetFullAuth = false;
+    tui->toggleAccessPolicy();
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"allow"});
+    bool sawSetAccessPolicy = false;
     for (const auto& msg : transport->sentMessages) {
-        if (auto* set = std::get_if<agentxx::agent::WirePermissionSet>(&msg)) {
-            sawSetFullAuth = true;
-            XX_TEST_EXPECT_TRUE(set->fullAuth);
+        if (auto* set = std::get_if<agentxx::agent::WireSetAccessPolicy>(&msg)) {
+            sawSetAccessPolicy = true;
+            XX_TEST_EXPECT_EQ(set->accessPolicy, std::string{"allow"});
             XX_TEST_EXPECT_EQ(set->agentId, std::string("root"));
+            XX_TEST_EXPECT_TRUE(set->sessionId.empty());
             XX_TEST_EXPECT_TRUE(set->requestId != 0);
         }
     }
-    XX_TEST_EXPECT_TRUE(sawSetFullAuth);
+    XX_TEST_EXPECT_TRUE(sawSetAccessPolicy);
 
-    // 5. 再次点击: 切回询问态并发送 permission_set(false)
+    // 5. 再次点击: 切回询问态并发送 permission_set(ask)
     transport->sentMessages.clear();
     tui->refreshRenderContext();
-    tui->toggleFullAuth();
-    XX_TEST_EXPECT_FALSE(tui->sharedState().readSnapshot()->fullAuthorized);
-    sawSetFullAuth = false;
+    tui->toggleAccessPolicy();
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
+    sawSetAccessPolicy = false;
     for (const auto& msg : transport->sentMessages) {
-        if (auto* set = std::get_if<agentxx::agent::WirePermissionSet>(&msg)) {
-            sawSetFullAuth = true;
-            XX_TEST_EXPECT_FALSE(set->fullAuth);
+        if (auto* set = std::get_if<agentxx::agent::WireSetAccessPolicy>(&msg)) {
+            sawSetAccessPolicy = true;
+            XX_TEST_EXPECT_EQ(set->accessPolicy, std::string{"ask"});
         }
     }
-    XX_TEST_EXPECT_TRUE(sawSetFullAuth);
+    XX_TEST_EXPECT_TRUE(sawSetAccessPolicy);
 
     // 6. 握手应答: 记下默认根 (权限状态随后由关注会话的推送带来, 不再单独查询)
     transport->sentMessages.clear();
@@ -1241,7 +1242,7 @@ void test_tui_info_footer_auth_button() {
     );
 
     tui->onPeerMessage(agentxx::agent::WireMessage{
-        agentxx::agent::WirePermissionState{.agentId = "root", .fullAuth = true}
+        agentxx::agent::WirePermissionState{.agentId = "root", .accessPolicy = "allow"}
     });
     tui->refreshRenderContext();
     auto zhFull = renderFooterText(tui);
