@@ -1507,6 +1507,8 @@ asio::awaitable<void> test_agent_llm_retry_exhaust() {
     const auto& last = msgs.back();
     XX_TEST_EXPECT_TRUE(last["role"] == "assistant");
     XX_TEST_EXPECT_TRUE(last["content"].dump().find("[Exception aborted]") != std::string::npos);
+    // 本次失败前没有已输出的正文: 提示就是整条正文, 前面不多留换行
+    XX_TEST_EXPECT_EQ(last["content"].dump(), std::string{"\"[Exception aborted]\""});
 
     // toolcall 只执行了一次: 整个上下文中的 tool 结果消息数 == 1
     int toolResultCount = 0;

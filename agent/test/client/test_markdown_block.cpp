@@ -344,6 +344,18 @@ TestResult testMarkdownBlock() {
             XX_TEST_EXPECT_EQ(rtrim(rows2[0]), std::string{"line1"});
             XX_TEST_EXPECT_EQ(rtrim(rows2[1]), std::string{"line2"});
         }
+
+        // 段内单个换行 (软换行) 渲染时并回一行, 空行才是新的一段 (块间留一行空白)。
+        // 回退消息的正文与异常提示因此用空行分隔: 只用一个换行时提示会并到正文末尾
+        {
+            auto softRows = renderRows("body\n[Exception aborted]", W, W, 4);
+            XX_TEST_EXPECT_EQ(rtrim(softRows[0]), std::string{"body [Exception aborted]"});
+
+            auto paraRows = renderRows("body\n\n[Exception aborted]", W, W, 4);
+            XX_TEST_EXPECT_EQ(rtrim(paraRows[0]), std::string{"body"});
+            XX_TEST_EXPECT_TRUE(rtrim(paraRows[1]).empty());
+            XX_TEST_EXPECT_EQ(rtrim(paraRows[2]), std::string{"[Exception aborted]"});
+        }
     }
 
     return TestResult{g_markdown_block_passed, g_markdown_block_failed};

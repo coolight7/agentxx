@@ -13,6 +13,7 @@
 #include "agentxx/nodes/session_context.h"
 #include "agentxx/protocol/provider_common.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/util/invisible_text.h"
 #include "agentxx/util/observability.h"
 #include "asio/steady_timer.hpp"
 #include "asio/use_awaitable.hpp"
@@ -41,6 +42,17 @@ inline static constexpr std::string_view defaultContinueTip{"[Please continue]"}
 using agentxx::protocol::makeUniqueToolCallId;
 
 namespace {
+
+/// 把提示行接到已有正文后面 (回退消息用)
+/// - 正文与提示之间用空行分隔: markdown 里单个换行是软换行, 渲染时并回上一行,
+///   提示会挤在正文末尾, 看不出是新的一段
+/// - 正文为空或只有空白时只留提示: 不要在上下文里多留一行空行
+std::string appendTipLine(std::string_view content, std::string_view tip) {
+    if (agentxx::util::isVisuallyBlank(content)) {
+        return std::string{tip};
+    }
+    return fmt::format("{}\n\n{}", content, tip);
+}
 
 /// 本次运行禁止工具时写回给模型的提示前缀
 /// - 提示里带上工具名, 模型能看出是"哪个调用没被执行"
@@ -1365,8 +1377,7 @@ asio::awaitable<void> ModelCallWrapNode::baseRun(
             const bool  lastHasToolCalls = hasLastMsg && !curMsgs.back().tool_calls.empty();
             if (false == lastIsAssistant || lastHasToolCalls) {
                 appendAbortMessage(
-                    fmt::format(
-                        "{}\n{}",
+                    appendTipLine(
                         lastMsgContent,
                         isCancel ? defaultUserCancelTip : defaultExceptionTip
                     ),
@@ -1381,7 +1392,7 @@ asio::awaitable<void> ModelCallWrapNode::baseRun(
         // "部分输出 -> 重置 retry" 导致无限重试与消息无限堆积
         if (lastMsgThinking.size() + lastMsgContent.size() >= 512) {
             appendAbortMessage(
-                fmt::format("{}\n{}", lastMsgContent, defaultExceptionTip),
+                appendTipLine(lastMsgContent, defaultExceptionTip),
                 lastMsgThinking
             );
         }
