@@ -205,11 +205,12 @@ class MessageQueueEvent extends AgentEvent {
   List<dynamic> get items => raw['items'] as List<dynamic>? ?? const [];
 }
 
-/// EVENT_PERMISSION_STATE: 权限状态广播 `{fullAuth}`
+/// EVENT_PERMISSION_STATE: 权限状态广播 `{agentId, accessPolicy}`
 class PermissionStateEvent extends AgentEvent {
   PermissionStateEvent(super.raw);
 
-  bool get fullAuth => raw['fullAuth'] as bool? ?? false;
+  String get agentId => raw['agentId'] as String? ?? '';
+  String get accessPolicy => raw['accessPolicy'] as String? ?? 'ask';
 }
 
 /// EVENT_PLUGIN_DATA: 插件事件转发

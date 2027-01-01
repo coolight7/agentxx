@@ -40,7 +40,7 @@ dart run bin/agentxx_cli.dart --model-json model.json --config-json config.json
 - HIL 人机协同: 🔐 权限确认 (`y/n/a`, `a` 记住路径权限) / ❓ 补充输入收集
 - 会话管理: `/model` 切换模型、`/sessions` + `/switch` 会话持久化切换、`/rename`、
   `/compact` 压缩上下文、`/context` 查看 LLM 上下文、`/page` 分页拉展示历史
-- 其他: `/cancel` 取消轮次、`/batch` 增量合批开关、`/auth` 完全授权、`/status`、
+- 其他: `/cancel` 取消轮次、`/batch` 增量合批开关、`/auth` 授权策略、`/status`、
   `/caps` 能力清单、`/logs` 排障日志、Ctrl+C 优雅退出
 
 ## 架构要点

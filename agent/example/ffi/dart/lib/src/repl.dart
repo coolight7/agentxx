@@ -106,7 +106,7 @@ class CliRenderer {
         }
       case PermissionStateEvent():
         stdout.writeln(Ansi.paint(
-            '[完全授权: ${event.fullAuth ? '开' : '关'}]', Ansi.gray));
+            '[授权策略: ${event.accessPolicy}]', Ansi.gray));
       case PluginDataEvent():
         // 插件数据原样传递展示 (截断避免刷屏)
         final raw = const JsonEncoder.withIndent('  ').convert(event.raw);
@@ -609,17 +609,22 @@ class CliRepl {
         case 'auth':
           if (arg.isEmpty) {
             final state = await client.getPermissionState();
-            stdout.writeln('完全授权: ${state['fullAuth'] == true ? '开' : '关'}');
+            stdout.writeln('授权策略: ${state['accessPolicy']}');
           } else {
-            final enabled = arg == 'on' || arg == 'true' || arg == '1';
-            final state = await client.setFullAuth(enabled);
+            // on/off 保留旧写法: on = allow, off = ask; 也可直接给 ask/allow/deny
+            final policy = switch (arg) {
+              'on' || 'true' || '1' => 'allow',
+              'off' || 'false' || '0' => 'ask',
+              _ => arg,
+            };
+            final state = await client.setAccessPolicy(policy);
             stdout.writeln(Ansi.paint(
-                '完全授权已${state['fullAuth'] == true ? '开启' : '关闭'}', Ansi.gray));
+                '授权策略已设为 ${state['accessPolicy'] ?? policy}', Ansi.gray));
           }
         case 'status':
           stdout.writeln('sessionId: ${client.sessionId ?? '(未就绪)'}');
           stdout.writeln('currentModel: ${client.currentModel ?? '?'}');
-          stdout.writeln('fullAuth: ${client.fullAuth}');
+          stdout.writeln('accessPolicy: ${client.accessPolicy}');
         case 'caps':
           final caps = await client.capabilities();
           stdout.writeln('apiVersion: ${caps['apiVersion']} '
@@ -676,7 +681,7 @@ class CliRepl {
   /context                  查看当前 LLM 上下文消息
   /page [count]             按页拉取展示历史 (默认 20 条)
   /batch [off|<毫秒>]       增量合批开关 (默认关闭; 建议 16~32ms)
-  /auth [on|off]            查看/切换完全授权
+  /auth [ask|allow|deny]     查看/切换根默认授权策略 (on/off 兼容旧写法)
   /status                   查看连接与模型状态
   /caps                     查看 FFI 能力清单 (ops / features)
   /logs                     取走运行日志 (排障)

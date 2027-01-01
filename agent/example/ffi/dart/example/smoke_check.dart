@@ -311,7 +311,7 @@ Future<void> _scenarioB(_MockServer mock) async {
       throw StateError('期望权限中断, 实际: name=${irq.interruptName}');
     }
 
-    // 权限卡片的表单值是 decision / remember / fullAuth (见 agent_io.cpp)
+    // 权限卡片的表单值是 decision / remember / allowAll (见 agent_io.cpp)
     await client.respondInterrupt(irq.interruptId, <String, Object?>{
       'decision': true,
     });

@@ -137,8 +137,8 @@ class AgentClient {
   /// 最近一次 `model_info` 给的当前模型名 (应答或广播)
   String? currentModel;
 
-  /// 最近一次权限状态里的"完全授权"标记
-  bool fullAuth = false;
+  /// 最近一次权限状态里的根默认授权策略 (`ask` / `allow` / `deny`)
+  String accessPolicy = 'ask';
 
   // -------------------------------------------------------------------------
   // 生命周期
@@ -496,25 +496,31 @@ class AgentClient {
   /// 启动组件信息 (MCP/Skill/Memory/插件): `{notifications[]}`
   Future<Map<String, dynamic>> getComponents() => call('components.get');
 
-  /// 权限状态: `{fullAuth}`
-  Future<Map<String, dynamic>> getPermissionState() async {
-    final result = await call('permission.get_state');
-    final flag = result['fullAuth'];
-    if (flag is bool) {
-      fullAuth = flag;
+  /// 权限状态: `{accessPolicy, available}`; 带 [sessionId] 时还含会话覆盖与有效策略
+  Future<Map<String, dynamic>> getPermissionState({String? sessionId}) async {
+    final result = await call('permission.get_state',
+        args: <String, Object?>{if (sessionId != null) 'sessionId': sessionId});
+    if (sessionId == null) {
+      final policy = result['accessPolicy'];
+      if (policy is String && policy.isNotEmpty) {
+        accessPolicy = policy;
+      }
     }
     return result;
   }
 
-  /// 切换"完全授权"; 应答里是生效后的状态
-  Future<Map<String, dynamic>> setFullAuth(bool value) async {
+  /// 设置授权策略: 不带 [sessionId] 改根默认, 带则改/清 (`inherit`) 会话覆盖
+  Future<Map<String, dynamic>> setAccessPolicy(String value, {String? sessionId}) async {
     final result = await call(
-      'permission.set_full_auth',
-      args: <String, Object?>{'fullAuth': value},
+      'permission.set_access_policy',
+      args: <String, Object?>{
+        'accessPolicy': value,
+        if (sessionId != null) 'sessionId': sessionId,
+      },
     );
-    final flag = result['fullAuth'];
-    if (flag is bool) {
-      fullAuth = flag;
+    final policy = result['accessPolicy'];
+    if (sessionId == null && policy is String && policy.isNotEmpty) {
+      accessPolicy = policy;
     }
     return result;
   }
@@ -721,7 +727,7 @@ class AgentClient {
           currentModel = model;
         }
       case PermissionStateEvent():
-        fullAuth = event.fullAuth;
+        accessPolicy = event.accessPolicy;
       case ErrorEvent():
         // 就绪前的内部错误视为启动失败
         if (!_readyCompleter.isCompleted && _started) {

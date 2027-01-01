@@ -1261,7 +1261,7 @@ enum AgentxxFFIEventType {
   /// < 消息队列变化: {sessionId, items[], state}
   AGENTXX_FFI_EVENT_MESSAGE_QUEUE(11),
 
-  /// < 权限状态广播 (非应答): {fullAuth}
+  /// < 权限状态广播 (非应答): {agentId, accessPolicy}
   AGENTXX_FFI_EVENT_PERMISSION_STATE(12),
 
   /// < HIL 中断询问: {interruptId, agentId, sessionId, agentType, sessionTitle, node, handle, argJson, createdAtMs, deadlineMs}
