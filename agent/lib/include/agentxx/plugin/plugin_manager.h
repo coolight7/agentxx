@@ -183,7 +183,6 @@ private:
 
     std::string                   name_;
     std::string                   description_;
-    std::string                   parametersJson_;
     AgentxxPluginToolSpec         spec_;
     utilxx_base::Json             parameters_;
     std::weak_ptr<PluginInstance> instance_;
