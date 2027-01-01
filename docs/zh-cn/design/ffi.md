@@ -281,8 +281,8 @@ emitHostToolResult`), 不会出现两边行为不一致。
 | `context.get` | `tail?` (只取最近 N 条) | `reply` | 10s | `{messages[]}`; 不给 `tail` 为整份上下文 |
 | `context.view_page` | `beforeIndex?` / `count?` | `reply` | 10s | `{startIndex, totalCount, messages[]}` |
 | `components.get` | – | `reply` | 10s | `{notifications[]}`; 启动时仍会自动拉一次 (→ `EVENT_COMPONENTS`) |
-| `permission.get_state` | – | 本地 | – | `{fullAuth, available}`; 取端点里缓存的 `permission_state` 推送 |
-| `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` 是**生效后**的状态; 权限中间件缺失 → `error.name:"no_permission_middleware"` |
+| `permission.get_state` | `sessionId?` | 本地 | – | 不带 `sessionId`: `{accessPolicy, available}`，取端点里缓存的 `permission_state` 推送；带 `sessionId`: 经控制面命令 `permission.get_state` 计算，必回 `{accessPolicy, available, sessionId, sessionAccessPolicy, effectiveAccessPolicy}` (`sessionAccessPolicy` 无覆盖为 `inherit`) |
+| `permission.set_access_policy` | `accessPolicy` / `sessionId?` | `reply` | 10s | 结果 `{accessPolicy}` 是根默认策略（生效后）；带 `sessionId` 时改或清 (`inherit`) 该会话覆盖，根默认不变；权限中间件缺失 → `error.name:"no_permission_middleware"` |
 | `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; 跨设备附件选择用 |
 | `interrupt.respond` | `interruptId` / `values` (对象) / `canceled?` (布尔, true = 取消整份表单) | `reply` | 10s | 中断不存在/已应答/已过期 → 同步失败 `code=-6`; 服务端也说没有 → `error.name:"interrupt_not_found"`; 中断展示行由服务端写入与更新 |
 | `hosttool.register` | `tools[]` (同 `tool_register` 的条目) | `reply` | 10s | result `{registered[], failed[{name,error}]}` |
@@ -322,7 +322,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 | `EVENT_MODEL_INFO` | wire `model_list` 或 `model_info` JSON | 模型状态推送: `model_list` (按根: `models[]` + 各模型多模态输入能力 `capabilities[]`) 与 `model_info` (按会话: `currentModel`) 都从这条事件到达, 按 JSON 里的 `type` 区分 |
 | `EVENT_COMPONENTS` | wire append_component_info JSON | 启动组件 (MCP/Skill/Memory/插件) 加载信息 |
 | `EVENT_MESSAGE_QUEUE` | wire message_queue_update JSON | 待发队列变化 `{sessionId, items[], state?}` |
-| `EVENT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | 完全授权状态**广播** |
+| `EVENT_PERMISSION_STATE` | `{"agentId","accessPolicy"}` | 授权策略状态**广播** (根默认) |
 | `EVENT_INTERRUPT_REQUEST` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL 中断询问 (服务端待处理中断列表里新出现的条目; 列表由全部会话共用, 按 `interruptId` 唯一); `argJson` 为 `InterruptHandleArg` (`{name,arg,resultId,ui}`), 渲染指引见 4.7 |
 | `EVENT_INTERRUPT_EXPIRED` | `{"interruptId"}` | 中断从待处理列表消失 (已处理/过期/取消), 不再可应答 |
 | `EVENT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
@@ -458,8 +458,8 @@ ui = { "version": 1,
               {"kind":"gap"},
               {"kind":"control","id":"remember","control":"checkbox",
                "labelKey":"interrupt.remember","defaultValue":false},
-              {"kind":"control","id":"fullAuth","control":"checkbox",
-               "labelKey":"interrupt.fullAuth","defaultValue":false},
+              {"kind":"control","id":"allowAll","control":"checkbox",
+               "labelKey":"interrupt.allowAll","defaultValue":false},
               {"kind":"gap"},
               {"kind":"control","id":"decision","control":"buttons",
                "options":[{"value":"true","labelKey":"interrupt.allow"},
@@ -479,7 +479,7 @@ ui = { "version": 1,
 
 > `remember: true` 表示"记住本次选择": agent 侧权限中间件按本次目标路径注册
 > 允许/拒绝规则, 后续同目标访问直接按规则处理, 不再询问; 目标为目录时
-> (描述内目标路径带尾斜杠) 点击授权或完全授权均表示同时授权其全部子目录与文件
+> (描述内目标路径带尾斜杠) 点击授权或勾选全部授权均表示同时授权其全部子目录与文件
 > —— 此时在目标描述行后附加 `textKey = "interrupt.rememberDir"` 的生效范围提示行
 
 **示例 (多控件表单 + 提交行)**

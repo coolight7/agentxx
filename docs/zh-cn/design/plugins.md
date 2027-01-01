@@ -722,7 +722,8 @@ v8 在表尾追加七个成员, 都是异步操作约定 (§8.0), 都有 `agent`
   `system_prompt` / `tools_json` / `enable_summarization` / `keep_provided_system_message` /
   `inherit_request_tools` / `tool_execution_disabled` / `plugin_mount_json` / `mcp_servers_json` /
   `skills_json` / `memory_files_json` / `rag_documents_json` / `working_directory` / `language` /
-  `permission_allow_json` / `permission_deny_json` / `caller_session_id`; `*_json` 字段既可以是
+  `access_policy` / `caller_session_id`; `access_policy` 空 = 继承创建者会话, `ask` / `allow` / `deny`
+  写该会话的授权策略覆盖 (非法值在创建时报错); `*_json` 字段既可以是
   JSON 文本也可以是 JSON 值; 未知字段按失败; `accept_external_input` 不能为 `false`; 与模型
   工具 `agentxx_agent_run` 共用同一份创建实现, `agent_session_id` 非空时在已有会话上续跑;
   完成回调在整轮结束后才交回, 这一轮失败按失败交回原因。
@@ -937,8 +938,8 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
   留空按作用域生成)
 - **声明如何生效**: 主程序把声明交给权限中间件 (工具名 → 声明表)。工具调用时中间件按声明
   从 args 解析目标 (路径目标按会话生效工作目录规范化为绝对路径), 再按既有规则判定
-  (白/黑名单、`permission.mode` 默认规则、用户"记住本次选择"、工作区隔离、完全授权);
-  插件不参与判定
+  (白/黑名单、`permission.mode` 默认规则、用户"记住本次选择"、工作区隔离、会话有效授权策略);
+  权限状态与规则表按根 agent 共享 (派生 agent 共用创建者的权限组), 插件不参与判定
 - **未声明的工具不参与权限判定** (直接放行): 权限限制随工具来源走, 与仅加载部分插件
   的场景一致
 - **生命周期**: 工具注销、插件禁用/卸载时主程序自动撤销对应声明 (重新 start 时按新声明
@@ -954,7 +955,8 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
   占掉额度), 且不会退化成"每个条目一次跨线程查询"
 - **`check_paths` 语义**: 批量入参 (路径数组 + 作用域 + 会话), 出参三态
   (`DENY` 已明确拒绝 / `ALLOW` 已明确允许 / `ASK` 未获批准); 判定规则与工具调用
-  权限检查一致 (工作区隔离 → 配置拒绝 → 完全授权 → 规则表 → `noRuleOperator`),
+  权限检查一致 (工作区隔离 → 配置拒绝 → 会话有效授权策略 `allow` → 规则表 → `noRuleOperator`;
+  需要询问且会话有效授权策略为 `deny` 时改判拒绝),
   区别仅在于 `ASK` 不发起询问。工具侧约定: `DENY` 丢弃, `ASK` 同样不作为
   (未获批准的范围不进入结果); 空路径/规范化失败按 `ASK` 返回 (不按已批准处理)。
   任意线程可调用 (非 io 线程由主程序投递到 io 线程同步等待), 单次批量建议 ≤ 512 项
@@ -2956,7 +2958,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `mcpServers` / `skills` / `memoryFiles` | 清空 | `inherit.mcp/skill/memory` 为 true 才拷贝 |
 | `enableSessionStore` | 跟随主程序 | 会话目录固定为 `{主程序会话根}/{rootId}` (每根独占) |
 | `enableSubagent` | `false` | 对外应答的根通常不需要子代理 |
-| `asyncWork` | 继承 | 后台任务开关与并发额度: `enable` / `maxConcurrent`; `interruptPolicy` 仍接受 `bubble\|deny\|allow` (非法取值退回 `bubble`), 但后台工具任务没有自己的会话, 权限在提交时按目标工具判定, 该项不再起作用; 原 `sessionStore` 键已删除 |
+| `asyncWork` | 继承 | 后台任务开关与并发额度: `enable` / `maxConcurrent`; 原 `interruptPolicy` 与 `sessionStore` 键已删除 |
 | `pluginMount*` | **不要给** | 插件挂载用 `spec.mount_plugins`, 两处都给 → `ERROR_ARG` |
 
 `spec.mount_plugins` 与 yaml `plugin.mount` 同构:
@@ -3224,7 +3226,7 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 | 种类 | id | 怎么参与 |
 |---|---|---|
 | 通知型 | `agentxx.agent.notify.turn.start` / `.turn.end` / `.model.start` / `.model.run` / `.model.end` / `.tool.start` / `.tool.end` | 只声明广播频道 (没有实现面), 订阅即可; 载荷固定 `{agentId, sessionId, point}`, 订阅侧按 `agentId` 过滤其它 agent |
-| 取值型 | `agentxx.agent.context.countTokens` / `.context.summarize` / `.tool.summarizeOutput` / `.media.prepare` / `.media.detect` | 只声明能力 (没有频道), 登记一条实现行 (kit `providePoint`); 回调拿载荷 JSON, 返回值就是结果 (`pointAnswer` 包成 `{"value":…}`) |
+| 取值型 | `agentxx.agent.context.countTokens` / `.context.summarize` / `.tool.summarizeOutput` / `.media.prepare` / `.media.detect` / `.interrupt` | 只声明能力 (没有频道), 登记一条实现行 (kit `providePoint`); 回调拿载荷 JSON, 返回值就是结果 (`pointAnswer` 包成 `{"value":…}`) |
 
 插件自己的取值点写 `plugin.<插件名>.*` (不限定插件名, 建议用自己的)。`declareAppPoints`
 只开各自那一侧: 取值点是一条能力 (`impls: many` + `merge: first`, 只开 `impl` 阶段),
@@ -3244,6 +3246,19 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
   取, 见 §11): 目录随会话清理, 不用自己删旧文件;
 - 结果三选一: `use` (原样用) / `replace` (给 `path` 或 `url`, 主程序读成 Data URL) /
   `drop` (不投递, `reason` 写进模型看到的正文)。
+
+中断处理链 `agentxx.agent.interrupt` 的载荷要点 (字段全表见 `agentxx/feature/points_interrupt.h`):
+
+- 只在会话有效授权策略为 `ask` 且权限询问或中断询问即将发给界面时求值; 请求不分询问种类,
+  公共字段是 `sessionId` / `agentName`, 权限询问带 `toolName` / `category` / `target` /
+  `argumentsJson`, 中断询问带 `interruptNode` / `interruptValue` / `handleName` /
+  `interruptArgsJson` / `resultId` (空字段不写);
+- 回答 `{"decision":"allow","reason":"…"}` 或 `{"decision":"deny"}`: `allow` 时权限询问
+  按允许、中断询问按已处理空结果 `{}`; `deny` 时权限询问按拒绝、中断询问按取消
+  (`{"__Canceled__":true}`); 不写规则表, 也不再发会话总线请求;
+- 返回空串或 `null` 表示没意见, 继续下一个实现或交给界面; 未知 `decision` 记警告后继续;
+- 插件用 `providePointAsync(ctx, scope, "agentxx.agent.interrupt", fn, PointImplOptions{...})` 登记
+  实现行; 在根 agent 上挂载的实现行能看到同一根下派生会话的询问 (请求带 `sessionId`)。
 
 ## 22. 网络能力 (`agentxx_plugin_net`)
 

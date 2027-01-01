@@ -15,7 +15,7 @@ that the same thing is not configurable in two places:
 |---|---|---|---|
 | **Distributable configuration** | YAML (`agentxx-config.yaml`, base + overlay) | Shared by a team or project, kept in version control, shipped with a deployment | model list and parameters, plugin list, permission mode and allow/deny lists, skill and memory file lists, session language (`language`), `data_dir` / `work_dir` |
 | **Per-machine preference** | Settings database (`setting` table in `{data_dir}/sqlite/global.db`) | UI and experience items that only make sense for this machine or user | `tui.theme`, `tui.animationLevel`, `tui.logLevel`, `tui.tailThinking`, `tui.lang`, `tui.checkUpdateOnStartup` |
-| **Runtime security state** | Memory (never persisted) | State that only lives until the process exits | full authorization (checked on the permission card or toggled in the client), remembered permission choices, queue pause state |
+| **Runtime security state** | Memory (never persisted) | State that only lives until the process exits | access policy (root default and session overrides, toggled from the permission card, control commands, FFI or the client), remembered permission choices, queue pause state |
 
 Rules:
 
@@ -106,10 +106,10 @@ the **client** that only renders the UI. There is one rule:
 | server | `model.list`, `model.use.*`, `model.overwrite.*` | Models belong to the agent; the client neither knows nor sends them |
 | server | `mcp.list` | MCP connections are opened by the agent |
 | server | `skill.list`, `memory.list` | Prompt resources; relative paths resolve against the server working directory |
-| server | `permission.mode`, `permission.whitelist`, `permission.blacklist` | Permission decisions happen on the agent side; the client only shows the request and mirrors "full authorization" |
+| server | `permission.mode`, `permission.whitelist`, `permission.blacklist` | Permission decisions happen on the agent side; the client only shows the request and mirrors the root default access policy |
 | server | `subagent.enable`, `worktree.enable` | Tool assembly |
 | server | `dev_mode` | Statistics and diagnostics collection, frozen at startup |
-| server | `event.*`, `async_work.*` | Switches, budgets and concurrency limits of the event hub and background work (`async_work.interrupt_policy` is still accepted but tool tasks do not read it, see events.md section 8); the client does not take part and does not know background work exists |
+| server | `event.*`, `async_work.*` | Switches, budgets and concurrency limits of the event hub and background work; the client does not take part and does not know background work exists |
 | server | `verify.check_level`, `verify.on_fail` | Level and failure handling of the checked-module runtime checks; see [verification.md](verification.md) §3. Only effective in builds with the compile switch on |
 | server | `plugin.mount.policy` / `.list` / `.args` | Which plugins are mounted for the session |
 | server | `work_dir` | Base for relative tool paths, child process working directory and permission lists; a remote client shows and picks files using `hello_ack.workDir` reported by the server |
@@ -141,7 +141,7 @@ messages, never from the local YAML:
 | Model list / current model name | `hello_ack.models`, `model_info` (reply to `get_model`) |
 | Session working directory / device id / peer plugin list | `workDir` / `deviceId` / `plugins` of `hello_ack` |
 | MCP / skill / memory file lists | `append_component_info` (reply to `get_append_component_info`) |
-| Full authorization state | `permission_state` (`get_permission_state` / `set_full_auth`) |
+| Access policy state | `permission_state` (root default `accessPolicy`), requests `permission.get_state` / `permission.set_access_policy` (with `sessionId` it queries or sets a session override) |
 | Context usage | `context_stats` |
 
 Switching models only happens on an explicit user action: the selection dialog sends `select_model`,

@@ -521,16 +521,18 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 
 工作目录行的形态为 `{目录名}  [ 授权按钮 ]  {绝对路径}`:
 
-- 授权按钮显示**当前**授权状态并支持点击切换 (文案随语言表):
-  - 非完全授权: `[ 询问授权 ]` (`info.authAsk`) —— 点击切换为完全授权;
-  - 完全授权: `[ 完全授权 ]` (`info.authFull`) —— 点击恢复询问。
-- 状态本身属于 **agent 侧**权限中间件 (`PermissionMiddlewareHandle::isFullAuthorized`),
-  客户端只持有镜像: 首次关注该根时服务端随状态推 `permission_state` (`{agentId, fullAuth}`)
+- 授权按钮显示**当前根默认授权策略**并支持点击切换 (文案随语言表):
+  - `ask`: `[ 询问授权 ]` (`info.authAsk`) —— 点击切换为 `allow`;
+  - `allow`: `[ 完全授权 ]` (`info.authFull`) —— 点击切回 `ask`;
+  - `deny`: `[ 拒绝授权 ]` (`info.authDeny`) —— 来自创建参数、控制命令或 FFI, 点击切换为 `allow`。
+- 状态本身属于 **agent 侧**权限组 (`PermissionGroupState::rootAccessPolicy`),
+  客户端只持有镜像: 首次关注该根时服务端随状态推 `permission_state` (`{agentId, accessPolicy}`)
   取初值, 之后状态变更经 `permission_state` 广播 (含用户在权限询问卡片勾选
-  "完全授权所有权限"), 点击切换经 `permission_set` 请求 (本地先乐观更新, 服务端
-  广播回来校准)。
+  "完全授权所有权限" `allowAll`, 即把根默认切成 `allow`), 点击切换经 `permission_set` 请求
+  (本地先乐观更新, 服务端广播回来校准)。界面只显示与切换根默认, 会话级覆盖通过
+  创建参数、控制命令或 FFI 设置。
 - 按钮的可点区域登记到 shell 级命中表 (`shellHits_`), 点击经 `handleShellHit` →
-  `toggleFullAuth()` 处理; 未渲染该行 (Info tab 未激活) 时不会占用点击区域 (见 §2.3)。
+  `toggleAccessPolicy()` 处理; 未渲染该行 (Info tab 未激活) 时不会占用点击区域 (见 §2.3)。
 - 路径一律以 **UTF-8** 显示 (`utilxx_base::pathToUtf8Generic`): Windows 下
   `std::filesystem::path::string()` 返回本地代码页, 中文目录会显示为乱码。
 

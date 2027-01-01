@@ -78,7 +78,7 @@
 
 ### 3.2 安全级别
 
-- `local`：只接受本机来源，即本机用户。例：`app.stop`、`app.log`、`permission.set_full_auth`、
+- `local`：只接受本机来源，即本机用户。例：`app.stop`、`app.log`、`permission.set_access_policy`、
   `lan.token.issue`、`interrupt.respond`、`lan.send`；
   插件来源不算本机用户，默认同样拒绝；确实需要开放给插件的命令在声明里显式打开
   `allowPluginLocal`；
@@ -368,8 +368,9 @@ Windows 写 `HKCU\Software\Classes\agentxx`，只占当前用户；Linux 写
 - 直接调用不等连接应答：输入受理与压缩结束经会话运行时上的本地等待项 `LocalReplyTicket`，
   本轮结束经轮次等待队列 `turnWaiters_`，在本轮结果发布时唤醒，不再每 100 毫秒轮询；
 - `AgentEndpoint` 提供 agent 级直接服务：`listSessions` / `renameSession` / `addModel` /
-  `removeModel` / `setFullAuthorized` / `modelListSnapshot` / `currentModelOf` /
-  `hasPermissionMiddleware` / `permissionStateSnapshot`；`HostEndpoint` 提供 `agentInfos` /
+  `removeModel` / `setAccessPolicy` / `sessionAccessPolicy` / `effectiveAccessPolicy` /
+  `modelListSnapshot` / `currentModelOf` / `hasPermissionMiddleware` / `permissionStateSnapshot`；
+  `HostEndpoint` 提供 `agentInfos` /
   `sessionCount` 与会话事件观察者 `addSessionEventObserver` / `removeSessionEventObserver`；
 - 命令按 `(agentId, sessionId)` 寻址：缺省 `agentId` 取 host 端点里 `primary=true` 的根，
   也就是内置根 `root`；缺省 `sessionId` 取控制面的默认会话；会话运行时由 host 端点按需创建，
@@ -378,7 +379,8 @@ Windows 写 `HKCU\Software\Classes\agentxx`，只占当前用户；Linux 写
   `session` 参数，空时取控制面默认会话；命令参数表里没有 `sessionId` 或用来选会话的 `id`。
   `ControlCommands` 取目标会话分三个入口：`resolveSession` 必须已有会话，用在 `session.*` /
   `input.cancel` / `input.queue.*` / `async.list` / `interrupt.*`；`resolveSessionIfAny`
-  有就用、没选会话也能执行，用在 `model.list` / `model.add` / `model.remove` / `permission.*`；
+  有就用、没选会话也能执行，用在 `model.list` / `model.add` / `model.remove` /
+  `permission.set_access_policy`；`permission.get_state` 只取根端点 (`resolveAgentEndpoint`)；
   `resolveOrCreateSession` 只在 `input.send` 还没有会话时新建 `sess-<hex>` 并记为默认会话；
 - 会话事件，包括增量、轮次结果、中断询问与过期、上下文统计，由 host 端点在每次会话推送时调用观察者
   回调，控制面据此转给 `/cli/stream` 的订阅者，不经任何连接；
@@ -387,6 +389,17 @@ Windows 写 `HKCU\Software\Classes\agentxx`，只占当前用户；Linux 写
 
 控制面实例挂在 host 上：`ControlPlane::create(host, cfg)` 经 `AgentHost::setControlPlane` 登记，
 `AgentHost::controlPlane()` 取回；各形态不再各自传控制器解析函数。
+
+### 7.1 权限与授权策略命令
+
+`permission.*` 直接调 `AgentEndpoint` 的权限方法，不编线协议消息：
+
+| 命令 | 参数 | `data` |
+|---|---|---|
+| `permission.get_state` | `sessionId?` | 根默认 `accessPolicy`、`available`；带 `sessionId` 时另有 `sessionId`、`sessionAccessPolicy` (`ask` / `allow` / `deny` / `inherit`，无覆盖为 `inherit`) 与 `effectiveAccessPolicy` |
+| `permission.set_access_policy` | `accessPolicy` (必填)、`sessionId?` | `accessPolicy` (根默认)；带 `sessionId` 时改或清 (`inherit`) 该会话覆盖，根默认不变 |
+
+没有权限中间件的根上 `permission.get_state` 回 `available=false` (按 `ask`), `permission.set_access_policy` 按失败交回 (错误文本说明权限中间件未加载)。
 
 ## 8. 三种形态
 

@@ -16,8 +16,7 @@
 
 ## 状态
 
-- 规划中（2027-01-01）：方案已与用户确认（含删字段、删配置键、埋点 id 调整），见
-  [plan.md](plan.md)，可按 §3 开始实施。
+- 已完成：按 [plan.md](plan.md) §3 的 6 步实施完毕，实施记录与验证结果见 [work.md](work.md)。
 
 ## 范围
 
@@ -78,4 +77,12 @@
 
 ## 结论
 
-- 尚未实施；方案已与用户确认（2027-01-01），按 plan.md §3 的 6 步开始。
+- 已完成 `AccessPolicy`（`ask` / `allow` / `deny`）统一授权策略：权限组按根共享、授权策略按会话
+  从创建者继承、控制命令 / FFI / 线协议可设置与清除会话覆盖、会话移除时清理残留条目。
+- 已新增功能埋点 `agentxx.agent.interrupt` 处理链，并在策略为 `ask` 的权限询问与中断询问中先走
+  处理链，没人决定再交给界面；旧的 `AsyncInterruptPolicy`、固定应答器与配置键
+  `async_work.interrupt_policy` 已删除。
+- 验证：Linux debug 构建通过，全量 `agentxx_test --log-level warn` 通过（56446 passed, 0 failed,
+  5 skipped），`lean_check.sh` 与 `state_machine` 通过，`boundaries` / `config_keys` /
+  `wire_schema` 通过。
+- 偏离计划：`access_policy.h` 放在 `agentxx/base/`；验证只在 Linux/WSL 跑过。

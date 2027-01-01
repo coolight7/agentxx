@@ -95,6 +95,11 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
   `CodeAgent` 在它基础上加编程工具与中间件。
 - `AgentContext`，见 `agentxx/agent/context.h`：每个 agent 的上下文，挂会话、工具、插件管理器、
   事件中心、功能埋点、统计数据。
+- `PermissionGroupState`，见 `agentxx/middlewares/permission_group.h`：一个根一份的权限状态
+  （规则表、权限模式、根默认授权策略、会话覆盖与创建者关系），派生 agent 共用；授权策略
+  `AccessPolicy`（`ask` / `allow` / `deny`）按会话解析，运行期设置入口是控制命令与 FFI 的
+  `permission.set_access_policy`；需要询问时先走功能埋点 `agentxx.agent.interrupt`，再经会话
+  总线问界面。
 - `AgentHost`，见 `agentxx/agent/agent_host.h`：进程级管理对象，持有插件管理器、模型注册表、
   后台任务管理器，并管理多个根 agent。
 - `HostEndpoint` / `AgentEndpoint` / `SessionRuntime`，见 `agentxx/agent/io/host_endpoint.h`：

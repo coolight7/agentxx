@@ -309,8 +309,8 @@ pass `sessionId` in `args`; `session.switch` is the exception).
 | `context.get` | `tail?` (last N messages only) | `reply` | 10s | `{messages[]}`; without `tail` the whole context is returned |
 | `context.view_page` | `beforeIndex?` / `count?` | `reply` | 10s | `{startIndex, totalCount, messages[]}` |
 | `components.get` | – | `reply` | 10s | `{notifications[]}`; still fetched automatically at startup (→ `EVENT_COMPONENTS`) |
-| `permission.get_state` | – | `local` | – | `{fullAuth, available}`; read from the `permission_state` push cached in the endpoint |
-| `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` is the **effective** state; missing permission middleware → `error.name:"no_permission_middleware"` |
+| `permission.get_state` | `sessionId?` | `local` | – | Without `sessionId`: `{accessPolicy, available}` read from the `permission_state` push cached in the endpoint; with `sessionId`: computed by the control command `permission.get_state`, always returns `{accessPolicy, available, sessionId, sessionAccessPolicy, effectiveAccessPolicy}` (`sessionAccessPolicy` is `inherit` without an override) |
+| `permission.set_access_policy` | `accessPolicy` / `sessionId?` | `reply` | 10s | Result `{accessPolicy}` is the root default after the change; with `sessionId` it sets or clears (`inherit`) the session override while the root default stays unchanged; missing permission middleware → `error.name:"no_permission_middleware"` |
 | `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; for cross-device attachment picking |
 | `interrupt.respond` | `interruptId` / `values` (object) / `canceled?` (boolean, true = cancel the whole form) | `reply` | 10s | Unknown/answered/expired interrupt → synchronous `code=-6`; server-side "not found" → `error.name:"interrupt_not_found"`; the interrupt view row is written and updated by the server |
 | `hosttool.register` | `tools[]` (same entries as `tool_register`) | `reply` | 10s | result `{registered[], failed[{name,error}]}` |
@@ -350,7 +350,7 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 | `EVENT_MODEL_INFO` | wire `model_list` or `model_info` JSON | Model state pushes: both `model_list` (per root: `models[]` + each model's multimodal `capabilities[]`) and `model_info` (per session: `currentModel`) arrive through this event; tell them apart by the JSON `type` |
 | `EVENT_COMPONENTS` | wire append_component_info JSON | Startup components (MCP/Skill/Memory/plugins) |
 | `EVENT_MESSAGE_QUEUE` | wire message_queue_update JSON | Pending-input queue changes `{sessionId, items[], state?}` |
-| `EVENT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | Full-authorization state **broadcast** |
+| `EVENT_PERMISSION_STATE` | `{"agentId","accessPolicy"}` | Access policy state **broadcast** (root default) |
 | `EVENT_INTERRUPT_REQUEST` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL interrupt (a new entry in the server pending interrupt list; the list is shared by all sessions and unique by `interruptId`); `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
 | `EVENT_INTERRUPT_EXPIRED` | `{"interruptId"}` | The interrupt left the pending list (handled/expired/canceled), cannot be answered anymore |
 | `EVENT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
@@ -493,8 +493,8 @@ cancel. Confirm submits the whole form; cancel cancels the interrupt request.
               {"kind":"gap"},
               {"kind":"control","id":"remember","control":"checkbox",
                "labelKey":"interrupt.remember","defaultValue":false},
-              {"kind":"control","id":"fullAuth","control":"checkbox",
-               "labelKey":"interrupt.fullAuth","defaultValue":false},
+              {"kind":"control","id":"allowAll","control":"checkbox",
+               "labelKey":"interrupt.allowAll","defaultValue":false},
               {"kind":"gap"},
               {"kind":"control","id":"decision","control":"buttons",
                "options":[{"value":"true","labelKey":"interrupt.allow"},

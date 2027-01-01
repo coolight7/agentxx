@@ -139,7 +139,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
 
 | Middleware | Function |
 |---|---|
-| **PermissionMiddleware** | Tool execution authorization via EventBus requesting user decisions (HITL). Filesystem rules use longest-prefix matching with `*` wildcard support: rules on `/data/projects` apply to all nested children with fallback to parent chain rules (see `XXRouter::get`'s `prefix_fallback`). Default behavior governed by YAML `permission.mode` (Ask = ALLOW in workDir + INTERRUPT elsewhere / AllAsk = all INTERRUPT / Pass = all ALLOW / Deny = all DENY). Whitelists always allow; blacklists always deny (blacklists take priority on collision); `noRuleOperator` provides final fallback. Clients can select "remember this choice": the permission card is rendered from a declarative UI descriptor (see [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) and the preset template `preset::permissionCard`); the checkbox value is returned as `values.remember` in the interrupt result and the permission handler registers the path rule on the agent side (the client holds no permission semantics). |
+| **PermissionMiddleware** | Tool execution authorization (access policy, permission group ownership and session inheritance are described in the next subsection), via EventBus requesting user decisions (HITL). Filesystem rules use longest-prefix matching with `*` wildcard support: rules on `/data/projects` apply to all nested children with fallback to parent chain rules (see `XXRouter::get`'s `prefix_fallback`). Default behavior governed by YAML `permission.mode` (Ask = ALLOW in workDir + INTERRUPT elsewhere / AllAsk = all INTERRUPT / Pass = all ALLOW / Deny = all DENY). Whitelists always allow; blacklists always deny (blacklists take priority on collision); `noRuleOperator` provides final fallback. Clients can select "remember this choice": the permission card is rendered from a declarative UI descriptor (see [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) and the preset template `preset::permissionCard`); the checkbox value is returned as `values.remember` in the interrupt result and the permission handler registers the path rule on the agent side (the client holds no permission semantics). |
 | **SkillMiddleware** | Progressive discovery and loading of skill definitions (`SKILL.md`). |
 | **MemoryFileMiddleware** | Reads and caches context memory files; content is appended to the end of the system message (stable prefix, so upstream KV/prefix caching can hit it). |
 | **SummarizationMiddleware** | Token tracking and automatic context compaction, preventing model window overflow. |
@@ -147,6 +147,39 @@ Stacked middleware architecture intercepting execution before and after Graph no
 | **AgentHost** | Process-level agent host: Registers root agent and subagents as equal peers (`AgentNode`), spawning independent agents for subagent execution, serving `service.subagent` on both root and child global buses (flattening nested and root delegations into identical paths), routing inter-agent messages via `HostBus`, and handling lifecycle cleanup. It holds three process-wide services: `AsyncWorkService` (`async_work_service.h`, owns `AsyncWorkManager` in `async_work.h`: per-queue FIFO + quota; no global or nesting-depth limit), `SessionClaims` (`session_claims.h`: session store root and per-session exclusivity) and `HostMessaging` (`host_messaging.h`: local mailboxes and the A2A bridge). |
 | **EventBridge** | Translates internal GraphEngine events into strongly-typed EventBus events. |
 | **LogPrint** | Debug logging middleware (conditionally compiled, log levels controlled by configuration). |
+
+#### Permission Decision and Access Policy (`AccessPolicy`)
+
+Permission state belongs to the **root agent**: one `PermissionGroupState`
+(`agentxx/middlewares/permission_group.h`) per root, shared by all sessions and derived agents under it.
+It holds the rule tables (whitelist, blacklist, remembered choices), permission mode, root default
+access policy, session isolation boundaries and decision generations. A derived agent attaches to the
+creator's group before `init` instead of copying it, so a rule remembered in any session or a change of
+the root default takes effect for the whole root immediately. Independent permission control means a
+separate root agent with its own group.
+
+The access policy is `ask` (default) / `allow` / `deny`, resolved per session: the session's own
+override → its creator session's override → ... → the root default. A subagent starts without an
+override (inherits the creator session); the request field `access_policy` writes an override, and at
+runtime the control command `permission.set_access_policy`, FFI `permission.set_access_policy` or the
+wire message `permission_set` (with `sessionId`) sets or clears (`inherit`) a session override.
+
+- `ask`: evaluate the rule tables and `permission.mode`; when an ask is needed, first ask the
+  `agentxx.agent.interrupt` feature point chain (implementations answer
+  `{decision: "allow"|"deny", reason?}`); without a decision the ask goes to the session bus and UI;
+- `allow`: allow everything after the config deny paths and worktree isolation checks (the rule tables
+  do not take part); permission asks are allowed and interrupt asks resume with an empty result (the
+  former full authorization);
+- `deny`: any ask is denied directly while existing allow rules still allow; interrupt asks are canceled.
+
+Path decision order: worktree isolation write deny → config deny path → session effective policy
+`allow` → rule table → `noRuleOperator` when nothing matched → when the result is still an ask and the
+session effective policy is `deny`, turn it into deny. Clients only show and toggle the root default
+(sidebar button with the three states); session overrides have no UI. When a session is removed (idle
+reclaim, destroy, root unmount, one-off derived session finish, training evaluation cleanup), its
+effective-policy entry, creator relation, isolation boundary and decision generation are cleared. The
+old `AsyncInterruptPolicy`, `installAsyncInterruptResponders` and config key
+`async_work.interrupt_policy` are removed.
 
 ### Event System
 
@@ -330,8 +363,9 @@ Parent Agent LLM calls agentxx_agent_run {agent_type?, agentSessionId?, message,
   → derived config makeSubagentConfig(full()): inherits creator plugins / tools / MCP / Skill / Memory,
       toolWhitelist = creator tools, summarization on, session storage follows the creator session's
       store switch (shared sessions root, session files sit next to main sessions), work dir and worktree follow the
-      creator session, permission runtime state (remembered rules / full auth / session isolation) is
-      copied from the creator, model pinned per model.use.subagent
+      creator session, the derived agent shares the creator's permission group (rule tables, permission
+      mode and root default access policy are one copy; the access policy is inherited along the creator
+      session and the worktree session isolation is copied by session id), model pinned per model.use.subagent
   → interrupts and permissions: responders are registered on the session's own bus; asks go to the
       AgentHost pending interrupt table (same table as the main session: writes the Tip into the source
       session, pushes the full pending list, the client answers by agentId + sessionId + interruptId;
@@ -392,10 +426,10 @@ Internal caller (context compaction, ...) sends RequestSubagentBatch / service.s
           (`tools: []` / `toolExecutionDisabled`) skip plugin mounting even then
       → work dir and permission inheritance: the subagent work dir takes the parent session's
         effective work dir (worktree binding > session work dir override > agent config;
-        background tasks use the spec.workDir snapshot taken at submit); after init the subagent
-        copies the parent permission middleware runtime state (remembered rule history, config
-        deny paths, default action, full-auth state, parent worktree session isolation; see
-        PermissionMiddlewareHandle::inheritRuntimeStateFrom)
+        background tasks use the spec.workDir snapshot taken at submit); the derived agent shares
+        the creator's permission group (rule tables, permission mode and root default access
+        policy are one copy; the access policy is inherited along the creator session and the
+        worktree session isolation is copied under the child session id)
       → after construction the host serves service.subagent on the subagent's global bus
         (mirroring attachRoot on a root bus): nested delegations use the same path
       → HITL bubbling: the subagent session shares the parent session bus (not the parent IO
@@ -454,7 +488,7 @@ Internal caller (context compaction, ...) sends RequestSubagentBatch / service.s
   - Session level: `user_input` / `cancel` / `select_model` / `interrupt_response` / `interrupt_and_run_next` / `clear_message_queue` / `remove_queue_item` / `get_context` / `compact_context` / `get_view_messages` / `list_dir`; pushes `delta` / `sync` / `turn_result` / `context_stats` / `model_info` / `queue_update` / `session_title` / `async_works`; server-initiated request `host_tool_call`
 - Host level: the `pending_interrupts` push (the full list of pending interrupts of all sessions, with a revision number; sent first after the handshake and broadcast to every connection on any change); the `interrupt_response` request is addressed by `agentId` + `sessionId` + `interruptId` in the pending interrupt table
   - Queue management: the active turn's queue is kept per session by the server and synced via `queue_update`. Clients can remove one item (`remove_queue_item`), clear the queue (`clear_message_queue`) or interrupt the current turn to run the queue head immediately (`interrupt_and_run_next`). Plugin events are forwarded as-is via `plugin_data` (agent→client downlink) / `plugin_data_up` (client→agent uplink).
-  - Request data lives in `reply.data` (codec: `replyData*ToJson` / `replyData*FromJson`): `session_focus` → `{workDir, title}`; `select_model` → `{model}`; `user_input` → `{status, delivery, itemId?, reason?, detail?}` (`status=rejected` makes `ok=false`, `reason` is an `InputRejectReason`); `list_sessions` → `{sessions[], totalCount, hasMore, totalBytes}` (the request carries `kinds`; each item carries `kind` / `agentType` / `creatorSessionId`); `rename_session` → `{title}`; `model_add` / `model_remove` → `{name}`; `permission_set` → `{fullAuth}`; `host_tool_register` → `{registered[], failed[]}`; `host_tool_unregister` → `{removed[]}`; `get_append_component_info` → `{notifications[]}`; `get_context` → `{messages[]}`; `get_view_messages` → `{startIndex, totalCount, messages[]}`; `list_dir` → `{currentDir, parentDir, entries[]}`.
+  - Request data lives in `reply.data` (codec: `replyData*ToJson` / `replyData*FromJson`): `session_focus` → `{workDir, title}`; `select_model` → `{model}`; `user_input` → `{status, delivery, itemId?, reason?, detail?}` (`status=rejected` makes `ok=false`, `reason` is an `InputRejectReason`); `list_sessions` → `{sessions[], totalCount, hasMore, totalBytes}` (the request carries `kinds`; each item carries `kind` / `agentType` / `creatorSessionId`); `rename_session` → `{title}`; `model_add` / `model_remove` → `{name}`; `permission_set` → `{accessPolicy}`; `host_tool_register` → `{registered[], failed[]}`; `host_tool_unregister` → `{removed[]}`; `get_append_component_info` → `{notifications[]}`; `get_context` → `{messages[]}`; `get_view_messages` → `{startIndex, totalCount, messages[]}`; `list_dir` → `{currentDir, parentDir, entries[]}`.
 - **Client-registered tools (reverse calls)**: the client registers/unregisters local tools via `host_tool_register` / `host_tool_unregister` (name/description/JSON Schema/timeout). When the model calls such a tool, the server picks a connection that registered it and sends `host_tool_call{agentId, sessionId, name, argsJson, timeoutSec, requestId}`; the client executes it and answers `reply{requestId, ok, data: {result}}` or `ok=false` (`reason=tool_failed`). On the server side it joins the tool dispatcher as a `HostTool` (`agentxx/tools/host_tool.h`). FFI external tools use the same structures (see [ffi.md](ffi.md)).
 - **Uplink Multimodal Attachments**: `user_input.attachments` carries the attachment list (fields in [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)); the server validates size (image 10MB / audio 25MB / video 50MB) and count (<=5 per message) before accepting, and rejects oversize input with a `reply` (`ok=false`, `data.status="rejected"`, `data.reason="attachment_too_large"|"too_many_attachments"`, `reason=invalid_args`). An attachment's `dataUrl` is used as-is; when only `pathOrUrl` is given (a server-side file picked on another device) the server reads and encodes it itself.
 - **Attachment format handling lives in plugins**: the core only reads a local file into Base64, filters by the model switches (`image_input` and friends) and writes the reason for a skipped attachment into the text the model sees. Format checks and conversions belong to the plugin implementation of the `agentxx.agent.media.prepare` point (`agentxx_mediaxx` uses ffmpeg to turn bmp/tiff into png and ogg/flac/m4a into mp3). Without a plugin the attachment is sent as-is with the type and MIME derived from its extension (the upstream may reject it; see [implementation-notes.md](implementation-notes.md) section 12). Attachments already stored in old sessions are no longer repaired automatically.
@@ -553,7 +587,7 @@ Internal caller (context compaction, ...) sends RequestSubagentBatch / service.s
     The "Update" group holds the "check on startup" switch and a "check now" item; the "Other" group holds a "keybinds"
     item showing the number of registered keybinds and opening a read-only list modal.
   - Info sidebar footer (three lines): work directory line (`{dir} [ authorization button ] {abs path}` — the button shows and
-    toggles the current "fully authorized / ask" state; the state belongs to the agent-side permission middleware and the
+    toggles the root default access policy `ask` / `allow` / `deny`; the state belongs to the agent-side permission group and the
     client only mirrors it: initial value from the handshake/query, corrected by server broadcasts), an
     `Agentxx <version> · connection` line, and (when a newer release exists) an update notice line that copies the release URL.
   - Update check (optional): queries the GitHub Release three seconds after startup (`/releases/latest`, reading the 302
@@ -1556,8 +1590,8 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │                                    │
   │←── model_list {models[], capabilities[]} ─│ Per root (re-pushed on select/add/remove; sent when the root is first focused)
   │←── model_info {currentModel} ──────│ Per session (when the current model changes)
-  │←── permission_state {fullAuth} ────│ Per root (broadcast on change; sent when the root is first focused)
-  │──── permission_set {fullAuth, requestId} →│ Sets and broadcasts the new state → reply (data:{fullAuth})
+  │←── permission_state {agentId, accessPolicy} ─│ Per root (broadcast on change; sent when the root is first focused)
+  │──── permission_set {agentId, sessionId?, accessPolicy, requestId} →│ Sets the root default or a session override, broadcasts the new state → reply (data:{accessPolicy})
   │                                    │
   │──── get_append_component_info {agentId, requestId} →│ Queries Plugin/MCP/Skill/Memory component info
   │←── reply {data:{notifications[]}} ─│

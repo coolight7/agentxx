@@ -373,7 +373,7 @@ provided on both sides), is not counted in those 20.
 | IID | Version | Capability |
 |---|---|---|
 | `agentxx_agent_tools` | 3 | `register_tool/unregister_tool`, `call_tool_async` (cross-plugin invocation; completion guaranteed posted to the IO thread; cancel goes through `agentxx.cancel.op_cancel`). v3: success is expressed by the final result status, the text carries no `[Error]` prefix. |
-| `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (the tool provider declares its own limits) + `check_paths` (batched three-state path check, never asks/interrupts). |
+| `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (the tool provider declares its own limits) + `check_paths` (batched three-state path check, never asks/interrupts; follows the session effective access policy and the root-shared permission group, see §8.2 of the Chinese doc). |
 | `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (async since v4; v6 removed the `scope` parameter, so they read and write the session's own store by `session_id` + `ns`, see §8.1.3 of the Chinese doc) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). v7 appended `get_session_temp_dir(agent, session_id)` (the session temp directory `{system temp}/agentxx/{session id}/`; the path is built, never created) and set the baseline to that member's offset, so older plugins keep loading. v8 appended seven session control members — `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (session list with kind filter and paging, focus tracking, input delivery, cancel one turn, state query, create or continue an agent session); `MIN_VERSION` and the baseline stay unchanged and readers must gate them with `interfaceHas` (see §8.1.1 of the Chinese doc). The current IID is `agentxx_agent_session3` (v1 after the reset, v3 now): the store belongs to the session, removing the parameter changed the signature, so the table got a new IID and a reset version/struct size, and plugins using the shared store must be rebuilt. |
 | `agentxx_agent_model` | 2 | `get_config(agent)` (the agent's main model and related config JSON). |
 | `agentxx_agent_prompt` | 3 | `get_prompt/set_prompt` (host prompt read/write) + `get_tool_prompt(tool_name)` (per-tool prompt config JSON `{depict, args}`, host-level; moved here from the framework table in v3). |
@@ -442,6 +442,17 @@ declare, register and invoke capabilities.
 > which a 10MB image exceeds as Base64). An implementation writes its intermediate files below the
 > session temp directory it reads via `get_session_temp_dir` (see §11 below), so they are cleaned up
 > with the session.
+>
+> The interrupt chain `agentxx.agent.interrupt` (`agentxx/feature/points_interrupt.h`) is evaluated
+> when the session effective access policy is `ask` and a permission or interrupt ask is about to
+> reach the UI. The request has public fields `sessionId` / `agentName`, permission fields
+> `toolName` / `category` / `target` / `argumentsJson`, and interrupt fields `interruptNode` /
+> `interruptValue` / `handleName` / `interruptArgsJson` / `resultId` (empty fields are omitted).
+> Answer `{"decision":"allow"|"deny","reason":"..."}`: `allow` grants the permission ask and resumes
+> an interrupt ask with `{}`; `deny` refuses the permission ask and cancels the interrupt ask
+> (`{"__Canceled__":true}`). Return an empty string or `null` for "no opinion" so the next
+> implementation or the UI decides; the chain is evaluated on the root registry, so an
+> implementation mounted on the root sees asks from derived sessions under the same root.
 >
 > - `agentxx.system_usage` (`agentxx_system_monitor`): snapshot of the current system load.
 >   `method` does not branch (by convention `query`), arguments are ignored. **Registered on

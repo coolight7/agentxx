@@ -44,15 +44,24 @@
 单目标判定由 `PermissionMiddlewareHandle::explainTarget` 完成，依次为：
 
 1. **worktree 会话隔离**：绑定了 worktree 的会话，对主检出子树的写操作直接拒绝，读不受限；
-2. **配置显式拒绝**：`permission.blacklist` / `permissionDenyPaths`，无论是否完全授权，始终拒绝且不询问；
-3. **完全授权**：用户在询问卡片里勾选，或客户端用 `permission_set` 切换，此时允许；
+2. **配置显式拒绝**：`permission.blacklist` / `permissionDenyPaths`，无论会话的有效授权策略是什么，始终拒绝且不询问；
+3. **会话有效授权策略为 `allow`**：允许，规则表不参与；
 4. **规则表命中**：按最长前缀匹配，规则来自 `permission.whitelist`、记住的选择与工作目录规则；
-5. **回退**：按 `noRuleOperator` 处理，取值由 `permission.mode` 决定：`ask` / `all_ask` 询问，`pass` 允许，`deny` 拒绝。
+5. **回退**：按 `noRuleOperator` 处理，取值由 `permission.mode` 决定：`ask` / `all_ask` 询问，`pass` 允许，`deny` 拒绝；
+6. **会话有效授权策略为 `deny`**：上一步结果仍需要询问时改判拒绝。
+
+授权策略 `AccessPolicy` 取值为 `ask` / `allow` / `deny`，按会话解析：会话自己的覆盖 → 创建者会话
+的覆盖 → … → 根默认。权限状态（规则表、权限模式、根默认授权策略与会话覆盖）按根 agent 一份，
+同一根下的会话与派生 agent 共用（`PermissionGroupState`）；需要独立权限控制时另起一个根 agent。
+
+策略为 `ask` 且需要询问时，先问功能埋点 `agentxx.agent.interrupt` 的处理链：实现回答 `allow` /
+`deny` 就直接按该结论作答（不写规则表、不发总线），没人决定再经会话总线交给界面。
 
 `permission.mode` 的默认值 `ask` 表示"当前会话工作目录内允许读写，其他路径询问用户"。
 
 **判定理由** `PermissionReason`：每一步都同时给出理由与命中的规则、目标，理由取值有工作区隔离、
-配置拒绝、完全授权、命中规则、未命中按默认、未解析。日志与拒绝文本共用同一份说明，
+配置拒绝、授权策略允许 (`AccessAllow`)、授权策略拒绝 (`AccessDeny`)、命中规则、未命中按默认、未解析。
+日志与拒绝文本共用同一份说明，
 拒绝时工具结果形如 `[Permission denied] blocked by configuration deny rule [target: ...]`，
 避免"同一路径在两处得到不同解释"。
 
@@ -100,10 +109,10 @@
 |---|---|---|
 | `permission.mode` | YAML | 未命中规则时的默认动作，取值为 ask / all_ask / pass / deny。 |
 | `permission.whitelist.list` | YAML | 始终放行的路径，按最长前缀匹配，支持 `*`。 |
-| `permission.blacklist.list` | YAML | 始终拒绝的路径；**优先于完全授权**，用于"绝不触碰"的目录。 |
+| `permission.blacklist.list` | YAML | 始终拒绝的路径；**优先于授权策略 `allow`**，用于"绝不触碰"的目录。 |
 | `worktree.enable` | YAML | 开启后模型可创建 git worktree；绑定后写操作被限制在该 worktree 子树内。 |
 | `plugin.list[].path` | YAML | 插件动态库路径：**加载即信任**，只配置自己验证过的插件。 |
-| 完全授权 | 运行时内存 | 询问卡片勾选或客户端切换；进程退出即失效，不持久化。 |
+| 授权策略 | 运行时内存 | 根默认 (询问卡片勾选、客户端或命令切换) 与会话覆盖 (创建请求、命令或 FFI 设置)；进程退出即失效，不持久化。 |
 | 记住的选择 | 运行时内存 | 同一次运行内同目标不再询问；不写盘，重启后重新询问。 |
 
 工作目录 `work_dir` 同时是权限判定的默认放行范围和相对路径解析基准，因此它决定

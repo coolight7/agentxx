@@ -91,8 +91,11 @@ It returns `content` / `thinking` / `tool_calls` as an SSE stream based on the r
   `BaseAgent::initMiddleware` / `CodeAgent::initMiddleware`; middlewares' tool calls are collected
   automatically by `initMiddlewareTools`.
 - **Permissions**: filesystem permissions use longest-prefix matching (`utilxx::XXRouter`) plus `*`
-  wildcards in `PermissionMiddlewareHandle`; the default rule comes from `permission.mode`. A new
-  controlled resource needs an ask category and must go through the `service.permission` topic.
+  wildcards in `PermissionMiddlewareHandle`; the default rule comes from `permission.mode`.
+  Permission state is shared per root in `PermissionGroupState`, and the access policy (`ask` /
+  `allow` / `deny`) is resolved per session along the creator chain. When an ask is needed the
+  `agentxx.agent.interrupt` feature point chain is consulted first, then the `service.permission`
+  topic. A new controlled resource needs an ask category.
   Plugins declare the permission limits of their own tools after registering them
   (`agentxx.agent.permission` interface table, with scope and target arguments); tools without a
   declaration do not take part in permission decisions.

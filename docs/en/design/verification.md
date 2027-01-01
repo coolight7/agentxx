@@ -97,17 +97,22 @@ copied into concurrent batches, so it cannot hold move-only tokens.
 
 ### 2.2.1 Permission policy `PolicyModule`
 
-`PermissionMiddlewareHandle` (`agent/lib/include/agentxx/middlewares/permission.h`) holds one
-`verify::PolicyModule`: 16 modes by default, at most 256:
+`PermissionGroupState` (`agent/lib/include/agentxx/middlewares/permission_group.h`, one per
+root and shared by derived agents) holds one `verify::PolicyModule`: 16 modes by default, at
+most 256:
 
 - the constructor registers built-in mode 0 (decides by the rule table); after
-  `setFilesystemPermission` records rules it calls `remember_rule`; `setFullAuthorized(true)`
-  first gets a source through `resolve_ask`, then calls `set_full_auth(source)`, and `false`
-  calls `disable_full_auth`; `inheritRuntimeStateFrom` replays rules and calls `remember_rule`,
-  and redoes the full-authorization with its own source when the parent context is fully
-  authorized;
+  `setFilesystemPermission` records rules it calls `remember_rule`; a root default access
+  policy change calls `set_access(PolicyAccess)` (`Ask` / `Allow` / `Deny`); session overrides
+  and inheritance resolution live in the permission group, not in the model;
+- runtime checks: after a root default change the model access policy is compared
+  (`verifyPolicyAccess`); path verification (`verifyPathVerdict`) passes the session effective
+  access policy to `check_path`;
 - `checkToolPermission` calls `decide(Allow)` when it allows (the decision is bound to the
   policy generation); it no longer writes `approvedTargets_`;
+- the model no longer has `fullAuth` / `resolvedAsk` or the `resolve_ask` / `set_full_auth` /
+  `disable_full_auth` operations; they became the `access` field and `set_access`; the rule
+  replay in `inheritRuntimeStateFrom` is removed (derived agents share the permission group);
 - removed: `approvedTargets_`, `ApprovedTargets`, `reverifyApprovedTargets`, `ReverifyResult`,
   `approvedTargetsKey`, `reverifyServerId_`, and the event bus topics
   `Topic::PermissionReverify` / `RequestPermissionReverify` / `RespPermissionReverify`.
@@ -131,7 +136,9 @@ call; cancel and interrupt are rethrown as usual.
   generation and clears the interrupt slot), then `resolve_interrupt(requestId, epoch)`; a code
   other than `Ok` (a late answer after cancel) only logs, the resume value is not written back;
 - `RespInterrupt` gains `requestId` / `epoch` (the responder echoes them back unchanged);
-  `SessionIO::registerSessionBus` and `installAsyncInterruptResponders` echo them as well;
+  `SessionIO::registerSessionBus` echoes them as well; when the access policy is `allow` /
+  `deny` or the `agentxx.agent.interrupt` chain decides, `accessPolicyAnswer` /
+  `askInterruptChain` answer directly without the bus responder;
 - the runner calls `resolve_interrupt` with the request's own id and epoch, so a responder
   that leaves the echo at 0 (a server registered directly in tests) is accepted too.
 
@@ -348,7 +355,7 @@ Invariants and monotonicity (`Reach.lean`):
 |---|---|---|
 | `Session` | while `stepOpen` is true a turn is active; while `inboxClaimed > 0` a claim is open. Second group `Inv2`: `turnEpoch ≤ writerEpoch`; `pending = true` iff `0 < pendingCount`; `callsSettled ≤ callsDeclared`; while a claim is open the claim generation is greater than 0 | also `openSession` never lowers `writerEpoch` when it succeeds and `cancel` does not lower `writerEpoch`; unreachable conclusions `unreachable_step_open_without_turn`, `unreachable_claim_without_gen`, `unreachable_turnEpoch_gt`, `unreachable_pending_mismatch`; the counterexample `reachable_committed_gt_last_exists` shows that `committedSeq ≤ lastSeq` is not an invariant |
 | `Tool` | reuses `Inv` from `Tool.lean`: a slot's turn never exceeds the current turn, used slots satisfy `SlotInv` | `reachable_inv` applies `inv_*` per operation; `epoch` starts at 1 and only grows: `cancel_epoch_advances`, `cancel_epoch_mono`, the other 8 operations keep it (`*_epoch`), `reachable_epoch_ge_one`, unreachable conclusion `unreachable_epoch_zero` |
-| `Policy` | when `fullAuth = true`, `resolvedAsk` records some ask id; `decisionGen ≤ policyGen` | generations only grow: `registerMode_gen_mono`, `unregisterMode_gen_mono`, `setMode_policyGen_mono`, `resolveAsk_policyGen`, `setFullAuth_policyGen_mono`, `disableFullAuth_policyGen_mono`, `rememberRule_policyGen_mono`, `decide_policyGen`; unreachable conclusion `unreachable_decisionGen_gt` |
+| `Policy` | `decisionGen ≤ policyGen` | generations only grow: `registerMode_gen_mono`, `unregisterMode_gen_mono`, `setMode_policyGen_mono`, `setAccess_policyGen_mono`, `rememberRule_policyGen_mono`, `decide_policyGen`; unreachable conclusion `unreachable_decisionGen_gt` |
 | `Task` | a pruned task is in a final state (`TaskTable.RecordOk`) | reuses `*_recordOk` from `TableOps.lean` |
 | `Event` | `wait = .none` or `defined = true`; a record never defined stays at `ev = open`, `owner = 0`, `publishMask = 0` | unreachable conclusions `unreachable_wait_without_defined`, `unreachable_owner_of_undefined` |
 | `Extension` | after the cleanup receipt the mount is released (`cleanupReceipt = true → mnt = .released`); a mount that is not idle has a generation greater than 0; leases never exist on an idle mount | also `beginMount_gen_mono`: `gen` only grows; unreachable conclusions `unreachable_mount_without_gen`, `unreachable_leases_on_idle` |

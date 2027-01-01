@@ -13,8 +13,8 @@
 - [x] 第 2 步：对外状态与切换入口改成授权策略
 - [x] 第 3 步：替换旧中断策略与询问入口
 - [x] 第 4 步：中断处理链（功能埋点）
-- [ ] 第 5 步：运行时设置入口、会话清理与插件参数
-- [ ] 第 6 步：文档、生成物与整体验证
+- [x] 第 5 步：运行时设置入口、会话清理与插件参数
+- [x] 第 6 步：文档、生成物与整体验证
 
 ## 第 1 步：授权策略类型、权限组共享状态与会话继承
 
@@ -156,10 +156,48 @@
 
 ## 第 6 步：文档、生成物与整体验证
 
-未开始。
+已完成。
+
+- 中文文档：
+  - `docs/zh-cn/design/index.md`：新增“权限判定与授权策略”一节（权限组按根共享、`AccessPolicy`
+    三值、按会话继承、判定顺序、`agentxx.agent.interrupt` 处理链、会话移除清理、旧中断策略与
+    配置键已删除）；同步中间件表、worktree 继承、派生流程、线协议应答数据与权限序图、TUI 侧栏；
+  - `docs/zh-cn/design/events.md`：删旧 `interrupt_policy` 说法，新增第 15 节（询问类总线事件：
+    按会话策略、处理链、`Topic::Permission` / `Topic::Interrupt`、`RespPermission.allowAll`、
+    授权策略事件 `Topic::PermissionAccessPolicy`）；
+  - `docs/zh-cn/design/configuration.md`：运行期安全状态改为授权策略，删
+    `async_work.interrupt_policy`，权限状态来源改为 `permission.get_state` /
+    `permission.set_access_policy`；
+  - `docs/zh-cn/design/control-plane.md`：例命令改名，新增 §7.1 权限与授权策略命令表（参数与
+    `data` 字段）；
+  - `docs/zh-cn/design/ffi.md`：`permission.get_state` / `permission.set_access_policy` 参数与返回、
+    `EVENT_PERMISSION_STATE` 载荷、权限卡片控件 id `allowAll`；
+  - `docs/zh-cn/design/plugins.md`：`run_agent_session` 参数（加 `access_policy`，删
+    `permission_allow_json` / `permission_deny_json`）、权限声明与 `check_paths` 语义、
+    `asyncWork` 配置键、§21.4 功能埋点清单与 `agentxx.agent.interrupt` 载荷要点；
+  - `docs/zh-cn/design/security.md`：判定顺序（会话有效授权策略、`deny` 改判、处理链）与配置语义；
+  - `docs/zh-cn/design/tui.md`：三态授权按钮、状态归属与切换行为；
+  - `docs/zh-cn/design/verification.md`：`PolicyModule` 字段/操作/定理与 `Policy` 不变量表；
+  - `docs/zh-cn/design/roadmap.md`、`docs/zh-cn/develop.md`：权限相关表述同步。
+- 英文文档（已有对应页的章节同步）：`docs/en/design/{index,configuration,ffi,plugins,security,verification}.md`、
+  `docs/en/develop.md`（events / control-plane / tui 仅有中文页）。
+- `AGENTS.md`：关键类型加 `PermissionGroupState` 说明与处理链入口。
+- FFI 示例：`agent/example/ffi/dart` 的 `events.dart` / `agent_client.dart` / `repl.dart` /
+  `README.md` / `smoke_check.dart` 与 `agent/ffi/dart/lib/agentxx_ffi_bindings.dart` 注释改为
+  `accessPolicy` 与 `permission.set_access_policy`（`/auth` 接受 `ask|allow|deny`，兼容 `on/off`）。
+- 生成物：`config_keys`(208)、`wire_schema`(1080)、`boundaries`(26) 通过，配置键与线协议文档
+  无新差异；`bash agent/script/lean_check.sh` 通过，状态机向量无变化。
+- 全量验证：
+  - 构建：`AGENTXX_BUILD_PARALLEL=8 AGENTXX_SKIP_AUTO_DEPS=1 bash agent/script/linux_debug_build.sh` 通过；
+  - 全量测试：`./agent/build/linux-debug/exec/agentxx_test --log-level warn` →
+    `passed=56446 failed=0 skipped=5`（跳过项为 `screen_capture` / `text_selection` / `http` /
+    `plugins` 里的平台相关用例）；
+  - 受检：`lean_check.sh` 编译通过并重生成向量，`state_machine`(7770) 通过。
+- 提交：`8a569fdb`（第 1-3 步）、`03eb3c18`（第 4 步）、`4fdb7876`（第 5 步）、本步骤一个提交。
 
 ## 遗留事项
 
-- 第 6 步（文档与整体验证）待做。
 - 偏离计划：`access_policy.h` 放在 `agentxx/base/`（不在 `agentxx/agent/`），因为 `boundaries`
   规则 18 不允许 `event -> agent`。
+- 验证只在 Linux/WSL 跑过，未跑 Windows 的 `windows_debug_build.bat`。
+- 英文文档仅同步已有页面的章节，没有新增 `events.md` / `control-plane.md` / `tui.md` 的英文版。

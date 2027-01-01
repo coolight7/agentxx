@@ -61,19 +61,30 @@ A single-target decision (`PermissionMiddlewareHandle::explainTarget`) runs in t
 1. **worktree session isolation**: a session bound to a worktree rejects writes to the main checkout
    subtree (reads are not restricted);
 2. **explicit configuration deny** (`permission.blacklist` / `permissionDenyPaths`): always denied and
-   never asked, even with full authorization;
-3. **full authorization** (checked on the permission card, or toggled by the client via
-   `permission_set`): allowed;
+   never asked, whatever the effective access policy of the session is;
+3. **session effective access policy is `allow`**: allowed, the rule table does not take part;
 4. **rule table match**: longest prefix match (`permission.whitelist`, remembered choices, working
    directory rules);
 5. **fallback**: `noRuleOperator` (decided by `permission.mode`: `ask`/`all_ask` → ask, `pass` →
-   allow, `deny` → deny).
+   allow, `deny` → deny);
+6. **session effective access policy is `deny`**: when step 5 still asks, turn it into deny.
+
+The access policy `AccessPolicy` is `ask` / `allow` / `deny`, resolved per session: the session's own
+override → its creator session's override → ... → the root default. Permission state (rule tables,
+permission mode, root default access policy and session overrides) is one copy per root agent and
+shared by the sessions and derived agents under it (`PermissionGroupState`); independent permission
+control means a separate root agent.
+
+When the policy is `ask` and an ask is needed, the `agentxx.agent.interrupt` feature point chain is
+consulted first: an implementation answering `allow` / `deny` decides the ask directly (no rule is
+written, no bus request is sent); without a decision the ask goes through the session bus to the UI.
 
 The default `permission.mode` is `ask`, which means "reads and writes inside the current session
 working directory are allowed, other paths ask the user".
 
 **Reason reporting** (`PermissionReason`): every step also produces a reason (workspace isolation /
-configuration deny / full authorization / rule hit / default / unresolved) together with the matching
+configuration deny / access policy allow (`AccessAllow`) / access policy deny (`AccessDeny`) / rule hit /
+default / unresolved) together with the matching
 rule and target. Logs and denial text share the same explanation (a denial looks like
 `[Permission denied] blocked by configuration deny rule [target: ...]`), so the same path is not
 explained differently in two places.
@@ -125,10 +136,10 @@ on nested directories.
 |---|---|---|
 | `permission.mode` | YAML | Default action when no rule matches (ask / all_ask / pass / deny). |
 | `permission.whitelist.list` | YAML | Paths that are always allowed (longest prefix match, `*` supported). |
-| `permission.blacklist.list` | YAML | Paths that are always denied; it **takes priority over full authorization** and is meant for directories that must never be touched. |
+| `permission.blacklist.list` | YAML | Paths that are always denied; it **takes priority over access policy `allow`** and is meant for directories that must never be touched. |
 | `worktree.enable` | YAML | When enabled the model can create git worktrees; once bound, writes are limited to that worktree subtree. |
 | `plugin.list[].path` | YAML | Plugin dynamic library path: **loading means trusting**. Configure only plugins you verified yourself. |
-| Full authorization | runtime (memory) | Checked on the permission card or toggled in the client; it disappears when the process exits and is never persisted. |
+| Access policy | runtime (memory) | Root default (permission card, client or command) and session overrides (creation request, command or FFI); it disappears when the process exits and is never persisted. |
 | Remembered choices | runtime (memory) | The same target is not asked again during this run; nothing is written to disk, so a restart asks again. |
 
 The working directory (`work_dir`) is both the default allowed range for permission decisions and the

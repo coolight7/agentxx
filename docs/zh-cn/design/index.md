@@ -164,9 +164,9 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   execute_command 插件同语义 —— 会话绑定后两个插件的路径基准即时切换
 - **子代理继承**: AgentHost 派生子代理时把父会话当前生效的工作目录写入子代理
   配置 (worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir; worktree
-  绑定时另带 `overrides.inheritedWorktreePath` 标记), 并继承父会话所在 agent 的运行时
-  权限状态 (记住的选择、完全授权、会话隔离边界), 其 permission Ask 默认
-  规则/全部工具链自动落入同一工作目录
+  绑定时另带 `overrides.inheritedWorktreePath` 标记), 并共用父会话的权限组 (规则表与
+  根默认授权策略同一份, 授权策略沿创建者会话继承, worktree 会话隔离边界按会话 id 复制
+  一条), 其 permission Ask 默认规则/全部工具链自动落入同一工作目录
 - **生命周期**: worktree 始终保留 (keep 策略), 不随会话结束删除; remove 操作
   经双层脏检查 (未提交变更/未跟踪文件/未合并提交, 无上游时回退统计分支全部提交),
   有工作成果时拒绝并提醒先 commit, 仅 force=true 可强制删除
@@ -180,7 +180,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 
 | 中间件 | 功能 |
 |--------|------|
-| **PermissionMiddleware** | 工具调用权限控制，经事件总线向用户请求授权 (HIL)。**工具权限限制由工具来源方声明**: 插件在注册工具后经 `agentxx_agent_permission` 接口表声明 (作用域 读/写、目标参数名、目标类型 路径/文本/无, 见 [plugins.md](plugins.md) §8)，未声明的工具不参与权限判定 (直接放行)；中间件内不再硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归中间件所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
+| **PermissionMiddleware** | 工具调用权限控制 (授权策略、权限组归属与会话继承见下一节)，经事件总线向用户请求授权 (HIL)。**工具权限限制由工具来源方声明**: 插件在注册工具后经 `agentxx_agent_permission` 接口表声明 (作用域 读/写、目标参数名、目标类型 路径/文本/无, 见 [plugins.md](plugins.md) §8)，未声明的工具不参与权限判定 (直接放行)；中间件内不再硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归权限组所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
@@ -188,6 +188,32 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | **AgentHost** | 进程级 agent 主程序: 主 agent 与子代理平等注册 (AgentNode), 派生独立 agent 运行子代理, 在根与每个子代理的全局总线上 serve service.subagent (委派扁平化: 嵌套委派与根委派同路径), HostBus 跨 agent 消息路由, 生命周期回收 |
 | **EventBridge** | 将 GraphEngine 事件翻译为 EventBus 强类型事件 |
 | **LogPrint** | 调试日志输出中间件 (条件编译，按配置控制日志级别) |
+
+#### 权限判定与授权策略 (`AccessPolicy`)
+
+权限状态按**根 agent** 一份, 由 `PermissionGroupState` (`agentxx/middlewares/permission_group.h`) 保存,
+同一根下的会话与派生 agent 共用这一份: 规则表 (白名单、黑名单、记住的选择)、权限模式、根默认
+授权策略、会话隔离边界与判定代次都在里面。派生 agent 在 `init` 前就接入创建者的权限组, 不再
+复制; 任一会话“记住本次选择”写的规则或根默认授权策略的改动对整个根立即生效。需要独立权限控制时
+另起一个根 agent (自带一份权限组)。
+
+授权策略取值 `ask` (默认) / `allow` / `deny`, 按会话解析: 会话自己的覆盖 → 创建者会话的覆盖 → …
+→ 根默认。子代理创建时默认不写覆盖 (继承创建者会话), 也可经请求字段 `access_policy` 写入覆盖;
+运行时用控制命令 `permission.set_access_policy`、FFI `permission.set_access_policy` 或线协议
+`permission_set` 设置 (带 `sessionId`) 或清掉 (`inherit`) 某个会话的覆盖。
+
+- `ask`: 按规则表与 `permission.mode` 判定; 需要询问时先问功能埋点 `agentxx.agent.interrupt`
+  的处理链 (实现回答 `{decision: "allow"|"deny", reason?}`), 没有实现给出值再经会话总线交给界面;
+- `allow`: 配置拒绝路径与工作区隔离拒绝之后一律允许, 规则表不参与; 权限询问按允许处理, 中断
+  询问按已处理、空结果继续 (原“完全授权”);
+- `deny`: 需要询问的场合直接拒绝, 规则表已有的允许规则仍然允许; 中断询问按取消处理。
+
+路径判定顺序: 工作区隔离写拒绝 → 配置拒绝路径 → 会话有效策略为 `allow` → 规则表命中 →
+未命中按 `noRuleOperator` → 结果需要询问且会话有效策略为 `deny` 时改判拒绝。客户端只显示和
+切换根默认策略 (侧栏按钮 `ask` / `allow` / `deny` 三态), 会话覆盖不提供界面。会话移除 (空闲回收、
+销毁、根卸载、一次性派生会话结束、训练评估会话清理) 时清掉该会话在权限组里的覆盖、创建者关系、
+隔离边界与判定代次。旧的 `AsyncInterruptPolicy`、固定应答器 `installAsyncInterruptResponders`
+与配置键 `async_work.interrupt_policy` 已删除。
 
 ### 事件系统
 
@@ -556,8 +582,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
         - 模型在创建时按 model.use.subagent 固定
         - 独立 AgentNode (独立 AgentContext / engine / 中间件栈), 与主 agent 平等
       → 工作目录与权限继承: work_dir 取父会话当前生效的工作目录 (worktree 绑定 >
-        会话工作目录覆写 > agent 配置); 权限运行时状态复制父代理 (注册过的规则历史、
-        配置拒绝路径、默认动作、完全授权状态、worktree 会话隔离边界)
+        会话工作目录覆写 > agent 配置); 派生 agent 共用创建者的权限组 (规则表、权限模式与
+        根默认授权策略同一份, 授权策略按会话沿创建者继承), worktree 会话隔离边界按会话 id
+        抄到子会话
       → 子代理构造完成后, 主程序在其全局总线上 serve service.subagent
         (与根 agent 总线 attachRoot 挂接对称): 嵌套委派与根委派完全同路径
       → HIL 冒泡: 子代理会话共享父会话总线 (不共享父会话 IO 端点);
@@ -666,7 +693,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     `InputRejectReason`；`list_sessions` 回 `{sessions[], totalCount, hasMore, totalBytes}` (请求带
     `kinds`，列表项带 `kind` / `agentType` / `creatorSessionId`)；
     `rename_session` 回 `{title}`；`model_add` / `model_remove` 回 `{name}`；`permission_set` 回
-    `{fullAuth}`；`host_tool_register` 回 `{registered[], failed[]}`；`host_tool_unregister` 回
+    `{accessPolicy}` (根默认策略)；`host_tool_register` 回 `{registered[], failed[]}`；`host_tool_unregister` 回
     `{removed[]}`；`get_append_component_info` 回 `{notifications[]}`；`get_context` 回
     `{messages[]}`；`get_view_messages` 回 `{startIndex, totalCount, messages[]}`；`list_dir` 回
     `{currentDir, parentDir, entries[]}`
@@ -915,7 +942,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (选中项自动滚入视口, 滚轮 = 上/下移动选中项); "更新"组含「启动时检查更新」开关与
     「检查更新」条目, "其他"组含「快捷键」条目 (显示已注册条数, 激活后打开只读列表弹窗)
   - Info 侧边栏底部三行: 工作目录行 (`{目录名} [ 授权按钮 ] {绝对路径}`, 授权按钮显示
-    当前"完全授权 / 询问授权"状态并可点击切换; 状态属 agent 侧权限中间件, 客户端只持镜像,
+    当前根默认授权策略 `ask` / `allow` / `deny` 并可点击切换; 状态属 agent 侧权限组, 客户端只持镜像,
     握手/查询取初值、服务端变更广播校准)、`Agentxx <版本> · 连接方式` 行、发现新版本时的
     更新提示行 (点击复制发布页链接)
   - Logs 侧边栏底部两行: 当前会话 session-id 行 (`Session <id>`, 点击复制到系统剪贴板 ——
@@ -2299,8 +2326,8 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │                                    │
   │←── model_list {models[], capabilities[]} ─│ 按根推送 (选模型/增删模型后重推; 首次关注该根时补)
   │←── model_info {currentModel} ──────│ 按会话推送 (当前模型变更时)
-  │←── permission_state {fullAuth} ────│ 按根推送 (状态变更广播; 首次关注该根时补)
-  │──── permission_set {fullAuth, requestId} →│ 切换并广播新状态 → reply (data:{fullAuth})
+  │←── permission_state {agentId, accessPolicy} ─│ 按根推送 (状态变更广播; 首次关注该根时补)
+  │──── permission_set {agentId, sessionId?, accessPolicy, requestId} →│ 改根默认或会话覆盖, 广播新状态 → reply (data:{accessPolicy})
   │                                    │
   │──── get_append_component_info {agentId, requestId} →│ 查询 Plugin/MCP/Skill/Memory 组件加载信息
   │←── reply {data:{notifications[]}} ─│

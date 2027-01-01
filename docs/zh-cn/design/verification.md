@@ -89,15 +89,19 @@ Lean 里已证明的性质，见 `Tool.lean`：
 
 ### 2.2.1 权限策略 `PolicyModule`
 
-`PermissionMiddlewareHandle` 定义在 `agent/lib/include/agentxx/middlewares/permission.h`，
-它持一份 `verify::PolicyModule`，默认 16 个模式，上限 256：
+`PermissionGroupState`（定义在 `agent/lib/include/agentxx/middlewares/permission_group.h`，
+一个根一份，派生 agent 共用）持一份 `verify::PolicyModule`，默认 16 个模式，上限 256：
 
 - 构造时登记内置模式 0，按规则表判定；`setFilesystemPermission` 记完规则后调
-  `remember_rule`；`setFullAuthorized(true)` 先用一次 `resolve_ask` 取得来源，再
-  `set_full_auth(source)`，`false` 调 `disable_full_auth`；`inheritRuntimeStateFrom`
-  重放规则后补 `remember_rule`，父上下文完全授权时用自有来源重做一遍；
+  `remember_rule`；根默认授权策略变化时调 `set_access(PolicyAccess)`（`Ask` / `Allow` /
+  `Deny`）；会话覆盖与继承解析在权限组里做，不在模型内；
+- 运行时核对：改根默认后比对模型里的授权策略（`verifyPolicyAccess`）；路径核对
+  （`verifyPathVerdict`）传入会话的有效授权策略调 `check_path`；
 - `checkToolPermission` 允许时调 `decide(Allow)`，判定与策略代次绑定，不再写
   `approvedTargets_`；
+- 模型不再有 `fullAuth` / `resolvedAsk` 与 `resolve_ask` / `set_full_auth` /
+  `disable_full_auth` 操作，改为 `access` 字段与 `set_access`；删掉 `inheritRuntimeStateFrom`
+  的规则复制（派生共享权限组，不再重放规则）；
 - 删除的内容：`approvedTargets_`、`ApprovedTargets`、`reverifyApprovedTargets`、
   `ReverifyResult`、`approvedTargetsKey`、`reverifyServerId_`，以及事件总线上的
   `Topic::PermissionReverify` / `RequestPermissionReverify` / `RespPermissionReverify`。
@@ -119,8 +123,9 @@ Lean 里已证明的性质，见 `Tool.lean`：
 - 应答回来后如果取消令牌已置位，先 `cancel()`，推进代次并清掉中断位置，再
   `resolve_interrupt(requestId, epoch)`；判定码不是 `Ok` 时只记日志，这种情况是取消后的迟到
   应答，不写回 resume 值；
-- `RespInterrupt` 新增 `requestId` / `epoch`，应答者原样回显；`SessionIO::registerSessionBus` 与
-  `installAsyncInterruptResponders` 已同步回显；
+- `RespInterrupt` 新增 `requestId` / `epoch`，应答者原样回显；`SessionIO::registerSessionBus` 已同步回显；
+  授权策略为 `allow` / `deny` 或处理链 `agentxx.agent.interrupt` 给出决定时，回答由
+  `accessPolicyAnswer` / `askInterruptChain` 直接给出，不经过总线应答者；
 - 请求方按自己的 `requestId` / `epoch` 调 `resolve_interrupt`，不要求应答者回显；
   测试里直接 `registerServer` 的应答者回显为 0 也照常受理。
 
@@ -303,7 +308,7 @@ Lean 里已证明的性质，见 `Tool.lean`：
 |---|---|---|
 | `Session` | `stepOpen` 开着时轮次一定在进行；`inboxClaimed > 0` 时认领一定开着。第二组 `Inv2`：`turnEpoch ≤ writerEpoch`；`pending = true` 与 `0 < pendingCount` 等价；`callsSettled ≤ callsDeclared`；认领开着时认领代次大于 0 | 另证 `openSession` 成功后 `writerEpoch` 不小于原来、`cancel` 使 `writerEpoch` 不减；不可达结论 `unreachable_step_open_without_turn`、`unreachable_claim_without_gen`、`unreachable_turnEpoch_gt`、`unreachable_pending_mismatch`；反例 `reachable_committed_gt_last_exists` 说明 `committedSeq ≤ lastSeq` 不是不变量 |
 | `Tool` | 复用 `Tool.lean` 的 `Inv`：位置轮次不超过当前轮次，在用的位置满足 `SlotInv` | `reachable_inv` 逐操作使用 `inv_*`；`epoch` 初始为 1 且只增，见 `cancel_epoch_advances`、`cancel_epoch_mono`，其余 8 个操作由 `*_epoch` 保持它不变；另有 `reachable_epoch_ge_one` 与不可达结论 `unreachable_epoch_zero` |
-| `Policy` | `fullAuth = true` 时 `resolvedAsk` 一定记着某个询问编号；`decisionGen ≤ policyGen` | 代次只增：`registerMode_gen_mono`、`unregisterMode_gen_mono`、`setMode_policyGen_mono`、`resolveAsk_policyGen`、`setFullAuth_policyGen_mono`、`disableFullAuth_policyGen_mono`、`rememberRule_policyGen_mono`、`decide_policyGen`；不可达结论 `unreachable_decisionGen_gt` |
+| `Policy` | `decisionGen ≤ policyGen` | 代次只增：`registerMode_gen_mono`、`unregisterMode_gen_mono`、`setMode_policyGen_mono`、`setAccess_policyGen_mono`、`rememberRule_policyGen_mono`、`decide_policyGen`；不可达结论 `unreachable_decisionGen_gt` |
 | `Task` | 已回收的任务一定在终态，见 `TaskTable.RecordOk` | 复用 `TableOps.lean` 的 `*_recordOk` |
 | `Event` | `wait = .none` 或 `defined = true`；没有登记过的记录一定处于 `ev = open`、`owner = 0`、`publishMask = 0` | 不可达结论 `unreachable_wait_without_defined`、`unreachable_owner_of_undefined` |
 | `Extension` | 收到清理应答之后挂载一定处于已释放，即 `cleanupReceipt = true → mnt = .released`；挂载不是闲置时挂载代次大于 0；有租约时挂载不是闲置 | 另证 `beginMount_gen_mono`：`gen` 只增；不可达结论 `unreachable_mount_without_gen`、`unreachable_leases_on_idle` |

@@ -444,9 +444,9 @@ status: value
   不新建、不覆盖；关停/回滚只关闭自己创建的 hub。于是子代理 `agentxx_async_emit` 发的值
   父会话能等, 嵌套沿用最外层那一份；不同根各自一份, 内置根与外部挂载根都是, 事件名与
   记录按根隔离；
-- **中断策略**：后台工具任务没有自己的会话，权限只在**提交时**按目标工具判定一次，
-  HIL 中断不回弹给界面。配置键 `async_work.interrupt_policy` 与 `AsyncInterruptPolicy`
-  仍留在配置与代码里（给按请求创建的 agent 会话用），后台工具任务不再读它；
+- **授权策略**：后台工具任务没有自己的会话，权限只在**提交时**按目标工具判定一次，
+  执行层带入创建者会话 id，判定按该会话的有效授权策略（`AccessPolicy`）走；
+  运行中的 HIL 中断不回弹给界面。会话询问的处理链与授权策略见第 15 节；
 - **后台任务不写会话库**：任务没有自己的会话；要跑 agent 会话用 `agentxx_agent_run`
   （结果带会话 id，把它作为 `agentSessionId` 再传就是同一个会话的下一轮）或插件的
   `run_agent_session`。一次性子代理（上下文压缩等内部委派，`spawnBatch` → `spawnOneTask`）
@@ -649,7 +649,7 @@ status: value
   原计划把它们改成"spec → `EventWaitSpec`"的参数转换，本轮没做, C ABI 与插件写法不变,
   纯内部调整，需要单独一轮改动加回归；
 - **后台任务没有自己的会话，人工介入只在提交时**：权限只在**提交时**按目标工具判定一次,
-  运行中的 HIL 中断不回弹；配置键 `async_work.interrupt_policy` 仍能加载，工具任务不再读它；
+  运行中的 HIL 中断不回弹；授权策略与询问处理链按会话生效，详见第 15 节；
 - **模型侧不再能等任意事件/建定时器**：早期 `watch` 与 `after_ms`/`every_ms` 已删。
   插件订阅走接口表，模型只需要 `agentxx_async_await {id}`；以后需要“事件订阅”类异步内容时，
   在 `agentxx_async_run` 上扩展目标, 用工具名指代, 如子代理、事件订阅等；
@@ -669,3 +669,30 @@ status: value
 
 `event_delivery` / `event_subagent` 每个用例都起一次本地模拟 LLM 服务，单模块耗时十几秒，
 属预期。
+
+## 15. 询问类总线事件 (权限与中断)
+
+权限询问与中断询问走 `EventBus` 的请求-应答主题, 不经过事件中心; 两者共用同一套判定入口
+(`permission_group.h` 的 `accessPolicyAnswer` 与 `askInterruptChain`):
+
+1. **按会话取有效授权策略** (`AccessPolicy`: `ask` / `allow` / `deny`):
+   - `allow`: 权限询问按允许作答; 中断询问按已处理、空结果 `{}` 继续;
+   - `deny`: 权限询问按拒绝作答; 中断询问按取消作答 (`{"__Canceled__":true}`);
+   - 两者都不向总线发请求。
+2. **策略为 `ask` 时问功能埋点 `agentxx.agent.interrupt`**: 在根的注册表上求值, 请求字段见
+   [plugins.md](plugins.md) §21.4; 回答 `{decision:"allow"|"deny"}` 时直接按该结果作答
+   (不写规则表, 不发总线)。
+3. **仍没有决定时发会话总线请求**: 权限询问走 `Topic::Permission`
+   (`service.permission`, `RequestPermission` / `RespPermission`), 中断询问走
+   `Topic::Interrupt` (`service.interrupt`, `RequestInterrupt` / `RespInterrupt`);
+   会话运行时注册的应答器 (SessionIO) 把它变成界面上的待处理中断。
+
+`RespPermission` 字段: `decision` (`Allow` / `Deny`)、`remember` (把这次选择记成规则)、
+`allowAll` (把根默认授权策略切成 `allow`, 原 `fullAuth`)。`RequestAgentRun.accessPolicy`
+(空 = 继承创建者会话) 与线协议 `WireSetAccessPolicy{agentId, sessionId?, accessPolicy}`
+使用同一份 `AccessPolicy` 取值; 会话覆盖存在根共享的 `PermissionGroupState` 里, 会话移除时
+清掉。
+
+授权策略变化事件: 根默认变化时向根总线发 `Topic::PermissionAccessPolicy`
+(`agentxx.agent.service.permission.access_policy`), 载荷 `EventAccessPolicyChanged{accessPolicy}`;
+`AgentEndpoint` 订阅后向所有连接广播 `permission_state{agentId, accessPolicy}`。
