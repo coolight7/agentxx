@@ -1306,6 +1306,13 @@ asio::awaitable<void> test_oversized_injected_input_offload() {
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->ackCount() >= 1;
     }));
+    // 等第一个请求真的发到模拟器后再发注入: 受理应答比 modelcall 早, 若不等,
+    // 两条注入可能落在第一次 modelcall 的边界之前, 跟着第一个请求一起走 ——
+    // 那样第二个请求里就没有 inject 了 (用例断言的是注入跟着下一次请求走)。
+    // 模拟器对每个响应有 250ms 延迟, 收到第一个请求后立即发, 时间充裕。
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return g_da_sim_request_count.load() >= 1;
+    }));
 
     // 超长 next-step (写权威上下文) + 超长 inject (只进本次请求)
     std::string longStep;
