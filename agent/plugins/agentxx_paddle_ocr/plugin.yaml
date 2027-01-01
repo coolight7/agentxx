@@ -1,8 +1,10 @@
 name: agentxx_paddle_ocr
-version: 1.0.0
-description: "Local PaddleOCR OCR: PP-OCRv6 text detection and recognition with ONNX Runtime in the plugin process (tool paddle_ocr; capability plugin.agentxx_paddle_ocr.ocr)"
+version: 1.1.0
+description: "Local OCR front end: the paddle_ocr tool and the ocr capability; inference runs in the agentxx_ggml plugin (paddle-ocr engine)"
 entry: libagentxx_paddle_ocr.so
-depends:
+# 推理在 agentxx_ggml 插件的 paddle-ocr 引擎里: 没装 ggml 时本插件仍加载, 调用时报告缺少能力
+optional_depends:
+  - agentxx_ggml
 sides: [agent, client] # 双端插件: 工具只在 agent 侧, ocr 能力两端都登记
 interfaces:
   require:

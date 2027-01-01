@@ -1,15 +1,12 @@
-/// agentxx_paddle_ocr —— 本地 PaddleOCR 文字识别插件
+/// agentxx_paddle_ocr —— 本地 OCR 的薄前端
 ///
-/// 提供:
-/// - 工具 `paddle_ocr`: 识别本地图片文字, 可保留段落结构并按 markdown 输出;
-/// - 能力 `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 供主程序或其他插件调用
-///   (能力与端无关: agent / client 两端入口都登记它)。
+/// 提供：
+/// - 工具 `paddle_ocr`：识别本地图片文字，可保留段落结构并按 markdown 输出；
+/// - 能力 `plugin.agentxx_paddle_ocr.ocr`：同一次识别，供主程序或其他插件调用。
 ///
-/// 后端只有 PP-OCRv6 (检测 + 识别), 链接 ONNX Runtime 在本进程内推理。
-/// 方向分类、版面、表格、公式、去扭曲都是可选阶段: 配置里给了对应模型路径才启用。
-/// 识别在插件自己的线程上排队执行, 模型常驻, 空闲超时后释放内存。
-///
-/// 配置来自插件参数 (yaml `plugin.list[].args`), 每 agent 的挂载参数可覆盖。
+/// 推理在 agentxx_ggml 插件里（模型与阈值都配在它的 OCR 模型分段里），
+/// 本插件只经能力 `plugin.agentxx_ggml.paddle_ocr` 调它，再把结果整理成文字 / markdown。
+/// 配置只留「传给 ggml 的模型名」与「等多久」，旧的模型 / 阈值参数会提示已搬走。
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/api/plugin_guard.h"
@@ -17,11 +14,10 @@
 
 #include "ocr_config.h"
 #include "ocr_service.h"
-#include "ocr_worker.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -36,10 +32,13 @@ constexpr std::string_view kPluginName = "agentxx_paddle_ocr";
 constexpr std::string_view kToolName   = "paddle_ocr";
 constexpr std::string_view kCapability = "ocr";
 
+/// 真正做推理的能力（agentxx_ggml 插件的 OCR 能力）
+constexpr std::string_view kGgmlOcrCapability = "plugin.agentxx_ggml.paddle_ocr";
+
 constexpr std::string_view kToolDepict
-    = "OCR a local image file with PP-OCRv6 and return the text. Detects text lines, "
-      "recognizes them, and keeps line/paragraph structure. Optional layout, table and "
-      "formula stages start only when their model paths are configured.";
+    = "OCR a local image file and return the text. Detects text lines, recognizes them, and "
+      "keeps line/paragraph structure. The inference runs in the agentxx_ggml plugin; layout, "
+      "orientation, unwarp and table stages are used when they are configured there.";
 
 constexpr std::string_view kImageDesc
     = "Local image file (PNG/JPG/BMP/WebP/GIF). Relative paths are resolved against the "
@@ -57,24 +56,20 @@ constexpr std::string_view kWithBoxesDesc
     = "Default `false`. When `true`, append a JSON object with the detected regions and "
       "text lines (with pixel bounding boxes) for diagnostics.";
 
-/// 插件实例状态 (多实例约定: 状态只放这里; agent / client 两端各有一份)
+/// 插件实例状态（多实例约定：状态只放这里；agent / client 两端各有一份）
 struct PaddleOcrInstance {
-    std::mutex                 configMutex;
-    OcrConfig                  config;
-    std::unique_ptr<OcrWorker> worker;
+    std::mutex configMutex;
+    OcrConfig  config;
 };
 
-/// agent 侧上下文: 除状态外还提供工具 / 权限注册
+/// agent 侧上下文：除状态外还提供工具 / 权限注册
 struct PaddleOcrCtx : public PluginBase, public PaddleOcrInstance {};
 
-/// client 侧上下文: 只登记能力 (工具留在 agent 侧)
+/// client 侧上下文：只登记能力（工具留在 agent 侧）
 struct PaddleOcrClientCtx : public ClientPluginBase, public PaddleOcrInstance {};
 
-CancelCheck makeCancelCheck(const PluginxxCancelToken* token) {
-    return [token]() {
-        return token != nullptr && token->is_requested != nullptr
-               && token->is_requested(token) != 0;
-    };
+bool tokenCanceled(const PluginxxCancelToken* token) {
+    return token != nullptr && token->is_requested != nullptr && token->is_requested(token) != 0;
 }
 
 template<typename Ctx>
@@ -83,7 +78,7 @@ OcrConfig snapshotConfig(Ctx& ctx) {
     return ctx.config;
 }
 
-/// 把参数读成请求; 两种命名都接受 (工具用下划线, 能力用驼峰)
+/// 把参数读成请求；两种命名都接受（工具用下划线，能力用驼峰）
 OcrRequest parseRequest(std::string_view argsJson) {
     ArgReader reader(argsJson);
     OcrRequest request;
@@ -111,93 +106,166 @@ OcrRequest parseRequest(std::string_view argsJson) {
     return request;
 }
 
-/// 把任务交给工作线程并等结果; 工作线程不在时返回错误
-///
-/// - 提交前已经取消: 不再交任务, 直接回 canceled;
-/// - 等待时每 50ms 看一次取消与总超时 (`OcrConfig::taskTimeoutMs`, 0 = 不限),
-///   取消 / 超时后不再等结果 (任务由工作线程自己收尾, 结果无人接收也不会出错)。
-template<typename Ctx>
-OcrOutcome runOnWorker(Ctx& ctx, OcrTask task, const PluginxxCancelToken* cancel) {
-    OcrWorker* worker = ctx.worker.get();
-    if (worker == nullptr) {
-        OcrOutcome outcome;
-        outcome.error = "OCR worker is not running";
-        return outcome;
-    }
-    const CancelCheck isCanceled = makeCancelCheck(cancel);
-    if (isCanceled()) {
-        OcrOutcome outcome;
-        outcome.error = "canceled";
-        return outcome;
-    }
-    const int timeoutMs = task.config.taskTimeoutMs;
-    auto      promise   = std::make_shared<std::promise<OcrOutcome>>();
-    auto      future    = promise->get_future();
-    const bool queued   = worker->submit(std::move(task), [promise](OcrOutcome outcome) {
-        try {
-            promise->set_value(std::move(outcome));
-        } catch (...) {
-        }
-    });
-    if (!queued) {
-        OcrOutcome outcome;
-        outcome.error = "OCR worker is not running";
-        return outcome;
-    }
-    const auto startedAt = std::chrono::steady_clock::now();
-    for (;;) {
-        if (future.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
-            return future.get();
-        }
-        if (isCanceled()) {
-            OcrOutcome outcome;
-            outcome.error = "canceled";
-            return outcome;
-        }
-        if (timeoutMs > 0
-            && std::chrono::steady_clock::now() - startedAt
-                   >= std::chrono::milliseconds(timeoutMs)) {
-            OcrOutcome outcome;
-            outcome.error = "OCR task did not finish within " + std::to_string(timeoutMs) + " ms";
-            return outcome;
-        }
-    }
+std::filesystem::path pathFromUtf8(std::string_view text) {
+    return std::filesystem::path(
+        std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size())
+    );
 }
 
-/// 组一个任务: 图片在提交前解码, 推理在工作线程里做
-template<typename Ctx>
-OcrOutcome runRequest(
-    Ctx&                       ctx,
-    const OcrRequest&          request,
-    const PluginxxCancelToken* cancel
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+}
+
+/// 图片路径按会话工作目录补全（相对路径才处理）
+std::string resolveImagePath(const OcrRequest& request) {
+    std::filesystem::path image = pathFromUtf8(request.image);
+    if (image.is_absolute()) {
+        return pathToUtf8(image);
+    }
+    std::filesystem::path base = pathFromUtf8(request.workDir);
+    if (base.empty()) {
+        std::error_code code;
+        base = std::filesystem::current_path(code);
+        if (code) {
+            return pathToUtf8(image);
+        }
+    }
+    return pathToUtf8((base / image).lexically_normal());
+}
+
+/// 一次能力调用的等待状态
+struct PendingCapabilityCall {
+    std::mutex              mutex;
+    std::condition_variable cv;
+    bool                    done   = false;
+    int32_t                 status = PLUGINXX_OPERATOR_FAILED;
+    std::string             payload;
+};
+
+/// 同步调一次 ggml 的 OCR 能力并等结果（在工作池线程上用，这里会阻塞）
+///
+/// 能力调用本身是异步的（结果经回调交回）；等待期间每 50ms 看一次取消，取消后
+/// 不再等，回调稍后到达时只写进堆上的状态对象。结果与 `TableOpResult` 同形：
+/// `startError` 非空 = 没受理；否则看 `status` 与 `payload`。
+TableOpResult invokeGgmlOcr(
+    const PluginxxHost*                  host,
+    const PluginxxCapabilitiesInterface* caps,
+    std::string_view                     argsJson,
+    int                                  timeoutMs,
+    const PluginxxCancelToken*           cancel
 ) {
+    TableOpResult result;
+    if (caps == nullptr || caps->invoke_capability == nullptr) {
+        result.startError = "host lacks the capabilities interface";
+        return result;
+    }
+    auto  state  = std::make_shared<PendingCapabilityCall>();
+    auto* holder = new std::shared_ptr<PendingCapabilityCall>(state);
+    PluginxxString err{nullptr, 0};
+    auto idSv   = PluginStringView::from(kGgmlOcrCapability.data(), kGgmlOcrCapability.size());
+    auto argsSv = PluginStringView::from(argsJson.data(), argsJson.size());
+    auto* op    = caps->invoke_capability(
+        host,
+        nullptr,
+        &idSv,
+        &argsSv,
+        0,
+        timeoutMs,
+        [](void* ud, int32_t status, const PluginxxStringView* payload) {
+            auto* hp = static_cast<std::shared_ptr<PendingCapabilityCall>*>(ud);
+            auto  s  = *hp;
+            delete hp;
+            std::lock_guard<std::mutex> lock(s->mutex);
+            s->status = status;
+            if (payload != nullptr && payload->data != nullptr && payload->size > 0) {
+                s->payload.assign(payload->data, static_cast<size_t>(payload->size));
+            }
+            s->done = true;
+            s->cv.notify_all();
+        },
+        holder,
+        &err
+    );
+    if (op == nullptr) {
+        delete holder;
+        if (err.data != nullptr) {
+            result.startError.assign(err.data, static_cast<size_t>(err.size));
+        }
+        if (result.startError.empty()) {
+            result.startError = "capability invocation was not accepted";
+        }
+        if (err.data != nullptr) {
+            PluginString::free(host, &err);
+        }
+        return result;
+    }
+    if (err.data != nullptr) {
+        PluginString::free(host, &err);
+    }
+    std::unique_lock<std::mutex> lock(state->mutex);
+    while (!state->done) {
+        if (tokenCanceled(cancel)) {
+            result.status = PLUGINXX_OPERATOR_CANCELED;
+            result.payload.clear();
+            return result;
+        }
+        state->cv.wait_for(lock, std::chrono::milliseconds(50));
+    }
+    result.status  = state->status;
+    result.payload = state->payload;
+    return result;
+}
+
+/// 跑一次识别：校验图片路径 → 调 ggml 的 OCR 能力 → 解析并渲染结果
+template<typename Ctx>
+OcrOutcome runRequest(Ctx& ctx, const OcrRequest& request, const PluginxxCancelToken* cancel) {
+    OcrOutcome outcome;
     if (request.image.empty()) {
-        OcrOutcome outcome;
         outcome.error = "image is required";
         return outcome;
     }
-    const OcrConfig config   = snapshotConfig(ctx);
-    const std::string modelDir = resolveModelDir(config);
-    Image             image;
-    std::string       error;
-    if (!loadLocalImage(request.image, request.workDir, image, error)) {
-        OcrOutcome outcome;
-        outcome.error = error;
+    if (tokenCanceled(cancel)) {
+        outcome.error = "canceled";
         return outcome;
     }
-    OcrTask task;
-    task.config   = config;
-    task.modelDir = modelDir;
-    task.run      = [image, request, config, modelDir, cancel](OcrPipeline& pipeline) {
-        return pipeline.run(
-            image,
-            request,
-            config,
-            modelDir,
-            makeCancelCheck(cancel)
-        );
-    };
-    return runOnWorker(ctx, std::move(task), cancel);
+    const OcrConfig   config = snapshotConfig(ctx);
+    const std::string image  = resolveImagePath(request);
+    std::error_code   code;
+    if (!std::filesystem::exists(pathFromUtf8(image), code)) {
+        outcome.error = "image file not found: " + image;
+        return outcome;
+    }
+
+    utilxx_base::Json args = utilxx_base::Json::object();
+    args["image"]          = image;
+    if (!config.model.empty()) {
+        args["model"] = config.model;
+    }
+    const int timeoutMs = config.taskTimeoutMs > 0 ? config.taskTimeoutMs : 0;
+    const TableOpResult call = invokeGgmlOcr(
+        ctx.host,
+        ctx.iface.capabilities,
+        args.dump(),
+        timeoutMs,
+        cancel
+    );
+    if (!call.accepted()) {
+        outcome.error = "cannot call " + std::string{kGgmlOcrCapability} + ": " + call.startError;
+        return outcome;
+    }
+    if (!call.ok()) {
+        if (call.canceled() || tokenCanceled(cancel)) {
+            outcome.error = "canceled";
+        } else {
+            outcome.error = call.payload.empty() ? std::string{"OCR failed"} : call.payload;
+        }
+        return outcome;
+    }
+    if (!parseOcrResultJson(call.payload, request, outcome)) {
+        return outcome;
+    }
+    return outcome;
 }
 
 std::string errorJson(std::string_view message) {
@@ -207,14 +275,14 @@ std::string errorJson(std::string_view message) {
     return json.dump();
 }
 
-/// 能力实现: 读参数 → 识别 → 结果 JSON
+/// 能力实现：读参数 → 识别 → 结果 JSON
 template<typename Ctx>
 std::string runCapability(
     Ctx&                       ctx,
     std::string_view           payload,
     const PluginxxCancelToken* cancel
 ) {
-    OcrRequest request = parseRequest(payload);
+    const OcrRequest request = parseRequest(payload);
     if (request.image.empty()) {
         return errorJson("image is required");
     }
@@ -222,7 +290,7 @@ std::string runCapability(
     return ocrOutcomeToJson(outcome);
 }
 
-/// 启动阶段: 读参数、起工作线程、登记能力 (两端同形; client 侧只登记能力)
+/// 启动阶段：读参数、登记能力（两端同形；client 侧只登记能力）
 template<typename Ctx>
 static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     std::string rawArgs = co_await ctx.argsJsonAsync();
@@ -232,11 +300,12 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     if (!parseError.empty()) {
         ctx.log.warn(std::string{kPluginName} + ": " + parseError);
     }
-    // 旧版平铺写法不再生效, 启动时提示改成分组写法
-    if (const std::string legacy = legacyFlatArgs(rawArgs); !legacy.empty()) {
+    // 模型与阈值已经搬到 agentxx_ggml 的 OCR 模型分段，旧键只提示不生效
+    if (const std::string legacy = legacyArgsHint(rawArgs); !legacy.empty()) {
         ctx.log.warn(
             std::string{kPluginName}
-            + ": plugin args still use flat keys, they are ignored; move them into groups: "
+            + ": these plugin args moved to the agentxx_ggml plugin's ocr model section and are "
+              "ignored here: "
             + legacy
         );
     }
@@ -245,37 +314,9 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
         ctx.config = config;
     }
 
-    ctx.worker = std::make_unique<OcrWorker>();
-    std::string workerError;
-    if (!ctx.worker->start(workerError)) {
-        throw std::runtime_error(workerError);
-    }
-    ctx.worker->setLog([&ctx](std::string_view message) {
-        ctx.log.info(std::string{kPluginName} + ": " + std::string{message});
-    });
-
-    // 只做提示: 模型在第一次调用时加载, 启动阶段不占内存也不阻塞
-    if (config.ppocr.dir.empty()) {
-        ctx.log.warn(
-            std::string{kPluginName}
-            + ": ppocr.dir is not configured; set plugin args ppocr.dir to the folder "
-              "that contains ppocr_v6/ (and the optional layout/)"
-        );
-    }
-    std::string message = std::string{kPluginName} + ": model_dir="
-                          + (config.ppocr.dir.empty() ? std::string{"<not set>"}
-                                                      : config.ppocr.dir)
-                          + ", model_size=" + config.ppocr.size;
-    char        idle[64];
-    std::snprintf(
-        idle,
-        sizeof(idle),
-        ", idle_release_ms=%d",
-        config.idleReleaseMs
-    );
-    message += idle;
-    if (!config.layout.model.empty()) {
-        message += ", layout enabled";
+    std::string message = std::string{kPluginName} + ": inference runs in agentxx_ggml";
+    if (!config.model.empty()) {
+        message += ", model=" + config.model;
     }
     ctx.log.info(message);
 
@@ -285,10 +326,8 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
         co_await capabilityAsync(
             ctx,
             kCapability,
-            [](Ctx& c,
-               const PluginxxHost*,
-               std::string_view,
-               std::string_view payload) -> asio::awaitable<std::string> {
+            [](Ctx& c, const PluginxxHost*, std::string_view, std::string_view payload)
+                -> asio::awaitable<std::string> {
                 std::string body{payload};
                 co_return co_await offloadAsync(
                     c,
@@ -302,7 +341,7 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     co_return;
 }
 
-/// 挂载事务: 注册工具与权限声明
+/// 挂载事务：注册工具与权限声明
 static asio::awaitable<void>
     mountSetupAsync(PaddleOcrCtx& ctx, ScopeRef ref, std::shared_ptr<OcrConfig> config) {
     auto schema = (co_await schemaOfAsync(ctx, kToolName))
@@ -342,7 +381,7 @@ static asio::awaitable<void>
         )
     );
 
-    // 工具读取本地图片路径: 声明读作用域, 由主程序权限中间件决定是否询问
+    // 工具读取本地图片路径：声明读作用域，由主程序权限中间件决定是否询问
     auto permission = co_await registerReadPathPermissionAsync(ctx, ref, kToolName, "image");
     if (!permission.ok()) {
         ctx.log.info(
@@ -425,7 +464,6 @@ static void* mountEntry(
             std::string_view(spec->config_json.data, static_cast<size_t>(spec->config_json.size)),
             *config
         );
-        fillDefaultModelPaths(*config);
     }
     const AgentRef agentRef(*spec);
     ctx.spawn([later, agentRef, config](PaddleOcrCtx& c, OpCtl&) -> asio::awaitable<void> {
@@ -452,18 +490,8 @@ static void unmountEntry(
     return;
 }
 
-/// 停止工作线程 (它会释放模型; 两端 stop 共用)
-template<typename Ctx>
-static void stopOcrWorker(Ctx& ctx) {
-    if (ctx.worker) {
-        ctx.worker->stop();
-        ctx.worker.reset();
-    }
-}
-
-static void stopEntry(PaddleOcrCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    // 先停工作线程 (它会释放模型), 注册项由主程序按实例撤销
-    stopOcrWorker(ctx);
+static void stopEntry(PaddleOcrCtx&, const PluginxxOperatorNotify* notify, PluginxxString*) {
+    // 没有自管线程，注册项由主程序按实例撤销
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
     }
@@ -475,9 +503,9 @@ static void stopEntry(PaddleOcrCtx& ctx, const PluginxxOperatorNotify* notify, P
 AGENTXX_AGENT_PLUGIN_EXPORT(
     PaddleOcrCtx,
     "agentxx_paddle_ocr",
-    "1.0.0",
-    "Local PaddleOCR OCR with PP-OCRv6: text detection and recognition in-process "
-    "(tool paddle_ocr, capability ocr)",
+    "1.1.0",
+    "Local OCR front end: text detection and recognition with markdown output (tool paddle_ocr, "
+    "capability ocr); inference runs in the agentxx_ggml plugin",
     startEntry,
     stopEntry,
     mountEntry,
@@ -530,11 +558,10 @@ static void paddleOcrClientStart(
 }
 
 static void paddleOcrClientStop(
-    PaddleOcrClientCtx&           ctx,
+    PaddleOcrClientCtx&,
     const PluginxxOperatorNotify* notify,
     PluginxxString*
 ) {
-    stopOcrWorker(ctx);
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
     }
@@ -546,9 +573,9 @@ static void paddleOcrClientStop(
 AGENTXX_CLIENT_PLUGIN_EXPORT(
     PaddleOcrClientCtx,
     "agentxx_paddle_ocr",
-    "1.0.0",
-    "Local PaddleOCR OCR capability on the client side: PP-OCRv6 text detection and "
-    "recognition (capability ocr)",
+    "1.1.0",
+    "Local OCR capability on the client side (capability ocr); inference runs in the "
+    "agentxx_ggml plugin",
     paddleOcrClientStart,
     paddleOcrClientStop
 )

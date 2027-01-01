@@ -346,8 +346,7 @@ set(AGENTXX_CHATBOT_LOGIC_SOURCES
 set(AGENTXX_PADDLE_OCR_LOGIC_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_layout.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_config.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/image_io.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/model_yaml.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_service.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/table_codec.cpp"
 )
 set(AGENTXX_GGML_LOGIC_SOURCES
@@ -371,7 +370,7 @@ target_include_directories(agentxx_paddle_ocr_logic PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(agentxx_paddle_ocr_logic PUBLIC cxx_utilxx_base_static yaml-cpp::yaml-cpp)
+target_link_libraries(agentxx_paddle_ocr_logic PUBLIC cxx_utilxx_base_static)
 
 add_library(agentxx_ggml_logic STATIC ${AGENTXX_GGML_LOGIC_SOURCES})
 target_include_directories(agentxx_ggml_logic PUBLIC
@@ -425,10 +424,9 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_chatbot/"
   FILES_MATCHING PATTERN "*.h"
 )
 install(FILES
-  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/image_io.h"
-  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/model_yaml.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_config.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_layout.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_service.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/ocr_types.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/table_codec.h"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/agentxx_paddle_ocr"
@@ -522,7 +520,7 @@ agentxx_load_plugin(agentxx_rag_search AGENTXX_ENABLE_PLUGIN_RAG_SEARCH)
 agentxx_load_plugin(agentxx_chatbot AGENTXX_ENABLE_PLUGIN_CHATBOT)
 # 附加系统提示词注入 (说话方式要求: 不搬产品黑话、不逐字直译)
 agentxx_load_plugin(agentxx_llm_uncensored AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED)
-# 本地 OCR (PP-OCRv6 ONNX + 可选 PaddleOCR-VL 文档 markdown)
+# 本地 OCR 前端 (推理在 agentxx_ggml 插件的 paddle-ocr 引擎里)
 agentxx_load_plugin(agentxx_paddle_ocr AGENTXX_ENABLE_PLUGIN_PADDLE_OCR)
 # 媒体工具 (ffmpeg 转格式 / ffprobe 识别): 附件功能埋点的实现方, 只有 Windows 产物
 agentxx_load_plugin(agentxx_mediaxx AGENTXX_ENABLE_PLUGIN_MEDIAXX)

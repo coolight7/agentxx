@@ -1,16 +1,14 @@
-/// agentxx_paddle_ocr 插件测试 —— 文本整理与配置解析
+/// agentxx_paddle_ocr 插件测试 —— 文本整理、配置解析与结果 JSON 解析
 ///
-/// 这些用例只依赖插件源码, 不需要模型文件; 真实推理由
-/// `agent/plugins/agentxx_paddle_ocr/selftest.cpp` 单独检查。
+/// 这些用例只依赖插件的纯逻辑部分, 不需要模型文件; 推理在 agentxx_ggml 插件里,
+/// 由那边的自检程序与运行期能力调用验证。
 #include "agentxx-test/plugin/test_paddle_ocr.h"
 
-#include "agentxx_paddle_ocr/image_io.h"
-#include "agentxx_paddle_ocr/model_yaml.h"
 #include "agentxx_paddle_ocr/ocr_config.h"
 #include "agentxx_paddle_ocr/ocr_layout.h"
+#include "agentxx_paddle_ocr/ocr_service.h"
 #include "agentxx_paddle_ocr/table_codec.h"
 
-#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -28,28 +26,24 @@ namespace test {
 namespace {
 
 using agentxx_paddle_ocr::applyConfigJson;
-using agentxx_paddle_ocr::assignCellText;
-using agentxx_paddle_ocr::base64Decode;
-using agentxx_paddle_ocr::base64Encode;
-using agentxx_paddle_ocr::buildTableDict;
 using agentxx_paddle_ocr::buildText;
-using agentxx_paddle_ocr::decodeTableStructure;
-using agentxx_paddle_ocr::fillDefaultModelPaths;
-using agentxx_paddle_ocr::isAbsolutePath;
+using agentxx_paddle_ocr::formatOcrText;
 using agentxx_paddle_ocr::isTableCellToken;
 using agentxx_paddle_ocr::joinLineText;
-using agentxx_paddle_ocr::legacyFlatArgs;
+using agentxx_paddle_ocr::legacyArgsHint;
 using agentxx_paddle_ocr::OcrConfig;
+using agentxx_paddle_ocr::OcrOutcome;
 using agentxx_paddle_ocr::OcrRegion;
+using agentxx_paddle_ocr::ocrOutcomeToJson;
+using agentxx_paddle_ocr::OcrRequest;
 using agentxx_paddle_ocr::orderRegions;
 using agentxx_paddle_ocr::parseConfig;
-using agentxx_paddle_ocr::readCharacterDictFromYaml;
+using agentxx_paddle_ocr::parseOcrResultJson;
 using agentxx_paddle_ocr::RegionKind;
 using agentxx_paddle_ocr::renderRegions;
 using agentxx_paddle_ocr::renderTableBlock;
 using agentxx_paddle_ocr::renderTableHtml;
 using agentxx_paddle_ocr::renderText;
-using agentxx_paddle_ocr::resolvePath;
 using agentxx_paddle_ocr::TableCell;
 using agentxx_paddle_ocr::TableStructure;
 using agentxx_paddle_ocr::TextBox;
@@ -93,112 +87,70 @@ void testJoinRules() {
 }
 
 void testConfig() {
-    std::string       error;
-    const std::string json
-        = R"({"ppocr":{"dir":"/tmp/models","size":"tiny"},
-              "det":{"limit_side_len":736,"thresh":0.3},
-              "rec":{"batch_size":1},
-              "layout":{"model":"layout/inference.onnx"},
-              "idle_release_ms":0})";
-    const OcrConfig config = parseConfig(json, error);
-    XX_TEST_EXPECT_TRUE(error.empty());
-    XX_TEST_EXPECT_EQ(config.ppocr.dir, std::string{"/tmp/models"});
-    XX_TEST_EXPECT_EQ(config.det.limitSideLen, 736);
-    XX_TEST_EXPECT_TRUE(config.det.thresh > 0.29f && config.det.thresh < 0.31f);
-    XX_TEST_EXPECT_EQ(config.rec.batchSize, 1);
-    XX_TEST_EXPECT_EQ(config.ppocr.size, std::string{"tiny"});
-    XX_TEST_EXPECT_EQ(config.det.model, std::string{"ppocr_v6/tiny/det/inference.onnx"});
-    XX_TEST_EXPECT_EQ(config.rec.keys, std::string{"ppocr_v6/tiny/rec/keys.txt"});
-    XX_TEST_EXPECT_EQ(config.idleReleaseMs, 0);
-    XX_TEST_EXPECT_EQ(config.layout.model, std::string{"layout/inference.onnx"});
-
+    // 默认值: 不指定模型名 (由 ggml 挑唯一一个 OCR 模型), 等待上限 10 分钟
     OcrConfig defaults;
-    fillDefaultModelPaths(defaults);
-    XX_TEST_EXPECT_EQ(defaults.ppocr.size, std::string{"medium"});
-    XX_TEST_EXPECT_EQ(
-        defaults.rec.model,
-        std::string{"ppocr_v6/medium/rec/inference.onnx"}
-    );
+    XX_TEST_EXPECT_TRUE(defaults.model.empty());
+    XX_TEST_EXPECT_EQ(defaults.taskTimeoutMs, 600000);
 
-    // 只覆盖出现的字段, 分组里的其他项保持原值
+    std::string       error;
+    const std::string json = R"({"model":"ppocr-medium","task_timeout_ms":1234})";
+    const OcrConfig   config = parseConfig(json, error);
+    XX_TEST_EXPECT_TRUE(error.empty());
+    XX_TEST_EXPECT_EQ(config.model, std::string{"ppocr-medium"});
+    XX_TEST_EXPECT_EQ(config.taskTimeoutMs, 1234);
+
+    // 整体 JSON 非法或不是对象: 填错误信息并回落到默认值
+    std::string     badError;
+    const OcrConfig bad = parseConfig("not json", badError);
+    XX_TEST_EXPECT_TRUE(!badError.empty());
+    XX_TEST_EXPECT_TRUE(bad.model.empty());
+    XX_TEST_EXPECT_EQ(bad.taskTimeoutMs, 600000);
+
+    std::string       arrayError;
+    const OcrConfig   arrayConfig = parseConfig(R"([1,2,3])", arrayError);
+    XX_TEST_EXPECT_TRUE(!arrayError.empty());
+    XX_TEST_EXPECT_EQ(arrayConfig.taskTimeoutMs, 600000);
+
+    // 空参数就是默认配置
+    std::string     emptyError;
+    const OcrConfig empty = parseConfig("", emptyError);
+    XX_TEST_EXPECT_TRUE(emptyError.empty());
+    XX_TEST_EXPECT_TRUE(empty.model.empty());
+
+    // 只覆盖出现的字段
     OcrConfig overridden;
-    applyConfigJson(R"({"ppocr":{"dir":"other"}})", overridden);
-    XX_TEST_EXPECT_EQ(overridden.ppocr.dir, std::string{"other"});
-    XX_TEST_EXPECT_EQ(overridden.ppocr.size, std::string{"medium"});
+    applyConfigJson(R"({"model":"small"})", overridden);
+    XX_TEST_EXPECT_EQ(overridden.model, std::string{"small"});
+    XX_TEST_EXPECT_EQ(overridden.taskTimeoutMs, 600000);
+    applyConfigJson(R"({"task_timeout_ms":50})", overridden);
+    XX_TEST_EXPECT_EQ(overridden.model, std::string{"small"});
+    XX_TEST_EXPECT_EQ(overridden.taskTimeoutMs, 50);
+    applyConfigJson("not json", overridden);
+    XX_TEST_EXPECT_EQ(overridden.model, std::string{"small"});
 
-    // 可选阶段: 模型路径给了才启用, 阈值可调
-    std::string       stageError;
-    const OcrConfig   stages = parseConfig(
-        R"({"ppocr":{"dir":"/m"},
-              "layout":{"model":"layout/inference.onnx","threshold":0.42},
-              "cls":{"model":"textline_ori/inference.onnx","threshold":0.8},
-              "doc_ori":{"model":"doc_ori/inference.onnx","threshold":0.3},
-              "unwarp":{"model":"unwarp/inference.onnx","max_side":1200},
-              "table":{"model":"table_onnx/inference.onnx"}})",
-        stageError
-    );
-    XX_TEST_EXPECT_TRUE(stageError.empty());
-    XX_TEST_EXPECT_EQ(stages.cls.model, std::string{"textline_ori/inference.onnx"});
-    XX_TEST_EXPECT_EQ(stages.docOri.model, std::string{"doc_ori/inference.onnx"});
-    XX_TEST_EXPECT_TRUE(stages.cls.threshold > 0.79f && stages.cls.threshold < 0.81f);
-    XX_TEST_EXPECT_TRUE(
-        stages.docOri.threshold > 0.29f && stages.docOri.threshold < 0.31f
-    );
-    XX_TEST_EXPECT_EQ(stages.unwarp.model, std::string{"unwarp/inference.onnx"});
-    XX_TEST_EXPECT_EQ(stages.unwarp.maxSide, 1200);
-    XX_TEST_EXPECT_TRUE(
-        stages.layout.threshold > 0.41f && stages.layout.threshold < 0.43f
-    );
-    XX_TEST_EXPECT_EQ(stages.table.model, std::string{"table_onnx/inference.onnx"});
-
-    // 默认不启用方向分类, 整页方向默认总是按 top1 转正
-    OcrConfig plain;
-    XX_TEST_EXPECT_TRUE(plain.cls.model.empty());
-    XX_TEST_EXPECT_TRUE(plain.docOri.model.empty());
-    XX_TEST_EXPECT_TRUE(plain.unwarp.model.empty());
-    XX_TEST_EXPECT_EQ(plain.unwarp.maxSide, 1600);
-    XX_TEST_EXPECT_TRUE(plain.cls.threshold > 0.89f && plain.cls.threshold < 0.91f);
-    XX_TEST_EXPECT_TRUE(plain.docOri.threshold == 0.0f);
-
-    // 单次调用等待上限: 缺省 10 分钟, 负数作 0 (不限), 超过 24 小时被截住
-    XX_TEST_EXPECT_EQ(plain.taskTimeoutMs, 600000);
-    OcrConfig timeoutConfig;
-    applyConfigJson(R"({"task_timeout_ms":1234})", timeoutConfig);
-    XX_TEST_EXPECT_EQ(timeoutConfig.taskTimeoutMs, 1234);
+    // 等待上限: 负数按 0 (不限), 超过 24 小时被截住, 小数也能读
     OcrConfig negativeTimeout;
     applyConfigJson(R"({"task_timeout_ms":-5})", negativeTimeout);
     XX_TEST_EXPECT_EQ(negativeTimeout.taskTimeoutMs, 0);
     OcrConfig bigTimeout;
     applyConfigJson(R"({"task_timeout_ms":999999999})", bigTimeout);
     XX_TEST_EXPECT_EQ(bigTimeout.taskTimeoutMs, 24 * 60 * 60 * 1000);
+    OcrConfig floatTimeout;
+    applyConfigJson(R"({"task_timeout_ms":640.0})", floatTimeout);
+    XX_TEST_EXPECT_EQ(floatTimeout.taskTimeoutMs, 640);
 
-    // 单个字段类型不对只忽略该字段; 整数写成小数也能读
+    // 字段类型不对只忽略该字段
     OcrConfig mixed;
-    applyConfigJson(
-        R"({"idle_release_ms":"x","det":{"limit_side_len":640.0,"thresh":"y"},
-            "ppocr":{"size":7}})",
-        mixed
-    );
-    XX_TEST_EXPECT_EQ(mixed.idleReleaseMs, 300000);
-    XX_TEST_EXPECT_EQ(mixed.det.limitSideLen, 640);
-    XX_TEST_EXPECT_TRUE(mixed.det.thresh > 0.19f && mixed.det.thresh < 0.21f);
-    XX_TEST_EXPECT_EQ(mixed.ppocr.size, std::string{"medium"});
+    applyConfigJson(R"({"model":7,"task_timeout_ms":"x"})", mixed);
+    XX_TEST_EXPECT_TRUE(mixed.model.empty());
+    XX_TEST_EXPECT_EQ(mixed.taskTimeoutMs, 600000);
 
-    // 默认不预设模型目录: 放哪由使用方在配置里选, 各平台一致
-    OcrConfig blank;
-    XX_TEST_EXPECT_TRUE(blank.ppocr.dir.empty());
-    XX_TEST_EXPECT_TRUE(blank.rec.keys.empty());
-
-    // 旧版平铺写法不再生效, 只给出新位置提示
-    const std::string hint = legacyFlatArgs(R"({"model_dir":"/m","det_thresh":0.3})");
-    XX_TEST_EXPECT_TRUE(hint.find("model_dir -> ppocr.dir") != std::string::npos);
-    XX_TEST_EXPECT_TRUE(hint.find("det_thresh -> det.thresh") != std::string::npos);
-    XX_TEST_EXPECT_TRUE(legacyFlatArgs(R"({"ppocr":{"dir":"/m"}})").empty());
-    XX_TEST_EXPECT_TRUE(legacyFlatArgs("not json").empty());
-
-    XX_TEST_EXPECT_EQ(resolvePath("/data", "a/b"), std::string{"/data/a/b"});
-    XX_TEST_EXPECT_EQ(resolvePath("/data", "/abs"), std::string{"/abs"});
-    XX_TEST_EXPECT_TRUE(isAbsolutePath("D:/models"));
+    // 已经搬去 agentxx_ggml 的旧键: 列出名字给提示; 没有旧键或 JSON 非法时为空
+    const std::string hint = legacyArgsHint(R"({"ppocr":{"dir":"/m"},"det_thresh":0.3})");
+    XX_TEST_EXPECT_TRUE(hint.find("ppocr") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(hint.find("det_thresh") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(legacyArgsHint(R"({"model":"small"})").empty());
+    XX_TEST_EXPECT_TRUE(legacyArgsHint("not json").empty());
 }
 
 void testRegions() {
@@ -268,133 +220,171 @@ void testTableRenderOptions() {
     XX_TEST_EXPECT_TRUE(renderedPlain.find("cell A") != std::string::npos);
 }
 
-void testBase64() {
-    const std::string source  = "PaddleOCR";
-    const std::string encoded = base64Encode(
-        reinterpret_cast<const uint8_t*>(source.data()),
-        source.size()
-    );
-    std::vector<uint8_t> decoded;
-    XX_TEST_EXPECT_TRUE(base64Decode(encoded, decoded));
-    XX_TEST_EXPECT_EQ(std::string(decoded.begin(), decoded.end()), source);
-}
-
-void testYamlDictionary() {
-    // 模型自带的写法: 块状列表, 条目带引号或不带, 由 yaml-cpp 负责解码
-    const std::string block
-        = "PostProcess:\n"
-          "  name: CTCLabelDecode\n"
-          "  character_dict:\n"
-          "  - '!'\n"
-          "  - '\"'\n"
-          "  - ''''\n"
-          "  - $\n"
-          "  - ' '\n"
-          "  - \xE4\xB8\xAD\n"
-          "  - C#\n"
-          "  - \"x\\\"y\"\n"
-          "  use_space_char: true\n";
-    std::vector<std::string> chars;
-    std::string              error;
-    XX_TEST_EXPECT_TRUE(readCharacterDictFromYaml(block, chars, error));
-    XX_TEST_EXPECT_EQ(static_cast<int>(chars.size()), 8);
-    if (chars.size() == 8) {
-        XX_TEST_EXPECT_EQ(chars[0], std::string{"!"});
-        XX_TEST_EXPECT_EQ(chars[1], std::string{"\""});
-        XX_TEST_EXPECT_EQ(chars[2], std::string{"'"});
-        XX_TEST_EXPECT_EQ(chars[3], std::string{"$"});
-        XX_TEST_EXPECT_EQ(chars[4], std::string{" "});
-        XX_TEST_EXPECT_EQ(chars[5], std::string{"\xE4\xB8\xAD"});
-        XX_TEST_EXPECT_EQ(chars[6], std::string{"C#"});
-        XX_TEST_EXPECT_EQ(chars[7], std::string{"x\"y"});
-    }
-
-    // 行内列表也要认
-    const std::string flow
-        = "PostProcess:\n  character_dict: ['a', 'b', \"c\", d]\n  use_space_char: false\n";
-    chars.clear();
-    XX_TEST_EXPECT_TRUE(readCharacterDictFromYaml(flow, chars, error));
-    XX_TEST_EXPECT_EQ(static_cast<int>(chars.size()), 4);
-    if (chars.size() == 4) {
-        XX_TEST_EXPECT_EQ(chars[2], std::string{"c"});
-        XX_TEST_EXPECT_EQ(chars[3], std::string{"d"});
-    }
-
-    // 取不到字典时给出错误, 不能当成功
-    chars.clear();
-    XX_TEST_EXPECT_TRUE(!readCharacterDictFromYaml("Global:\n  model_name: x\n", chars, error));
-    XX_TEST_EXPECT_TRUE(!error.empty());
-    XX_TEST_EXPECT_TRUE(
-        !readCharacterDictFromYaml("PostProcess:\n  name: DBPostProcess\n", chars, error)
-    );
-}
-
 void testTableCodec() {
-    // 字典: merge_no_span_structure 时去掉 <td>、补 <td></td>, 前后加 sos/eos
-    const auto dict = buildTableDict({"<tr>", "<td>", "</td>"}, true);
-    XX_TEST_EXPECT_EQ(static_cast<int>(dict.size()), 5);
-    XX_TEST_EXPECT_EQ(dict.front(), std::string{"sos"});
-    XX_TEST_EXPECT_EQ(dict.back(), std::string{"eos"});
-    XX_TEST_EXPECT_TRUE(
-        std::find(dict.begin(), dict.end(), std::string{"<td></td>"}) != dict.end()
-    );
-    XX_TEST_EXPECT_TRUE(
-        std::find(dict.begin(), dict.end(), std::string{"<td>"}) == dict.end()
-    );
+    // 单元格 token 只有三种写法
     XX_TEST_EXPECT_TRUE(isTableCellToken("<td"));
+    XX_TEST_EXPECT_TRUE(isTableCellToken("<td>"));
     XX_TEST_EXPECT_TRUE(isTableCellToken("<td></td>"));
     XX_TEST_EXPECT_TRUE(!isTableCellToken("<tr>"));
+    XX_TEST_EXPECT_TRUE(!isTableCellToken("</td>"));
 
-    // 解码: sos 跳过, eos 截断, td token 取对应位置的框
-    const std::vector<std::string> codecDict
-        = {"sos", "<tr>", "<td", "</td>", "</tr>", " colspan=\"2\"", "eos"};
-    const int          classes = static_cast<int>(codecDict.size());
-    const int          tokens  = 6;
-    std::vector<float> scores(static_cast<size_t>(tokens) * classes, 0.0f);
-    const int          picks[tokens] = {0, 1, 2, 5, 3, 6};
-    for (int t = 0; t < tokens; ++t) {
-        scores[static_cast<size_t>(t) * classes + picks[t]] = 1.0f;
-    }
-    std::vector<float> boxes(static_cast<size_t>(tokens) * 8, 0.0f);
-    const float        quad[8] = {0.1f, 0.1f, 0.2f, 0.1f, 0.2f, 0.2f, 0.1f, 0.2f};
-    for (int t = 0; t < tokens; ++t) {
-        for (int k = 0; k < 8; ++k) {
-            boxes[static_cast<size_t>(t) * 8 + k] = quad[k];
-        }
-    }
-    const auto structure
-        = decodeTableStructure(scores, tokens, classes, codecDict, boxes, 100.0f);
-    XX_TEST_EXPECT_EQ(static_cast<int>(structure.cells.size()), 1);
-    XX_TEST_EXPECT_EQ(static_cast<int>(structure.tokens.size()), 4);
-    if (!structure.cells.empty()) {
-        XX_TEST_EXPECT_EQ(structure.cells[0].colspan, 2);
-        XX_TEST_EXPECT_TRUE(
-            structure.cells[0].box.x1 > 9.9f && structure.cells[0].box.x1 < 10.1f
-        );
-        XX_TEST_EXPECT_TRUE(
-            structure.cells[0].box.y2 > 19.9f && structure.cells[0].box.y2 < 20.1f
-        );
-    }
+    // 结构 token 与单元格按顺序配对: 开标签带 colspan/rowspan, 正文做转义
+    TableStructure structure;
+    structure.tokens = {"<tr>", "<td", " colspan=\"2\"", ">", "</td>", "<td>", "</td>", "</tr>"};
+    TableCell first;
+    first.box     = TextBox{0, 0, 100, 100};
+    first.text    = "A&B <x>";
+    first.colspan = 2;
+    TableCell second;
+    second.box      = TextBox{100, 0, 200, 100};
+    second.text     = "second";
+    second.rowspan  = 3;
+    structure.cells = {first, second};
 
-    // 文字按中心点入格, HTML 里转义
-    std::vector<TableCell> cells(1);
-    cells[0].box     = TextBox{0, 0, 100, 100};
-    cells[0].text    = "A&B";
-    cells[0].colspan = 2;
-    std::vector<TextLine> lines;
-    lines.push_back(TextLine{"inside", 0.9f, TextBox{10, 10, 50, 30}});
-    lines.push_back(TextLine{"outside", 0.9f, TextBox{200, 200, 260, 230}});
-    assignCellText(cells, lines);
-    XX_TEST_EXPECT_EQ(cells[0].text, std::string{"A&B inside"});
-
-    TableStructure rendered;
-    rendered.cells  = cells;
-    rendered.tokens = {"<tr>", "<td", " colspan=\"2\"", ">", "</td>", "</tr>"};
-    const std::string html = renderTableHtml(rendered);
+    const std::string html = renderTableHtml(structure);
     XX_TEST_EXPECT_TRUE(html.find("<table>") == 0);
-    XX_TEST_EXPECT_TRUE(html.find("<td colspan=\"2\">") != std::string::npos);
-    XX_TEST_EXPECT_TRUE(html.find("A&amp;B inside") != std::string::npos);
-    XX_TEST_EXPECT_TRUE(html.find("</table>") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(html.find("<tr><td colspan=\"2\">A&amp;B &lt;x&gt;</td>") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(html.find("<td rowspan=\"3\">second</td>") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(html.find("</tr></table>") != std::string::npos);
+
+    // token 比单元格多时, 缺的单元格按空内容输出; 空结构也要有表标签
+    TableStructure sparse;
+    sparse.tokens = {"<tr>", "<td>", "</td>", "<td>", "</td>", "</tr>"};
+    const std::string sparseHtml = renderTableHtml(sparse);
+    XX_TEST_EXPECT_EQ(
+        sparseHtml,
+        std::string{"<table><tr><td></td><td></td></tr></table>"}
+    );
+    XX_TEST_EXPECT_EQ(renderTableHtml(TableStructure{}), std::string{"<table></table>"});
+}
+
+void testParseResultJson() {
+    // 失败应答: 把 error 原样带回
+    OcrRequest request;
+    OcrOutcome outcome;
+    XX_TEST_EXPECT_TRUE(
+        !parseOcrResultJson(R"({"ok":false,"error":"no ocr model"})", request, outcome)
+    );
+    XX_TEST_EXPECT_EQ(outcome.error, std::string{"no ocr model"});
+    XX_TEST_EXPECT_TRUE(!outcome.ok);
+
+    // 非法 JSON / 不是对象
+    XX_TEST_EXPECT_TRUE(!parseOcrResultJson("broken", request, outcome));
+    XX_TEST_EXPECT_TRUE(outcome.error.find("not valid JSON") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(!parseOcrResultJson("[1,2]", request, outcome));
+
+    // 成功应答 (只有文字行): 渲染正文, 记下耗时与角度
+    const std::string linesOnly = R"({
+        "ok": true,
+        "elapsedMs": 42,
+        "docAngle": 90,
+        "lines": [
+            {"text": "Hello", "score": 0.9, "box": [10, 10, 60, 30]},
+            {"text": "World", "score": 0.8, "box": [70, 10, 120, 30]},
+            {"text": "Next block", "score": 0.7, "box": [10, 120, 120, 140]}
+        ]
+    })";
+    OcrRequest textRequest;
+    OcrOutcome textOutcome;
+    XX_TEST_EXPECT_TRUE(parseOcrResultJson(linesOnly, textRequest, textOutcome));
+    XX_TEST_EXPECT_TRUE(textOutcome.ok);
+    XX_TEST_EXPECT_EQ(textOutcome.elapsedMs, 42);
+    XX_TEST_EXPECT_EQ(textOutcome.docAngle, 90);
+    XX_TEST_EXPECT_EQ(static_cast<int>(textOutcome.lines.size()), 3);
+    XX_TEST_EXPECT_TRUE(textOutcome.regions.empty());
+    XX_TEST_EXPECT_TRUE(textOutcome.text.find("Hello World") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(textOutcome.text.find("Next block") != std::string::npos);
+
+    // 不保留结构时正文连成一行
+    OcrRequest flatRequest;
+    flatRequest.keepStructure = false;
+    OcrOutcome flatOutcome;
+    XX_TEST_EXPECT_TRUE(parseOcrResultJson(linesOnly, flatRequest, flatOutcome));
+    XX_TEST_EXPECT_TRUE(flatOutcome.text.find('\n') == std::string::npos);
+
+    // 只有整页表格 (没有版面区域): 表格转成 HTML, 关了 markdown 就按行渲染
+    const std::string tableOnly = R"({
+        "ok": true,
+        "lines": [{"text": "cell A", "score": 0.9, "box": [10, 10, 80, 30]}],
+        "table": {
+            "tokens": ["<tr>", "<td", ">", "</td>", "</tr>"],
+            "cells": [{"box": [0, 0, 100, 40], "colspan": 1, "rowspan": 1, "text": "cell A"}]
+        }
+    })";
+    OcrRequest tableRequest;
+    OcrOutcome tableOutcome;
+    XX_TEST_EXPECT_TRUE(parseOcrResultJson(tableOnly, tableRequest, tableOutcome));
+    XX_TEST_EXPECT_TRUE(tableOutcome.regions.empty());
+    XX_TEST_EXPECT_TRUE(tableOutcome.text.find("<table>") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(tableOutcome.text.find("cell A") != std::string::npos);
+
+    OcrRequest plainRequest;
+    plainRequest.markdown = false;
+    OcrOutcome plainOutcome;
+    XX_TEST_EXPECT_TRUE(parseOcrResultJson(tableOnly, plainRequest, plainOutcome));
+    XX_TEST_EXPECT_TRUE(plainOutcome.text.find("<table>") == std::string::npos);
+    XX_TEST_EXPECT_TRUE(plainOutcome.text.find("cell A") != std::string::npos);
+
+    // 有版面区域时按区域渲染: 标题加 #, 表格区域用自己的结构
+    const std::string withRegions = R"({
+        "ok": true,
+        "elapsedMs": 7,
+        "lines": [{"text": "Title", "score": 0.95, "box": [10, 10, 100, 30]}],
+        "regions": [
+            {"kind": "doc_title", "score": 0.95, "box": [10, 10, 100, 30], "order": 0,
+             "lines": [{"text": "Title", "score": 0.95, "box": [10, 10, 100, 30]}]},
+            {"kind": "table", "score": 0.8, "box": [10, 60, 200, 160], "order": 1,
+             "lines": [{"text": "cell A", "score": 0.9, "box": [20, 70, 80, 90]}],
+             "table": {
+                "tokens": ["<tr>", "<td", ">", "</td>", "</tr>"],
+                "cells": [{"box": [10, 60, 200, 160], "colspan": 1, "rowspan": 1, "text": "cell A"}]
+             }},
+            {"kind": "unknown_kind", "score": 0.5, "box": [10, 200, 200, 240], "order": 2,
+             "lines": [{"text": "Body", "score": 0.6, "box": [10, 200, 200, 240]}]}
+        ]
+    })";
+    OcrRequest regionRequest;
+    OcrOutcome regionOutcome;
+    XX_TEST_EXPECT_TRUE(parseOcrResultJson(withRegions, regionRequest, regionOutcome));
+    XX_TEST_EXPECT_EQ(static_cast<int>(regionOutcome.regions.size()), 3);
+    if (regionOutcome.regions.size() == 3) {
+        XX_TEST_EXPECT_EQ(regionOutcome.regions[0].kind, RegionKind::DocTitle);
+        XX_TEST_EXPECT_EQ(regionOutcome.regions[1].kind, RegionKind::Table);
+        XX_TEST_EXPECT_TRUE(
+            regionOutcome.regions[1].markdown.find("<table>") != std::string::npos
+        );
+        XX_TEST_EXPECT_EQ(regionOutcome.regions[2].kind, RegionKind::Text);
+    }
+    XX_TEST_EXPECT_TRUE(regionOutcome.text.find("# Title") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(regionOutcome.text.find("<table>") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(regionOutcome.text.find("Body") != std::string::npos);
+
+    // 带框输出: 正文末尾追加 JSON
+    const std::string boxed = formatOcrText(regionOutcome, true);
+    XX_TEST_EXPECT_TRUE(boxed.find("[text boxes]") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(boxed.find("\"regions\"") != std::string::npos);
+    const std::string plainText = formatOcrText(regionOutcome, false);
+    XX_TEST_EXPECT_TRUE(plainText.find("[text boxes]") == std::string::npos);
+    XX_TEST_EXPECT_EQ(plainText, regionOutcome.text);
+
+    // 没有文字时给出占位正文
+    OcrRequest emptyRequest;
+    OcrOutcome emptyOutcome;
+    XX_TEST_EXPECT_TRUE(parseOcrResultJson(R"({"ok":true,"lines":[]})", emptyRequest, emptyOutcome));
+    XX_TEST_EXPECT_EQ(formatOcrText(emptyOutcome, false), std::string{"No text detected in the image."});
+
+    // 能力接口的 JSON 输出: 成功带正文 / 行 / 区域, 失败只带错误
+    const std::string encoded = ocrOutcomeToJson(regionOutcome);
+    XX_TEST_EXPECT_TRUE(encoded.find("\"ok\":true") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(encoded.find("\"lines\"") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(encoded.find("\"regions\"") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(encoded.find("\"text\"") != std::string::npos);
+
+    OcrOutcome failed;
+    failed.error = "image file not found";
+    const std::string failedJson = ocrOutcomeToJson(failed);
+    XX_TEST_EXPECT_TRUE(failedJson.find("\"ok\":false") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(failedJson.find("image file not found") != std::string::npos);
 }
 
 } // namespace
@@ -407,11 +397,10 @@ asio::awaitable<TestResult> run_paddle_ocr_tests() {
     testListItems();
     testJoinRules();
     testConfig();
-    testYamlDictionary();
     testTableCodec();
     testRegions();
     testTableRenderOptions();
-    testBase64();
+    testParseResultJson();
     co_return TestResult{g_ocr_passed, g_ocr_failed};
 }
 
