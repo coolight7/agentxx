@@ -69,9 +69,10 @@
 
 ## 1. 场景清单
 
-`resource` 聚合下的六个场景都跑**真实轮次**: 每轮从真实客户端入口送入用户输入, agent 走完整
-处理与 LLM 请求 (mock LLM, 流式回复), 增量经真实传输回客户端, 客户端按各形态真实处理
-(TUI 界面线程渲染 / stdio 逐字输出 / FFI 事件回调), 轮次终态与上下文统计再回到驱动侧。
+`resource` 聚合下的六个场景都跑**真实轮次**: 每条用户消息从真实客户端入口送入, agent 走完整
+处理与 LLM 请求 (mock LLM, 流式回复) 与 assistant 工具调用循环, 增量经真实传输回客户端,
+客户端按各形态真实处理 (TUI 界面线程渲染 / stdio 逐字输出 / FFI 事件回调), 每一步与轮次终态的
+上下文统计再回到驱动侧。
 驱动与采样全部共用 `bench_resource_ctx.h/.cpp`。
 
 | 模块名 | 形态 | 说明 |
@@ -106,11 +107,16 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
   每次 modelcall 累加, 含压缩与子代理用量)
 - **压缩统一在活上下文 500K token 触发** (压缩中间件在模型上限 75% 处触发), 所以默认模型上限 =
   500K × 4/3 = 682,666 token
-- **流式与包大小**: 每轮用户输入 8 KB, 回复 600 B, 回复切成 48 帧 SSE (帧间隔 1 ms), 一轮一条
+- **工具循环**: 一条 user 消息启动一段 assistant 工具调用循环, 最多 500 次工具调用; 第 501 步
+  返回最终文本回复 (不带工具调用, `finish_reason = stop`), 之后由下一条 user 消息开始下一段循环
+- **流式与包大小**: 每条 user 消息 8 KB; 每一步 assistant 输出 4 KB (工具调用 JSON + 思考 90% +
+  正文 10%), 切成 48 帧 SSE (帧间隔 7 ms), 约 3,000 tps
 
-各档位按目标值升序推进: 活上下文到达即采, 累计消耗到达即采 (同一轮可以采多个); 采样点名字
+各档位按目标值升序推进: 活上下文到达即采, 累计消耗到达即采 (同一步可以采多个); 采样点名字
 固定为 `ctx100k` / `ctx200k` / `ctx400k` 与 `cum20m` / `cum100m` / `cum200m` / `cum1g` / `cum2g`。
-未达标 (轮次上限或超时提前结束) 的点会在输出里写明停在哪里。
+未达标 (步数上限或超时提前结束) 的点会在输出里写明停在哪里。同一条 user 消息内的工具循环里,
+活上下文从第 2 步起取 API 返回的 `total_tokens` (含 system 提示词与工具声明), 数值比旧单步轮次
+的本地估算高约 9~10K token; 第 1 步仍是会话侧的本地估算。
 
 环境变量统一前缀 `AGENTXX_CTX_`:
 
@@ -120,18 +126,20 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
 | `MSG_BYTES` | 8192 | 单条用户输入字节数 (前缀 `CTX-PROBE-<序号>: ` + 填充) |
 | `COMPACT_AT` | 512000 (500K) | 压缩触发的活上下文 token 数 |
 | `MODEL_MAX` | `COMPACT_AT × 4/3` | 模型上下文上限 token |
-| `STREAM_CHUNKS` | 48 | 每轮回复的 SSE 帧数 |
-| `CHUNK_DELAY_MS` | 1 | SSE 帧间隔 (毫秒) |
-| `REPLY_BYTES` | 600 | 每轮回复正文字节数 |
+| `STREAM_CHUNKS` | 48 | 每一步 assistant 输出的 SSE 帧数 |
+| `CHUNK_DELAY_MS` | 7 | SSE 帧间隔 (毫秒) |
+| `REPLY_BYTES` | 4096 | 每一步 assistant 输出总字节数 (工具调用 + 思考 + 正文) |
+| `LOOP_STEPS` | 500 | 一条 user 消息内最多几次工具调用; 0 = 不调用工具, 每一步直接返回文本回复 |
 | `PLUGINS` | 1 | 1 = 加载 5 个常用插件 (agent 侧; TUI / stdio 形态同时加载 client 侧), 0 = 不加载 |
 | `SESSION_STORE` | 1 | 1 = 开启会话持久化; 只影响进程内形态 (WS 形态的 server 子进程始终开启) |
 | `HEAP_BLOCKS` | 0 | 1 = 每个采样点打印本进程堆块按大小分布 (仅 `self` / `client` 侧) |
 | `HEAP_COMPACT` | 0 | 1 = 全部采样点跑完后做一次堆收缩并打印归还量 |
-| `MAX_ROUNDS` | 30000 | 轮次上限 |
-| `ROUND_TIMEOUT_MS` | 180000 | 单轮超时 (毫秒) |
+| `MAX_STEPS` | 30000 | 步数上限 |
+| `STEP_TIMEOUT_MS` | 180000 | 单步超时 (毫秒) |
 
 例如只跑两个小档位做快速验证: `AGENTXX_CTX_POINTS=ctx12K,cum250000` 配
-`AGENTXX_CTX_COMPACT_AT=16K` (模型上限 21,845, 压缩阈值 16,384)。
+`AGENTXX_CTX_COMPACT_AT=16K` (模型上限 21,845, 压缩阈值 16,384) 与 `AGENTXX_CTX_LOOP_STEPS=3`
+(每条 user 消息 3 次工具调用加 1 步最终回复)。
 
 ### 采样规则与输出
 
@@ -141,7 +149,7 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
 - 每个采样点每条 side 记一条结果: RSS / 私有 / 峰值 / 线程 (`sampleProcMemDetailMedian`)、
   CPU 利用率与用户态/内核态 (`cpuEndDetailByWindow`)、模块级内存分解、逻辑内存行、会话库磁盘
   (`__store.session_db`, 由 server 数据目录或进程内 data_dir 扫描)、并列进报告。
-- TUI 侧汇总表最后一列是"区间平均帧耗时", 其它侧是"区间平均每轮耗时"。
+- TUI 侧汇总表最后一列是"区间平均帧耗时", 其它侧是"区间平均每步耗时"。
 - 跨进程形态下服务端会话对象在子进程里, 无法直接读它的内存统计: `viewCount` / `viewBytes` /
   `llmCount` / `llmBytes` 保持 0 (note 里注明), 内容规模看活上下文 token 与"会话库"列;
   TUI 客户端展示副本 (尾窗条数 / 字节) 记在 note 里。
@@ -150,15 +158,20 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
   `AGENTXX_BENCH_CHILD_TIMEOUT_MS` (毫秒), 未设时用场景自带超时 (六个长上下文场景都是 8 小时),
   再没有则 30 分钟; 超时 / 非零退出码 / 未产出报告都计入失败数。子进程报告写到固定文件名
   `report_<场景名>.json`。
-- 六档累计消耗跑满 2G 要数小时 (每轮 ~0.7~1.4 s, 几千轮), 单次会写 GB 级会话库; 日常验证用
-  `AGENTXX_CTX_POINTS` 只选小档位。
+- 六档累计消耗跑满 2G 要数小时 (每一步 ~1.5~2.5 s, 约 8 千步, 十几条 user 消息), 单次会写 GB
+  级会话库; 日常验证用 `AGENTXX_CTX_POINTS` 只选小档位。
 
 插件目录按 `AGENTXX_BENCH_PLUGINS_DIR`、可执行文件同目录 `plugins/`、工作目录 `plugins/`
 与构建时注入的 exec 目录依次查找; libagentxx 共享库与 agentxx 可执行文件按可执行同目录、
 工作目录与同一个注入目录查找 (`AGENTXX_BENCH_EXEC_DIR` 可覆盖注入目录)。找不到时直接
 报错, 不再静默改用写死的构建目录。mock LLM (`startMockLlmServer`, `LongReply` 模式) 由
 基准进程提供, 按请求 JSON 的 `stream` 与最后一条消息的 `role` / `content` 判定回复内容:
-普通轮次返回指定字节的重复正文 (按 `STREAM_CHUNKS` 切帧), 压缩请求返回短摘要。
+压缩请求返回短摘要; 内容为 `hello` 的预热输入返回短问候; 带 `CTX-PROBE-` 前缀的 user 消息把
+本段步序号重置为 1, 步 1..`LOOP_STEPS` 各返回一次工具调用 (在 `agentxx_get_current_datetime`
+与 `agentxx_filesystem_list` 之间轮流, 主程序对同一工具 + 相同参数连续调用达到阈值会发起
+询问, 基准里没人应答), 之后一步返回最终文本回复; 每一步的 4 KB 输出里扣掉工具调用后按
+思考 : 正文 = 9 : 1 填充, 思考放 `reasoning_content`、正文放 `content`, 按 `STREAM_CHUNKS` 切帧。
+模型配置打开 `send_thinking`, 思考才会随历史消息回到上下文。
 
 ## 2. 采集指标
 
@@ -307,7 +320,7 @@ WS 形态两侧各自记: `client` 侧从 `process_base` 到 `tui_started` / `cl
 | 文件 | 内容 |
 |---|---|
 | `bench_resource.cpp` | 场景清单与聚合运行 (子进程隔离/合并) |
-| `bench_resource_ctx.h` / `bench_resource_ctx.cpp` | 长上下文基准公共部分: 档位与选项 (`AGENTXX_CTX_*`)、客户端观测代理 (`WireTurnResult` / `WireContextStats` / `WireDelta`)、形态接口 `CtxShape`、驱动 `CtxDriver` (逐轮驱动/采样/汇总)、stdout 捕获 |
+| `bench_resource_ctx.h` / `bench_resource_ctx.cpp` | 长上下文基准公共部分: 档位与选项 (`AGENTXX_CTX_*`)、客户端观测代理 (`WireTurnResult` / `WireContextStats` / `WireDelta`)、形态接口 `CtxShape`、驱动 `CtxDriver` (逐步驱动/采样/汇总)、stdout 捕获 |
 | `bench_resource_ctx_local.cpp` | 进程内三个形态 (`tui_channel_server` / `stdio_channel_server` / `ffi`) |
 | `bench_resource_ctx_ws.cpp` | 跨进程三个形态 (`tui_ws_server` / `stdio_ws_server` / `only_server`): server 子进程、WS 客户端 |
 | `bench_resource_util.h` | 内存/CPU 采集入口、子进程与 PTY、mock LLM 服务、插件/可执行文件探测、token 计算 |
