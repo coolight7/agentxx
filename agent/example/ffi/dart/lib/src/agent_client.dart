@@ -4,14 +4,14 @@
 /// - 事件经 `NativeCallable.listener` 接收: 回调在嵌入方 isolate 上执行, payload 是库分配的一块堆内存
 ///   (结构体 + 正文), 归回调所有 —— 取完正文后 `agentxx_ffi_free(payload)` 释放整块。
 ///   因为结构体本身也在那块内存上, 回调延后执行不会悬垂
-/// - **所有业务操作都是 `call(op, args)`**: 提交即返回 reqId, 结果经 `EVT_RESULT`
+/// - **所有业务操作都是 `call(op, args)`**: 提交即返回 reqId, 结果经 `EVENT_RESULT`
 ///   送到嵌入方; 本类维护 `reqId → Completer` 表, 把应答还原成 `Future`
 /// - 调用线程上没有任何跨线程等待: 回调里也可以继续调 [call] / [cancelCall]
 /// - 同一句柄可以同时有任意多个未完成调用; 需要"前一步生效再发下一步"就
 ///   `await` 前一步的 Future
-/// - `stop()` 受理即返回, 收尾完成后 `EVT_STOPPED` 到达 (本类以 [stopped] 暴露);
+/// - `stop()` 受理即返回, 收尾完成后 `EVENT_STOPPED` 到达 (本类以 [stopped] 暴露);
 ///   `destroy` 是纯释放, 只在 Created / Stopped 成功 —— 所以 [dispose] 一定
-///   先等 `EVT_STOPPED` 再 destroy
+///   先等 `EVENT_STOPPED` 再 destroy
 library;
 
 import 'dart:async';
@@ -125,10 +125,10 @@ class AgentClient {
   /// 解析后的 agent 事件流 (广播; 多订阅者互不影响)
   Stream<AgentEvent> get events => _eventsController.stream;
 
-  /// 首次就绪 (EVT_READY) 的 Future
+  /// 首次就绪 (EVENT_READY) 的 Future
   Future<void> get ready => _readyCompleter.future;
 
-  /// 收尾完成 (EVT_STOPPED) 的 Future; 未 stop 时永不完成
+  /// 收尾完成 (EVENT_STOPPED) 的 Future; 未 stop 时永不完成
   Future<void> get stopped => _stoppedCompleter.future;
 
   /// 当前会话 sessionId (READY 后有效)
@@ -593,7 +593,7 @@ class AgentClient {
   Future<Map<String, dynamic>> enableDeltaBatch({int maxDelayMs = 24}) =>
       call('delta.set_batch', args: <String, Object?>{'maxDelayMs': maxDelayMs});
 
-  /// 关闭增量合批 (逐条 `EVT_DELTA_TEXT_BATCH` / `EVT_DELTA` 到达)
+  /// 关闭增量合批 (逐条 `EVENT_DELTA_TEXT_BATCH` / `EVENT_DELTA` 到达)
   Future<Map<String, dynamic>> disableDeltaBatch() =>
       call('delta.set_batch', args: <String, Object?>{'maxDelayMs': 0});
 

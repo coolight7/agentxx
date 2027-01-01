@@ -970,8 +970,8 @@ public:
         engine->post([engine, instanceKey = hook->instanceKey, token = hook->token, phase, payload]() {
             engine->doAsyncWorkEvent(instanceKey, token, phase, payload);
         });
-        if (phase == AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED
-            || phase == AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED) {
+        if (phase == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED
+            || phase == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_CANCELED) {
             engine->releaseCallbackHook(hook);
         }
     }
@@ -1017,8 +1017,8 @@ public:
         JS_FreeValue(ctx, phaseV);
         JS_FreeValue(ctx, dataV);
         // 终态之后不会再有事件: 把回调从表里删掉 (否则每提交一个任务就留一份函数)
-        if (phase == AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED
-            || phase == AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED) {
+        if (phase == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED
+            || phase == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_CANCELED) {
             JS_FreeValue(ctx, fit->second);
             pctx->asyncWorkCallbacks.erase(fit);
         }
@@ -1067,7 +1067,7 @@ public:
                       copy]() {
             engine->doChannelEvent(instanceKey, token, copy);
         });
-        if (copy.kind == AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) {
+        if (copy.kind == AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED) {
             engine->releaseCallbackHook(hook);
         }
     }
@@ -1129,7 +1129,7 @@ public:
         JS_FreeValue(ctx, rc);
         JS_FreeValue(ctx, ev);
         // `closed` 是通道的最后一条事件: 回调用完就删, 不给长会话留垃圾
-        if (event.kind == AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) {
+        if (event.kind == AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED) {
             JS_FreeValue(ctx, fit->second);
             pctx->channelCallbacks.erase(fit);
         }

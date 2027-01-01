@@ -176,12 +176,12 @@ bool contains(std::string_view hay, std::string_view needle) {
 }
 
 /// 内置值事件全名前缀: 事件中心事件名就是总线主题, 内置源统一在 `agentxx.agent.event.` 段
-inline constexpr std::string_view kEvtPrefix = agentxx::events::naming::kAgentEventPrefix;
+inline constexpr std::string_view kEventPrefix = agentxx::events::naming::kAgentEventPrefix;
 
 /// 拼一个内置值事件全名 (`agentxx.agent.event.<rest>`)
 /// - 名字必须写全 (框架只校验不补前缀), 所以测试里统一经这个 helper 拼
 std::string ev(std::string_view rest) {
-    return std::string{kEvtPrefix} + std::string{rest};
+    return std::string{kEventPrefix} + std::string{rest};
 }
 
 /// 一次性取走会话里待注入的事件输入正文

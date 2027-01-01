@@ -5,7 +5,7 @@
 // 覆盖 (v4 提交 + 应答模型):
 //  1. 版本/内存/错误串 (含新增的 canceled / rejected)
 //  2. create 错误路径 (非法 JSON/缺模型/回调结构体字段) → NULL + AgentxxString log
-//  3. 生命周期 + 会话对话: create→start→EVT_READY→input.send 应答→流式 DELTA→TURN_END
+//  3. 生命周期 + 会话对话: create→start→EVENT_READY→input.send 应答→流式 DELTA→TURN_END
 //  4. 查询类 op: model.list / context.get / context.view_page / session.list /
 //     components.get / permission.get_state
 //  5. call 的同步校验: 未知 op / 缺 op / args 非对象 / timeoutMs 非法 → 错误码, 无应答
@@ -14,8 +14,8 @@
 //     再次取消已完成 reqId → OK (幂等)
 //  8. 顺序: 先等 model.add / model.select 的应答, 再查 model.list 能看到新状态
 //  9. 事件回调内调 call / call_cancel (旧实现里等满 10s 的死锁场景)
-// 10. 生命周期: stop 受理即返回、EVT_STOPPED 是最后一个事件、运行中 destroy → ERR_STATE、
-//     重复 stop 只发一次 EVT_STOPPED、收尾时未完成的调用以 canceled 收尾
+// 10. 生命周期: stop 受理即返回、EVENT_STOPPED 是最后一个事件、运行中 destroy → ERR_STATE、
+//     重复 stop 只发一次 EVENT_STOPPED、收尾时未完成的调用以 canceled 收尾
 // 11. 本地 op: language.get/set、delta.set_batch、cli.exec (不进 wire, 立即应答)
 // 12. hosttool.register/unregister/respond 的应答数据
 // 13. 模型管理: model.add → 写入磁盘 → model.remove
@@ -77,7 +77,7 @@ int g_ffi_failed = 0;
 struct FfiEventRecorder {
     mutable std::mutex                                       m;
     std::vector<std::pair<AgentxxFFIEventType, std::string>> events;
-    /// reqId → EVT_RESULT 的 payload (每个 reqId 只应有一条)
+    /// reqId → EVENT_RESULT 的 payload (每个 reqId 只应有一条)
     std::map<uint64_t, std::string> results;
     /// 同一 reqId 收到应答的次数 (校验"恰好一条")
     std::map<uint64_t, int> resultCount;
@@ -101,7 +101,7 @@ struct FfiEventRecorder {
         const auto t = static_cast<AgentxxFFIEventType>(type);
         {
             std::lock_guard<std::mutex> lock(self->m);
-            if (t == AGENTXX_FFI_EVT_RESULT) {
+            if (t == AGENTXX_FFI_EVENT_RESULT) {
                 try {
                     auto j      = utilxx_base::Json::parse(s);
                     auto reqId  = j.value("reqId", uint64_t{0});
@@ -175,7 +175,7 @@ struct FfiEventRecorder {
     bool hasDeltaKind(const char* kind) const {
         std::lock_guard<std::mutex> lock(m);
         for (const auto& [type, payload] : events) {
-            if (type != AGENTXX_FFI_EVT_DELTA) {
+            if (type != AGENTXX_FFI_EVENT_DELTA) {
                 continue;
             }
             try {
@@ -235,7 +235,7 @@ struct FfiTestClient {
     FfiEventRecorder  rec;
     std::string       lastLog;
 
-    /// 把 EVT_RESULT 的 payload 解析成一条应答
+    /// 把 EVENT_RESULT 的 payload 解析成一条应答
     static CallReply parseReply(const std::string& payload) {
         CallReply reply;
         reply.submitted = true;
@@ -341,12 +341,12 @@ struct FfiTestClient {
     }
 
     bool ready(int timeoutMs = 20000) {
-        return rec.wait(AGENTXX_FFI_EVT_READY, timeoutMs);
+        return rec.wait(AGENTXX_FFI_EVENT_READY, timeoutMs);
     }
 
-    /// 等 EVT_STOPPED (destroy 的前置条件)
+    /// 等 EVENT_STOPPED (destroy 的前置条件)
     bool waitStopped(int timeoutMs = 30000) {
-        return rec.wait(AGENTXX_FFI_EVT_STOPPED, timeoutMs);
+        return rec.wait(AGENTXX_FFI_EVENT_STOPPED, timeoutMs);
     }
 
     int32_t start() {
@@ -775,7 +775,7 @@ void testLifecycleAndConversation() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
     {
-        auto ready = client.rec.first(AGENTXX_FFI_EVT_READY);
+        auto ready = client.rec.first(AGENTXX_FFI_EVENT_READY);
         XX_TEST_EXPECT_TRUE(ready.find("\"sessionId\"") != std::string::npos);
     }
 
@@ -812,10 +812,10 @@ void testLifecycleAndConversation() {
             std::string{"started"}
         );
     }
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     XX_TEST_EXPECT_TRUE(client.rec.hasDeltaKind("text_token"));
     {
-        auto turn = client.rec.first(AGENTXX_FFI_EVT_TURN_END);
+        auto turn = client.rec.first(AGENTXX_FFI_EVENT_TURN_END);
         try {
             auto j = utilxx_base::Json::parse(turn);
             XX_TEST_EXPECT_TRUE(j.value("hasError", true) == false);
@@ -825,7 +825,7 @@ void testLifecycleAndConversation() {
         }
     }
     // 启动时自动拉过一次模型信息: 非应答 (reqId == 0) 的应答走广播事件
-    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVT_MODEL_INFO));
+    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVENT_MODEL_INFO));
 
     // 上下文: 整份 + 只取尾部
     {
@@ -887,7 +887,7 @@ void testLifecycleAndConversation() {
         }
     }
 
-    // 停止: 受理即返回, 收尾完成后 EVT_STOPPED 是最后一个事件
+    // 停止: 受理即返回, 收尾完成后 EVENT_STOPPED 是最后一个事件
     // 具名入口: 与同名 op 走同一份实现 (结构体入参)
     {
         XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), int32_t{7});
@@ -965,11 +965,11 @@ void testLifecycleAndConversation() {
     }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
-    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVT_STOPPED));
+    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVENT_STOPPED));
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
     XX_TEST_EXPECT_EQ(
         client.rec.lastEventType(),
-        static_cast<int>(AGENTXX_FFI_EVT_STOPPED)
+        static_cast<int>(AGENTXX_FFI_EVENT_STOPPED)
     );
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
 
@@ -1323,7 +1323,7 @@ void testCallFromCallback() {
                                 AgentxxFFIEventType t,
                                 std::string_view
                             ) {
-        if (t != AGENTXX_FFI_EVT_READY || insideCallback.exchange(true)) {
+        if (t != AGENTXX_FFI_EVENT_READY || insideCallback.exchange(true)) {
             return;
         }
         // 直接在事件回调线程上提交调用 + 取消: 两者都必须立即返回
@@ -1339,7 +1339,7 @@ void testCallFromCallback() {
 
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready(20000));
-    // ready() 只保证 EVT_READY 已记进事件列表: 此刻回调可能还在事件线程上跑,
+    // ready() 只保证 EVENT_READY 已记进事件列表: 此刻回调可能还在事件线程上跑,
     // 等回调把两项调用结果都写完再断言
     const auto callbackDeadline
         = std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -1363,7 +1363,7 @@ void testCallFromCallback() {
     mock.stop();
 }
 
-/// 9) 生命周期: destroy 的状态约束、重复 stop 只发一次 EVT_STOPPED、
+/// 9) 生命周期: destroy 的状态约束、重复 stop 只发一次 EVENT_STOPPED、
 ///    收尾时未完成的调用以 canceled 收尾
 void testLifecycleAsync() {
     FfiMockLLM mock;
@@ -1377,15 +1377,15 @@ void testLifecycleAsync() {
     FfiTestClient client;
     XX_TEST_EXPECT_TRUE(ffiCreate(client, nullptr, mock.modelJson()));
 
-    // ① 未 start 就 stop: Created 状态直接收尾, 也会发一条 EVT_STOPPED
-    //    (SDK 因此可以无脑 "stop → 等 EVT_STOPPED → destroy")
+    // ① 未 start 就 stop: Created 状态直接收尾, 也会发一条 EVENT_STOPPED
+    //    (SDK 因此可以无脑 "stop → 等 EVENT_STOPPED → destroy")
     {
         FfiTestClient created;
         XX_TEST_EXPECT_TRUE(ffiCreate(created, nullptr, mock.modelJson()));
         XX_TEST_EXPECT_EQ(created.stop(), AGENTXX_FFI_OK);
         XX_TEST_EXPECT_TRUE(created.waitStopped(5000));
         XX_TEST_EXPECT_EQ(
-            created.rec.count(AGENTXX_FFI_EVT_STOPPED),
+            created.rec.count(AGENTXX_FFI_EVENT_STOPPED),
             size_t{1}
         );
         XX_TEST_EXPECT_EQ(created.destroy(), AGENTXX_FFI_OK);
@@ -1394,9 +1394,9 @@ void testLifecycleAsync() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    // ② 运行中 destroy → ERR_STATE (先 stop 并等 EVT_STOPPED)
+    // ② 运行中 destroy → ERR_STATE (先 stop 并等 EVENT_STOPPED)
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_ERR_STATE);
-    XX_TEST_EXPECT_TRUE(client.lastLog.find("EVT_STOPPED") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(client.lastLog.find("EVENT_STOPPED") != std::string::npos);
 
     // ③ 收尾时还有未完成的调用: 提交一条延迟应答的调用, 然后立刻 stop
     uint64_t pending = 0;
@@ -1411,13 +1411,13 @@ void testLifecycleAsync() {
     // 重复 stop 幂等: 不再发事件
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
-    XX_TEST_EXPECT_EQ(client.rec.count(AGENTXX_FFI_EVT_STOPPED), size_t{1});
+    XX_TEST_EXPECT_EQ(client.rec.count(AGENTXX_FFI_EVENT_STOPPED), size_t{1});
     XX_TEST_EXPECT_EQ(
         client.rec.lastEventType(),
-        static_cast<int>(AGENTXX_FFI_EVT_STOPPED)
+        static_cast<int>(AGENTXX_FFI_EVENT_STOPPED)
     );
 
-    // 未完成的调用以 canceled 收尾, 且排在 EVT_STOPPED 之前 (恰好一条)
+    // 未完成的调用以 canceled 收尾, 且排在 EVENT_STOPPED 之前 (恰好一条)
     XX_TEST_EXPECT_EQ(client.rec.resultCountOf(pending), 1);
     {
         auto payload = client.rec.waitResult(pending, 1000);
@@ -1551,7 +1551,7 @@ void testLocalOps() {
     XX_TEST_EXPECT_TRUE(
         client.call("input.send", utilxx_base::Json{{"text", "batched"}}).ok
     );
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     {
         // 关闭合批: 之后逐条收到 delta (不再等窗口)
         auto reply = client.call("delta.set_batch", utilxx_base::Json{{"maxDelayMs", 0}});
@@ -1842,7 +1842,7 @@ void testSessionListBrokenStore() {
 
     // 跑一轮让会话库目录建起来
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "broken store seed"}}).ok);
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
 
     // 注入一个损坏的会话库: 目录像会话, 里面的 session.db 是垃圾字节
     {
@@ -1919,18 +1919,18 @@ void testHilInterrupt() {
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "read hostname"}}).ok);
 
     // 等待权限中断请求
-    if (!client.rec.wait(AGENTXX_FFI_EVT_INTERRUPT_REQ, 30000)) {
+    if (!client.rec.wait(AGENTXX_FFI_EVENT_INTERRUPT_REQ, 30000)) {
         auto tools = client.call("cli.exec", utilxx_base::Json{{"cmd", "tool.list"}});
         TEST_FAIL << "no interrupt request; mock requests=" << mock.requestCount.load()
                   << " lastRequest=" << mock.capturedBody().substr(0, 600)
                   << " tool.list=" << tools.result.dump() << std::endl;
     }
-    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVT_INTERRUPT_REQ));
-    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED));
+    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVENT_INTERRUPT_REQ));
+    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED));
 
     int64_t interruptId = -1;
     {
-        auto payload = client.rec.first(AGENTXX_FFI_EVT_INTERRUPT_REQ);
+        auto payload = client.rec.first(AGENTXX_FFI_EVENT_INTERRUPT_REQ);
         try {
             auto j      = utilxx_base::Json::parse(payload);
             interruptId = j.value("interruptId", int64_t{-1});
@@ -1960,11 +1960,11 @@ void testHilInterrupt() {
     });
 
     // 轮次应恢复并结束
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     responder.join();
     XX_TEST_EXPECT_TRUE(respondReply.ok);
     {
-        auto turn = client.rec.first(AGENTXX_FFI_EVT_TURN_END);
+        auto turn = client.rec.first(AGENTXX_FFI_EVENT_TURN_END);
         try {
             auto j = utilxx_base::Json::parse(turn);
             XX_TEST_EXPECT_TRUE(j.value("hasError", true) == false);
@@ -2023,9 +2023,9 @@ void testTurnCancel() {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     XX_TEST_EXPECT_TRUE(client.call("input.cancel").ok);
 
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 20000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 20000));
     {
-        auto turn = client.rec.first(AGENTXX_FFI_EVT_TURN_END);
+        auto turn = client.rec.first(AGENTXX_FFI_EVENT_TURN_END);
         try {
             auto j = utilxx_base::Json::parse(turn);
             XX_TEST_EXPECT_TRUE(j.value("hasError", false) == true);
@@ -2085,7 +2085,7 @@ void testMultipleRuntimesConcurrent() {
         t.join();
     }
     for (size_t i = 0; i < kRuntimeCount; ++i) {
-        XX_TEST_EXPECT_TRUE(slots[i]->rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+        XX_TEST_EXPECT_TRUE(slots[i]->rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     }
     for (size_t i = 0; i < kRuntimeCount; ++i) {
         XX_TEST_EXPECT_EQ(slots[i]->stop(), AGENTXX_FFI_OK);
@@ -2109,7 +2109,7 @@ void testHeadless() {
     XX_TEST_EXPECT_TRUE(ffiCreate(client, nullptr, mock.modelJson(), /*headless=*/true));
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
 
-    // 没有 EVT_READY 可等: 起跑后直接调 op (服务端就绪前提交也受理)
+    // 没有 EVENT_READY 可等: 起跑后直接调 op (服务端就绪前提交也受理)
     bool sawOk = false;
     for (int i = 0; i < 100 && !sawOk; ++i) {
         uint64_t      reqId = 0;
@@ -2176,7 +2176,7 @@ void testSessionStoreOps() {
 
     // 一轮对话: 会话随轮次写入磁盘
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "hello store"}}).ok);
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
 
     // 会话列表: 写入磁盘打开后至少一条, 且带 sessionId
     std::string sessionId;
@@ -2584,7 +2584,7 @@ void testClientUiValidation() {
     // 未 start 的句柄可以销毁 (Created 状态)
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
 
-    // ---- 按插槽的内容通道: 启动后合法入参经 EVT_RESULT 回空结果 ----
+    // ---- 按插槽的内容通道: 启动后合法入参经 EVENT_RESULT 回空结果 ----
     // (未启用客户端插件: 与同步导出函数的约定一致, 不按错误处理)
     {
         FfiMockLLM mock;
@@ -2689,7 +2689,7 @@ void testClientUiValidation() {
                 AGENTXX_FFI_ERR_INVALID
             );
         }
-        // 具名函数与同名 op 走同一份实现: 合法入参回 OK + reqId, 应答经 EVT_RESULT
+        // 具名函数与同名 op 走同一份实现: 合法入参回 OK + reqId, 应答经 EVENT_RESULT
         {
             AgentxxClientUiActivate request{};
             request.struct_size = sizeof(request);

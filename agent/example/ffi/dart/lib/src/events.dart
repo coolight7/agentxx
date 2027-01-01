@@ -24,14 +24,14 @@ sealed class AgentEvent {
   final Map<String, dynamic> raw;
 }
 
-/// EVT_READY: 服务端就绪 (此后提交的调用按当前会话处理)
+/// EVENT_READY: 服务端就绪 (此后提交的调用按当前会话处理)
 class ReadyEvent extends AgentEvent {
   ReadyEvent(super.raw);
 
   String get sessionId => raw['sessionId'] as String? ?? '';
 }
 
-/// EVT_STOPPED: 收尾完成 —— **最后一个**事件, 之后不会再有回调
+/// EVENT_STOPPED: 收尾完成 —— **最后一个**事件, 之后不会再有回调
 class StoppedEvent extends AgentEvent {
   StoppedEvent(super.raw);
 }
@@ -56,7 +56,7 @@ class CallError {
   String toString() => 'CallError($code $name${message.isEmpty ? '' : ': $message'})';
 }
 
-/// EVT_RESULT: 一次 `call` 的应答 (每个受理的 reqId 恰好一条)
+/// EVENT_RESULT: 一次 `call` 的应答 (每个受理的 reqId 恰好一条)
 class ResultEvent extends AgentEvent {
   ResultEvent(super.raw);
 
@@ -78,7 +78,7 @@ class ResultEvent extends AgentEvent {
   }
 }
 
-/// EVT_SYNC: 全量/尾窗历史同步 (会话恢复)
+/// EVENT_SYNC: 全量/尾窗历史同步 (会话恢复)
 class SyncEvent extends AgentEvent {
   SyncEvent(super.raw);
 
@@ -87,7 +87,7 @@ class SyncEvent extends AgentEvent {
   int get totalMessages => (raw['totalMessages'] as num?)?.toInt() ?? 0;
 }
 
-/// EVT_DELTA: 流式增量事件 (文本/思考/工具/节点/系统提示等)
+/// EVENT_DELTA: 流式增量事件 (文本/思考/工具/节点/系统提示等)
 class DeltaEvent extends AgentEvent {
   DeltaEvent(super.raw);
 
@@ -108,7 +108,7 @@ class DeltaEvent extends AgentEvent {
   double get tps => (raw['tps'] as num?)?.toDouble() ?? 0;
 }
 
-/// EVT_DELTA_TEXT_BATCH: 合批窗口内的文本/思考增量 `{msgId, kind, text}`
+/// EVENT_DELTA_TEXT_BATCH: 合批窗口内的文本/思考增量 `{msgId, kind, text}`
 class DeltaTextBatchEvent extends AgentEvent {
   DeltaTextBatchEvent(super.raw);
 
@@ -117,7 +117,7 @@ class DeltaTextBatchEvent extends AgentEvent {
   String get text => raw['text'] as String? ?? '';
 }
 
-/// EVT_TURN_END: 一轮对话结束
+/// EVENT_TURN_END: 一轮对话结束
 class TurnEndEvent extends AgentEvent {
   TurnEndEvent(super.raw);
 
@@ -127,7 +127,7 @@ class TurnEndEvent extends AgentEvent {
   int get durationMs => (raw['durationMs'] as num?)?.toInt() ?? 0;
 }
 
-/// EVT_CONTEXT_STATS: 上下文统计
+/// EVENT_CONTEXT_STATS: 上下文统计
 class ContextStatsEvent extends AgentEvent {
   ContextStatsEvent(super.raw);
 
@@ -167,7 +167,7 @@ class ModelCapability {
   bool get hasMultimodalInput => imageInput || audioInput || videoInput;
 }
 
-/// EVT_MODEL_INFO: 当前模型信息 / 可用模型列表 / 各模型多模态能力
+/// EVENT_MODEL_INFO: 当前模型信息 / 可用模型列表 / 各模型多模态能力
 ///
 /// 既可能是 `model.list` 的应答, 也可能是切换会话/增删模型后的广播
 /// (广播对应的 payload 与应答一致; 应答走 [ResultEvent])
@@ -191,12 +191,12 @@ class ModelInfoEvent extends AgentEvent {
       );
 }
 
-/// EVT_COMPONENTS: 启动组件信息 (MCP/Skill/Memory/插件)
+/// EVENT_COMPONENTS: 启动组件信息 (MCP/Skill/Memory/插件)
 class ComponentsEvent extends AgentEvent {
   ComponentsEvent(super.raw);
 }
 
-/// EVT_MESSAGE_QUEUE: 消息队列变化 `{sessionId, items[], state?}`
+/// EVENT_MESSAGE_QUEUE: 消息队列变化 `{sessionId, items[], state?}`
 class MessageQueueEvent extends AgentEvent {
   MessageQueueEvent(super.raw);
 
@@ -205,14 +205,14 @@ class MessageQueueEvent extends AgentEvent {
   List<dynamic> get items => raw['items'] as List<dynamic>? ?? const [];
 }
 
-/// EVT_PERMISSION_STATE: 权限状态广播 `{fullAuth}`
+/// EVENT_PERMISSION_STATE: 权限状态广播 `{fullAuth}`
 class PermissionStateEvent extends AgentEvent {
   PermissionStateEvent(super.raw);
 
   bool get fullAuth => raw['fullAuth'] as bool? ?? false;
 }
 
-/// EVT_PLUGIN_DATA: 插件事件转发
+/// EVENT_PLUGIN_DATA: 插件事件转发
 class PluginDataEvent extends AgentEvent {
   PluginDataEvent(super.raw);
 }
@@ -284,7 +284,7 @@ class InterruptControl {
   bool get isChoice => control == 'buttons' || control == 'select';
 }
 
-/// EVT_INTERRUPT_REQ: HIL 中断询问
+/// EVENT_INTERRUPT_REQ: HIL 中断询问
 class InterruptReqEvent extends AgentEvent {
   InterruptReqEvent(super.raw) {
     // argJson 为内嵌 JSON 字符串 (InterruptHandleArg): {name,arg,resultId,ui}
@@ -357,14 +357,14 @@ class InterruptReqEvent extends AgentEvent {
   bool get isPermissionAsk => interruptName == 'permission';
 }
 
-/// EVT_INTERRUPT_EXPIRED: 中断已过期/取消 (未在超时内应答)
+/// EVENT_INTERRUPT_EXPIRED: 中断已过期/取消 (未在超时内应答)
 class InterruptExpiredEvent extends AgentEvent {
   InterruptExpiredEvent(super.raw);
 
   int get interruptId => (raw['interruptId'] as num?)?.toInt() ?? 0;
 }
 
-/// EVT_HOST_TOOL_CALL: 嵌入方程序工具调用请求
+/// EVENT_HOST_TOOL_CALL: 嵌入方程序工具调用请求
 class HostToolCallEvent extends AgentEvent {
   HostToolCallEvent(super.raw);
 
@@ -374,7 +374,7 @@ class HostToolCallEvent extends AgentEvent {
   int get timeoutSec => (raw['timeoutSec'] as num?)?.toInt() ?? 0;
 }
 
-/// EVT_HOST_TOOL_CANCELED: 嵌入方程序工具调用取消 `{callId, reason}`
+/// EVENT_HOST_TOOL_CANCELED: 嵌入方程序工具调用取消 `{callId, reason}`
 class HostToolCanceledEvent extends AgentEvent {
   HostToolCanceledEvent(super.raw);
 
@@ -382,7 +382,7 @@ class HostToolCanceledEvent extends AgentEvent {
   String get reason => raw['reason'] as String? ?? '';
 }
 
-/// EVT_ERROR: 内部错误
+/// EVENT_ERROR: 内部错误
 class ErrorEvent extends AgentEvent {
   ErrorEvent(super.raw);
 
@@ -413,30 +413,30 @@ AgentEvent? parseAgentEvent(int typeValue, String payloadJson) {
   }
 
   return switch (type) {
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_READY => ReadyEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_STOPPED => StoppedEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_RESULT => ResultEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_ERROR => ErrorEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_SYNC => SyncEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_DELTA => DeltaEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_DELTA_TEXT_BATCH =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_READY => ReadyEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_STOPPED => StoppedEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_RESULT => ResultEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_ERROR => ErrorEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_SYNC => SyncEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_DELTA => DeltaEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH =>
       DeltaTextBatchEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_TURN_END => TurnEndEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_CONTEXT_STATS =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_TURN_END => TurnEndEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_CONTEXT_STATS =>
       ContextStatsEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_MODEL_INFO => ModelInfoEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_COMPONENTS => ComponentsEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_MESSAGE_QUEUE =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_MODEL_INFO => ModelInfoEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_COMPONENTS => ComponentsEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_MESSAGE_QUEUE =>
       MessageQueueEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_PERMISSION_STATE =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_PERMISSION_STATE =>
       PermissionStateEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_INTERRUPT_REQ => InterruptReqEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_INTERRUPT_EXPIRED =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_INTERRUPT_REQ => InterruptReqEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED =>
       InterruptExpiredEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_HOST_TOOL_CALL =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_HOST_TOOL_CALL =>
       HostToolCallEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_HOST_TOOL_CANCELED =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_HOST_TOOL_CANCELED =>
       HostToolCanceledEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVT_PLUGIN_DATA => PluginDataEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_PLUGIN_DATA => PluginDataEvent(json),
   };
 }

@@ -28,7 +28,7 @@ void PluginChannelAgentIO::notifyReady(std::string_view rootId, std::string_view
         payload["rootId"]         = rootId;
         payload["sessionId"]      = self->sessionId();
         payload["model"]          = model;
-        self->emit(AGENTXX_PLUGIN_CHANNEL_EVT_READY, 0, {}, &payload);
+        self->emit(AGENTXX_PLUGIN_CHANNEL_EVENT_READY, 0, {}, &payload);
     });
 }
 
@@ -38,7 +38,7 @@ void PluginChannelAgentIO::notifyError(std::string code, std::string message) {
         utilxx_base::Json payload = utilxx_base::Json::object();
         payload["code"]           = code;
         payload["message"]        = message;
-        self->emit(AGENTXX_PLUGIN_CHANNEL_EVT_ERROR, 0, message, &payload);
+        self->emit(AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR, 0, message, &payload);
     });
 }
 
@@ -47,7 +47,7 @@ void PluginChannelAgentIO::notifyClosed(std::string_view reason) {
     postToClientThread([self, reason = std::string{reason}]() {
         utilxx_base::Json payload = utilxx_base::Json::object();
         payload["reason"]         = reason;
-        self->emit(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED, 0, {}, &payload);
+        self->emit(AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED, 0, {}, &payload);
     });
 }
 
@@ -102,7 +102,7 @@ void PluginChannelAgentIO::emitDeltaText(
         segmentText_ += text;
     }
     emit(
-        isText ? AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT : AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_THINKING,
+        isText ? AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT : AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_THINKING,
         0,
         text,
         nullptr
@@ -139,7 +139,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
                     }
                     payload["attachments"] = std::move(atts);
                 }
-                emit(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START, 0, msg.text, &payload);
+                emit(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START, 0, msg.text, &payload);
                 break;
             }
             if (msg.role == R::Tool && msg.tool) {
@@ -154,7 +154,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
                     payload["toolName"]       = msg.tool->toolName;
                     payload["toolCallId"]     = msg.tool->toolCallId;
                     payload["arguments"]      = msg.text;
-                    emit(AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_START, 0, {}, &payload);
+                    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_START, 0, {}, &payload);
                 } else {
                     utilxx_base::Json payload = utilxx_base::Json::object();
                     payload["msgId"]          = msg.id;
@@ -164,7 +164,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
                     // 终态名 (ok/failed/interrupted/canceled), 不再传布尔 hasError
                     payload["status"]
                         = std::string{agentxx::util::toolStatusName(msg.tool->status)};
-                    emit(AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_END, 0, {}, &payload);
+                    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END, 0, {}, &payload);
                 }
                 break;
             }
@@ -182,7 +182,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
                         payload["level"] = "info";
                         break;
                 }
-                emit(AGENTXX_PLUGIN_CHANNEL_EVT_TIP, 0, msg.text, &payload);
+                emit(AGENTXX_PLUGIN_CHANNEL_EVENT_TIP, 0, msg.text, &payload);
                 break;
             }
             // 其它角色 (assistant/think 的定稿行): 正文已经以 token 发出, 不重复派生
@@ -202,8 +202,8 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
                 segmentText_ += delta.text;
             }
             emit(
-                isText ? AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT
-                       : AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_THINKING,
+                isText ? AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT
+                       : AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_THINKING,
                 0,
                 delta.text,
                 nullptr
@@ -214,7 +214,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
             utilxx_base::Json payload = utilxx_base::Json::object();
             payload["phase"]          = std::string{io::genPhaseToString(delta.genPhase)};
             payload["toolName"]       = delta.toolName;
-            emit(AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS, 0, {}, &payload);
+            emit(AGENTXX_PLUGIN_CHANNEL_EVENT_GEN_STATUS, 0, {}, &payload);
             break;
         }
         case T::TurnStart:
@@ -245,7 +245,7 @@ void PluginChannelAgentIO::onTurnResult(const WireTurnResult& result) {
     payload["durationMs"]     = result.durationMs;
     payload["tps"]            = lastTps_;
     payload["fullText"]       = turnText_;
-    emit(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END, 0, lastSegment_, &payload);
+    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END, 0, lastSegment_, &payload);
 
     turnText_.clear();
     segmentText_.clear();
@@ -264,7 +264,7 @@ void PluginChannelAgentIO::onContextStats(const WireContextStats& stats) {
         {"cachedPromptTokens", stats.cachedPromptTokens},
     };
     lastTps_ = stats.tps;
-    emit(AGENTXX_PLUGIN_CHANNEL_EVT_CONTEXT_STATS, 0, {}, &payload);
+    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATS, 0, {}, &payload);
 }
 
 void PluginChannelAgentIO::onServerReady() {
@@ -288,7 +288,7 @@ void PluginChannelAgentIO::onPeerMessage(WireMessage msg) {
                     payload["reason"]   = m.data.value("reason", std::string{});
                     payload["detail"]   = m.data.value("detail", std::string{});
                     payload["ok"]       = m.ok;
-                    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK, 0, {}, &payload);
+                    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK, 0, {}, &payload);
                 }
             } else if constexpr (std::is_same_v<T, WireMessageQueueUpdate>) {
                 utilxx_base::Json payload = utilxx_base::Json::object();
@@ -302,7 +302,7 @@ void PluginChannelAgentIO::onPeerMessage(WireMessage msg) {
                     });
                 }
                 payload["items"] = std::move(items);
-                emit(AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE, 0, {}, &payload);
+                emit(AGENTXX_PLUGIN_CHANNEL_EVENT_QUEUE_STATE, 0, {}, &payload);
             } else {
                 ClientAgentIOBase::onPeerMessage(WireMessage{std::move(m)});
             }
@@ -324,7 +324,7 @@ void PluginChannelAgentIO::onInterruptAppeared(const WirePendingInterrupt& item)
     payload["node"]           = item.node;
     payload["handle"]         = item.handle;
     payload["argJson"]        = item.argJson;
-    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT, id, {}, &payload);
+    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT, id, {}, &payload);
 
     auto self = shared_from_this();
     asio::co_spawn(
@@ -346,7 +346,7 @@ void PluginChannelAgentIO::onInterruptDisappeared(const WirePendingInterrupt& it
     pendingInterruptId_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
     utilxx_base::Json payload = utilxx_base::Json::object();
     payload["id"]             = id;
-    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, id, {}, &payload);
+    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT_EXPIRED, id, {}, &payload);
 }
 
 } // namespace agent

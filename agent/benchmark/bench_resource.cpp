@@ -830,7 +830,7 @@ struct FfiBenchEvents {
         return cb;
     }
 
-    /// 等 EVT_READY
+    /// 等 EVENT_READY
     bool waitReady(std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(mutex);
         return cv.wait_for(lock, timeout, [this] {
@@ -838,7 +838,7 @@ struct FfiBenchEvents {
         });
     }
 
-    /// 等 EVT_STOPPED (最后一个事件)
+    /// 等 EVENT_STOPPED (最后一个事件)
     bool waitStopped(std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(mutex);
         return cv.wait_for(lock, timeout, [this] {
@@ -918,10 +918,10 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
         text = std::string_view{payload->data, static_cast<size_t>(payload->size)};
     }
 
-    if (type == AGENTXX_FFI_EVT_DELTA || type == AGENTXX_FFI_EVT_DELTA_TEXT_BATCH) {
+    if (type == AGENTXX_FFI_EVENT_DELTA || type == AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH) {
         ev->deltaEvents.fetch_add(1, std::memory_order_relaxed);
         ev->deltaBytes.fetch_add(text.size(), std::memory_order_relaxed);
-    } else if (type == AGENTXX_FFI_EVT_RESULT) {
+    } else if (type == AGENTXX_FFI_EVENT_RESULT) {
         uint64_t     reqId = 0;
         bool         ok    = false;
         Reply        reply;
@@ -949,7 +949,7 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
             ev->replies[reqId] = std::move(reply);
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_SYNC) {
+    } else if (type == AGENTXX_FFI_EVENT_SYNC) {
         size_t msgs = 0;
         try {
             auto j = neograph::json::parse(text);
@@ -968,19 +968,19 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
             ev->syncCount = msgs;
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_READY) {
+    } else if (type == AGENTXX_FFI_EVENT_READY) {
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
             ev->ready = true;
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_STOPPED) {
+    } else if (type == AGENTXX_FFI_EVENT_STOPPED) {
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
             ev->stopped = true;
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_TURN_END) {
+    } else if (type == AGENTXX_FFI_EVENT_TURN_END) {
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
             ++ev->turnEnd;
@@ -1015,7 +1015,7 @@ public:
     FfiBenchHandle(const FfiBenchHandle&)            = delete;
     FfiBenchHandle& operator=(const FfiBenchHandle&) = delete;
 
-    /// create + start + 等 EVT_READY
+    /// create + start + 等 EVENT_READY
     bool open(
         const std::string&        cfgJson,
         const std::string&        modelJson,
@@ -1041,7 +1041,7 @@ public:
             return false;
         }
         if (!events_.waitReady(readyTimeout)) {
-            lastError_ = "EVT_READY timeout";
+            lastError_ = "EVENT_READY timeout";
             return false;
         }
         return true;
@@ -1096,7 +1096,7 @@ public:
             return false;
         }
         if (!events_.waitReply(reqId, timeout, reply)) {
-            lastError_ = fmt::format("{}: EVT_RESULT timeout (reqId={})", op, reqId);
+            lastError_ = fmt::format("{}: EVENT_RESULT timeout (reqId={})", op, reqId);
             return false;
         }
         return true;
@@ -1107,7 +1107,7 @@ public:
         return events_.waitTurnEndBeyond(baseline, timeout);
     }
 
-    /// stop + 等 EVT_STOPPED
+    /// stop + 等 EVENT_STOPPED
     bool close(std::chrono::milliseconds timeout = std::chrono::seconds{60}) {
         if (handle_ == nullptr) {
             return true;
@@ -1637,7 +1637,7 @@ void benchResourceFfi(BenchReporter& reporter) {
         }
 
         if (ok) {
-            // 在指定句柄上切到长会话, 量"提交 → 收到 EVT_SYNC"的耗时与体积
+            // 在指定句柄上切到长会话, 量"提交 → 收到 EVENT_SYNC"的耗时与体积
             struct SyncRun {
                 double ms    = 0.0;
                 size_t bytes = 0;
@@ -1689,7 +1689,7 @@ void benchResourceFfi(BenchReporter& reporter) {
             const auto reportSync
                 = [&](const char* point, const SyncRun& run, const char* label) {
                 const std::string note = fmt::format(
-                    "session.switch -> EVT_SYNC with {}: {} messages, {} bytes, {:.1f} ms",
+                    "session.switch -> EVENT_SYNC with {}: {} messages, {} bytes, {:.1f} ms",
                     label,
                     run.msgs,
                     run.bytes,
@@ -1729,9 +1729,9 @@ void benchResourceFfi(BenchReporter& reporter) {
     phaseTracker.printTable("ffi 分阶段内存");
     reporter.attachPhases("ffi", "self", phaseTracker.samples());
 
-    // 停止 + 等 EVT_STOPPED, 再 destroy (v4 的 stop 是异步的, destroy 只认 Stopped)
+    // 停止 + 等 EVENT_STOPPED, 再 destroy (v4 的 stop 是异步的, destroy 只认 Stopped)
     if (!ffi.close()) {
-        std::cout << "  [resource][ffi] stop/EVT_STOPPED failed: " << ffi.lastError() << std::endl;
+        std::cout << "  [resource][ffi] stop/EVENT_STOPPED failed: " << ffi.lastError() << std::endl;
     }
     ffi.destroy();
     simChunked.stop();

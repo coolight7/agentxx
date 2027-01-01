@@ -2954,7 +2954,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
 
             // 14.4 历史恢复路径 (重启/重连/切换会话后由 Sync 回放的 Tool 消息):
-            // 没有任何 EVT_DELTA / update_tool_decor 推送, 渲染内容由 `tool` 插槽上的
+            // 没有任何 EVENT_DELTA / update_tool_decor 推送, 渲染内容由 `tool` 插槽上的
             // 声明项 + 内容从消息自带的参数/结果推导 —— 改动前此类消息走通用渲染
             // (折叠头显示原始 toolName "agentxx_planning" + 参数/结果原文)
             {

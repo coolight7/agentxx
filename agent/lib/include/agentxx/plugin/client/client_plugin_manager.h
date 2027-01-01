@@ -816,7 +816,7 @@ public:
     }
 
     /// 主程序当前支持的接口名集合 (由 uiAdapter->supportedInterfaces() 声明;
-    /// io 线程; 限制检查与 EVT_READY / get_client_state 的
+    /// io 线程; 限制检查与 EVENT_READY / get_client_state 的
     /// interfaces 数组共用本结果 —— 单一事实来源)
     InterfaceSet hostSupportedInterfaces() const;
 

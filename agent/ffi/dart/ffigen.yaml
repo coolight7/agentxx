@@ -58,7 +58,7 @@ functions:
     - 'agentxx_ffi_client_ui_tool_row'
     - 'agentxx_ffi_client_ui_region'
     - 'agentxx_ffi_client_ui_client_state'
-    # ---- 按插槽的内容通道 (v7: 提交 + 应答, 结果经 EVT_RESULT) ----
+    # ---- 按插槽的内容通道 (v7: 提交 + 应答, 结果经 EVENT_RESULT) ----
     - 'agentxx_ffi_client_ui_activate'
     - 'agentxx_ffi_client_ui_deactivate'
     - 'agentxx_ffi_client_ui_update_scope'

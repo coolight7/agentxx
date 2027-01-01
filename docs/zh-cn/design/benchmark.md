@@ -72,7 +72,7 @@
 | 模块名 | 形态 | 说明 |
 |---|---|---|
 | `resource_stdio` | 同进程 stdio 客户端 + Channel | 进程内 stdio 客户端 + agent, 真实轮次 + 100K/200K 上下文注入 + **真实逐轮往返** (每轮走完整流程, 无注入历史) |
-| `resource_ffi` | 动态库调用 | `dlopen(libagentxx.so)` + C ABI (`agentxx_ffi_call` 提交 + `EVT_RESULT` 应答) 驱动轮次 (对照组); 除 `startup`/`ctx100k`/`ctx200k` 外另有调用吞吐/合批/首屏尾窗子场景, 见下 |
+| `resource_ffi` | 动态库调用 | `dlopen(libagentxx.so)` + C ABI (`agentxx_ffi_call` 提交 + `EVENT_RESULT` 应答) 驱动轮次 (对照组); 除 `startup`/`ctx100k`/`ctx200k` 外另有调用吞吐/合批/首屏尾窗子场景, 见下 |
 | `resource_real_tui` | 同进程 + **真实 TUI** | `TUIClientAgentIO::start()` 启动 FTXUI 界面线程, 采集帧耗时/帧数/渲染字节 |
 | `resource_server_only` | 真实 server 单独运行 | 无客户端常驻; 空载波动、真实 WS 轮次负载、客户端断开后回收 |
 | `resource_real_tui_child` | 真实 TUI 子进程 + 真实 server | 客户端经**伪终端 (PTY)** 启动, 用"打字"驱动轮次 (仅 POSIX) |
@@ -140,9 +140,9 @@ GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指�
 
 | 采样点 | 量的是 | 做法 |
 |---|---|---|
-| `call_throughput` | C 边界 + 应答 + 事件回调的固定开销 | 预热 20 次后 1000 次 `model.list` (submit + 等 `EVT_RESULT`), 报总耗时 / us·op / op·s |
+| `call_throughput` | C 边界 + 应答 + 事件回调的固定开销 | 预热 20 次后 1000 次 `model.list` (submit + 等 `EVENT_RESULT`), 报总耗时 / us·op / op·s |
 | `delta_batch_off` / `delta_batch_24ms` | 合批对事件吞吐的影响 | 切到分段流式的第二个 mock, `delta.set_batch` 关 / 24ms 各跑一轮, 报事件数 / 字节 / 轮次耗时 |
-| `sync_tail_200` / `sync_tail_full` | 首屏尾窗对同步体积与接入延迟的影响 | 种子句柄 (`enableSessionStore` 开、无插件) 跑 60 轮造长会话 (约 240 条展示消息, 必须多于尾窗默认的 200 才能量出差别); 关掉种子句柄后另开两个只剩 `syncTailCount` 不同的句柄, 各自 `session.switch` 到该会话, 量 `EVT_SYNC` 字节/条数/耗时 |
+| `sync_tail_200` / `sync_tail_full` | 首屏尾窗对同步体积与接入延迟的影响 | 种子句柄 (`enableSessionStore` 开、无插件) 跑 60 轮造长会话 (约 240 条展示消息, 必须多于尾窗默认的 200 才能量出差别); 关掉种子句柄后另开两个只剩 `syncTailCount` 不同的句柄, 各自 `session.switch` 到该会话, 量 `EVENT_SYNC` 字节/条数/耗时 |
 
 尾窗子场景用 `session.switch` 而不是「首次接入」: FFI 每次 `create` 都新建会话,
 没有「接管已有会话」的配置; `session.switch` 走的是服务端同一个

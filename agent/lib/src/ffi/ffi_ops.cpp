@@ -523,7 +523,7 @@ int32_t opInterruptRespond(
 ) {
     int64_t interruptId = 0;
     if (!optionalInt(args, "interruptId", interruptId, err) || interruptId == 0) {
-        err = "缺少参数 'interruptId' (EVT_INTERRUPT_REQ 的 interruptId)";
+        err = "缺少参数 'interruptId' (EVENT_INTERRUPT_REQ 的 interruptId)";
         return AGENTXX_FFI_ERR_INVALID;
     }
     bool canceled = false;
@@ -647,7 +647,7 @@ int32_t opHostToolRespond(
 ) {
     int64_t callId = 0;
     if (!optionalInt(args, "callId", callId, err) || callId == 0) {
-        err = "缺少参数 'callId' (EVT_HOST_TOOL_CALL 的 callId)";
+        err = "缺少参数 'callId' (EVENT_HOST_TOOL_CALL 的 callId)";
         return AGENTXX_FFI_ERR_INVALID;
     }
     bool ok = true;
@@ -767,7 +767,7 @@ int32_t opCliExec(
         return AGENTXX_FFI_ERR_STATE;
     }
     if (!plane->started()) {
-        err = "状态错误: 控制面还没启动 (等 EVT_READY 之后再调)";
+        err = "状态错误: 控制面还没启动 (等 EVENT_READY 之后再调)";
         return AGENTXX_FFI_ERR_STATE;
     }
     auto agent = rt.agent();
@@ -1305,7 +1305,7 @@ std::string capabilitiesJson() {
     // - call_api: 通用入口 `agentxx_ffi_call` 收 `{op,args,timeoutMs}` 信封
     // - call_cancel: 等待中的调用可取消
     // - event_owned_payload: 事件载荷归回调所有, 用 agentxx_ffi_free 释放
-    // - async_stop: stop 只受理, 收尾完成时发 EVT_STOPPED
+    // - async_stop: stop 只受理, 收尾完成时发 EVENT_STOPPED
     // - op_ack: 没有专属应答的 op 经通用 WireAck 结算
     // - typed_symbols: 每个能力都有具名导出函数 (结构体入参), 不只是 op
     static constexpr std::string_view kFeatures[] = {

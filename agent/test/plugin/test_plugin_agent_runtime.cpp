@@ -661,13 +661,13 @@ asio::awaitable<void> runBody(
                 return;
             }
             switch (phase) {
-                case AGENTXX_PLUGIN_ASYNC_WORK_EVT_QUEUED:
+                case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_QUEUED:
                     ++c->queued;
                     break;
-                case AGENTXX_PLUGIN_ASYNC_WORK_EVT_STARTED:
+                case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_STARTED:
                     ++c->started;
                     break;
-                case AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED:
+                case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED:
                     ++c->finished;
                     break;
                 default:
@@ -974,7 +974,7 @@ asio::awaitable<void> runBody(
         30s,
         [&]() {
             return host->findRoot(rootA) != nullptr
-                   && sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_READY) > 0;
+                   && sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_READY) > 0;
         }
     ));
     XX_TEST_EXPECT_EQ(host->rootCount(), size_t{1});
@@ -1002,7 +1002,7 @@ asio::awaitable<void> runBody(
                 XX_TEST_EXPECT_FALSE(hasTool("agentxx_filesystem_read"));
             }
         }
-        const auto ready = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVT_READY);
+        const auto ready = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVENT_READY);
         XX_TEST_EXPECT_EQ(ready.value("rootId", std::string{}), rootA);
         XX_TEST_EXPECT_EQ(ready.value("sessionId", std::string{}), std::string{"rt_sess_a"});
     }
@@ -1073,22 +1073,22 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0; }
         ));
-        XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START), size_t{1});
-        XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT), size_t{1});
+        XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START), size_t{1});
+        XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT), size_t{1});
         XX_TEST_EXPECT_TRUE(
-            sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT).find("runtime answer")
+            sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT).find("runtime answer")
             != std::string::npos
         );
         // 本轮结果: 无错误 + 整轮正文
-        const auto turnEnd = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END);
+        const auto turnEnd = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END);
         XX_TEST_EXPECT_FALSE(turnEnd.value("hasError", true));
         XX_TEST_EXPECT_TRUE(
             turnEnd.value("fullText", std::string{}).find("runtime answer") != std::string::npos
         );
         // 输入受理应答
-        XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK), size_t{1});
+        XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK), size_t{1});
 
         // 参数校验: 空文本 / 非法 JSON / 非法 delivery / 不存在的通道
         XX_TEST_EXPECT_TRUE(failedWith(
@@ -1232,7 +1232,7 @@ asio::awaitable<void> runBody(
             ex,
             30s,
             [&]() {
-                return sinkB.count(AGENTXX_PLUGIN_CHANNEL_EVT_READY) > 0
+                return sinkB.count(AGENTXX_PLUGIN_CHANNEL_EVENT_READY) > 0
                        && host->findRoot(rootB) != nullptr;
             }
         ));
@@ -1264,12 +1264,12 @@ asio::awaitable<void> runBody(
                 ex,
                 30s,
                 [&]() {
-                    return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0
-                           && sinkB.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0;
+                    return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0
+                           && sinkB.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0;
                 }
             ));
-            XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END), size_t{1});
-            XX_TEST_EXPECT_EQ(sinkB.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END), size_t{1});
+            XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END), size_t{1});
+            XX_TEST_EXPECT_EQ(sinkB.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END), size_t{1});
             // 两个根的提示词各自独立
             auto agentA = host->findRoot(rootA);
             auto agentB = host->findRoot(rootB);
@@ -1362,11 +1362,11 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0; }
         ));
         // 回显就是触发器投递的文本
         XX_TEST_EXPECT_TRUE(
-            sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START).find("来自触发器的消息")
+            sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START).find("来自触发器的消息")
             != std::string::npos
         );
 
@@ -1394,11 +1394,11 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0; }
         ));
         // 三条合并成一条输入: 只跑了一轮, 回显里三条都在
-        XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START), size_t{1});
-        const auto echo = sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START);
+        XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START), size_t{1});
+        const auto echo = sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START);
         XX_TEST_EXPECT_TRUE(echo.find("batch-0") != std::string::npos);
         XX_TEST_EXPECT_TRUE(echo.find("batch-1") != std::string::npos);
         XX_TEST_EXPECT_TRUE(echo.find("batch-2") != std::string::npos);
@@ -1427,7 +1427,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             10s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START) > 0; }
         ));
         XX_TEST_EXPECT_TRUE(
             callRuntime<&AgentxxPluginRuntimeIface::emit_event>(
@@ -1441,7 +1441,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0; }
         ));
         g_da_sim_delay_ms = 0;
         // 只多了一次模型调用 (被丢弃的那条没有起轮次)
@@ -1505,9 +1505,9 @@ asio::awaitable<void> runBody(
                 .ok
         );
         co_await waitUntil(ex, 300ms, [&]() {
-            return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START) > 0;
+            return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START) > 0;
         });
-        XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START), size_t{0});
+        XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START), size_t{0});
     }
 
     // ===================== 12. 定时器 =====================
@@ -1528,10 +1528,10 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) > 0; }
         ));
         XX_TEST_EXPECT_TRUE(
-            sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START).find("一次性提醒")
+            sinkA.textOf(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START).find("一次性提醒")
             != std::string::npos
         );
         // 一次性定时器触发后不在了
@@ -1635,10 +1635,10 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) > 0; }
+            [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED) > 0; }
         ));
-        XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED), size_t{1});
-        const auto closedPayload = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED);
+        XX_TEST_EXPECT_EQ(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED), size_t{1});
+        const auto closedPayload = sinkA.jsonOf(AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED);
         XX_TEST_EXPECT_EQ(closedPayload.value("reason", std::string{}), std::string{"closed"});
 
         // 关闭之后通道不可用
@@ -1690,7 +1690,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return again.count(AGENTXX_PLUGIN_CHANNEL_EVT_READY) > 0; }
+            [&]() { return again.count(AGENTXX_PLUGIN_CHANNEL_EVENT_READY) > 0; }
         ));
         // 重开时可以换模型 / 取消 (本轮没在跑, 取消只是空操作)
         XX_TEST_EXPECT_TRUE(
@@ -1755,7 +1755,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return victim.count(AGENTXX_PLUGIN_CHANNEL_EVT_READY) > 0; }
+            [&]() { return victim.count(AGENTXX_PLUGIN_CHANNEL_EVENT_READY) > 0; }
         ));
 
         XX_TEST_EXPECT_TRUE(
@@ -1770,7 +1770,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return victim.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) >= 1; }
+            [&]() { return victim.count(AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED) >= 1; }
         ));
         XX_TEST_EXPECT_EQ(host->rootCount(), size_t{1});
         XX_TEST_EXPECT_TRUE(host->findRoot(rootA) == nullptr);
@@ -2422,7 +2422,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,
-            [&]() { return sinkC.count(AGENTXX_PLUGIN_CHANNEL_EVT_READY) > 0; }
+            [&]() { return sinkC.count(AGENTXX_PLUGIN_CHANNEL_EVENT_READY) > 0; }
         ));
 
         // 禁用: 主程序侧注册整批移除 → 运行时对象按归属回收
@@ -2431,7 +2431,7 @@ asio::awaitable<void> runBody(
             ex,
             30s,
             [&]() {
-                return sinkC.count(AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED) > 0
+                return sinkC.count(AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED) > 0
                        && host->rootCount() == 0;
             }
         ));

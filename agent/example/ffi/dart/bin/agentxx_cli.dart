@@ -74,7 +74,7 @@ Future<void> main(List<String> args) async {
     exit(66);
   }
 
-  // 等待就绪 (EVT_READY); 失败 (EVT_ERROR) 则退出
+  // 等待就绪 (EVENT_READY); 失败 (EVENT_ERROR) 则退出
   const readyTimeout = Duration(seconds: 90);
   try {
     await client.ready.timeout(readyTimeout);
@@ -97,7 +97,7 @@ Future<void> main(List<String> args) async {
 
   await repl.done;
 
-  stdout.writeln('停止中… (等 EVT_STOPPED 后释放句柄)');
+  stdout.writeln('停止中… (等 EVENT_STOPPED 后释放句柄)');
   await _disposeQuietly(repl, client);
   exit(0);
 }

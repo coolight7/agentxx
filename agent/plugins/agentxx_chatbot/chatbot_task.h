@@ -30,7 +30,7 @@ namespace chatbot {
 
 namespace asio = ::boost::asio;
 
-/// 主程序任务事件里的阶段码 (与 `plugin_api.h` 的 `AGENTXX_PLUGIN_ASYNC_WORK_EVT_*` 一致)
+/// 主程序任务事件里的阶段码 (与 `plugin_api.h` 的 `AGENTXX_PLUGIN_ASYNC_WORK_EVENT_*` 一致)
 ///
 /// 测试目标不链接插件 SDK, 常量放这里共用; 插件入口用 static_assert 对照 SDK 宏。
 inline constexpr int32_t kTaskEventQueued   = 0;
@@ -152,7 +152,7 @@ public:
     /// - `return` 给模型/用户看的说明
     asio::awaitable<std::string> cancel(std::string chatKey, std::string asyncId);
 
-    /// 任务事件 (`phase` = `AGENTXX_PLUGIN_ASYNC_WORK_EVT_*`)
+    /// 任务事件 (`phase` = `AGENTXX_PLUGIN_ASYNC_WORK_EVENT_*`)
     ///
     /// - 只更新状态, 不做任何跨线程动作; 返回 true = 可见状态变了 (入口据此刷面板)
     bool onEvent(std::string_view asyncId, int32_t phase, std::string_view payloadJson);

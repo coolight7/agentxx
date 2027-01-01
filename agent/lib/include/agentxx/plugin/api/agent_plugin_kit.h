@@ -690,11 +690,11 @@ inline std::string
  * 关通道时释放。定义放在此处是因为 [PluginBase] 需要它作为成员类型。
  */
 
-/// 一条通道事件 (`kind` 取 `AGENTXX_PLUGIN_CHANNEL_EVT_*`)
+/// 一条通道事件 (`kind` 取 `AGENTXX_PLUGIN_CHANNEL_EVENT_*`)
 ///
 /// 字符串是**借用视图**, 只在回调期间有效; 要留到回调之后必须自己拷成 `std::string`。
 struct ChannelEvent {
-    int32_t          kind        = AGENTXX_PLUGIN_CHANNEL_EVT_READY;
+    int32_t          kind        = AGENTXX_PLUGIN_CHANNEL_EVENT_READY;
     int64_t          channelId   = 0;
     int64_t          interruptId = 0; ///< 仅中断类事件有效
     std::string_view text;

@@ -298,7 +298,7 @@ typedef struct AgentxxClientUiIface {
     ///   空视图 = 操作本插件的全部装饰
     /// - decor_json: 空串 = 删除 (tool_call_id 为空时删除本插件全部);
     ///   主程序在插件卸载/禁用时自动移除其全部装饰, 启用时恢复
-    /// - 典型数据源: 订阅 EVT_DELTA (tool_start 携带完整 arguments) 推送;
+    /// - 典型数据源: 订阅 EVENT_DELTA (tool_start 携带完整 arguments) 推送;
     ///   参考实现: agentxx_planning (Plan 渲染完全由插件驱动, TUI 无特化代码)
     PluginxxOperatorHandle*(PLUGINXX_CALL* update_tool_decor)(
         const PluginxxHost*       host,

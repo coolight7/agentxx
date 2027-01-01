@@ -45,8 +45,8 @@ constexpr size_t kMaxWatchPerConnection = 256;
 constexpr auto kUplinkWarnCooldown = std::chrono::seconds{30};
 
 /// 主程序约定事件 (host convention events)
-constexpr std::string_view kEvtClientAttached = agentxx::events::Topic::HostClientAttached;
-constexpr std::string_view kEvtServerPlugins  = agentxx::events::Topic::HostServerPlugins;
+constexpr std::string_view kEventClientAttached = agentxx::events::Topic::HostClientAttached;
+constexpr std::string_view kEventServerPlugins  = agentxx::events::Topic::HostServerPlugins;
 
 /// 线消息在 HostEndpoint 收包入口的分流级别
 /// - Host / Agent / Session 由 HostEndpoint 按表分发; Ignore 是客户端不该发的下行消息
@@ -477,7 +477,7 @@ void AgentEndpoint::subscribeAgentEvents() {
     // 发布主程序约定事件 client_attached: 双端插件据此重发当前状态快照
     publishHostEvent(
         bus,
-        kEvtClientAttached,
+        kEventClientAttached,
         fmt::format(R"_({{"agentId":"{}"}})_", agentId_)
     );
 }
@@ -1488,10 +1488,10 @@ void HostEndpoint::handleHello(
             }
             publishHostEvent(
                 bus,
-                kEvtServerPlugins,
+                kEventServerPlugins,
                 utilxx_base::Json{{"plugins", pluginInfos}}.dump()
             );
-            publishHostEvent(bus, kEvtClientAttached, utilxx_base::Json::object().dump());
+            publishHostEvent(bus, kEventClientAttached, utilxx_base::Json::object().dump());
         }
     }
 }

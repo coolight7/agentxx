@@ -736,7 +736,7 @@ keeps no content state machine of its own:
 - when a mount point is created call `agentxx_ffi_client_ui_activate` (per slot, with the scope
   `args` / `values` and the content it cares about): it delivers this mount point's own full set
   of items (evaluated with its scope), and afterwards only `slot_changed` deltas of
-  `AGENTXX_FFI_EVT_CLIENT_PLUGIN` arrive (carrying `handle`, with changed items and removed
+  `AGENTXX_FFI_EVENT_CLIENT_PLUGIN` arrive (carrying `handle`, with changed items and removed
   ids); call `_deactivate` on teardown; one slot can hold several mount points at once, each
   with its own items and documents that do not overwrite each other; the two scope parts are
   readable in the evaluated document as well (`scope:agentxx.slot.args` is the args object,

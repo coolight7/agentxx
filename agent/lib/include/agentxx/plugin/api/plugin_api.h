@@ -1343,25 +1343,25 @@ typedef struct AgentxxPluginMountIface {
 
 /// 通道事件类型 (回调的 `kind` 取值)
 ///
-/// 顺序是有意义的: 新增类型只能追加在 `AGENTXX_PLUGIN_CHANNEL_EVT_COUNT` 之前。
+/// 顺序是有意义的: 新增类型只能追加在 `AGENTXX_PLUGIN_CHANNEL_EVENT_COUNT` 之前。
 typedef enum AgentxxPluginChannelEventKind {
-    AGENTXX_PLUGIN_CHANNEL_EVT_READY = 0, ///< 通道可用 (payload 带 rootId/sessionId/model)
-    AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START, ///< 一轮开始 (text = 用户输入回显)
-    AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT, ///< 正文增量 (text)
-    AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_THINKING, ///< 思考增量 (text)
-    AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_START,     ///< 工具开始
-    AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_END,       ///< 工具结束
-    AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS,     ///< 生成阶段 (waiting/tool_call/done)
-    AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END,       ///< 一轮结束 (text = 最终回答)
-    AGENTXX_PLUGIN_CHANNEL_EVT_CONTEXT_STATS,  ///< 上下文统计与累计用量
-    AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK,      ///< 输入受理应答
-    AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE,    ///< 队列状态
-    AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT,      ///< 需要人工答复 (interrupt_id + payload)
-    AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, ///< 询问已过期
-    AGENTXX_PLUGIN_CHANNEL_EVT_TIP,               ///< 提示 (错误/警告文本)
-    AGENTXX_PLUGIN_CHANNEL_EVT_ERROR,             ///< 运行时错误 (payload.code/message)
-    AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED,            ///< 通道已关闭 (回调的最后一条)
-    AGENTXX_PLUGIN_CHANNEL_EVT_COUNT
+    AGENTXX_PLUGIN_CHANNEL_EVENT_READY = 0, ///< 通道可用 (payload 带 rootId/sessionId/model)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START, ///< 一轮开始 (text = 用户输入回显)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT, ///< 正文增量 (text)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_THINKING, ///< 思考增量 (text)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_START,     ///< 工具开始
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END,       ///< 工具结束
+    AGENTXX_PLUGIN_CHANNEL_EVENT_GEN_STATUS,     ///< 生成阶段 (waiting/tool_call/done)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END,       ///< 一轮结束 (text = 最终回答)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATS,  ///< 上下文统计与累计用量
+    AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK,      ///< 输入受理应答
+    AGENTXX_PLUGIN_CHANNEL_EVENT_QUEUE_STATE,    ///< 队列状态
+    AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT,      ///< 需要人工答复 (interrupt_id + payload)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT_EXPIRED, ///< 询问已过期
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TIP,               ///< 提示 (错误/警告文本)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR,             ///< 运行时错误 (payload.code/message)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED,            ///< 通道已关闭 (回调的最后一条)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_COUNT
 } AgentxxPluginChannelEventKind;
 
 /// 一条通道事件
@@ -1384,7 +1384,7 @@ typedef struct AgentxxPluginChannelEvent {
 /// 通道事件回调 (**在该根所属 io 线程上调用, 必须快速返回**)
 /// - 不得在此同步阻塞 (等待网络/人工答复): 整个进程的会话都在这条线程上
 /// - 事件只在回调期间有效
-/// - 通道关闭时最后一条必为 `AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED`
+/// - 通道关闭时最后一条必为 `AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED`
 /// - `user_data` 为 [AgentxxPluginChannelSpec::user_data]
 typedef void(PLUGINXX_CALL* AgentxxPluginChannelEventFn)(
     void*                            user_data,
@@ -1488,10 +1488,10 @@ typedef struct AgentxxPluginTimerSpec {
 /// - `QUEUED`: 已受理排队 (`payload_json` 带 `queueAhead`)
 /// - `STARTED`: 从队列起跑
 /// - `FINISHED` / `CANCELED`: 终态 (取消优先: 取消时即使带错误也按 CANCELED 上报)
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_QUEUED   0
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_STARTED  1
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED 2
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED 3
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_QUEUED   0
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_STARTED  1
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED 2
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_CANCELED 3
 
 /// 任务事件回调 (**在容器 io 线程调用, 必须快速返回**)
 /// - 不得在此同步阻塞 (等待网络/人工答复): 整个进程的会话都在这条线程上

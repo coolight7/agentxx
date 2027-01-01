@@ -617,9 +617,9 @@ int32_t PluginManager::runtimeStartChannel(
             if (live == nullptr) {
                 return;
             }
-            if (kind == AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START) {
+            if (kind == AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START) {
                 live->turnBusy = true;
-            } else if (kind == AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END) {
+            } else if (kind == AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END) {
                 live->turnBusy = false;
             }
             self->deliverChannelEvent(*live, kind, interruptId, text, payload);
@@ -659,7 +659,7 @@ int32_t PluginManager::runtimeStartChannel(
         payload["model"]          = live->model;
         self->deliverChannelEvent(
             *live,
-            AGENTXX_PLUGIN_CHANNEL_EVT_READY,
+            AGENTXX_PLUGIN_CHANNEL_EVENT_READY,
             0,
             {},
             &payload
@@ -725,7 +725,7 @@ void PluginManager::runtimeCloseChannelNow(RuntimeChannel& channel, std::string_
     // 直接丢弃, 顺序颠倒的话插件永远收不到 CLOSED
     utilxx_base::Json payload = utilxx_base::Json::object();
     payload["reason"]         = reason;
-    deliverChannelEvent(channel, AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED, 0, {}, &payload);
+    deliverChannelEvent(channel, AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED, 0, {}, &payload);
     channel.closed = true;
     if (channel.clientIO) {
         channel.clientIO->clearEventFn();

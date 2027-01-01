@@ -13,7 +13,7 @@
 /// 2. 校验层: 主程序加载前按前缀过滤出本侧声明, 与主程序支持集比对 ——
 ///    require 未满足 → 跳过加载 (INFO + 原因记录, 非错误: 同一插件目录
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
-/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVT_READY 与
+/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVENT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
 ///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
@@ -60,7 +60,7 @@ namespace plugin {
 /// 2. 校验层: 主程序加载前按前缀过滤出本侧声明, 与主程序支持集比对 ——
 ///    require 未满足 → 跳过加载 (INFO + 原因记录, 非错误: 同一插件目录
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
-/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVT_READY 与
+/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVENT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
 ///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)

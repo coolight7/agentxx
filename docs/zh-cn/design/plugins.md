@@ -1524,7 +1524,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      `Async/Manager` (`cancel async-3, async-5` / `delay async-3 +5s`)、`agentxx_async_emit` →
      `Async/Emit` (`<事件名> (end)`)；这些只给折叠头一行, 展开体走主程序通用展示。
 3. **实例级工具装饰 (`update_tool_decor`)**：
-   - 订阅 `EVT_DELTA` 的 `insert_message` / `update_message` 后，按特定调用的 `tool_call_id` 推送语义 JSON (优先级高于类型级渲染器)；
+   - 订阅 `EVENT_DELTA` 的 `insert_message` / `update_message` 后，按特定调用的 `tool_call_id` 推送语义 JSON (优先级高于类型级渲染器)；
      典型实现见 `agentxx_planning` (Mermaid 状态图 + 动态待办列表)。
    - 载荷：`{"title", "summary", "data"?, "broadcasts"?, "items"}`。`items` 是界面
      文档里的块数组，`data` 进 `scope:agentxx.data`，`broadcasts` 给 `$bind` 起名；主程序写注册表前
@@ -3366,7 +3366,7 @@ timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify；
 
 | 规则 | 这里怎么写 | 落点 |
 |---|---|---|
-| **超时与取消** | 超时归调用方（`timeoutMs <= 0` = 不限）；取消立刻结算并丢弃晚到应答；停机先结算未完成请求再发 `EVT_STOPPED`；受理 ⇒ 恰好一条应答 | [`ffi.md`](ffi.md) §8.2；`cxx_pluginxx/host/ffi_bridge.h` |
+| **超时与取消** | 超时归调用方（`timeoutMs <= 0` = 不限）；取消立刻结算并丢弃晚到应答；停机先结算未完成请求再发 `EVENT_STOPPED`；受理 ⇒ 恰好一条应答 | [`ffi.md`](ffi.md) §8.2；`cxx_pluginxx/host/ffi_bridge.h` |
 | **界面约定** | client 侧改成“注册声明项 + 注册内容生成函数”，渲染线程只读缓存、`rev` 丢弃晚到结果；块树 / 插槽 / 变量 id 与 musicxx 同一份定义，下沉时不改名 | [`ffi.md`](ffi.md) §8.4；`cxx_pluginxx/api/ui.h` |
 | **形态表** | `native` 由框架实现且不可接管；`js` 默认由框架实现、可被插件接管（撤销后回到预置）；其它形态由插件登记，带自己的接口代次对与 `validateCapability`；框架不按形态名写分支 | `cxx_pluginxx/api/kinds.h`、`host/kind_registry.h` |
 | **日志英文** | 运行期字符串（日志 / 错误原因 / 事件正文）一律英文；中文只在注释与本地化表里 | `agent/script/check_log_language.sh` |

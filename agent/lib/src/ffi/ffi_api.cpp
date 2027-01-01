@@ -264,7 +264,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* 
         if (a->impl) {
             rc = a->impl->destroy(err);
             if (rc != AGENTXX_FFI_OK) {
-                // 状态不允许: 不释放句柄 (调用方还要用, 先 stop 再等 EVT_STOPPED)
+                // 状态不允许: 不释放句柄 (调用方还要用, 先 stop 再等 EVENT_STOPPED)
                 return ffiFinish(rc, err, log);
             }
         }

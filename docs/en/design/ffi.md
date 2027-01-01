@@ -26,7 +26,7 @@ Core specifications and goals:
 2. **Submit + reply call model**: there are two business entry points — the generic
    `agentxx_ffi_call(op, args)` and the named functions (`agentxx_ffi_input_send` /
    `agentxx_ffi_cli_exec` / ...). Both return a `reqId` immediately and the outcome arrives
-   as an `EVT_RESULT` event. Every accepted reqId gets **exactly one** reply.
+   as an `EVENT_RESULT` event. Every accepted reqId gets **exactly one** reply.
 3. **Strict C ABI conventions**:
    - 8-byte struct alignment: global `#pragma pack(push, 8)`
    - Fixed-width primitive types: `int32_t` / `int64_t` / `uint32_t` / `uint64_t`
@@ -78,7 +78,7 @@ Each `FfiAgentRuntime` instance is self-contained and strongly isolated:
 │                                                             │
 │  Finish thread (created only for stop): wait session end →   │
 │  plugin shutdown → stop both io threads → Stopped →          │
-│  emit EVT_STOPPED                                            │
+│  emit EVENT_STOPPED                                            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -92,26 +92,26 @@ Assembly sequence (clientEx ↔ agentEx):
    transport already exists, so messages during init are not lost).
 3. **On the server thread**: `AgentHost::create` (reusing the passed host) → `agent->init()`
    → `attachRoot` (sub-agent delegation) → `host->endpoint()->serveTransport` attaches the
-   connection → `onServerReady` (`EVT_READY`).
+   connection → `onServerReady` (`EVENT_READY`).
 4. The `session_focus` reply carries `workDir` / `title`, then the server pushes `sync`
    (tail window `syncTailCount`) / `model_list` / `model_info` / `permission_state` /
-   `context_stats` etc. for the focused session (`EVT_SYNC` / `EVT_MODEL_INFO` /
-   `EVT_PERMISSION_STATE` ...); startup component info is requested once automatically by
-   the run shell (`autoRequestComponents`) → `EVT_COMPONENTS`.
+   `context_stats` etc. for the focused session (`EVENT_SYNC` / `EVENT_MODEL_INFO` /
+   `EVENT_PERMISSION_STATE` ...); startup component info is requested once automatically by
+   the run shell (`autoRequestComponents`) → `EVENT_COMPONENTS`.
 
 Stop sequence (`stopInternal`, runs on the finish thread):
 
 1. `runtime_->stop()`: fail parked interrupts + flush batching + close transport + stop the
    server endpoint
 2. Client-io barrier (within 5s): settle every still-pending call as `canceled` — those
-   replies must precede `EVT_STOPPED`
+   replies must precede `EVENT_STOPPED`
 3. Wait for `runtime_->running() == false` (up to 20s)
 4. Remove the log sink → `agent_->shutdownAsync` (plugin shutdown, 25s) → stop + join the
    server io thread
 5. Stop + join the client io thread
 6. Explicitly release `clientIO_` / `runtime_` / `agent_` / `calls_` so channels die before
    their `io_context`
-7. Move to `Stopped` → emit `EVT_STOPPED` (the very last event)
+7. Move to `Stopped` → emit `EVENT_STOPPED` (the very last event)
 
 ## 3. Thread Model Characteristics
 
@@ -154,7 +154,7 @@ typedef struct AgentxxString {
 #define AGENTXX_FFI_ERR_CONFIG     -4   /* bad configuration (missing model/field type) */
 #define AGENTXX_FFI_ERR_INIT       -5   /* agent init failed */
 #define AGENTXX_FFI_ERR_INTERRUPT  -6   /* interrupt id invalid/answered/expired */
-#define AGENTXX_FFI_ERR_TIMEOUT    -7   /* call timeout (also appears inside EVT_RESULT) */
+#define AGENTXX_FFI_ERR_TIMEOUT    -7   /* call timeout (also appears inside EVENT_RESULT) */
 #define AGENTXX_FFI_ERR_OOM        -8
 #define AGENTXX_FFI_ERR_CANCELED   -9   /* canceled by call_cancel / still pending at stop */
 #define AGENTXX_FFI_ERR_REJECTED  -10   /* server rejected (error.name says why) */
@@ -182,10 +182,10 @@ uint64_t reqId = 0;
 AgentxxString log = {NULL, 0};
 AgentxxStringView req = {"{\"op\":\"model.list\",\"args\":{}}", 27};
 int32_t rc = agentxx_ffi_call(agent, &req, &reqId, &log);   /* accepted immediately */
-/* ... later on_event delivers EVT_RESULT {reqId, op, ok, result?|error?} ... */
+/* ... later on_event delivers EVENT_RESULT {reqId, op, ok, result?|error?} ... */
 ```
 
-- `rc == AGENTXX_FFI_OK` means **accepted**: the outcome arrives as an `EVT_RESULT` carrying
+- `rc == AGENTXX_FFI_OK` means **accepted**: the outcome arrives as an `EVENT_RESULT` carrying
   that `reqId`.
 - `rc != 0` is a synchronous failure (bad argument / bad state); there will be **no reply**,
   and `log` explains why.
@@ -220,7 +220,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 | Version | `agentxx_ffi_api_version` / `agentxx_ffi_library_version` | API version check / library version string-view out-parameter |
 | Errors | `agentxx_ffi_strerror` | Error code → static string view |
 | Capabilities | `agentxx_ffi_get_capabilities` | `{"apiVersion","libraryVersion","ops":[...],"features":[...]}`; works with a NULL handle too |
-| Lifecycle | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | Create (no threads) / async start (EVT_READY) / async stop (EVT_STOPPED) / destroy (pure release) |
+| Lifecycle | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | Create (no threads) / async start (EVENT_READY) / async stop (EVENT_STOPPED) / destroy (pure release) |
 | Calls | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | Generic entry point and cancel |
 | Named entries | `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` | One symbol per capability, struct input, internally builds the same-named op (see 4.4) |
 | Logs | `agentxx_ffi_drain_logs` | Drain buffered logs `[{"level","message"},...]` |
@@ -232,11 +232,11 @@ Version policy: `AGENTXX_FFI_API_VERSION` is **7**
 - 1 → 2: the text parameter of `agentxx_ffi_send_input` became input JSON (attachments)
 - 2 → 3: single-writer view history (wire v4), deltas addressed by message id
 - 3 → 4: **the surface collapsed into "submit + reply"**: 35 symbols → 15; all synchronous
-  queries, `send_wire` and `event_queue_*` removed; `call` / `call_cancel` and `EVT_RESULT` /
-  `EVT_STOPPED` added; `on_event` payloads became callback-owned; `stop` became async and
+  queries, `send_wire` and `event_queue_*` removed; `call` / `call_cancel` and `EVENT_RESULT` /
+  `EVENT_STOPPED` added; `on_event` payloads became callback-owned; `stop` became async and
   `destroy` became a pure release
 - 4 → 5: the client plugin UI group was added (9 typed exports + 2 structs + 2 enums) along
-  with `EVT_CLIENT_PLUGIN`; the existing 15 symbols keep their semantics and structs
+  with `EVENT_CLIENT_PLUGIN`; the existing 15 symbols keep their semantics and structs
   (surface 15 → 24)
 - 5 → 6: the "business capabilities only add op names" rule is gone. Every capability gets a
   named export with struct input while keeping the same-named op, both on one implementation;
@@ -246,7 +246,7 @@ Version policy: `AGENTXX_FFI_API_VERSION` is **7**
 - 6 → 7: the client plugin UI gains a per-slot content channel (6 exports:
   `agentxx_ffi_client_ui_activate` / `_deactivate` / `_update_scope` /
   `_set_selected` / `_set_route` / `_registrations`), each with a same-named op
-  (`client_ui.*`); `EVT_CLIENT_PLUGIN` adds `slot_changed`; `content_updated` and the
+  (`client_ui.*`); `EVENT_CLIENT_PLUGIN` adds `slot_changed`; `content_updated` and the
   entries of `_content` / `snapshot` add `hasContent` / `documentVersion` /
   `hasAnimation` / `error` etc. (surface 27 → 33; the existing 27 symbols keep their
   semantics and structs)
@@ -303,12 +303,12 @@ pass `sessionId` in `args`; `session.switch` is the exception).
 | `model.add` | model config object (same fields as `create`'s `model_json`) | `reply` | 30s | result `{name}`; failure `code=-4` (it writes the yaml config) |
 | `model.remove` | `name` | `reply` | 30s | result `{name}`; removing the current model is rejected |
 | `session.list` | `beforeMs?` / `beforeId?` / `limit?` (default 50) / `keyword?` | `reply` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; each entry also carries `storeBytes` (bytes used on disk by that session directory), so the host can show storage usage and decide what to delete; when the fetch fails (broken store / unreadable dir) `sessions` is empty and `error` carries the reason — **a reply always arrives**, and a failure is never reported as "no sessions" |
-| `session.switch` | `sessionId` | `reply` | 60s | Switches the local default session binding: `session_unfocus`(old) then `session_focus`(new); the reply is sent after the focus is **committed** (result `{workDir, title}`); the history `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_CONTEXT_STATS` were sent before it |
+| `session.switch` | `sessionId` | `reply` | 60s | Switches the local default session binding: `session_unfocus`(old) then `session_focus`(new); the reply is sent after the focus is **committed** (result `{workDir, title}`); the history `EVENT_SYNC` / `EVENT_MODEL_INFO` / `EVENT_CONTEXT_STATS` were sent before it |
 | `session.rename` | `title` | `reply` | 10s | result `{title}`; empty title rejected |
 | `session.compact` | – | `reply` | 0 (no limit) | Acknowledged **after** compaction really finished |
 | `context.get` | `tail?` (last N messages only) | `reply` | 10s | `{messages[]}`; without `tail` the whole context is returned |
 | `context.view_page` | `beforeIndex?` / `count?` | `reply` | 10s | `{startIndex, totalCount, messages[]}` |
-| `components.get` | – | `reply` | 10s | `{notifications[]}`; still fetched automatically at startup (→ `EVT_COMPONENTS`) |
+| `components.get` | – | `reply` | 10s | `{notifications[]}`; still fetched automatically at startup (→ `EVENT_COMPONENTS`) |
 | `permission.get_state` | – | `local` | – | `{fullAuth, available}`; read from the `permission_state` push cached in the endpoint |
 | `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` is the **effective** state; missing permission middleware → `error.name:"no_permission_middleware"` |
 | `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; for cross-device attachment picking |
@@ -328,7 +328,7 @@ pass `sessionId` in `args`; `session.switch` is the exception).
 | `client_ui.set_route` | `slot` / `route` | `local` | – | `{slot,route}` |
 | `client_ui.registrations` | `slot` | `local` | – | `{slot,items[]}`: registration candidates (listed even before generation) |
 
-Ops completed by `reply` / `local` emit **only one `EVT_RESULT`**; server pushes still arrive under their own event types (`EVT_MODEL_INFO` / `EVT_PERMISSION_STATE`, ...).
+Ops completed by `reply` / `local` emit **only one `EVENT_RESULT`**; server pushes still arrive under their own event types (`EVENT_MODEL_INFO` / `EVENT_PERMISSION_STATE`, ...).
 
 ### 4.5 Event Types (`AgentxxFFIEventType`)
 
@@ -338,25 +338,25 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 
 | Event | Payload | Notes |
 |-------|---------|-------|
-| `EVT_READY` | `{"sessionId"}` | Server ready; calls and inputs may be submitted |
-| `EVT_STOPPED` | `{}` | Teardown finished — **the last event**, no callback follows |
-| `EVT_RESULT` | `{reqId, op, ok, result?}` or `{reqId, op, ok:false, error:{code,name,message}}` | Call reply (exactly one per accepted reqId) |
-| `EVT_ERROR` | `{code, name?, message}` | Internal error unrelated to a specific call |
-| `EVT_SYNC` | wire sync JSON | Full / tail-window history sync (`fromIndex` / `totalMessages`) |
-| `EVT_DELTA` | wire delta JSON | Streaming delta: message-level ops (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, all carrying `msgId`) plus UI-state ops; a tool call is an ordinary history row |
-| `EVT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | Batched text/thinking delta (only with `delta.set_batch(>0)`) |
-| `EVT_TURN_END` | wire turn_result JSON | Turn finished (`hasError` reports async errors) |
-| `EVT_CONTEXT_STATS` | wire context_stats JSON | Context token stats + session totals (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
-| `EVT_MODEL_INFO` | wire `model_list` or `model_info` JSON | Model state pushes: both `model_list` (per root: `models[]` + each model's multimodal `capabilities[]`) and `model_info` (per session: `currentModel`) arrive through this event; tell them apart by the JSON `type` |
-| `EVT_COMPONENTS` | wire append_component_info JSON | Startup components (MCP/Skill/Memory/plugins) |
-| `EVT_MESSAGE_QUEUE` | wire message_queue_update JSON | Pending-input queue changes `{sessionId, items[], state?}` |
-| `EVT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | Full-authorization state **broadcast** |
-| `EVT_INTERRUPT_REQ` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL interrupt (a new entry in the server pending interrupt list; the list is shared by all sessions and unique by `interruptId`); `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
-| `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | The interrupt left the pending list (handled/expired/canceled), cannot be answered anymore |
-| `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
-| `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
-| `EVT_PLUGIN_DATA` | wire plugin_data JSON | Agent-side plugin event forwarding (`{topic,data}`) |
-| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `slot_changed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
+| `EVENT_READY` | `{"sessionId"}` | Server ready; calls and inputs may be submitted |
+| `EVENT_STOPPED` | `{}` | Teardown finished — **the last event**, no callback follows |
+| `EVENT_RESULT` | `{reqId, op, ok, result?}` or `{reqId, op, ok:false, error:{code,name,message}}` | Call reply (exactly one per accepted reqId) |
+| `EVENT_ERROR` | `{code, name?, message}` | Internal error unrelated to a specific call |
+| `EVENT_SYNC` | wire sync JSON | Full / tail-window history sync (`fromIndex` / `totalMessages`) |
+| `EVENT_DELTA` | wire delta JSON | Streaming delta: message-level ops (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, all carrying `msgId`) plus UI-state ops; a tool call is an ordinary history row |
+| `EVENT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | Batched text/thinking delta (only with `delta.set_batch(>0)`) |
+| `EVENT_TURN_END` | wire turn_result JSON | Turn finished (`hasError` reports async errors) |
+| `EVENT_CONTEXT_STATS` | wire context_stats JSON | Context token stats + session totals (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
+| `EVENT_MODEL_INFO` | wire `model_list` or `model_info` JSON | Model state pushes: both `model_list` (per root: `models[]` + each model's multimodal `capabilities[]`) and `model_info` (per session: `currentModel`) arrive through this event; tell them apart by the JSON `type` |
+| `EVENT_COMPONENTS` | wire append_component_info JSON | Startup components (MCP/Skill/Memory/plugins) |
+| `EVENT_MESSAGE_QUEUE` | wire message_queue_update JSON | Pending-input queue changes `{sessionId, items[], state?}` |
+| `EVENT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | Full-authorization state **broadcast** |
+| `EVENT_INTERRUPT_REQ` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL interrupt (a new entry in the server pending interrupt list; the list is shared by all sessions and unique by `interruptId`); `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
+| `EVENT_INTERRUPT_EXPIRED` | `{"interruptId"}` | The interrupt left the pending list (handled/expired/canceled), cannot be answered anymore |
+| `EVENT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
+| `EVENT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
+| `EVENT_PLUGIN_DATA` | wire plugin_data JSON | Agent-side plugin event forwarding (`{topic,data}`) |
+| `EVENT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `slot_changed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 Configuration and Model JSON (`agentxx_ffi_create` parameters)
 
@@ -406,7 +406,7 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
   "imageInput": false, "audioInput": false, "videoInput": false,
   // ↑ multimodal input capability (mirrors yaml image_input/audio_input/video_input;
   //   the underscore spelling is accepted too): exposed through the `capabilities`
-  //   of model.list / EVT_MODEL_INFO so the host can decide whether to offer
+  //   of model.list / EVENT_MODEL_INFO so the host can decide whether to offer
   //   image/audio/video entry points
   "extraHeaders": {"k":"v"}, "extraConfig": {} }
 ```
@@ -423,7 +423,7 @@ side keeps two historic defaults of its own (`connectTimeoutSeconds` 16 s and
 
 ### 4.7 Interrupt UI Descriptor Rendering Guide (zero-semantics host rendering)
 
-`EVT_INTERRUPT_REQ.argJson.ui` is a **self-contained form descriptor**: the host does not need
+`EVENT_INTERRUPT_REQ.argJson.ui` is a **self-contained form descriptor**: the host does not need
 to know any specific question kind (permission, repeat prompt, future additions) — render the
 block types below in order. Answer through `interrupt.respond` with
 `{"interruptId":N,"values":{"<control id>": value}}` (the FFI layer wraps it into the
@@ -482,7 +482,7 @@ cancel. Confirm submits the whole form; cancel cancels the interrupt request.
 **Example (permission answer with remember)**
 
 ```jsonc
-// EVT_INTERRUPT_REQ.argJson.ui (excerpt; produced by preset::permissionCard)
+// EVENT_INTERRUPT_REQ.argJson.ui (excerpt; produced by preset::permissionCard)
 // Fixed copy only carries i18n keys (text/label/help are empty), hence no literal text here
 { "version": 1,
   "header": { "segments": [ {"labelKey":"interrupt.permissionBadge",
@@ -545,22 +545,22 @@ Created ──start()──► Starting ──ready──► Ready ──stop()�
 ```
 
 - `create`: any thread, synchronous (parse config + construct the agent; no threads started)
-- `start`: accepted immediately; readiness arrives as `EVT_READY`, failure as `EVT_ERROR`
-- `stop`: accepted immediately (any thread, including inside an event callback); `EVT_STOPPED`
+- `start`: accepted immediately; readiness arrives as `EVENT_READY`, failure as `EVENT_ERROR`
+- `stop`: accepted immediately (any thread, including inside an event callback); `EVENT_STOPPED`
   is emitted when teardown finishes. It is **idempotent** (repeat calls emit nothing);
   calls submitted while Starting/Ready are still accepted, after Stopping they return
   `ERR_STATE`
 - `destroy`: succeeds **only in Created / Stopped**, and is a pure release (it never blocks on
-  teardown). Other states return `ERR_STATE` with "stop first and wait for EVT_STOPPED";
+  teardown). Other states return `ERR_STATE` with "stop first and wait for EVENT_STOPPED";
   calling it from an internal thread (event callback / finish thread) is rejected as well.
-  Calls still pending during teardown are settled as `canceled` (before `EVT_STOPPED`)
+  Calls still pending during teardown are settled as `canceled` (before `EVENT_STOPPED`)
 
 **Host tools**
 
 ```
 hosttool.register {tools:[...]}        → registered into the server-side ToolRegistry
 input.send(...)                        → the model decides to call a host tool
-EVT_HOST_TOOL_CALL {callId,name,argsJson,sessionId,timeoutSec}
+EVENT_HOST_TOOL_CALL {callId,name,argsJson,sessionId,timeoutSec}
 hosttool.respond {callId,ok,result}    → result goes back, the server coroutine continues
 ```
 
@@ -572,7 +572,7 @@ hosttool.respond {callId,ok,result}    → result goes back, the server coroutin
   the turn, so the session is never stuck
 - When the client disconnects, the host tools it registered are unregistered; on
   `stop` / `destroy` every unanswered call is reported as
-  `EVT_HOST_TOOL_CANCELED {callId, reason}`
+  `EVENT_HOST_TOOL_CANCELED {callId, reason}`
 - Host tools live in the `ToolRegistry` behind a `HostTool` wrapper; a call sends
   `host_tool_call` to the registering client and awaits the answer
 
@@ -580,11 +580,11 @@ hosttool.respond {callId,ok,result}    → result goes back, the server coroutin
 
 The only genuinely high-frequency path across the language boundary is per-token text.
 `delta.set_batch(maxDelayMs)` accumulates text/thinking tokens of one stream within the window
-and emits a single `EVT_DELTA_TEXT_BATCH {msgId, kind, text}`:
+and emits a single `EVENT_DELTA_TEXT_BATCH {msgId, kind, text}`:
 
 ```
 delta.set_batch {maxDelayMs: 24}      → enable batching (16~33ms recommended)
-EVT_DELTA_TEXT_BATCH {kind,text} × N  → append the text directly
+EVENT_DELTA_TEXT_BATCH {kind,text} × N  → append the text directly
 delta.set_batch {maxDelayMs: 0}       → disable (default: off, one event per delta)
 ```
 
@@ -637,7 +637,7 @@ failure `AGENTXX_FFI_ERR_INVALID` and `log` names the offending item):
   `session_mismatch` / `server_stopped` / `bad_delivery` / `queue_cleared`)
 - Inputs with attachments are queued **next-turn** (the server loads and encodes them at turn
   start)
-- Model capability: read `capabilities` from `model.list` / `EVT_MODEL_INFO` to know whether
+- Model capability: read `capabilities` from `model.list` / `EVENT_MODEL_INFO` to know whether
   the current model accepts image/audio/video input before offering an entry point. The server
   also guards this: types the model does not declare are never forwarded (the body gets a
   "[attachment not sent to the model] ..." line keeping the file names)
@@ -655,7 +655,7 @@ failure `AGENTXX_FFI_ERR_INVALID` and `log` names the offending item):
 - **Cancellation**: `call_cancel` only ends the wait, sharing the timeout path — so
   "timeout then cancel" and "cancel then timeout" both produce exactly one reply.
 - **Teardown**: calls still pending during `stop` are settled as `canceled` (before
-  `EVT_STOPPED`), hence nothing is left pending after `EVT_STOPPED`.
+  `EVENT_STOPPED`), hence nothing is left pending after `EVENT_STOPPED`.
 - **Calling from a callback**: `call` / `call_cancel` / `stop` / `drain_logs` are all safe
   inside an event callback (no cross-thread waiting). Do not block there for long: it blocks
   all event dispatch.
@@ -707,7 +707,7 @@ arrays would drift from the library version, and content bodies are JSON anyway.
 | `agentxx_ffi_client_ui_registrations` | `slot` | `{slot,items[]}` (reply) | registration candidates of one slot (listed even before generation) |
 
 The last six are **submit + reply**: they return a `reqId` and the result arrives through
-`EVT_RESULT` (op names `client_ui.*`, same implementation as the 4.4 ops of the same name); an
+`EVENT_RESULT` (op names `client_ui.*`, same implementation as the 4.4 ops of the same name); an
 invalid argument returns an error code directly (it neither writes `out_req_id` nor sends a
 reply). The content runtime is only modified on the host's client io thread, so those calls
 cannot hand back a result synchronously.
@@ -805,7 +805,7 @@ source):
 - registration candidates (the `items[]` of `_registrations`, listed even before generation):
   `{itemId, id, plugin, slot, title?, subtitle?, routes?, order, seq, minIntervalMs, inputs[], rev, error?}`
 
-`EVT_CLIENT_PLUGIN` `kind` values:
+`EVENT_CLIENT_PLUGIN` `kind` values:
 
 | kind | payload | what the host does |
 |------|---------|--------------------|
@@ -867,13 +867,13 @@ final token = AgentxxCancelToken();
 final pending = client.call('session.compact', cancel: token);
 token.cancel();                                        // → AgentxxCanceledException
 
-await client.stop();                                   // wait for EVT_STOPPED
+await client.stop();                                   // wait for EVENT_STOPPED
 await client.dispose();                                // destroy + release callbacks
 ```
 
 Other languages follow the same pattern: resolve the whitelisted symbols with
 dlopen/dlsym (or the platform equivalent), register `AgentxxFFICallbacks`, free each payload
-right inside the callback (or copy what is needed), and turn `EVT_RESULT` back into the
+right inside the callback (or copy what is needed), and turn `EVENT_RESULT` back into the
 language's Future/Promise by `reqId`. **Waiting synchronously for a native call to return a
 result is not possible** — all waiting happens in the host's own event loop.
 
@@ -908,11 +908,11 @@ result is not possible** — all waiting happens in the host's own event loop.
   uses a CAS so exactly one reply is produced (whoever arrives first wins)
 - **Reply delivery**: already on the client io thread (server reply / timeout / teardown) it is
   emitted inline; other threads (`call_cancel`, local ops) `asio::post` it — this is why
-  "cancel/teardown replies precede `EVT_STOPPED`" needs no extra synchronization
+  "cancel/teardown replies precede `EVENT_STOPPED`" needs no extra synchronization
 - **`input.send` uses its FFI reqId as the wire `reqId`**, so the server's `reply`
   (`data` carries `status` / `delivery` / `itemId` / `reason` / `detail`) is matched directly
   and no second map is needed
-- **HIL input descriptor**: `EVT_INTERRUPT_REQ.argJson` is a serialized `InterruptHandleArg`
+- **HIL input descriptor**: `EVENT_INTERRUPT_REQ.argJson` is a serialized `InterruptHandleArg`
   (`{name,arg,resultId,ui}`); `ui` is the mandatory interrupt UI descriptor (schema in
   `agentxx/ui_desc/interrupt_ui.h`), rendering guide in 4.7
 - **Cross-CRT heap**: every `AgentxxString` out-parameter and every event payload comes from

@@ -61,10 +61,10 @@ inline std::string_view toSv(const AgentxxStringView* sv) {
 ///   运行 FfiClientAgentIO (客户端端点), 处理 Wire 协议编解码、事件分发与嵌入方
 ///   C 回调、挂起的中断等待与合批、调用应答的生成, 以及超时检查与日志搬运。
 /// - 收尾线程 (finishThread_, 只在 stop 时起): 等会话停下 → 插件 shutdown → 停两条
-///   io 线程 → join → 置 Stopped → 发 `EVT_STOPPED`。它只做收尾, 不接受调用。
+///   io 线程 → join → 置 Stopped → 发 `EVENT_STOPPED`。它只做收尾, 不接受调用。
 /// - 两端点通过进程内 ChannelAgentIOTransport::makePair(clientEx, agentEx) 直连。
 ///
-/// 调用模型: 所有业务操作都走 [call] —— 提交后立即返回 reqId, 结果经 `EVT_RESULT`
+/// 调用模型: 所有业务操作都走 [call] —— 提交后立即返回 reqId, 结果经 `EVENT_RESULT`
 /// 由 client io 线程发出; 调用线程上没有任何跨线程等待 (事件回调里也能调)。
 class FfiAgentRuntime : public std::enable_shared_from_this<FfiAgentRuntime> {
 public:
@@ -72,9 +72,9 @@ public:
     enum class State {
         Created,  ///< 已创建未启动
         Starting, ///< start 受理, init/加载进行中
-        Ready,    ///< 服务端就绪 (EVT_READY 已发), 可正常交互
+        Ready,    ///< 服务端就绪 (EVENT_READY 已发), 可正常交互
         Stopping, ///< stop 进行中 (收尾线程在跑)
-        Stopped,  ///< 已停止 (所有线程已退出, EVT_STOPPED 已发)
+        Stopped,  ///< 已停止 (所有线程已退出, EVENT_STOPPED 已发)
         Failed,   ///< 启动失败 (init 异常; 可 stop/destroy 清理)
     };
 
@@ -126,10 +126,10 @@ public:
     // 生命周期
     // -------------------------------------------------------------------
 
-    /// 异步启动; 返回 0 成功 (就绪经 EVT_READY, 失败经 EVT_ERROR)
+    /// 异步启动; 返回 0 成功 (就绪经 EVENT_READY, 失败经 EVENT_ERROR)
     int start(std::string& err);
 
-    /// 受理停止; 返回 0 = 已受理或早已停止 (收尾完成时发 EVT_STOPPED)
+    /// 受理停止; 返回 0 = 已受理或早已停止 (收尾完成时发 EVENT_STOPPED)
     int stop(std::string& err);
 
     /// 销毁 (只在 Created / Stopped 状态成功)
@@ -141,7 +141,7 @@ public:
 
     /// 提交一次调用 (通用入口: 解析 `{op,args,timeoutMs}` 信封)
     /// - [outReqId] 受理成功时写入 reqId; 同步失败时不写
-    /// - `return` 0 = 已受理 (结果经 EVT_RESULT); 其余为同步错误 (不会有应答)
+    /// - `return` 0 = 已受理 (结果经 EVENT_RESULT); 其余为同步错误 (不会有应答)
     int call(std::string_view requestJson, uint64_t* outReqId, std::string& err);
 
     /// 提交一次调用 (参数已解析好; 具名入口用)
@@ -240,7 +240,7 @@ public:
     /// 端点收尾: 仍在等待的调用全部按取消收尾 (client io 线程, join 之前)
     void onRuntimeStopping();
 
-    /// 上报与调用无关的内部错误 (任意线程; EVT_ERROR)
+    /// 上报与调用无关的内部错误 (任意线程; EVENT_ERROR)
     void notifyError(int code, std::string name, std::string message);
 
 private:
@@ -292,7 +292,7 @@ private:
     /// 收尾实装 (收尾线程执行; 幂等)
     void stopInternal();
 
-    /// 收尾完成后: 置 Stopped 并发 EVT_STOPPED (最后一个事件)
+    /// 收尾完成后: 置 Stopped 并发 EVENT_STOPPED (最后一个事件)
     void finishStop();
 
     /// 会话地址的另一半 (内置根 id; 与运行壳一致)
@@ -345,7 +345,7 @@ private:
     std::string              sessionId_;
     mutable std::mutex       sessionMutex_;
     std::atomic<State>       state_{State::Created};
-    /// stop 是否已经受理 (保证只发一次 EVT_STOPPED)
+    /// stop 是否已经受理 (保证只发一次 EVENT_STOPPED)
     std::atomic<bool> stopRequested_{false};
     /// 收尾线程 (只在 stop 时创建; destroy/析构时 join)
     std::thread finishThread_;

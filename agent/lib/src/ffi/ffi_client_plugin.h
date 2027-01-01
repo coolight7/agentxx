@@ -5,7 +5,7 @@
 /// 职责划分:
 /// - ClientPluginManager (agent/lib/src/plugin) 是"界面无关语义层": 加载客户端插件、
 ///   维护声明项/内容/命令/快捷键/动作绑定、按变量调生成函数;
-/// - 本文件把它的能力翻成 FFI 面要的两样内容 —— 事件 (AGENTXX_FFI_EVT_CLIENT_PLUGIN)
+/// - 本文件把它的能力翻成 FFI 面要的两样内容 —— 事件 (AGENTXX_FFI_EVENT_CLIENT_PLUGIN)
 ///   与 JSON 出参 (ffi_api.h 末尾那组 agentxx_ffi_client_ui_*);
 /// - 界面实现 (Flutter 侧) 只读快照 + 收事件, 永远不进入插件代码, 也不等待生成。
 ///
@@ -66,7 +66,7 @@ struct FfiClientPluginOptions {
 /// 客户端插件界面门面 (生命周期跟着 FfiAgentRuntime)
 ///
 /// 创建时只构造管理器; 真正的插件加载在 start() 里投到 client io 线程 (协程),
-/// 因此 start() 可以在启动阶段与其它初始化并行, 不必等插件加载完才能发 EVT_READY。
+/// 因此 start() 可以在启动阶段与其它初始化并行, 不必等插件加载完才能发 EVENT_READY。
 class FfiClientPluginService : public std::enable_shared_from_this<FfiClientPluginService> {
 public:
 

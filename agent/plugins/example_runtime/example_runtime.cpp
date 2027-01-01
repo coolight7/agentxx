@@ -80,37 +80,37 @@ auto guardLogger(RuntimeCtx* ctx) noexcept {
 /// 通道事件名的可读文本 (日志用)
 const char* eventName(int32_t kind) {
     switch (kind) {
-        case AGENTXX_PLUGIN_CHANNEL_EVT_READY:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_READY:
             return "READY";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START:
             return "TURN_START";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT:
             return "DELTA_TEXT";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_THINKING:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_THINKING:
             return "DELTA_THINKING";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_START:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_START:
             return "TOOL_START";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_END:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END:
             return "TOOL_END";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_GEN_STATUS:
             return "GEN_STATUS";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END:
             return "TURN_END";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_CONTEXT_STATS:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATS:
             return "CONTEXT_STATS";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK:
             return "INPUT_ACK";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_QUEUE_STATE:
             return "QUEUE_STATE";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT:
             return "INTERRUPT";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT_EXPIRED:
             return "INTERRUPT_EXPIRED";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TIP:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TIP:
             return "TIP";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_ERROR:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR:
             return "ERROR";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED:
             return "CLOSED";
         default:
             return "UNKNOWN";
@@ -145,7 +145,7 @@ utilxx_base::Json rootConfigOf(const utilxx_base::Json& args) {
 /// 通道事件回调 (主程序 io 线程; **必须快速返回**)
 void onChannelEventImpl(RuntimeCtx& ctx, const agentxx::plugin::ChannelEvent& ev) {
     switch (ev.kind) {
-        case AGENTXX_PLUGIN_CHANNEL_EVT_READY: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_READY: {
             // 载荷里有 rootId / sessionId / model: 插件据此确认"这条通道已可用"
             std::lock_guard lock(ctx.mutex);
             ctx.channelReady = true;
@@ -156,7 +156,7 @@ void onChannelEventImpl(RuntimeCtx& ctx, const agentxx::plugin::ChannelEvent& ev
             ));
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END: {
             std::lock_guard lock(ctx.mutex);
             ctx.turnCount++;
             ctx.lastAnswer.assign(ev.text.data(), ev.text.size());
@@ -167,13 +167,13 @@ void onChannelEventImpl(RuntimeCtx& ctx, const agentxx::plugin::ChannelEvent& ev
             ));
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_ERROR: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR: {
             std::lock_guard lock(ctx.mutex);
             ctx.lastError.assign(ev.text.data(), ev.text.size());
             ctx.log.warn(fmt::format("channel {} error: {}", ev.channelId, ctx.lastError));
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT: {
             // 需要人工答复 (权限询问等): 真实插件应把问题发到群里, 收到回复再
             // respondInterrupt。示例里直接按"取消"应答, 免去等人。
             ctx.log.warn(fmt::format(
@@ -197,7 +197,7 @@ void onChannelEventImpl(RuntimeCtx& ctx, const agentxx::plugin::ChannelEvent& ev
             );
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED: {
             std::lock_guard lock(ctx.mutex);
             ctx.channelReady = false;
             ctx.log.info(fmt::format(

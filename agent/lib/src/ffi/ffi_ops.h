@@ -34,7 +34,7 @@ struct CallContext {
     asio::io_context* clientIoCtx = nullptr;
     /// 本地 op 的完成回调 (wire op 不调用它)
     std::function<void(utilxx_base::Json)> completeLocal;
-    /// 本地 op 失败时的结算 (同样发一条 ok:false 的 EVT_RESULT; wire op 不调用它)
+    /// 本地 op 失败时的结算 (同样发一条 ok:false 的 EVENT_RESULT; wire op 不调用它)
     /// - [code] 为 0 时按 op 定义的失败码补
     std::function<void(int32_t code, std::string errorName, std::string message)> completeFailure;
 

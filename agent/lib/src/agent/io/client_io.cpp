@@ -285,7 +285,7 @@ void ClientAgentIOBase::onPeerMessage(WireMessage msg) {
                 onContextStats(m);
             } else if constexpr (std::is_same_v<T, WirePluginData>) {
                 // 插件事件转发: 通知事件接收器 (client 插件系统据此分发到
-                // 订阅 EVT_PLUGIN_DATA 的插件回调)
+                // 订阅 EVENT_PLUGIN_DATA 的插件回调)
                 emitEventSink([&](ClientEventSink& sink) {
                     sink.onPluginData(m);
                 });

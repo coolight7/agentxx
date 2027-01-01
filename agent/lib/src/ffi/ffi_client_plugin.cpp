@@ -58,7 +58,7 @@ void emitClientUiEvent(
         fields = Json::object();
     }
     fields["kind"] = std::string{kind};
-    endpoint->emitEvent(AGENTXX_FFI_EVT_CLIENT_PLUGIN, fields.dump());
+    endpoint->emitEvent(AGENTXX_FFI_EVENT_CLIENT_PLUGIN, fields.dump());
 }
 
 /// 客户端插件 UI 适配器: 管理器信号 → FFI 事件

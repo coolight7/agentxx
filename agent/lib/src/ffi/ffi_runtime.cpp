@@ -325,7 +325,7 @@ void FfiAgentRuntime::joinFinishThreadIfNeeded() {
 }
 
 FfiAgentRuntime::~FfiAgentRuntime() {
-    // 析构时若收尾线程还在跑, 先等它结束 (它负责发 EVT_STOPPED)
+    // 析构时若收尾线程还在跑, 先等它结束 (它负责发 EVENT_STOPPED)
     joinFinishThreadIfNeeded();
 
     // 保护: 若未显式 stop, 保证内部线程与所有资源安全退出与释放
@@ -420,7 +420,7 @@ int FfiAgentRuntime::start(std::string& err) {
                   sp->onCallReply(reqId, std::move(result), ok, std::move(reason), std::move(message));
               }
           };
-    // 端点收尾: 仍未完成的调用按取消收尾 (在 join 之前, 因此排在 EVT_STOPPED 之前)
+    // 端点收尾: 仍未完成的调用按取消收尾 (在 join 之前, 因此排在 EVENT_STOPPED 之前)
     clientIO_->onStopping = [weakSelf]() {
         if (auto sp = weakSelf.lock()) {
             sp->onRuntimeStopping();
@@ -446,7 +446,7 @@ int FfiAgentRuntime::start(std::string& err) {
     clientIO_->setClientThreadId(clientThread_.get_id());
 
     // 客户端插件: 管理器挂在 client io 线程上, 插件加载投成协程
-    // - 不等加载完成就发 EVT_READY: 插件加载可能拖很久, 嵌入方程序可以先画自己的界面;
+    // - 不等加载完成就发 EVENT_READY: 插件加载可能拖很久, 嵌入方程序可以先画自己的界面;
     //   加载完成后有 plugins_loaded 事件, 嵌入方程序那时候重取快照
     {
         FfiClientPluginOptions pluginOptions;
@@ -536,7 +536,7 @@ void FfiAgentRuntime::stopInternal() {
         runtime_->stop();
     }
 
-    // 2) 等端点把"未完成调用按取消收尾"跑完: 那些应答必须排在 EVT_STOPPED 之前,
+    // 2) 等端点把"未完成调用按取消收尾"跑完: 那些应答必须排在 EVENT_STOPPED 之前,
     //    而它们可能是在收尾线程上投递进 client io 的, 因此在停 client io 之前
     //    投一个屏障并等它执行 (超时只记日志, 不让收尾卡死)
     if (clientIoCtx_ && !clientIoCtx_->stopped()) {
@@ -642,14 +642,14 @@ void FfiAgentRuntime::stopInternal() {
 
 void FfiAgentRuntime::finishStop() {
     state_.store(State::Stopped, std::memory_order_release);
-    // EVT_STOPPED 是最后一个事件: 发完之后不会再有任何回调
+    // EVENT_STOPPED 是最后一个事件: 发完之后不会再有任何回调
     if (callbacks_.on_event != nullptr) {
-        emitOwnedEvent(callbacks_, AGENTXX_FFI_EVT_STOPPED, "{}");
+        emitOwnedEvent(callbacks_, AGENTXX_FFI_EVENT_STOPPED, "{}");
     }
 }
 
 int FfiAgentRuntime::stop(std::string& /*err*/) {
-    // 幂等: 只有第一次受理负责发 EVT_STOPPED
+    // 幂等: 只有第一次受理负责发 EVENT_STOPPED
     if (stopRequested_.exchange(true, std::memory_order_acq_rel)) {
         return AGENTXX_FFI_OK;
     }
@@ -659,7 +659,7 @@ int FfiAgentRuntime::stop(std::string& /*err*/) {
         return AGENTXX_FFI_OK;
     }
     if (st == State::Created) {
-        // 还没启动任何内部线程: 直接在调用线程收尾并发 EVT_STOPPED
+        // 还没启动任何内部线程: 直接在调用线程收尾并发 EVENT_STOPPED
         // (此时不可能与其它事件并发)
         state_.store(State::Stopping, std::memory_order_release);
         clientIO_.reset();
@@ -688,18 +688,18 @@ int FfiAgentRuntime::stop(std::string& /*err*/) {
 int FfiAgentRuntime::destroy(std::string& err) {
     if (isOnAnyInternalThread()) {
         err = "不能在内部线程 (事件回调/收尾线程) 内调用 destroy; "
-              "请在等到 EVT_STOPPED 的线程上调用";
+              "请在等到 EVENT_STOPPED 的线程上调用";
         return AGENTXX_FFI_ERR_STATE;
     }
     const State st = state();
     if (st != State::Created && st != State::Stopped) {
         err = fmt::format(
-            "状态错误: 当前状态 {} 不能 destroy; 先 stop 并等 EVT_STOPPED",
+            "状态错误: 当前状态 {} 不能 destroy; 先 stop 并等 EVENT_STOPPED",
             static_cast<int>(st)
         );
         return AGENTXX_FFI_ERR_STATE;
     }
-    // 纯释放: 收尾线程早在发 EVT_STOPPED 之前就做完了业务, 这里只回收线程
+    // 纯释放: 收尾线程早在发 EVENT_STOPPED 之前就做完了业务, 这里只回收线程
     joinFinishThreadIfNeeded();
     return AGENTXX_FFI_OK;
 }
@@ -713,7 +713,7 @@ void FfiAgentRuntime::deliverResult(
     std::string_view  op,
     const CallOutcome& outcome
 ) {
-    // EVT_STOPPED 之后不再有事件 (收尾已走完, 迟到的应答直接丢弃)
+    // EVENT_STOPPED 之后不再有事件 (收尾已走完, 迟到的应答直接丢弃)
     if (state() == State::Stopped) {
         XX_LOGD("[ffi] result for call #{} dropped (handle stopped)", reqId);
         return;
@@ -733,7 +733,7 @@ void FfiAgentRuntime::deliverResult(
         );
     };
     // 已在 client io 线程 (服务端应答 / 超时 / 收尾) 就同步发, 保证"每个 reqId 恰好
-    // 一条应答且排在 EVT_STOPPED 之前"; 其余线程 (call_cancel / 本地 op) 投递过去
+    // 一条应答且排在 EVENT_STOPPED 之前"; 其余线程 (call_cancel / 本地 op) 投递过去
     if (isOnClientThread() || !clientIoCtx_ || clientIoCtx_->stopped()) {
         emit();
         return;
@@ -974,7 +974,7 @@ int FfiAgentRuntime::submitPrepared(
               sp->calls_->settle(reqId, std::move(outcome));
           };
     // 本地 op 自己判定失败时用 (如 hosttool.respond 的 callId 不在待应答表里):
-    // 同样走一条 EVT_RESULT 应答, 不是同步错误
+    // 同样走一条 EVENT_RESULT 应答, 不是同步错误
     ctx.completeFailure
         = [weakSelf, reqId](int32_t code, std::string errorName, std::string message) {
               auto sp = weakSelf.lock();
