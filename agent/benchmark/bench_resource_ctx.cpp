@@ -209,13 +209,14 @@ CtxOptions parseCtxOptions(std::string_view sceneName) {
     opts.chunks         = std::max<size_t>(1, envSize("STREAM_CHUNKS", opts.chunks));
     opts.chunkDelayMs   = static_cast<int>(envSize("CHUNK_DELAY_MS", static_cast<size_t>(opts.chunkDelayMs)));
     opts.replyBytes     = envSize("REPLY_BYTES", opts.replyBytes);
+    opts.loopSteps      = envSize("LOOP_STEPS", opts.loopSteps);
     opts.usePlugins     = envSize("PLUGINS", 1) != 0;
     opts.useStore       = envSize("SESSION_STORE", 1) != 0;
     opts.dumpHeapBlocks = envSize("HEAP_BLOCKS", 0) != 0;
     opts.compactAtEnd   = envSize("HEAP_COMPACT", 0) != 0;
-    opts.maxRounds      = std::max<size_t>(1, envSize("MAX_ROUNDS", opts.maxRounds));
-    opts.roundTimeoutMs
-        = static_cast<int>(std::max<size_t>(1, envSize("ROUND_TIMEOUT_MS", static_cast<size_t>(opts.roundTimeoutMs))));
+    opts.maxSteps       = std::max<size_t>(1, envSize("MAX_STEPS", opts.maxSteps));
+    opts.stepTimeoutMs
+        = static_cast<int>(std::max<size_t>(1, envSize("STEP_TIMEOUT_MS", static_cast<size_t>(opts.stepTimeoutMs))));
     // 模型上限 = 压缩触发点 × 4/3 (中间件在模型上限 75% 时压缩); MODEL_MAX 优先
     if (opts.modelMax == 0) {
         opts.modelMax = opts.compactAt * 4 / 3;
@@ -262,6 +263,11 @@ void CtxObservation::noteWireMessage(const agent::WireMessage& msg) {
         snap_.contextTokens    = stats->contextTokens;
         snap_.maxContextTokens = stats->maxContextTokens;
         snap_.totalTokens      = stats->totalTokens;
+        // 累计用量变化 = 又完成了一步 assistant 响应 (流中的 tps 推送不变)
+        if (stats->totalTokens != lastTotalTokens_) {
+            lastTotalTokens_ = stats->totalTokens;
+            ++snap_.usageSteps;
+        }
     } else if (std::holds_alternative<agent::WireTurnResult>(msg)) {
         ++snap_.turnResults;
     } else if (const auto* delta = std::get_if<agent::WireDelta>(&msg)) {
@@ -327,17 +333,17 @@ bool CtxDriver::prepare() {
     // ---- 预热轮 (真实走流式) ----
     shape_.warmup(opts_);
 
-    // ---- 每轮 token 估算 (用户消息 + 回复, 与主程序同一份估算器) ----
+    // ---- 每步 token 估算 (用户消息 + 每步输出, 与主程序同一份估算器) ----
     {
         neograph::ChatMessage um;
         um.role    = "user";
         um.content = makeCtxProbeText(0, opts_.msgBytes);
-        userTokensPerRound_ = countLlmTokens({um});
+        userTokensPerMessage_ = countLlmTokens({um});
 
         neograph::ChatMessage am;
         am.role    = "assistant";
         am.content = std::string(opts_.replyBytes, 'y');
-        replyTokensPerRound_ = countLlmTokens({am});
+        replyTokensPerStep_ = countLlmTokens({am});
     }
 
     std::string pointList;
@@ -355,26 +361,27 @@ bool CtxDriver::prepare() {
     }
 
     console_ << fmt::format(
-        "  {} 档位 ({}): 单条 {} 字节 ({} token) + 回复 {} 字节 ({} token) / 轮; 模型上限 {} "
-        "token ({} token 压缩); SSE {} 帧/回复, 帧间隔 {} ms; 会话库 {}; 插件 {}; 轮次上限 {}, "
-        "单轮超时 {} ms\n",
+        "  {} 档位 ({}): 单条 user {} 字节 ({} token); 每步输出 {} 字节 (~{} token: 工具调用 + "
+        "思考 90% + 正文 10%), 一条 user 消息最多 {} 次工具调用循环; 模型上限 {} token ({} token "
+        "压缩); SSE {} 帧/步, 帧间隔 {} ms; 会话库 {}; 插件 {}; 步数上限 {}, 单步超时 {} ms\n",
         opts_.tag,
         pointList,
         opts_.msgBytes,
-        userTokensPerRound_,
+        userTokensPerMessage_,
         opts_.replyBytes,
-        replyTokensPerRound_,
+        replyTokensPerStep_,
+        opts_.loopSteps,
         opts_.modelMax,
         opts_.compactAt,
         opts_.chunks,
         opts_.chunkDelayMs,
         opts_.useStore ? "开" : "关",
         opts_.usePlugins ? "开" : "关",
-        opts_.maxRounds,
-        opts_.roundTimeoutMs
+        opts_.maxSteps,
+        opts_.stepTimeoutMs
     );
 
-    if (userTokensPerRound_ == 0) {
+    if (userTokensPerMessage_ == 0) {
         console_ << fmt::format("  {} token 估算异常 (0), 结束\n", opts_.tag);
         return false;
     }
@@ -384,37 +391,55 @@ bool CtxDriver::prepare() {
 void CtxDriver::drive() {
     driveStart_    = std::chrono::steady_clock::now();
     intervalStart_ = driveStart_;
-    intervalRounds_ = 0;
+    intervalSteps_ = 0;
 
-    while ((nextCtx_ < opts_.contextPoints.size() || nextCum_ < opts_.cumulativePoints.size())
-           && round_ < opts_.maxRounds) {
-        if (!shape_.sendTurn(opts_, round_)) {
+    const auto targetsDone = [this]() {
+        return nextCtx_ >= opts_.contextPoints.size()
+               && nextCum_ >= opts_.cumulativePoints.size();
+    };
+
+    // 一条 user 消息启动一段工具循环; 循环里每一步 (一次 assistant 响应) 都检查档位
+    bool needUser = true;
+    while (!targetsDone() && step_ < opts_.maxSteps) {
+        if (needUser) {
+            if (!shape_.sendTurn(opts_, userTurns_)) {
+                console_ << fmt::format(
+                    "  {} 第 {} 条 user 消息发送失败, 停止驱动\n",
+                    opts_.tag,
+                    userTurns_ + 1
+                );
+                break;
+            }
+            ++userTurns_;
+            needUser = false;
+        }
+        const CtxStepWait wait = shape_.waitStep(opts_);
+        if (!wait.ok) {
             console_ << fmt::format(
-                "  {} 第 {} 轮输入发送失败, 停止驱动\n",
+                "  {} 第 {} 步 {} ms 内未等到下一步 (或轮次结束), 停止驱动\n",
                 opts_.tag,
-                round_ + 1
+                step_ + 1,
+                opts_.stepTimeoutMs
             );
             break;
         }
-        if (!shape_.waitTurn(opts_, round_)) {
-            console_ << fmt::format(
-                "  {} 第 {} 轮 {} ms 内未等到轮次结束, 停止驱动\n",
-                opts_.tag,
-                round_ + 1,
-                opts_.roundTimeoutMs
-            );
-            break;
+        if (wait.turnEnded) {
+            needUser = true;
         }
-        ++round_;
-        ++intervalRounds_;
+        if (!wait.stepDone) {
+            // 只收到轮次结束 (这一步的用量已在最后一步里计过): 下一条 user 消息继续
+            continue;
+        }
+        ++step_;
+        ++intervalSteps_;
 
         CtxStats stats = shape_.readStats();
         if (!stats.valid) {
-            console_ << fmt::format("  {} 第 {} 轮后读不到上下文统计\n", opts_.tag, round_);
+            console_ << fmt::format("  {} 第 {} 步后读不到上下文统计\n", opts_.tag, step_);
             break;
         }
 
-        // 两类档位各自按目标值升序; 同轮可以采多个 (档位离得近时)
+        // 两类档位各自按目标值升序; 同一步可以采多个 (档位离得近时)
         while (nextCtx_ < opts_.contextPoints.size()
                && stats.contextTokens >= opts_.contextPoints[nextCtx_].value) {
             takeSample(opts_.contextPoints[nextCtx_], stats);
@@ -426,11 +451,12 @@ void CtxDriver::drive() {
             ++nextCum_;
         }
 
-        if (round_ <= 3 || round_ % 25 == 0) {
+        if (step_ <= 3 || step_ % 25 == 0) {
             std::cerr << fmt::format(
-                "  {} 第 {} 轮完成; 累计消耗 {} token, 活上下文 {} token\n",
+                "  {} 第 {} 步完成 (user 消息 {} 条); 累计消耗 {} token, 活上下文 {} token\n",
                 opts_.tag,
-                round_,
+                step_,
+                userTurns_,
                 stats.cumulativeTokens,
                 stats.contextTokens
             ) << std::endl;
@@ -439,22 +465,22 @@ void CtxDriver::drive() {
 
     for (size_t i = nextCtx_; i < opts_.contextPoints.size(); ++i) {
         console_ << fmt::format(
-            "  {} 采样点 {} 未达到: 活上下文停在 {} token (目标 {}), 已跑 {} 轮\n",
+            "  {} 采样点 {} 未达到: 活上下文停在 {} token (目标 {}), 已跑 {} 步\n",
             opts_.tag,
             opts_.contextPoints[i].name,
             shape_.readStats().contextTokens,
             opts_.contextPoints[i].value,
-            round_
+            step_
         );
     }
     for (size_t i = nextCum_; i < opts_.cumulativePoints.size(); ++i) {
         console_ << fmt::format(
-            "  {} 采样点 {} 未达到: 累计消耗停在 {} token (目标 {}), 已跑 {} 轮\n",
+            "  {} 采样点 {} 未达到: 累计消耗停在 {} token (目标 {}), 已跑 {} 步\n",
             opts_.tag,
             opts_.cumulativePoints[i].name,
             shape_.readStats().cumulativeTokens,
             opts_.cumulativePoints[i].value,
-            round_
+            step_
         );
     }
 
@@ -467,8 +493,8 @@ void CtxDriver::takeSample(const CtxPoint& point, CtxStats& stats) {
     const auto   now        = std::chrono::steady_clock::now();
     const double intervalMs
         = std::chrono::duration<double, std::milli>(now - intervalStart_).count();
-    const double avgRoundMs
-        = intervalRounds_ > 0 ? intervalMs / static_cast<double>(intervalRounds_) : -1.0;
+    const double avgStepMs
+        = intervalSteps_ > 0 ? intervalMs / static_cast<double>(intervalSteps_) : -1.0;
 
     for (auto& st : sides_) {
         ResourceResult res;
@@ -527,10 +553,12 @@ void CtxDriver::takeSample(const CtxPoint& point, CtxStats& stats) {
                   ? fmt::format("采样点 活上下文 {} token; ", point.value)
                   : fmt::format("采样点 累计消耗 {} token; ", point.value);
         std::string note = fmt::format(
-            "{}第 {} 轮; 累计消耗 {} token; 活上下文 {} / 上限 {}; 展示窗口 {} 条/{}; LLM 上下文 "
-            "{} 条/{}; 压缩 {} 次; 流式增量 {} 条/{}; 会话库磁盘 {}; 区间 {} 轮 每轮均 {:.0f} ms",
+            "{}第 {} 步 (user 消息 {} 条); 累计消耗 {} token; 活上下文 {} / 上限 {}; 展示窗口 {} 条/{}; "
+            "LLM 上下文 {} 条/{}; 压缩 {} 次; 流式增量 {} 条/{}; 会话库磁盘 {}; 区间 {} 步 每步均 "
+            "{:.0f} ms",
             targetNote,
-            round_,
+            step_,
+            userTurns_,
             stats.cumulativeTokens,
             stats.contextTokens,
             stats.maxContextTokens,
@@ -542,8 +570,8 @@ void CtxDriver::takeSample(const CtxPoint& point, CtxStats& stats) {
             stats.deltaEvents,
             fmtSize(stats.deltaBytes),
             fmtSize(storeBytes),
-            intervalRounds_,
-            avgRoundMs
+            intervalSteps_,
+            avgStepMs
         );
         const std::string extra = shape_.sideNote(st.side, stats);
         if (!extra.empty()) {
@@ -590,7 +618,7 @@ void CtxDriver::takeSample(const CtxPoint& point, CtxStats& stats) {
             stats.contextTokens,
             storeBytes,
             memContentBytes,
-            avgRoundMs,
+            avgStepMs,
         });
         samples_.push_back(std::move(res));
     }
@@ -609,8 +637,8 @@ void CtxDriver::takeSample(const CtxPoint& point, CtxStats& stats) {
         }
     }
 
-    intervalRounds_ = 0;
-    intervalStart_  = now;
+    intervalSteps_ = 0;
+    intervalStart_ = now;
 }
 
 void CtxDriver::compactHeapAtEnd() {
@@ -642,11 +670,14 @@ void CtxDriver::printSummary(std::ostream& os) {
     }
 
     os << fmt::format(
-        "\n  {} 采样汇总 (共 {} 轮, 驱动总耗时 {:.1f} s, mock 普通轮次 {} / 压缩请求 {} 次)\n",
+        "\n  {} 采样汇总 (共 {} 步 / {} 条 user 消息, 驱动总耗时 {:.1f} s, mock 普通响应 {} / 工具调用 {} "
+        "/ 压缩请求 {} 次)\n",
         opts_.tag,
-        round_,
+        step_,
+        userTurns_,
         std::chrono::duration<double>(std::chrono::steady_clock::now() - driveStart_).count(),
         shape_.mockTurnCount(),
+        shape_.mockToolCount(),
         shape_.mockCompactCount()
     );
     if (rows_.empty()) {
@@ -670,8 +701,8 @@ void CtxDriver::printSummary(std::ostream& os) {
     for (size_t i = 0; i < rows_.size() && i < samples_.size(); ++i) {
         const auto& row = rows_[i];
         const auto& r   = samples_[i];
-        // TUI 侧看帧耗时, 其它侧看区间每轮均耗时
-        const double      pace = r.frameAvgMs >= 0.0 ? r.frameAvgMs : row.avgRoundMs;
+        // TUI 侧看帧耗时, 其它侧看区间每步均耗时
+        const double      pace = r.frameAvgMs >= 0.0 ? r.frameAvgMs : row.avgStepMs;
         const std::string paceText
             = pace >= 0.0 ? fmt::format("{:.2f}", pace) : std::string{"-"};
         os << fmt::format(

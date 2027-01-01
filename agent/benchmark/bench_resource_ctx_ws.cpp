@@ -76,6 +76,8 @@ std::string buildCtxServerYaml(
     os << "      api_key: EMPTY\n";
     os << "      model_name: bench-sim\n";
     os << "      model_context_max_token: " << opts.modelMax << "\n";
+    // 思考文本进请求体与 token 估算 (4 KB 输出里思考占 90%)
+    os << "      send_thinking: true\n";
     os << "  use:\n    default: bench-sim\n";
     if (opts.usePlugins) {
         os << "plugin:\n  list:\n";
@@ -469,46 +471,55 @@ void waitCtxWarmup(
     throw std::runtime_error(fmt::format("{} 预热轮超时 ({} ms)", mode, timeoutMs));
 }
 
-/// 等一轮走完: 轮次终态与上下文统计都推进; 超时写 stderr 并返回 false
-bool waitCtxRound(
+/// 等下一步或轮次结束: usageSteps (一次 assistant 响应) 或 turnResults 推进;
+/// 命中时把基线更新为本次看到的计数; 超时写 stderr 并返回 false
+CtxStepWait waitCtxStep(
     const std::string&                     mode,
     const std::shared_ptr<CtxObservation>& observation,
-    uint64_t                               turnBase,
-    uint64_t                               statsBase,
-    uint64_t                               deltaBase,
+    uint64_t&                              stepBase,
+    uint64_t&                              turnBase,
+    uint64_t&                              deltaBase,
     int                                    timeoutMs
 ) {
     const auto deadline
         = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
         const auto snap = observation->snapshot();
-        if (snap.turnResults > turnBase && snap.contextStatsSeq > statsBase) {
-            if (snap.deltaEvents <= deltaBase) {
+        if (snap.usageSteps > stepBase || snap.turnResults > turnBase) {
+            CtxStepWait out;
+            out.ok        = true;
+            out.stepDone  = snap.usageSteps > stepBase;
+            out.turnEnded = snap.turnResults > turnBase;
+            if (out.stepDone && snap.deltaEvents <= deltaBase) {
                 std::cerr << fmt::format(
-                    "  {} 本轮没有收到流式增量 (turnResults={}, delta={})\n",
+                    "  {} 第 {} 步没有收到流式增量 (delta={})\n",
                     mode,
-                    snap.turnResults - turnBase,
+                    snap.usageSteps,
                     snap.deltaEvents
                 ) << std::endl;
             }
-            return true;
+            stepBase  = snap.usageSteps;
+            turnBase  = snap.turnResults;
+            deltaBase = snap.deltaEvents;
+            return out;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     const auto snap = observation->snapshot();
     std::cerr << fmt::format(
-        "  {} 等待轮次结束超时 ({} ms): turnResults {} → {}, contextStatsSeq {} → {}, 活上下文 {}, "
-        "累计消耗 {}\n",
+        "  {} 等待下一步超时 ({} ms): usageSteps {} → {}, turnResults {} → {}, contextStatsSeq {}, "
+        "活上下文 {}, 累计消耗 {}\n",
         mode,
         timeoutMs,
+        stepBase,
+        snap.usageSteps,
         turnBase,
         snap.turnResults,
-        statsBase,
         snap.contextStatsSeq,
         snap.contextTokens,
         snap.totalTokens
     ) << std::endl;
-    return false;
+    return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -531,6 +542,7 @@ public:
             .streamChunks = opts.chunks,
             .replyBytes   = opts.replyBytes,
             .chunkDelayMs = opts.chunkDelayMs,
+            .loopSteps    = opts.loopSteps,
         });
         tmpDir_ = createBenchTempDir("bench_" + mode());
         phaseClient_.mark("process_base", "仅 mock LLM 服务; server 子进程与客户端未建立");
@@ -554,7 +566,7 @@ public:
     void warmup(const CtxOptions& opts) override {
         const auto before = client_->observation->snapshot();
         client_->sendText("hello");
-        waitCtxWarmup(mode(), client_->observation, before, opts.roundTimeoutMs);
+        waitCtxWarmup(mode(), client_->observation, before, opts.stepTimeoutMs);
         phaseClient_.mark("warmup_turn_done", "首轮流式对话完成");
     }
 
@@ -563,21 +575,21 @@ public:
             return false;
         }
         const auto snap = client_->observation->snapshot();
+        stepBase_       = snap.usageSteps;
         turnBase_       = snap.turnResults;
-        statsBase_      = snap.contextStatsSeq;
         deltaBase_      = snap.deltaEvents;
         client_->sendText(makeCtxProbeText(index, opts.msgBytes));
         return true;
     }
 
-    bool waitTurn(const CtxOptions& opts, size_t /*index*/) override {
-        return waitCtxRound(
+    CtxStepWait waitStep(const CtxOptions& opts) override {
+        return waitCtxStep(
             mode(),
             client_->observation,
+            stepBase_,
             turnBase_,
-            statsBase_,
             deltaBase_,
-            opts.roundTimeoutMs
+            opts.stepTimeoutMs
         );
     }
 
@@ -659,6 +671,9 @@ public:
     size_t mockTurnCount() const override {
         return sim_.turnCount ? sim_.turnCount->load() : 0;
     }
+    size_t mockToolCount() const override {
+        return sim_.toolCalls ? sim_.toolCalls->load() : 0;
+    }
     size_t mockCompactCount() const override {
         return sim_.compactCount ? sim_.compactCount->load() : 0;
     }
@@ -708,8 +723,8 @@ private:
     MemPhaseTracker              phaseClient_{0, "client"};
     std::unique_ptr<MemPhaseTracker> phaseServer_;
 
+    uint64_t stepBase_  = 0;
     uint64_t turnBase_  = 0;
-    uint64_t statsBase_ = 0;
     uint64_t deltaBase_ = 0;
     bool     closed_    = false;
 };
@@ -730,6 +745,7 @@ public:
             .streamChunks = opts.chunks,
             .replyBytes   = opts.replyBytes,
             .chunkDelayMs = opts.chunkDelayMs,
+            .loopSteps    = opts.loopSteps,
         });
         tmpDir_ = createBenchTempDir("bench_only_server");
         server_ = startCtxServer(opts, tmpDir_, sim_.port);
@@ -747,7 +763,7 @@ public:
     void warmup(const CtxOptions& opts) override {
         const auto before = client_->observation->snapshot();
         client_->sendText("hello");
-        waitCtxWarmup(mode(), client_->observation, before, opts.roundTimeoutMs);
+        waitCtxWarmup(mode(), client_->observation, before, opts.stepTimeoutMs);
         phases_->mark("warmup_turn_done", "首轮流式对话完成");
     }
 
@@ -756,21 +772,21 @@ public:
             return false;
         }
         const auto snap = client_->observation->snapshot();
+        stepBase_       = snap.usageSteps;
         turnBase_       = snap.turnResults;
-        statsBase_      = snap.contextStatsSeq;
         deltaBase_      = snap.deltaEvents;
         client_->sendText(makeCtxProbeText(index, opts.msgBytes));
         return true;
     }
 
-    bool waitTurn(const CtxOptions& opts, size_t /*index*/) override {
-        return waitCtxRound(
+    CtxStepWait waitStep(const CtxOptions& opts) override {
+        return waitCtxStep(
             mode(),
             client_->observation,
+            stepBase_,
             turnBase_,
-            statsBase_,
             deltaBase_,
-            opts.roundTimeoutMs
+            opts.stepTimeoutMs
         );
     }
 
@@ -816,6 +832,9 @@ public:
     size_t mockTurnCount() const override {
         return sim_.turnCount ? sim_.turnCount->load() : 0;
     }
+    size_t mockToolCount() const override {
+        return sim_.toolCalls ? sim_.toolCalls->load() : 0;
+    }
     size_t mockCompactCount() const override {
         return sim_.compactCount ? sim_.compactCount->load() : 0;
     }
@@ -857,8 +876,8 @@ private:
     std::shared_ptr<WsClient>        client_;
     std::unique_ptr<MemPhaseTracker> phases_;
 
+    uint64_t stepBase_  = 0;
     uint64_t turnBase_  = 0;
-    uint64_t statsBase_ = 0;
     uint64_t deltaBase_ = 0;
     bool     closed_    = false;
 };

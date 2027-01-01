@@ -961,15 +961,19 @@ enum class MockLlmMode : uint8_t {
     /// 文件读取脚本: 预热问候 → 用户轮返回 agentxx_filesystem_read 工具调用 →
     /// 工具结果回来后的摘要
     AgentToolScript,
-    /// 长文: 普通轮次返回固定长度的重复文本 → 压缩请求返回短摘要
+    /// 长文: 每步返回固定长度的重复输出 (工具调用 + 思考 + 正文) → 压缩请求返回短摘要
     LongReply,
 };
 
 struct MockLlmOptions {
     MockLlmMode mode         = MockLlmMode::AgentToolScript;
-    size_t      streamChunks = 0; ///< 流式正文切成几帧 (0 / 1 = 单帧)
-    size_t      replyBytes   = 0; ///< LongReply 模式的普通回复正文长度 (字节)
+    size_t      streamChunks = 0; ///< 每步输出切成几帧 (0 / 1 = 单帧)
+    size_t      replyBytes   = 0; ///< LongReply 模式每步 assistant 输出的总字节 (工具调用 + 思考 + 正文)
     int         chunkDelayMs = 0; ///< 流式帧之间的停顿 (毫秒, 0 = 连续写)
+    /// LongReply 模式: 一条 user 消息最多几次 assistant 工具调用循环
+    /// - 0 = 不调用工具, 每步直接返回最终文本回复 (旧的长文单步行为)
+    /// - 超过上限后的下一步返回最终文本回复 (finish_reason = stop)
+    size_t loopSteps = 0;
 };
 
 struct MockLlmServer {
@@ -978,6 +982,7 @@ struct MockLlmServer {
     uint16_t                             port         = 0;
     std::shared_ptr<std::atomic<size_t>> turnCount    = std::make_shared<std::atomic<size_t>>(0);
     std::shared_ptr<std::atomic<size_t>> compactCount = std::make_shared<std::atomic<size_t>>(0);
+    std::shared_ptr<std::atomic<size_t>> toolCalls    = std::make_shared<std::atomic<size_t>>(0);
 
     MockLlmServer() = default;
 
@@ -986,7 +991,8 @@ struct MockLlmServer {
         thr(std::move(o.thr)),
         port(o.port),
         turnCount(std::move(o.turnCount)),
-        compactCount(std::move(o.compactCount)) {
+        compactCount(std::move(o.compactCount)),
+        toolCalls(std::move(o.toolCalls)) {
         o.port = 0;
     }
 
@@ -998,6 +1004,7 @@ struct MockLlmServer {
             port         = o.port;
             turnCount    = std::move(o.turnCount);
             compactCount = std::move(o.compactCount);
+            toolCalls    = std::move(o.toolCalls);
             o.port       = 0;
         }
         return *this;
@@ -1056,6 +1063,20 @@ inline MockLlmRequestInfo readMockLlmRequest(const utilxx_base::Json& doc) {
 inline constexpr std::string_view kMockCompactMarker
     = "The conversation above will be compacted to free context space";
 
+/// 把一段 ASCII 单位句重复到指定字节数 (按字节截断, 全是 ASCII 所以切在字符边界)
+inline std::string fillMockText(size_t bytes, std::string_view unit) {
+    if (bytes == 0 || unit.empty()) {
+        return {};
+    }
+    std::string out;
+    out.reserve(bytes + unit.size());
+    while (out.size() < bytes) {
+        out += unit;
+    }
+    out.resize(bytes);
+    return out;
+}
+
 /// 起一份 mock LLM 服务
 ///
 /// 两种资源基准共用同一套请求解析与 SSE 帧写出; 回复内容由 `MockLlmOptions` 决定.
@@ -1078,20 +1099,17 @@ inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
     auto* rawSvr = sim.svr.get();
     auto  turns  = sim.turnCount;
     auto  comps  = sim.compactCount;
+    auto  toolCallCount = sim.toolCalls;
 
     const bool longMode = opts.mode == MockLlmMode::LongReply;
 
-    // 长文模式的固定回复 (按字节截断; 全是 ASCII 所以截断在字符边界上)
-    std::string longReply;
-    if (longMode) {
-        static constexpr std::string_view kUnit
-            = "The assistant keeps the reply text stable so every turn costs the same. ";
-        longReply.reserve(opts.replyBytes + kUnit.size());
-        while (longReply.size() < opts.replyBytes) {
-            longReply += kUnit;
-        }
-        longReply.resize(opts.replyBytes);
-    }
+    // 长文模式每步输出的固定文本片段: 思考 + 正文, 字节数由 replyBytes 决定
+    constexpr std::string_view kThinkUnit
+        = "Checking the previous step and planning the next tool call carefully. ";
+    constexpr std::string_view kContentUnit
+        = "The assistant keeps the reply text stable so every turn costs the same. ";
+    // 当前 user 消息段内的步序号 (一次 assistant 响应 = 一步; 跨请求共享)
+    auto turnStep = std::make_shared<std::atomic<size_t>>(0);
     // 压缩请求的摘要要短, 模拟真实摘要的体积
     const std::string compactReply
         = "[Previous conversation]: 摘要: 早前若干探针轮次已完成, 关键结论与待办都保留在这里, "
@@ -1117,24 +1135,93 @@ inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
         }
         const MockLlmRequestInfo info = readMockLlmRequest(doc);
 
-        // 本轮回复: 内容 / 工具调用 / 计数
+        // 本轮回复: 内容 / 思考 / 工具调用 / 计数
         std::string       content;
-        utilxx_base::Json toolCalls = utilxx_base::Json::array();
+        std::string       thinking;
+        utilxx_base::Json toolCalls       = utilxx_base::Json::array();
+        size_t            completionBytes = 0;
         if (longMode) {
             // 压缩指令是追加在最后的一条 user 消息
             const bool isCompact
-                = info.lastRole == "user" && info.lastContent.find(kMockCompactMarker)
-                                                != std::string_view::npos;
-            content = isCompact ? compactReply : longReply;
-            (isCompact ? comps : turns)->fetch_add(1);
+                = info.lastRole == "user"
+                  && info.lastContent.find(kMockCompactMarker) != std::string_view::npos;
+            const bool isProbe
+                = info.lastRole == "user"
+                  && info.lastContent.find("CTX-PROBE-") != std::string_view::npos;
+            // 预热问候 (hello): 短回复结束, 不计入工具循环
+            const bool isGreeting = info.lastRole == "user" && info.lastContent == "hello";
+            if (isCompact) {
+                content         = compactReply;
+                completionBytes = content.size();
+                comps->fetch_add(1);
+            } else if (isGreeting) {
+                // 预热等不带探针标记的 user 输入: 直接给一条最终回复
+                content         = greetingReply;
+                completionBytes = content.size();
+                turns->fetch_add(1);
+            } else {
+                // 工具循环: 新的探针 user 消息把步序号重置为 1; 其余请求
+                // (tool 结果、压缩后末条的 assistant 摘要 / [Please continue]) 继续下一步
+                size_t stepNo = 0;
+                if (isProbe) {
+                    turnStep->store(1);
+                    stepNo = 1;
+                } else {
+                    // turnStep 存的是上一步序号: 下一条响应是它的下一个
+                    stepNo = turnStep->fetch_add(1) + 1;
+                }
+                // 步 1..loopSteps 是工具调用; 超过后返回最终文本回复 (无工具调用)
+                const bool doTool = stepNo <= opts.loopSteps;
+                // 每步输出 replyBytes 字节: 工具调用 + 思考 + 正文;
+                // 扣掉工具调用后按 思考 : 正文 = 9 : 1; 最终回复全部按 9 : 1
+                std::string toolId;
+                std::string toolName;
+                std::string toolArgs;
+                if (doTool) {
+                    toolId = fmt::format("call-{:06d}", stepNo);
+                    // 主程序对同一个工具 + 相同参数连续调用达到阈值 (默认 5 次)
+                    // 会经询问通道问用户, 基准里没人应答, 循环就停在那里;
+                    // 两个不带副作用的工具轮流调用, 避免连续出现完全相同的调用
+                    if ((stepNo % 2) == 1) {
+                        toolName = "agentxx_get_current_datetime";
+                        toolArgs = "{}";
+                    } else {
+                        toolName = "agentxx_filesystem_list";
+                        toolArgs = "{\"path\":\".\"}";
+                    }
+                }
+                const size_t toolCallBytes
+                    = doTool ? (toolId.size() + toolName.size() + toolArgs.size()) : 0;
+                const size_t textBytes
+                    = opts.replyBytes > toolCallBytes ? opts.replyBytes - toolCallBytes : 0;
+                const size_t thinkBytes = textBytes * 9 / 10;
+                thinking        = fillMockText(thinkBytes, kThinkUnit);
+                content         = fillMockText(textBytes - thinkBytes, kContentUnit);
+                completionBytes = thinking.size() + content.size() + toolCallBytes;
+                if (doTool) {
+                    utilxx_base::Json tc;
+                    tc["index"]    = 0;
+                    tc["id"]       = toolId;
+                    tc["type"]     = "function";
+                    tc["function"] = {
+                        {"name",      toolName},
+                        {"arguments", toolArgs}
+                    };
+                    toolCalls.push_back(std::move(tc));
+                    toolCallCount->fetch_add(1);
+                }
+                turns->fetch_add(1);
+            }
         } else if (info.lastRole == "tool") {
             // tool 结果回来, assistant 返回摘要 (本轮正式结束)
             content = scriptSummary;
+            completionBytes = content.size();
             turns->fetch_add(1);
         } else if (info.lastRole == "user"
                    && info.lastContent.find("RES-BENCH") == std::string_view::npos) {
             // 预热轮次 (hello 等不含标记的输入)
             content = greetingReply;
+            completionBytes = content.size();
             turns->fetch_add(1);
         } else {
             // 正式用户轮: 返回 filesystem_read 工具调用
@@ -1151,7 +1238,7 @@ inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
 
         // 请求体字节 / 4 ≈ prompt token, 与基准其它场景同一量级估算
         const int64_t promptTokens     = static_cast<int64_t>(req.body().size() / 4);
-        const int64_t completionTokens = static_cast<int64_t>(content.size() / 4);
+        const int64_t completionTokens = static_cast<int64_t>(completionBytes / 4);
 
         if (!info.stream) {
             // 非流式: 一个完整 JSON 回复 (带 usage)
@@ -1162,6 +1249,9 @@ inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
                 msg["tool_calls"] = toolCalls;
             } else {
                 msg["content"] = content;
+            }
+            if (!thinking.empty()) {
+                msg["reasoning_content"] = thinking;
             }
             utilxx_base::Json choice;
             choice["index"]         = 0;
@@ -1230,41 +1320,34 @@ inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
             }
         }
 
-        if (hasToolCalls) {
-            // 2) 工具调用帧 + finish 帧
-            utilxx_base::Json dTc;
-            dTc["tool_calls"]       = toolCalls;
-            const std::string frame = chunkFrame(dTc, "");
-            if (!co_await writer->writeChunk(frame)) {
-                co_return;
+        // 2) 文本帧: 思考 (reasoning_content) 与正文 (content) 按字节比例分帧;
+        //    有工具调用时另占 1 帧 (文本帧 = streamChunks - 1)
+        //    切点必须落在 utf8 字符边界上: 文本含多字节字符时按字节随便切
+        //    会产生非法 utf8 分片 (Json::dump 直接报错, 整个请求失败 → 主程序重试)
+        auto writeTextFrames = [&](const std::string& text,
+                                   std::string_view   field,
+                                   size_t             frames) -> asio::awaitable<bool> {
+            if (text.empty() || frames == 0) {
+                co_return true;
             }
-            const std::string finish = chunkFrame(utilxx_base::Json::object(), "tool_calls");
-            if (!co_await writer->writeChunk(finish)) {
-                co_return;
-            }
-        } else {
-            // 2) 正文按 streamChunks 切片逐帧推送 (帧间可停顿)
-            //    切点必须落在 utf8 字符边界上: 摘要等文本含多字节字符, 按字节随便切
-            //    会产生非法 utf8 分片 (Json::dump 直接报错, 整个请求失败 → 主程序重试)
-            const size_t chunks = opts.streamChunks == 0 ? 1 : opts.streamChunks;
-            const size_t step   = content.size() / chunks;
-            size_t       pos    = 0;
-            for (size_t i = 0; i < chunks; ++i) {
-                size_t len = (i + 1 == chunks) ? (content.size() - pos) : step;
+            const size_t step = text.size() / frames;
+            size_t       pos  = 0;
+            for (size_t i = 0; i < frames; ++i) {
+                size_t len = (i + 1 == frames) ? (text.size() - pos) : step;
                 if (len == 0) {
                     continue;
                 }
                 // 切点落在续字节 (0b10xxxxxx) 上时往后挪到下一个字符开头
-                while (pos + len < content.size()
-                       && (static_cast<unsigned char>(content[pos + len]) & 0xC0) == 0x80) {
+                while (pos + len < text.size()
+                       && (static_cast<unsigned char>(text[pos + len]) & 0xC0) == 0x80) {
                     ++len;
                 }
                 utilxx_base::Json d;
-                d["content"]            = content.substr(pos, len);
-                pos                    += len;
+                d[field] = text.substr(pos, len);
+                pos += len;
                 const std::string frame = chunkFrame(d, "");
                 if (!co_await writer->writeChunk(frame)) {
-                    co_return;
+                    co_return false;
                 }
                 if (opts.chunkDelayMs > 0) {
                     auto               ex = co_await asio::this_coro::executor;
@@ -1274,28 +1357,94 @@ inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
                     co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
                 }
             }
-            // 3) finish 帧
-            const std::string finish = chunkFrame(utilxx_base::Json::object(), "stop");
+            co_return true;
+        };
+
+        {
+            const size_t totalFrames = opts.streamChunks == 0 ? 1 : opts.streamChunks;
+            const size_t toolFrames  = (hasToolCalls && totalFrames > 1) ? 1 : 0;
+            const size_t textFrames  = totalFrames - toolFrames;
+            if (textFrames == 1) {
+                // 单帧: 思考与正文放在同一个 delta 里 (字段互不冲突)
+                utilxx_base::Json d;
+                if (!thinking.empty()) {
+                    d["reasoning_content"] = thinking;
+                }
+                if (!content.empty()) {
+                    d["content"] = content;
+                }
+                if (!thinking.empty() || !content.empty()) {
+                    const std::string frame = chunkFrame(d, "");
+                    if (!co_await writer->writeChunk(frame)) {
+                        co_return;
+                    }
+                    if (opts.chunkDelayMs > 0) {
+                        auto               ex = co_await asio::this_coro::executor;
+                        asio::steady_timer timer(ex);
+                        timer.expires_after(std::chrono::milliseconds(opts.chunkDelayMs));
+                        utilxx_base::AsioErrorCode ec;
+                        co_await timer.async_wait(
+                            asio::redirect_error(asio::use_awaitable, ec)
+                        );
+                    }
+                }
+            } else {
+                const size_t textBytes   = thinking.size() + content.size();
+                size_t       thinkFrames = 0;
+                if (!thinking.empty() && textBytes > 0) {
+                    thinkFrames = textFrames * thinking.size() / textBytes;
+                    if (thinkFrames == 0) {
+                        thinkFrames = 1;
+                    }
+                    if (thinkFrames >= textFrames && textFrames > 1) {
+                        thinkFrames = textFrames - 1;
+                    }
+                }
+                if (!co_await writeTextFrames(thinking, "reasoning_content", thinkFrames)) {
+                    co_return;
+                }
+                if (!co_await writeTextFrames(
+                        content,
+                        "content",
+                        textFrames > thinkFrames ? textFrames - thinkFrames : 0
+                    )) {
+                    co_return;
+                }
+            }
+        }
+
+        // 3) 工具调用帧 (整条 tool_calls 一帧, 不设帧间停顿) 与 finish 帧
+        if (hasToolCalls) {
+            utilxx_base::Json dTc;
+            dTc["tool_calls"]       = toolCalls;
+            const std::string frame = chunkFrame(dTc, "");
+            if (!co_await writer->writeChunk(frame)) {
+                co_return;
+            }
+        }
+        {
+            const std::string finish
+                = chunkFrame(utilxx_base::Json::object(), hasToolCalls ? "tool_calls" : "stop");
             if (!co_await writer->writeChunk(finish)) {
                 co_return;
             }
-            // 4) 长文模式最后带一帧 usage (对应 stream_options.include_usage)
-            if (longMode) {
-                utilxx_base::Json ev;
-                ev["id"]      = respId;
-                ev["object"]  = "chat.completion.chunk";
-                ev["created"] = respCreated;
-                ev["model"]   = respModel;
-                ev["choices"] = utilxx_base::Json::array();
-                ev["usage"]   = {
-                    {"prompt_tokens",     promptTokens                },
-                    {"completion_tokens", completionTokens            },
-                    {"total_tokens",      promptTokens + completionTokens}
-                };
-                const std::string frame = fmt::format("data: {}\n\n", ev.dump());
-                if (!co_await writer->writeChunk(frame)) {
-                    co_return;
-                }
+        }
+        // 4) 长文模式最后带一帧 usage (对应 stream_options.include_usage)
+        if (longMode) {
+            utilxx_base::Json ev;
+            ev["id"]      = respId;
+            ev["object"]  = "chat.completion.chunk";
+            ev["created"] = respCreated;
+            ev["model"]   = respModel;
+            ev["choices"] = utilxx_base::Json::array();
+            ev["usage"]   = {
+                {"prompt_tokens",     promptTokens                },
+                {"completion_tokens", completionTokens            },
+                {"total_tokens",      promptTokens + completionTokens}
+            };
+            const std::string frame = fmt::format("data: {}\n\n", ev.dump());
+            if (!co_await writer->writeChunk(frame)) {
+                co_return;
             }
         }
         co_await writer->writeChunk(std::string_view{"data: [DONE]\n\n"});

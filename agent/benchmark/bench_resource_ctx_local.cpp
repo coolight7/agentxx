@@ -99,6 +99,7 @@ public:
             .streamChunks = opts.chunks,
             .replyBytes   = opts.replyBytes,
             .chunkDelayMs = opts.chunkDelayMs,
+            .loopSteps    = opts.loopSteps,
         });
         tmpDir_ = createBenchTempDir(
             "bench_" + std::string{withTui_ ? "tui_channel_server" : "stdio_channel_server"}
@@ -114,7 +115,7 @@ public:
         const auto before = observation_->snapshot();
         sendText("hello");
         const auto deadline
-            = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.roundTimeoutMs);
+            = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.stepTimeoutMs);
         while (std::chrono::steady_clock::now() < deadline) {
             const auto snap = observation_->snapshot();
             if (snap.turnResults > before.turnResults
@@ -125,7 +126,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         throw std::runtime_error(
-            fmt::format("{} 预热轮超时 ({} ms)", mode(), opts.roundTimeoutMs)
+            fmt::format("{} 预热轮超时 ({} ms)", mode(), opts.stepTimeoutMs)
         );
     }
 
@@ -133,46 +134,54 @@ public:
         if (!runtime_ || !observing_ || !observing_->alive()) {
             return false;
         }
-        const auto snap      = observation_->snapshot();
-        turnBase_            = snap.turnResults;
-        statsBase_           = snap.contextStatsSeq;
-        deltaBase_           = snap.deltaEvents;
+        const auto snap = observation_->snapshot();
+        stepBase_       = snap.usageSteps;
+        turnBase_       = snap.turnResults;
+        deltaBase_      = snap.deltaEvents;
         sendText(makeCtxProbeText(index, opts.msgBytes));
         return true;
     }
 
-    bool waitTurn(const CtxOptions& opts, size_t /*index*/) override {
+    CtxStepWait waitStep(const CtxOptions& opts) override {
         const auto deadline
-            = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.roundTimeoutMs);
+            = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.stepTimeoutMs);
         while (std::chrono::steady_clock::now() < deadline) {
             const auto snap = observation_->snapshot();
-            if (snap.turnResults > turnBase_ && snap.contextStatsSeq > statsBase_) {
-                if (snap.deltaEvents <= deltaBase_) {
+            if (snap.usageSteps > stepBase_ || snap.turnResults > turnBase_) {
+                CtxStepWait out;
+                out.ok        = true;
+                out.stepDone  = snap.usageSteps > stepBase_;
+                out.turnEnded = snap.turnResults > turnBase_;
+                if (out.stepDone && snap.deltaEvents <= deltaBase_) {
                     std::cerr << fmt::format(
-                        "  {} 本轮没有收到流式增量 (turnResults={}, delta={})\n",
+                        "  {} 第 {} 步没有收到流式增量 (delta={})\n",
                         mode(),
-                        snap.turnResults - turnBase_,
+                        snap.usageSteps,
                         snap.deltaEvents
                     ) << std::endl;
                 }
-                return true;
+                stepBase_  = snap.usageSteps;
+                turnBase_  = snap.turnResults;
+                deltaBase_ = snap.deltaEvents;
+                return out;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         const auto snap = observation_->snapshot();
         std::cerr << fmt::format(
-            "  {} 等待轮次结束超时 ({} ms): turnResults {} → {}, contextStatsSeq {} → {}, "
-            "活上下文 {}, 累计消耗 {}\n",
+            "  {} 等待下一步超时 ({} ms): usageSteps {} → {}, turnResults {} → {}, "
+            "contextStatsSeq {}, 活上下文 {}, 累计消耗 {}\n",
             mode(),
-            opts.roundTimeoutMs,
+            opts.stepTimeoutMs,
+            stepBase_,
+            snap.usageSteps,
             turnBase_,
             snap.turnResults,
-            statsBase_,
             snap.contextStatsSeq,
             snap.contextTokens,
             snap.totalTokens
         ) << std::endl;
-        return false;
+        return {};
     }
 
     CtxStats readStats() override {
@@ -268,6 +277,9 @@ public:
 
     size_t mockTurnCount() const override {
         return sim_.turnCount ? sim_.turnCount->load() : 0;
+    }
+    size_t mockToolCount() const override {
+        return sim_.toolCalls ? sim_.toolCalls->load() : 0;
     }
     size_t mockCompactCount() const override {
         return sim_.compactCount ? sim_.compactCount->load() : 0;
@@ -365,6 +377,8 @@ private:
         mc.apiKey               = "EMPTY";
         mc.modelName            = "bench-sim";
         mc.modelContextMaxToken = opts.modelMax;
+        // 思考文本进请求体与 token 估算 (4 KB 输出里思考占 90%)
+        mc.sendThinking         = true;
         agentConfig_->model     = mc;
         agentConfig_->availableModels[mc.name] = mc;
         agentConfig_->currentModelName         = mc.name;
@@ -562,8 +576,8 @@ private:
     std::atomic<bool> serverReady_{false};
     std::atomic<bool> runtimeStopped_{false};
 
+    uint64_t stepBase_  = 0;
     uint64_t turnBase_  = 0;
-    uint64_t statsBase_ = 0;
     uint64_t deltaBase_ = 0;
 
     bool closed_ = false;
@@ -767,6 +781,8 @@ struct FfiEvents {
     bool   stopped        = false;
     size_t turnEnd        = 0;
     size_t contextStatsSeq = 0;
+    size_t usageSteps      = 0; ///< 累计用量变化的次数 (一次 assistant 响应一步)
+    uint64_t lastStepTotal = 0; ///< 上一条 context_stats 的累计用量 (判定一步完成)
     std::string sessionId;
 
     // 最近一条 context_stats
@@ -820,6 +836,29 @@ struct FfiEvents {
         });
     }
 
+    /// 等下一步 (usageSteps 推进) 或轮次结束 (turnEnd 推进); 超时返回 false
+    /// - 命中时把 stepBase / turnBase 更新为本次看到的计数 (与 stepDone / turnEnded 一致)
+    bool waitStep(
+        size_t&                   stepBase,
+        size_t&                   turnBase,
+        std::chrono::milliseconds timeout,
+        bool&                     stepDone,
+        bool&                     turnEnded
+    ) {
+        std::unique_lock<std::mutex> lock(mutex);
+        const bool                   hit = cv.wait_for(lock, timeout, [&]() {
+            return usageSteps > stepBase || turnEnd > turnBase;
+        });
+        if (!hit) {
+            return false;
+        }
+        stepDone  = usageSteps > stepBase;
+        turnEnded = turnEnd > turnBase;
+        stepBase  = usageSteps;
+        turnBase  = turnEnd;
+        return true;
+    }
+
     bool waitReply(uint64_t requestId, std::chrono::milliseconds timeout, Reply& out) {
         std::unique_lock<std::mutex> lock(mutex);
         const bool                   hit = cv.wait_for(lock, timeout, [this, requestId]() {
@@ -849,6 +888,7 @@ struct FfiEvents {
         uint64_t totalTokens      = 0;
         size_t   turns            = 0;
         size_t   statsSeq         = 0;
+        size_t   usageSteps       = 0;
     };
     Snapshot snapshot() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -858,6 +898,7 @@ struct FfiEvents {
         s.totalTokens      = totalTokens;
         s.turns            = turnEnd;
         s.statsSeq         = contextStatsSeq;
+        s.usageSteps       = usageSteps;
         return s;
     }
 
@@ -945,6 +986,11 @@ void AGENTXX_FFI_CALL FfiEvents::onEvent(
                 ev->contextTokens    = ctx;
                 ev->maxContextTokens = maxc;
                 ev->totalTokens      = total;
+                // 累计用量变化 = 又完成了一步 assistant 响应
+                if (total != ev->lastStepTotal) {
+                    ev->lastStepTotal = total;
+                    ++ev->usageSteps;
+                }
             }
             ev->cv.notify_all();
         } catch (...) {
@@ -1104,6 +1150,7 @@ public:
             .streamChunks = opts.chunks,
             .replyBytes   = opts.replyBytes,
             .chunkDelayMs = opts.chunkDelayMs,
+            .loopSteps    = opts.loopSteps,
         });
         tmpDir_  = createBenchTempDir("bench_ffi");
         dataDir_ = (tmpDir_ / "data").string();
@@ -1134,6 +1181,8 @@ public:
         modelJson["apiKey"]               = "EMPTY";
         modelJson["modelName"]            = "bench-sim";
         modelJson["modelContextMaxToken"] = opts.modelMax;
+        // 思考文本进请求体与 token 估算 (4 KB 输出里思考占 90%)
+        modelJson["sendThinking"]         = true;
 
         events_ = std::make_unique<FfiEvents>();
         handle_ = std::make_unique<FfiHandle>(*lib_, *events_);
@@ -1151,35 +1200,40 @@ public:
         const size_t baseTurns = events_->turnEndCount();
         const size_t baseStats = events_->contextStatsCount();
         runInput("hello");
-        if (!events_->waitTurnAndStats(baseTurns, baseStats, std::chrono::milliseconds(opts.roundTimeoutMs))) {
-            throw std::runtime_error(fmt::format("ffi 预热轮超时 ({} ms)", opts.roundTimeoutMs));
+        if (!events_->waitTurnAndStats(baseTurns, baseStats, std::chrono::milliseconds(opts.stepTimeoutMs))) {
+            throw std::runtime_error(fmt::format("ffi 预热轮超时 ({} ms)", opts.stepTimeoutMs));
         }
         phases_.mark("warmup_turn_done", "首轮流式对话完成");
     }
 
     bool sendTurn(const CtxOptions& opts, size_t index) override {
-        turnBase_  = events_->turnEndCount();
-        statsBase_ = events_->contextStatsCount();
+        const auto snap = events_->snapshot();
+        stepBase_       = snap.usageSteps;
+        turnBase_       = snap.turns;
         return runInput(makeCtxProbeText(index, opts.msgBytes));
     }
 
-    bool waitTurn(const CtxOptions& opts, size_t /*index*/) override {
-        if (!events_->waitTurnAndStats(
-                turnBase_,
-                statsBase_,
-                std::chrono::milliseconds(opts.roundTimeoutMs)
-            )) {
+    CtxStepWait waitStep(const CtxOptions& opts) override {
+        CtxStepWait out;
+        out.ok = events_->waitStep(
+            stepBase_,
+            turnBase_,
+            std::chrono::milliseconds(opts.stepTimeoutMs),
+            out.stepDone,
+            out.turnEnded
+        );
+        if (!out.ok) {
             std::cerr << fmt::format(
-                "  [ffi] 等待轮次结束超时 ({} ms): turnEnd {} → {}, contextStats {} → {}\n",
-                opts.roundTimeoutMs,
+                "  [ffi] 等待下一步超时 ({} ms): usageSteps {} → {}, turnEnd {} → {}\n",
+                opts.stepTimeoutMs,
+                stepBase_,
+                events_->snapshot().usageSteps,
                 turnBase_,
-                events_->turnEndCount(),
-                statsBase_,
-                events_->contextStatsCount()
+                events_->turnEndCount()
             ) << std::endl;
-            return false;
+            return {};
         }
-        return true;
+        return out;
     }
 
     CtxStats readStats() override {
@@ -1230,6 +1284,9 @@ public:
 
     size_t mockTurnCount() const override {
         return sim_.turnCount ? sim_.turnCount->load() : 0;
+    }
+    size_t mockToolCount() const override {
+        return sim_.toolCalls ? sim_.toolCalls->load() : 0;
     }
     size_t mockCompactCount() const override {
         return sim_.compactCount ? sim_.compactCount->load() : 0;
@@ -1297,8 +1354,8 @@ private:
     std::unique_ptr<FfiHandle>    handle_;
     MemPhaseTracker               phases_{0, "self"};
     bool                          usePlugins_ = true;
+    size_t                        stepBase_   = 0;
     size_t                        turnBase_   = 0;
-    size_t                        statsBase_  = 0;
     bool                          closed_     = false;
 };
 

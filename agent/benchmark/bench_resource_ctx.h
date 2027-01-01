@@ -51,9 +51,10 @@ struct CtxPoint {
 
 /// 六个长上下文场景共用的选项
 ///
-/// 环境变量统一用前缀 `AGENTXX_CTX_`, 默认值就是既有的统一标准:
-/// 单条 8 KB、回复 600 B、48 帧 SSE、帧间隔 1 ms、500K token 压缩
-/// (模型上限 = 500K × 4/3 = 682,666)。
+/// 环境变量统一用前缀 `AGENTXX_CTX_`, 默认值就是统一标准:
+/// 单条 user 输入 8 KB、每步 assistant 输出 4 KB (工具调用 + 思考 90% + 正文 10%),
+/// 一条 user 消息最多 500 次工具调用循环、48 帧 SSE、帧间隔 7 ms (约 3,000 tps)、
+/// 500K token 压缩 (模型上限 = 500K × 4/3 = 682,666)。
 struct CtxOptions {
     std::string           mode; ///< 报告里的 mode (场景名, 不带 `resource_` 前缀)
     std::string           tag;  ///< 日志前缀
@@ -64,14 +65,15 @@ struct CtxOptions {
     size_t compactAt      = 500 * 1024;
     size_t modelMax       = 0;
     size_t chunks         = 48;
-    int    chunkDelayMs   = 1;
-    size_t replyBytes     = 600;
+    int    chunkDelayMs   = 7;
+    size_t replyBytes     = 4096;
+    size_t loopSteps      = 500; ///< 一条 user 消息最多几次 assistant 工具调用循环
     bool   usePlugins     = true;
     bool   useStore       = true;
     bool   dumpHeapBlocks = false;
     bool   compactAtEnd   = false;
-    size_t maxRounds      = 30000;
-    int    roundTimeoutMs = 180000;
+    size_t maxSteps       = 30000;
+    int    stepTimeoutMs  = 180000;
 };
 
 /// 解析环境变量 `AGENTXX_CTX_*`, 用场景名填 `mode` / `tag`
@@ -91,6 +93,7 @@ std::string makeCtxProbeText(size_t index, size_t msgBytes);
 struct CtxObservationSnapshot {
     uint64_t turnResults      = 0; ///< 收到的 WireTurnResult 条数
     uint64_t contextStatsSeq  = 0; ///< 收到的 WireContextStats 条数
+    uint64_t usageSteps       = 0; ///< 累计用量发生变化的次数 (一次 assistant 响应完成一步)
     uint64_t contextTokens    = 0; ///< 最近一条上下文统计的活上下文
     uint64_t maxContextTokens = 0;
     uint64_t totalTokens      = 0; ///< 最近一条上下文统计的累计用量
@@ -110,6 +113,7 @@ public:
 private:
     mutable std::mutex     mutex_;
     CtxObservationSnapshot snap_{};
+    uint64_t               lastTotalTokens_ = 0; ///< 上一条上下文统计的累计用量 (判定一步完成)
 };
 
 /// 传输计数与观测代理: 包在客户端 transport 上
@@ -164,6 +168,13 @@ struct CtxSide {
     uint32_t    pid = 0; ///< 0 = 本进程
 };
 
+/// 等待一步的结果 (一步 = 一次 assistant 响应, 一次 LLM 请求)
+struct CtxStepWait {
+    bool ok        = false; ///< false = 超时
+    bool stepDone  = false; ///< 有一次 assistant 响应完成 (累计用量增加)
+    bool turnEnded = false; ///< 当前 user 消息的循环结束 (收到轮次终态)
+};
+
 /// 一个运行形态: 建立被测运行时、驱动真实轮次、提供状态与逻辑内存
 class CtxShape {
 public:
@@ -178,11 +189,11 @@ public:
     /// 预热一轮 ("hello"), 等它结束
     virtual void warmup(const CtxOptions& opts) = 0;
 
-    /// 发送第 index 轮用户输入 (真实输入路径); 失败返回 false
+    /// 发送第 index 条 user 消息 (真实输入路径); 失败返回 false
     virtual bool sendTurn(const CtxOptions& opts, size_t index) = 0;
 
-    /// 等这一轮走完完整流程; 超时返回 false
-    virtual bool waitTurn(const CtxOptions& opts, size_t index) = 0;
+    /// 等下一步 assistant 响应或轮次结束; 见 CtxStepWait
+    virtual CtxStepWait waitStep(const CtxOptions& opts) = 0;
 
     /// 读当前统计 (便宜字段; 采样点再调 fillDetail 补字节数)
     virtual CtxStats readStats() = 0;
@@ -210,6 +221,9 @@ public:
 
     /// 形态的进程是否为同一进程 (side 名字为 self) 还是两侧 (client + server)
     virtual size_t mockTurnCount() const {
+        return 0;
+    }
+    virtual size_t mockToolCount() const {
         return 0;
     }
     virtual size_t mockCompactCount() const {
@@ -265,7 +279,7 @@ private:
         uint64_t    contextTokens    = 0;
         size_t      storeBytes       = 0;
         size_t      memContentBytes  = 0;
-        double      avgRoundMs       = -1.0;
+        double      avgStepMs        = -1.0;
     };
 
     /// 每侧各自的采样窗口 (CPU 窗口、TUI 帧基线)
@@ -286,17 +300,18 @@ private:
     std::ostringstream console_;
     std::vector<SideState> sides_;
 
-    size_t userTokensPerRound_  = 0;
-    size_t replyTokensPerRound_ = 0;
+    size_t userTokensPerMessage_ = 0;
+    size_t replyTokensPerStep_   = 0;
 
-    size_t round_       = 0;
+    size_t step_        = 0;
+    size_t userTurns_   = 0;
     size_t nextCtx_     = 0;
     size_t nextCum_     = 0;
     size_t seededTotal_ = 0;
 
     std::chrono::steady_clock::time_point driveStart_    = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point intervalStart_ = std::chrono::steady_clock::now();
-    size_t                                intervalRounds_ = 0;
+    size_t                                intervalSteps_ = 0;
 
     std::vector<SampleRow>      rows_;
     std::vector<ResourceResult> samples_;
