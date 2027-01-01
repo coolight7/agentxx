@@ -5,13 +5,13 @@
 - 性能测试调整累计档为累计token消耗
 - client端的待发送消息队列数据由 server 端推送，不要直接插值，以便多client时同步
 - 压缩提示词中的 目标 分段明确用户目标意图，强化自行实施任务
-- 增加 bun 探测
-- bot插件重置聊天记录
 - tui增加显示 client端初始化进度
 - 排查启动耗时很长的原因
 - AGENTXX_FFI_EVT_* 重构为 AGENTXX_FFI_EVENT_*
 - PluginTool 不保存 parametersJson_
 - 配置 languageExplicit 疑似无用
+- 增加 bun 探测
+- bot插件重置聊天记录
 
 - tui支持修改上下文
 - wiki 记忆、项目结构
