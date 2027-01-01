@@ -528,7 +528,7 @@ public:
     );
     uint64_t requestCancel(std::string sessionId) override;
 
-    /// 关注会话 (覆盖基类: 同时登记待应答条目, 应答的 {workDir, title} 按 reqId 配对)
+    /// 关注会话 (覆盖基类: 同时登记待应答条目, 应答的 {workDir, title} 按 requestId 配对)
     uint64_t requestSessionFocus(
         std::string sessionId,
         int32_t     historyTail  = -1,
@@ -538,7 +538,7 @@ public:
     ) override;
 
     /// 提交新增模型配置 (发 model_add; 应答经 onReply 处理: 成功则立即用该模型)
-    /// - 返回值是本次请求的 reqId (0 = 没有 transport, 未发送)
+    /// - 返回值是本次请求的 requestId (0 = 没有 transport, 未发送)
     uint64_t requestAddModel(const agentxx::agent::ModelConfig& mc);
 
     /// 记录待应用模型选择
@@ -692,7 +692,7 @@ private:
 
 protected:
 
-    /// 等应答的请求种类 (应答按 reqId 配对, 见 onReply)
+    /// 等应答的请求种类 (应答按 requestId 配对, 见 onReply)
     enum class PendingReplyKind : uint8_t {
         /// 不需要处理应答 (取消 / 选模型 / 清队列 等)
         Other,
@@ -715,7 +715,7 @@ protected:
         ListDir,
     };
 
-    /// 一条等应答的请求 (除 reqId 外还要记住的其它字段)
+    /// 一条等应答的请求 (除 requestId 外还要记住的其它字段)
     struct PendingReply {
         PendingReplyKind kind = PendingReplyKind::Other;
         /// 请求针对的会话 (分页 / 改名 / 输入); 应答里不带会话 id, 靠它判断是否还是当前会话
@@ -726,32 +726,32 @@ protected:
         std::string name;
     };
 
-    /// 记下一条请求的应答种类 (reqId 由 ClientAgentIOBase 的请求方法返回)
+    /// 记下一条请求的应答种类 (requestId 由 ClientAgentIOBase 的请求方法返回)
     /// - 同时挂一个客户端执行器上的超时定时器: 到点没有应答就按失败处理并移除
-    void notePendingReply(uint64_t reqId, PendingReply pending);
+    void notePendingReply(uint64_t requestId, PendingReply pending);
     /// 待应答请求的超时时间 (从登记起算; 到点按失败通知界面)
     static constexpr std::chrono::milliseconds kPendingReplyTimeout{15000};
     /// 等该请求的应答超时 (client 线程; 请求已被应答或已清理时什么都不做)
-    void onPendingReplyTimeout(uint64_t reqId);
+    void onPendingReplyTimeout(uint64_t requestId);
     /// 一条未收到应答的请求按失败处理 (client 线程; 按请求种类通知界面)
-    void failPendingReply(uint64_t reqId, const PendingReply& pending, const std::string& error);
+    void failPendingReply(uint64_t requestId, const PendingReply& pending, const std::string& error);
     /// 丢弃全部等待应答的请求并按失败通知 (client 线程; 连接离开 Connected 时调用)
     void clearPendingRequests(const std::string& reason);
 
-    /// 发一条会话级请求: 自动填 agentId + 当前焦点会话 + reqId
+    /// 发一条会话级请求: 自动填 agentId + 当前焦点会话 + requestId
     /// - 不关心应答的请求 (取消 / 清队列 / 取上下文 / 压缩 等) 用它,
     ///   应答按未登记处理 (失败只记日志)
     template<typename Msg>
     void sendSessionRequest(Msg msg) {
         msg.agentId   = agentId();
         msg.sessionId = currentSessionId();
-        msg.reqId     = nextReqId();
+        msg.requestId     = nextReqId();
         sendToPeer(std::move(msg));
     }
 
     /// 取走一条请求的应答种类 (找不到 = 不是本端发出的请求, 丢弃)
-    std::optional<PendingReply> takePendingReply(uint64_t reqId);
-    /// 应答处理 (client 线程; 按 reqId 找到请求种类后分发)
+    std::optional<PendingReply> takePendingReply(uint64_t requestId);
+    /// 应答处理 (client 线程; 按 requestId 找到请求种类后分发)
     void onReply(const agentxx::agent::WireReply& reply);
 
 private:
@@ -900,7 +900,7 @@ private:
     std::unordered_map<uint64_t, std::function<void(const ServerListDirResult&)>>
         pendingListDirCallbacks_;
 
-    /// 等应答的请求表 (reqId -> 请求种类; UI 线程写、client 线程读, 两边都加锁)
+    /// 等应答的请求表 (requestId -> 请求种类; UI 线程写、client 线程读, 两边都加锁)
     std::mutex                                 pendingReplyMutex_;
     std::unordered_map<uint64_t, PendingReply> pendingReplies_;
 

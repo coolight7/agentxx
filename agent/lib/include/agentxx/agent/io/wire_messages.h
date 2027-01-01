@@ -18,8 +18,8 @@ namespace agent {
 // - WS 传输: 内部负责 JSON 编解码, 调用方不需要关心
 //
 // 协议 v6 约定 (一条连接属于 AgentHost, 会话只是连接关注的对象):
-// - 请求带 `reqId` (非 0), 处理完成后必回一条 [WireReply] (同 reqId)
-// - 推送不带 reqId, 只表达状态
+// - 请求带 `requestId` (非 0), 处理完成后必回一条 [WireReply] (同 requestId)
+// - 推送不带 requestId, 只表达状态
 // - 地址字段由作用域决定: 会话级消息带 agentId + sessionId; agent 级消息带 agentId;
 //   host 级消息不带地址
 // ---------------------------------------------------------------------------
@@ -188,11 +188,11 @@ struct WireHelloAck {
 
 /// 统一应答 (Server -> Client, 以及客户端回给 `host_tool_call`)
 ///
-/// - 每个请求恰好一条应答, `reqId` 原样回显
+/// - 每个请求恰好一条应答, `requestId` 原样回显
 /// - `ok == false` 时 `reason` 是机器可读原因 ([WireReplyReason]), `error` 是给人看的说明
 /// - `data` 按请求约定 (见 [WireReplyData*]); 没有数据时不写
 struct WireReply {
-    uint64_t          reqId = 0;
+    uint64_t          requestId = 0;
     bool              ok    = false;
     std::string       reason;
     std::string       error;
@@ -257,7 +257,7 @@ struct WireLog {
 
 /// 客户端要 / 不要 agent 端广播的当前值与后续更新 (请求)
 struct WireBroadcastWatch {
-    uint64_t                 reqId = 0;
+    uint64_t                 requestId = 0;
     /// 要当前值与后续更新的广播 id
     std::vector<std::string> watch;
     /// 不再需要的广播 id
@@ -285,7 +285,7 @@ struct WireAgentList {
 struct WireSessionFocus {
     std::string agentId;
     std::string sessionId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
     /// 客户端已持有的增量序号: >0 时服务端按增量重放 delta
     uint64_t    lastSeq = 0;
     /// 客户端已持有的展示历史序号: >0 时按"该序号之后的消息"增量补拉
@@ -300,7 +300,7 @@ struct WireSessionFocus {
 struct WireSessionUnfocus {
     std::string agentId;
     std::string sessionId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -322,7 +322,7 @@ struct WireListSessions {
     std::string keyword;
     /// 会话种类过滤: 空 = 只列根会话 (`agent`); 带 `subagent` 时一并列出派生会话
     std::vector<std::string> kinds;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 重命名会话 (Client -> Server 请求)
@@ -332,7 +332,7 @@ struct WireRenameSession {
     std::string agentId;
     std::string sessionId;
     std::string title;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 新增模型配置 (Client -> Server 请求; `sessionId` 非空时注册成功后该会话切到新模型)
@@ -360,7 +360,7 @@ struct WireModelAdd {
     utilxx_base::Json extraApiConfig;
     /// 额外请求头 (yaml `extra_headers`; 空对象 = 未指定)
     utilxx_base::Json extraHeaders;
-    uint64_t          reqId = 0;
+    uint64_t          requestId = 0;
 };
 
 /// 删除模型配置 (Client -> Server 请求)
@@ -368,7 +368,7 @@ struct WireModelRemove {
     std::string agentId;
     std::string sessionId;
     std::string name; ///< 待删除的模型名称
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 设置"完全授权"状态 (Client -> Server 请求)
@@ -377,7 +377,7 @@ struct WirePermissionSet {
     std::string agentId;
     /// true = 完全授权 (后续不再询问权限), false = 恢复询问
     bool        fullAuth = true;
-    uint64_t    reqId    = 0;
+    uint64_t    requestId    = 0;
 };
 
 /// 主程序/客户端注册的工具元数据
@@ -394,7 +394,7 @@ struct WireHostToolInfo {
 struct WireHostToolRegister {
     std::string                   agentId;
     std::vector<WireHostToolInfo> tools;
-    uint64_t                      reqId = 0;
+    uint64_t                      requestId = 0;
 };
 
 /// 客户端注销 host tool (Client -> Server 请求)
@@ -402,7 +402,7 @@ struct WireHostToolRegister {
 struct WireHostToolUnregister {
     std::string              agentId;
     std::vector<std::string> names;
-    uint64_t                 reqId = 0;
+    uint64_t                 requestId = 0;
 };
 
 /// client 插件事件上行 (Client -> Server 请求)
@@ -411,14 +411,14 @@ struct WirePluginDataUp {
     std::string agentId;
     std::string topic;
     std::string data;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 获取会话启动信息 (Client -> Server 请求; 已加载的 MCP/Skill/Memory/插件清单)
 /// - `reply.data`: `{notifications[]}`
 struct WireGetAppendComponentInfo {
     std::string agentId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 单个模型的多模态输入能力描述
@@ -471,20 +471,20 @@ struct WireUserInput {
     std::vector<MediaAttachment> attachments; ///< 携带附件
     /// 投递模式 (取值见 [InputDelivery]; 空 = next-turn)
     std::string delivery;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 struct WireCancel {
     std::string agentId;
     std::string sessionId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 struct WireSelectModel {
     std::string agentId;
     std::string sessionId;
     std::string model;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 一条待处理中断 (全量列表里的一项; 源会话产生的等待用户处理的中断)
@@ -514,7 +514,7 @@ struct WireInterruptResponse {
     std::string       sessionId;
     int64_t           interruptId = 0;
     utilxx_base::Json result;
-    uint64_t          reqId = 0;
+    uint64_t          requestId = 0;
     /// 用户取消这份中断 (而非提交): 服务端把这条中断记为已取消
     bool canceled = false;
 };
@@ -589,7 +589,7 @@ struct WireSessionTitle {
 struct WireCompactContext {
     std::string agentId;
     std::string sessionId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 请求当前会话 LLM 上下文消息 (Client -> Server 请求; `reply.data`: `{messages}`)
@@ -598,7 +598,7 @@ struct WireGetContext {
     std::string sessionId;
     /// 只回最近这么多条上下文 (0 = 整份)
     uint32_t    tail = 0;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 服务端消息队列同步 (Server -> Client 推送)
@@ -614,7 +614,7 @@ struct WireMessageQueueUpdate {
 struct WireClearMessageQueue {
     std::string agentId;
     std::string sessionId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 请求删除单条排队消息 (Client -> Server 请求; 条目不存在 → `item_not_found`)
@@ -622,14 +622,14 @@ struct WireRemoveQueueItem {
     std::string agentId;
     std::string sessionId;
     std::string itemId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 请求打断当前会话执行并立即运行消息队列首条 (Client -> Server 请求)
 struct WireInterruptAndRunNext {
     std::string agentId;
     std::string sessionId;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 请求 viewMessages 历史分页 (Client -> Server 请求)
@@ -642,7 +642,7 @@ struct WireGetViewMessages {
     uint64_t    beforeIndex = 0;
     /// 请求条数; 0 = 服务端使用默认页大小
     uint32_t    count = 0;
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
 };
 
 /// 目录条目 (客户端-服务端文件浏览; name 为纯文件名/目录名不含图标)
@@ -659,7 +659,7 @@ struct WireDirEntry {
 struct WireListDir {
     std::string              agentId;
     std::string              sessionId;
-    uint64_t                 reqId = 0; ///< 请求自增序号
+    uint64_t                 requestId = 0; ///< 请求自增序号
     std::string              path;      ///< 服务端绝对路径 (空则使用会话工作目录)
     std::vector<std::string> allowedExtensions; ///< 当前模型支持的文件扩展名白名单
 };
@@ -669,10 +669,10 @@ struct WireListDir {
 // ---------------------------------------------------------------------------
 
 /// 服务端请求客户端执行 host tool (Server -> Client 请求)
-/// - `reqId` 由服务端在自己的序号空间内分配; 客户端回一条 [WireReply]:
+/// - `requestId` 由服务端在自己的序号空间内分配; 客户端回一条 [WireReply]:
 ///   成功 `data:{result}` (工具结果, 任意 JSON), 失败 `ok=false, reason="tool_failed"`
 struct WireHostToolCall {
-    uint64_t    reqId = 0;
+    uint64_t    requestId = 0;
     std::string agentId;
     std::string sessionId;
     std::string name;

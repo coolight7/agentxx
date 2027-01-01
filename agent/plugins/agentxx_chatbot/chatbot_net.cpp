@@ -28,8 +28,8 @@ constexpr const char* kLogTag = "chatbot";
 /// - 插件自己的协程里不要这么写, 那里用 `co_await netFetch(...)`。
 agentxx::plugin::NetResult netCallWait(
     const PluginxxHost*           host,
-    const PluginxxNetIface*       net,
-    const PluginxxSchedulerIface* scheduler,
+    const PluginxxNetInterface*       net,
+    const PluginxxSchedulerInterface* scheduler,
     std::string_view              op,
     std::string_view              argsJson,
     int64_t                       timeoutMs
@@ -39,7 +39,7 @@ agentxx::plugin::NetResult netCallWait(
         return result;
     }
     if (scheduler && scheduler->is_io_thread && scheduler->is_io_thread(host) != 0) {
-        result.code = PLUGINXX_RESULT_ERR_STATE;
+        result.code = PLUGINXX_RESULT_ERROR_STATE;
         result.json = R"({"ok":false,"error":"wrong_thread"})";
         return result;
     }
@@ -83,7 +83,7 @@ agentxx::plugin::NetResult netCallWait(
     auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, holder, &err);
     if (handle == nullptr) {
         delete holder;
-        result.code = PLUGINXX_RESULT_ERR_STATE;
+        result.code = PLUGINXX_RESULT_ERROR_STATE;
         if (err.data) {
             result.json.assign(err.data, static_cast<size_t>(err.size));
             agentxx::plugin::PluginString::free(host, &err);

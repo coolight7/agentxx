@@ -22,12 +22,12 @@ void SessionIO::unregisterSessionBus() {
         return;
     }
     if (interruptServerId_ != 0) {
-        bus->getRR<events::ReqInterrupt, events::RespInterrupt>(events::Topic::Interrupt)
+        bus->getRR<events::RequestInterrupt, events::RespInterrupt>(events::Topic::Interrupt)
             .unregisterServer(interruptServerId_);
         interruptServerId_ = 0;
     }
     if (permissionServerId_ != 0) {
-        bus->getRR<events::ReqPermission, events::RespPermission>(events::Topic::Permission)
+        bus->getRR<events::RequestPermission, events::RespPermission>(events::Topic::Permission)
             .unregisterServer(permissionServerId_);
         permissionServerId_ = 0;
     }
@@ -48,9 +48,9 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
     //   (AgentRunner) 据此不 resume 而直接抛 CanceledException,
     //   避免"取消 HIL 弹窗后自动以空结果 resume 继续执行"的死循环
     auto& interruptRR
-        = sessionBus->getRR<events::ReqInterrupt, events::RespInterrupt>(events::Topic::Interrupt);
+        = sessionBus->getRR<events::RequestInterrupt, events::RespInterrupt>(events::Topic::Interrupt);
     interruptServerId_ = interruptRR.registerServer(
-        [this](const events::ReqInterrupt& req, size_t /*corrId*/)
+        [this](const events::RequestInterrupt& req, size_t /*corrId*/)
             -> asio::awaitable<events::RespInterrupt> {
             auto result = co_await this->requestInterrupt(
                 req.sessionId,
@@ -64,7 +64,7 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
                 co_return events::RespInterrupt{
                     .handled    = false,
                     .resultJson = result.dump(),
-                    .reqId      = req.reqId,
+                    .requestId      = req.requestId,
                     .epoch      = req.epoch,
                 };
             }
@@ -80,14 +80,14 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
                 co_return events::RespInterrupt{
                     .handled    = false,
                     .resultJson = "{}",
-                    .reqId      = req.reqId,
+                    .requestId      = req.requestId,
                     .epoch      = req.epoch,
                 };
             }
             co_return events::RespInterrupt{
                 .handled    = true,
                 .resultJson = result["values"].dump(),
-                .reqId      = req.reqId,
+                .requestId      = req.requestId,
                 .epoch      = req.epoch,
             };
         }
@@ -95,10 +95,10 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
 
     // 注册 permission 处理器
     auto& permRR
-        = sessionBus->getRR<events::ReqPermission, events::RespPermission>(events::Topic::Permission
+        = sessionBus->getRR<events::RequestPermission, events::RespPermission>(events::Topic::Permission
         );
     permissionServerId_ = permRR.registerServer(
-        [this](const events::ReqPermission& req, size_t /*corrId*/)
+        [this](const events::RequestPermission& req, size_t /*corrId*/)
             -> asio::awaitable<events::RespPermission> {
             auto arg     = agentxx::middleware::InterruptHandleArg{};
             arg.name     = "permission";

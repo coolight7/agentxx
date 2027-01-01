@@ -301,7 +301,7 @@ void PLUGINXX_CALL JsEngine::graphNodeCancel(void* user_data, void* op) {
 JSValue JsEngine::registerGraphNodeRow(
     JSContext*                     ctx,
     JsPluginCtx*                   pctx,
-    const AgentxxPluginGraphIface* graph,
+    const AgentxxPluginGraphInterface* graph,
     const std::string&             typeName,
     JSValueConst                   run,
     const std::string&             configSchema
@@ -414,7 +414,7 @@ JSValue JsEngine::registerGraphNodeRow(
 void JsEngine::unregisterGraphNodeRow(
     JSContext*                     ctx,
     JsPluginCtx*                   pctx,
-    const AgentxxPluginGraphIface* graph,
+    const AgentxxPluginGraphInterface* graph,
     const std::string&             typeName
 ) {
     if (pctx == nullptr) {
@@ -463,7 +463,7 @@ void JsEngine::unregisterGraphNodeRow(
 void JsEngine::unprovideCapabilityRow(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps,
+    const PluginxxCapabilitiesInterface* caps,
     const std::string&               id,
     const std::string&               ownerTag
 ) {
@@ -518,7 +518,7 @@ void JsEngine::unprovideCapabilityRow(
 JSValue JsEngine::provideCapabilityRow(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps,
+    const PluginxxCapabilitiesInterface* caps,
     const std::string&               id,
     const std::string&               ownerTag,
     JSValueConst                     handler,
@@ -558,7 +558,7 @@ JSValue JsEngine::provideCapabilityRow(
     spec.impls       = impls;
     spec.merge       = merge;
     spec.phases      = phases;
-    spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPL;
+    spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPLEMENTATION;
     spec.priority    = priority;
     // 脚本回调在 JS 线程执行: 登记成普通处理器, 由 capImplStart 稍后 notify->done
     spec.timeout_ms = timeoutMs;
@@ -732,7 +732,7 @@ void JsEngine::settleCapInvoke(JsCapInvokeBridge* bridge, int32_t status, std::s
 JSValue JsEngine::capabilityProvideValue(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps,
+    const PluginxxCapabilitiesInterface* caps,
     int                              argc,
     JSValueConst*                    argv,
     bool                             pointMode,
@@ -759,9 +759,9 @@ JSValue JsEngine::capabilityProvideValue(
             JS_IsObject(opt) ? propString(ctx, opt, "ownerTag") : std::string{},
             argv[1],
             true,
-            PLUGINXX_CAPABILITY_IMPLS_MANY,
+            PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY,
             PLUGINXX_CAPABILITY_MERGE_FIRST,
-            PLUGINXX_CAPABILITY_PHASE_MASK_IMPL,
+            PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION,
             JS_IsObject(opt) ? static_cast<int32_t>(propInt64(ctx, opt, "priority", 0)) : 0,
             JS_IsObject(opt) ? static_cast<int32_t>(propInt64(ctx, opt, "timeoutMs", 0)) : 0
         );
@@ -799,7 +799,7 @@ JSValue JsEngine::capabilityProvideValue(
 JSValue JsEngine::capabilityUnprovideValue(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps,
+    const PluginxxCapabilitiesInterface* caps,
     int                              argc,
     JSValueConst*                    argv
 ) {
@@ -820,7 +820,7 @@ JSValue JsEngine::capabilityUnprovideValue(
 JSValue JsEngine::capabilityListValue(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps
+    const PluginxxCapabilitiesInterface* caps
 ) {
     const PluginxxHost* host = pctx->host;
     if (caps == nullptr || caps->list_capabilities == nullptr) {
@@ -847,7 +847,7 @@ JSValue JsEngine::capabilityListValue(
 JSValue JsEngine::capabilityInfoValue(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps,
+    const PluginxxCapabilitiesInterface* caps,
     int                              argc,
     JSValueConst*                    argv
 ) {
@@ -881,7 +881,7 @@ JSValue JsEngine::capabilityInfoValue(
 JSValue JsEngine::capabilityInvokeValue(
     JSContext*                       ctx,
     JsPluginCtx*                     pctx,
-    const PluginxxCapabilitiesIface* caps,
+    const PluginxxCapabilitiesInterface* caps,
     int                              argc,
     JSValueConst*                    argv
 ) {
@@ -948,18 +948,18 @@ JSValue JsEngine::capabilityInvokeValue(
 JSValue JsEngine::jsonEscapeValue(
     JSContext*               ctx,
     JsPluginCtx*             pctx,
-    const PluginxxJsonIface* jsonIface,
+    const PluginxxJsonInterface* jsonInterface,
     int                      argc,
     JSValueConst*            argv
 ) {
     const PluginxxHost* host = pctx->host;
-    if (jsonIface == nullptr || jsonIface->json_escape == nullptr || argc < 1) {
+    if (jsonInterface == nullptr || jsonInterface->json_escape == nullptr || argc < 1) {
         return JS_NewString(ctx, "");
     }
     const std::string s  = jsToCppString(ctx, argv[0]);
     auto              sv = agentxx::plugin::PluginStringView::from(s.data(), s.size());
     PluginxxString    out{nullptr, 0};
-    if (jsonIface->json_escape(host, &sv, &out) != PLUGINXX_RESULT_OK || out.data == nullptr) {
+    if (jsonInterface->json_escape(host, &sv, &out) != PLUGINXX_RESULT_OK || out.data == nullptr) {
         return JS_NewString(ctx, "");
     }
     JSValue escaped = JS_NewStringLen(ctx, out.data, static_cast<size_t>(out.size));
@@ -971,12 +971,12 @@ JSValue JsEngine::jsonEscapeValue(
 JSValue JsEngine::jsonGetStringValue(
     JSContext*               ctx,
     JsPluginCtx*             pctx,
-    const PluginxxJsonIface* jsonIface,
+    const PluginxxJsonInterface* jsonInterface,
     int                      argc,
     JSValueConst*            argv
 ) {
     const PluginxxHost* host = pctx->host;
-    if (jsonIface == nullptr || jsonIface->json_get_string == nullptr || argc < 2) {
+    if (jsonInterface == nullptr || jsonInterface->json_get_string == nullptr || argc < 2) {
         return JS_NewString(ctx, "");
     }
     const std::string jsonText
@@ -988,7 +988,7 @@ JSValue JsEngine::jsonGetStringValue(
     );
     auto keySv = agentxx::plugin::PluginStringView::from(key.data(), key.size());
     PluginxxString out{nullptr, 0};
-    if (jsonIface->json_get_string(host, &jsonSv, &keySv, &out) != PLUGINXX_RESULT_OK
+    if (jsonInterface->json_get_string(host, &jsonSv, &keySv, &out) != PLUGINXX_RESULT_OK
         || out.data == nullptr) {
         return JS_NewString(ctx, "");
     }

@@ -131,7 +131,7 @@ struct Fixture {
         input.agentId   = "root";
         input.sessionId = sessionId;
         input.text      = std::move(text);
-        input.reqId     = ++reqSeq;
+        input.requestId     = ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
 };
@@ -193,7 +193,7 @@ asio::awaitable<std::shared_ptr<Fixture>>
         agentxx::agent::WireSessionFocus focus;
         focus.agentId     = "root";
         focus.sessionId   = sessionId;
-        focus.reqId       = ++fx->reqSeq;
+        focus.requestId       = ++fx->reqSeq;
         focus.historyTail = 0;
         fx->clientT->send(agentxx::agent::WireMessage{std::move(focus)});
     }

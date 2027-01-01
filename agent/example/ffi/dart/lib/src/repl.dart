@@ -139,7 +139,7 @@ class CliRenderer {
     if (r.ok) {
       if (verboseResults) {
         stdout.writeln(Ansi.paint(
-            '· ${r.op} 完成 (reqId=${r.reqId})', Ansi.gray));
+            '· ${r.op} 完成 (requestId=${r.requestId})', Ansi.gray));
       }
       return;
     }

@@ -618,7 +618,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
             // 禁止二次压缩, sessionId=父线程 (同上下文模式)
             // 另有 keepProvidedSystemMessage / inheritRequestTools /
             // toolExecutionDisabled: 请求前缀与父会话一致 (缓存命中) 且不执行工具
-            events::ReqSubagentBatch batchReq;
+            events::RequestSubagentBatch batchReq;
             batchReq.parentAgentName
                 = agentCtxPtr->agentConfig ? agentCtxPtr->agentConfig->agentName : std::string{};
             batchReq.parentSessionId = std::string{sessionId};
@@ -692,9 +692,9 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
         // SubAgentManagerTool 经 requestInterrupt 抛 NodeInterrupt:
         // 自动路径由 catchErrorAsync 放行传播给 AgentRunner 中断循环处理
         auto resp = co_await agentCtxPtr->bus
-                        ->request<events::ReqSubagentExecute, events::RespSubagentExecute>(
+                        ->request<events::RequestSubagentExecute, events::RespSubagentExecute>(
                             events::Topic::SubagentExecute,
-                            events::ReqSubagentExecute{.arguments = args},
+                            events::RequestSubagentExecute{.arguments = args},
                             std::chrono::milliseconds{0}
                         );
         if (!resp.has_value()) {

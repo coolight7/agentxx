@@ -150,16 +150,16 @@ static ::PluginxxOperatorHandle* PLUGINXX_CALL xx_call_tool(
 }
 
 
-static const AgentxxPluginToolsIface g_ifaceTools = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginToolsIface),
+static const AgentxxPluginToolsInterface g_interfaceTools = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginToolsInterface),
     /* register_tool */ xx_register_tool,
     /* unregister_tool */ xx_unregister_tool,
     /* call_tool */ xx_call_tool,
 };
 
-const AgentxxPluginToolsIface* vtableToolsIface() {
-    return &g_ifaceTools;
+const AgentxxPluginToolsInterface* vtableToolsInterface() {
+    return &g_interfaceTools;
 }
 
 } // namespace plugin

@@ -1965,7 +1965,7 @@ LongCtxOptions parseLongCtxOptions(bool withTui) {
     LongCtxOptions opts;
     opts.withTui   = withTui;
     opts.scenario  = withTui ? "tui_longctx" : "server_longctx";
-    opts.envPrefix = withTui ? "AGENTXX_TUI_CTX_" : "AGENTXX_SRV_CTX_";
+    opts.envPrefix = withTui ? "AGENTXX_TUI_CONTEXT_" : "AGENTXX_SRV_CONTEXT_";
     opts.tag       = fmt::format("[{}]", opts.scenario);
 
     auto envSize = [&opts](std::string_view name, size_t def) -> size_t {
@@ -3246,8 +3246,8 @@ void runLongCtxScenarioImpl(bool withTui, BenchReporter& reporter) {
 ///   (见 benchmark.md 第 19 节), 单条 8 KB 到 2 GB 需要 26 万轮 (几小时), 所以只适合
 ///   小型采样点; 它另外用来核对"逐轮累积"与"历史注入"两条路径的内存差异。
 ///
-/// - 环境变量 (均可选, 括号内为默认值; 前缀 `AGENTXX_TUI_CTX_` 为 TUI 形态,
-///   `AGENTXX_SRV_CTX_` 为仅 server 形态, 下面按 TUI 前缀列出):
+/// - 环境变量 (均可选, 括号内为默认值; 前缀 `AGENTXX_TUI_CONTEXT_` 为 TUI 形态,
+///   `AGENTXX_SRV_CONTEXT_` 为仅 server 形态, 下面按 TUI 前缀列出):
 ///     - `..._POINTS` (tok100K,tok200K,20M,100M,200M,1G,2G) 采样点: `tok` 前缀按
 ///       **活上下文 token** 解析 (100K = 102,400), 其余按**累计内容字节**解析
 ///       (支持 K/M/G 后缀, 1024 进制); 字节档累计量 = 用户消息 + 回复 + 注入历史

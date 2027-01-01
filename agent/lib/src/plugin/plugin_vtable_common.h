@@ -79,11 +79,11 @@ inline PluginMount* mountIn(const PluginManager* mgr, const PluginxxScopeRef* ag
 
 /// 注册类入口解析失败时的统一返回值
 inline int32_t noAgent() {
-    return AGENTXX_RESULT_ERR_NO_AGENT;
+    return AGENTXX_RESULT_ERROR_NO_AGENT;
 }
 
 /// 解析挂载并执行; 解析失败时返回 `fail` 给出的失败值
-/// - 注册类传 [noAgent] (`AGENTXX_RESULT_ERR_NO_AGENT`)
+/// - 注册类传 [noAgent] (`AGENTXX_RESULT_ERROR_NO_AGENT`)
 /// - 读取类传 `-1` / 空串 / 空句柄 (与"引用无效"的既有约定一致)
 template<typename Fail, typename Fn>
 inline auto mountCall(const PluginManager* mgr, const PluginxxScopeRef* agent, Fail&& fail, Fn&& fn)
@@ -203,7 +203,7 @@ inline PluginxxOperatorHandle* asyncScopedTableCall(
 /// 只读查询类异步入口: 工作体返回文本, 作为 `payload` 交回
 ///
 /// 旧版用"返回值 + 出参串"表达的两件事在这里统一: 空文本 = 没有结果,
-/// 按失败交回 (与旧 `ERR_NOT_FOUND` 一致)。查询允许实例关闭中调用 (收尾时工具仍可能在跑)。
+/// 按失败交回 (与旧 `ERROR_NOT_FOUND` 一致)。查询允许实例关闭中调用 (收尾时工具仍可能在跑)。
 template<typename Fn>
 inline PluginxxOperatorHandle* asyncQueryCall(
     const PluginxxHost*      host,
@@ -260,18 +260,18 @@ inline PluginMount& mountOfOrThrow(
 }
 
 // 各接口表 (定义在各表的实现文件); `xx_query_interface` 按 IID 取指针
-const AgentxxPluginMountIface*      vtableMountIface();
-const AgentxxPluginToolsIface*      vtableToolsIface();
-const AgentxxPluginPermissionIface* vtablePermissionIface();
-const AgentxxPluginSessionIface*    vtableSessionIface();
-const AgentxxPluginPromptIface*     vtablePromptIface();
-const AgentxxPluginResourcesIface*  vtableResourcesIface();
-const AgentxxPluginModelIface*      vtableModelIface();
-const AgentxxPluginGraphIface*      vtableGraphIface();
-const AgentxxPluginRuntimeIface*    vtableRuntimeIface();
-const AgentxxPluginAgentTypeIface*  vtableAgentTypeIface();
-const PluginxxNetIface*             vtableNetIface();
-const AgentxxPluginControlIface*    vtableControlIface();
+const AgentxxPluginMountInterface*      vtableMountInterface();
+const AgentxxPluginToolsInterface*      vtableToolsInterface();
+const AgentxxPluginPermissionInterface* vtablePermissionInterface();
+const AgentxxPluginSessionInterface*    vtableSessionInterface();
+const AgentxxPluginPromptInterface*     vtablePromptInterface();
+const AgentxxPluginResourcesInterface*  vtableResourcesInterface();
+const AgentxxPluginModelInterface*      vtableModelInterface();
+const AgentxxPluginGraphInterface*      vtableGraphInterface();
+const AgentxxPluginRuntimeInterface*    vtableRuntimeInterface();
+const AgentxxPluginAgentTypeInterface*  vtableAgentTypeInterface();
+const PluginxxNetInterface*             vtableNetInterface();
+const AgentxxPluginControlInterface*    vtableControlInterface();
 
 } // namespace plugin
 } // namespace agentxx

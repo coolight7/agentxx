@@ -185,7 +185,7 @@ int PluginManager::publishBroadcastFrom(
             *error = naming;
         }
         XX_LOGW("Plugin publish rejected: `{}` ({})", broadcastId, naming);
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     const int rc
         = pluginxx::PluginHostCore<PluginInstance>::publishBroadcastFrom(
@@ -842,10 +842,10 @@ bool readJsonParam(
     return true;
 }
 
-/// 解析 run_agent_session 的参数对象 -> events::ReqAgentRun
+/// 解析 run_agent_session 的参数对象 -> events::RequestAgentRun
 bool parseAgentRunParams(
     const std::string&   paramsJson,
-    events::ReqAgentRun& req,
+    events::RequestAgentRun& req,
     std::string&         error
 ) {
     utilxx_base::Json params = utilxx_base::Json::object();
@@ -1240,7 +1240,7 @@ asio::awaitable<std::string> PluginManager::sessionRunAgent(
     if (!ctx) {
         throw std::runtime_error("agent reference is invalid");
     }
-    events::ReqAgentRun req;
+    events::RequestAgentRun req;
     std::string         error;
     if (!parseAgentRunParams(paramsJson, req, error)) {
         throw std::runtime_error(error);

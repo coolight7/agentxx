@@ -49,9 +49,9 @@ dart run bin/agentxx_cli.dart --model-json model.json --config-json config.json
 
 所有业务操作都是 `agentxx_ffi_call({op,args,timeoutMs})`:
 
-- 提交返回 `reqId`, 结果经 `EVENT_RESULT {reqId, op, ok, result?|error?}` 到达
-- `AgentClient` 维护 `reqId → Completer` 表, 把应答还原成 `Future`
-- 每个受理的 reqId **恰好一条应答** (成功/失败/超时/取消/收尾都会回)
+- 提交返回 `requestId`, 结果经 `EVENT_RESULT {requestId, op, ok, result?|error?}` 到达
+- `AgentClient` 维护 `requestId → Completer` 表, 把应答还原成 `Future`
+- 每个受理的 requestId **恰好一条应答** (成功/失败/超时/取消/收尾都会回)
 - `AgentxxCancelToken` 一次取消一组在飞调用 (`cancel` 只停等待, 不撤回服务端操作)
 - 调用线程上没有跨线程等待, 所以**事件回调里也能继续调** `call` / `cancelCall`
 
@@ -65,7 +65,7 @@ listener 让回调在调用方 isolate 上执行, 不必再走 v3 的事件队�
 ### 顺序与超时
 
 - 同时提交的多个调用完成顺序不确定; 需要"前一步生效"就 `await` 前一条应答
-- `timeoutMs` 到点由原生侧回一条 `timeout` 应答并忘掉该 reqId (迟到应答被丢弃)
+- `timeoutMs` 到点由原生侧回一条 `timeout` 应答并忘掉该 requestId (迟到应答被丢弃)
 - `stop()` 是异步的: 等 `EVENT_STOPPED` 之后才 `destroy` (`dispose()` 已封装)
 
 ## 目录结构

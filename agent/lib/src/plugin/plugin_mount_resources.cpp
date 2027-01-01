@@ -41,31 +41,31 @@ static std::shared_ptr<agentxx::agent::AgentResourceApplier> getResourceApplier(
 
 int PluginMount::registerSkillDir(PluginInstance* inst, PluginxxStringView path) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&path)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW(
             "Plugin `{}` registerSkillDir rejected: instance is closing or disabled",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     if (resourcesFrozen(inst)) {
         XX_LOGW(
             "Plugin `{}` registerSkillDir rejected: resources frozen (immutable after init)",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ap = getResourceApplier(agent_, "register_skill_dir");
     if (!ap) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     std::string pathStr = svToStr(path);
     std::string err;
     if (!ap->addSkillDir(inst->name, pathStr, err)) {
         XX_LOGW("Plugin `{}` register skill dir failed: {}", inst->name, err);
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
     XX_LOGI("Plugin `{}` registered skill dir `{}`", inst->name, pathStr);
     extensionNoteRegistration(inst);
@@ -74,22 +74,22 @@ int PluginMount::registerSkillDir(PluginInstance* inst, PluginxxStringView path)
 
 int PluginMount::unregisterSkillDir(PluginInstance* inst, PluginxxStringView path) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&path)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (resourcesFrozen(inst)) {
         XX_LOGW(
             "Plugin `{}` unregisterSkillDir rejected: resources frozen (immutable after init)",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ap = getResourceApplier(agent_, "unregister_skill_dir");
     if (!ap) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     std::string pathStr = svToStr(path);
     if (!ap->removeSkillDir(inst->name, pathStr)) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     XX_LOGI("Plugin `{}` unregistered skill dir `{}`", inst->name, pathStr);
     return AGENTXX_RESULT_OK;
@@ -97,31 +97,31 @@ int PluginMount::unregisterSkillDir(PluginInstance* inst, PluginxxStringView pat
 
 int PluginMount::registerMemoryFile(PluginInstance* inst, PluginxxStringView path) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&path)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW(
             "Plugin `{}` registerMemoryFile rejected: instance is closing or disabled",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     if (resourcesFrozen(inst)) {
         XX_LOGW(
             "Plugin `{}` registerMemoryFile rejected: resources frozen (immutable after init)",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ap = getResourceApplier(agent_, "register_memory_file");
     if (!ap) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     std::string pathStr = svToStr(path);
     std::string err;
     if (!ap->addMemoryFile(inst->name, pathStr, err)) {
         XX_LOGW("Plugin `{}` register memory file failed: {}", inst->name, err);
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
     XX_LOGI("Plugin `{}` registered memory file `{}`", inst->name, pathStr);
     extensionNoteRegistration(inst);
@@ -130,22 +130,22 @@ int PluginMount::registerMemoryFile(PluginInstance* inst, PluginxxStringView pat
 
 int PluginMount::unregisterMemoryFile(PluginInstance* inst, PluginxxStringView path) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&path)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (resourcesFrozen(inst)) {
         XX_LOGW(
             "Plugin `{}` unregisterMemoryFile rejected: resources frozen (immutable after init)",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ap = getResourceApplier(agent_, "unregister_memory_file");
     if (!ap) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     std::string pathStr = svToStr(path);
     if (!ap->removeMemoryFile(inst->name, pathStr)) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     XX_LOGI("Plugin `{}` unregistered memory file `{}`", inst->name, pathStr);
     return AGENTXX_RESULT_OK;
@@ -153,25 +153,25 @@ int PluginMount::unregisterMemoryFile(PluginInstance* inst, PluginxxStringView p
 
 int PluginMount::registerMcpServer(PluginInstance* inst, PluginxxStringView specJson) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&specJson)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW(
             "Plugin `{}` registerMcpServer rejected: instance is closing or disabled",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     if (resourcesFrozen(inst)) {
         XX_LOGW(
             "Plugin `{}` registerMcpServer rejected: resources frozen (immutable after init)",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ap = getResourceApplier(agent_, "register_mcp_server");
     if (!ap) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     try {
         auto j = utilxx_base::Json::parse(
@@ -185,7 +185,7 @@ int PluginMount::registerMcpServer(PluginInstance* inst, PluginxxStringView spec
         }
         if (ns.empty() || url.empty()) {
             XX_LOGW("Plugin `{}` register_mcp_server failed: namespace/url required", inst->name);
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
         }
         agentxx::agent::McpServerConfig cfg;
         cfg.url         = url;
@@ -193,35 +193,35 @@ int PluginMount::registerMcpServer(PluginInstance* inst, PluginxxStringView spec
         std::string err;
         if (!ap->addMcpServer(inst->name, ns, cfg, err)) {
             XX_LOGW("Plugin `{}` register mcp server failed: {}", inst->name, err);
-            return AGENTXX_RESULT_ERR_FAILED;
+            return AGENTXX_RESULT_ERROR_FAILED;
         }
         XX_LOGI("Plugin `{}` registered mcp server `{}` ({})", inst->name, ns, url);
         extensionNoteRegistration(inst);
         return AGENTXX_RESULT_OK;
     } catch (const std::exception& e) {
         XX_LOGE("Plugin `{}` register_mcp_server invalid json: {}", inst->name, e.what());
-        return AGENTXX_RESULT_ERR_JSON;
+        return AGENTXX_RESULT_ERROR_JSON;
     }
 }
 
 int PluginMount::unregisterMcpServer(PluginInstance* inst, PluginxxStringView nameSpace) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&nameSpace)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (resourcesFrozen(inst)) {
         XX_LOGW(
             "Plugin `{}` unregisterMcpServer rejected: resources frozen (immutable after init)",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ap = getResourceApplier(agent_, "unregister_mcp_server");
     if (!ap) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     std::string nsStr = svToStr(nameSpace);
     if (!ap->removeMcpServer(inst->name, nsStr)) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     XX_LOGI("Plugin `{}` unregistered mcp server `{}`", inst->name, nsStr);
     return AGENTXX_RESULT_OK;

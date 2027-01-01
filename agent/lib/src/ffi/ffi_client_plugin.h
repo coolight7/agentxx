@@ -143,8 +143,8 @@ public:
 
     /// 派发一次动作 (按钮 / 控件 / 提交行)
     /// - 返回 0 表示入参已受理 (是否命中插件看 [DispatchResult::accepted]);
-    ///   `AGENTXX_FFI_ERR_JSON`: args_json / value_json 不是合法 JSON;
-    ///   `AGENTXX_FFI_ERR_INVALID`: args_json 不是 JSON 对象
+    ///   `AGENTXX_FFI_ERROR_JSON`: args_json / value_json 不是合法 JSON;
+    ///   `AGENTXX_FFI_ERROR_INVALID`: args_json 不是 JSON 对象
     int32_t dispatchAction(const AgentxxClientUiAction& action, DispatchResult& result);
 
     /// `/` 命令 (命中命令表才执行); 入参错误码含义同 [dispatchAction]

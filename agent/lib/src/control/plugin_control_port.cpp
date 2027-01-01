@@ -561,7 +561,7 @@ public:
         if (full.rfind("plugin.", 0) != 0) {
             full = fmt::format("plugin.{}.{}", inst.name, full);
         } else if (full.rfind(ownPrefix, 0) != 0) {
-            return "ERR_NOT_OWNER: 只能注销本插件注册的命令";
+            return "ERROR_NOT_OWNER: 只能注销本插件注册的命令";
         }
         if (!ctx->controlPlane->unregisterPluginCommand(full)) {
             return fmt::format("命令不存在: {}", full);

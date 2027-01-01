@@ -226,9 +226,9 @@ interfaces:
         std::string                      name, entry;
         std::vector<std::string>         depends, optDepends;
         plugin::PluginManifestResources  res;
-        plugin::PluginManifestInterfaces ifaces;
+        plugin::PluginManifestInterfaces interfaces;
         XX_TEST_EXPECT_TRUE(
-            plugin::parsePluginManifest(dir, name, entry, depends, optDepends, &res, &ifaces)
+            plugin::parsePluginManifest(dir, name, entry, depends, optDepends, &res, &interfaces)
         );
         XX_TEST_EXPECT_EQ(name, "mres");
         // 条目按书写顺序保留; path 已按插件目录解析为绝对路径, 其余字段进 argsJson
@@ -293,12 +293,12 @@ mcp:
         }
         // ---- 接口声明段解析 (接口协商; 见
         //      [plugin_interfaces.h](/agent/lib/include/agentxx/plugin/plugin_interfaces.h)) ----
-        XX_TEST_EXPECT_TRUE(ifaces.require.size() == 2);
-        XX_TEST_EXPECT_TRUE(contains(ifaces.require, "agentxx.agent.core"));
-        XX_TEST_EXPECT_TRUE(contains(ifaces.require, "agentxx.client.panel"));
-        XX_TEST_EXPECT_TRUE(ifaces.optional.size() == 1);
-        if (ifaces.optional.size() == 1) {
-            XX_TEST_EXPECT_EQ(ifaces.optional[0], std::string{"agentxx.client.toast"});
+        XX_TEST_EXPECT_TRUE(interfaces.require.size() == 2);
+        XX_TEST_EXPECT_TRUE(contains(interfaces.require, "agentxx.agent.core"));
+        XX_TEST_EXPECT_TRUE(contains(interfaces.require, "agentxx.client.panel"));
+        XX_TEST_EXPECT_TRUE(interfaces.optional.size() == 1);
+        if (interfaces.optional.size() == 1) {
+            XX_TEST_EXPECT_EQ(interfaces.optional[0], std::string{"agentxx.client.toast"});
         }
 
         // ---- 前缀归属: agentxx.agent.* 仅 agent 侧关心, agentxx.client.* 仅 client 侧 ----
@@ -321,7 +321,7 @@ mcp:
 
             // 满足场景: require 中 agentxx.agent.* 被忽略 (client 角度), agentxx.client.panel
             // 受支持 → satisfied; 可选 agentxx.client.toast 缺失仅进 missingOptional
-            auto r1 = plugin::checkInterfacesForSide(ifaces, hostIf, false);
+            auto r1 = plugin::checkInterfacesForSide(interfaces, hostIf, false);
             XX_TEST_EXPECT_TRUE(r1.satisfied);
             XX_TEST_EXPECT_TRUE(r1.missingRequired.empty());
             XX_TEST_EXPECT_TRUE(r1.missingOptional.size() == 1);
@@ -341,7 +341,7 @@ mcp:
             // (agent 主程序支持集 = {agentxx.agent.core}, 见接口协商设计)
             plugin::InterfaceSet agentHostIf;
             agentHostIf.insert("agentxx.agent.core");
-            auto r2 = plugin::checkInterfacesForSide(ifaces, agentHostIf, true);
+            auto r2 = plugin::checkInterfacesForSide(interfaces, agentHostIf, true);
             XX_TEST_EXPECT_TRUE(r2.satisfied && r2.missingRequired.empty());
             // vendor 前缀: 双方都检查 (agent 角度同样不满足)
             plugin::PluginManifestInterfaces vendorDecl;
@@ -509,7 +509,7 @@ mcp:
             ctx->pluginMount->agentId()
         );
         scopeRef.seq = ctx->pluginMount->mountSeq();
-        const auto res3 = agentxx::plugin::AgentIfaces::query(inst->hostView()).resources;
+        const auto res3 = agentxx::plugin::AgentInterfaces::query(inst->hostView()).resources;
         XX_TEST_EXPECT_TRUE(res3 != nullptr && res3->register_skill_dir != nullptr);
 
         // ---- 运行时注册 skill 目录 (冻结后应拒绝: 仅 yaml 与初始化时追加生效) ----

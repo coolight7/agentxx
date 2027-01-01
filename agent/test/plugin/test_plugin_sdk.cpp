@@ -120,17 +120,17 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeRegisterGraphNodeType(
     return reinterpret_cast<PluginxxOperatorHandle*>(1);
 }
 
-const AgentxxPluginToolsIface g_fakeTools = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginToolsIface),
+const AgentxxPluginToolsInterface g_fakeTools = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginToolsInterface),
     /* register_tool */ fakeRegisterTool,
     /* unregister_tool */ nullptr,
     /* call_tool */ nullptr,
 };
 
-const PluginxxCapabilitiesIface g_fakeCapabilities = {
-    /* version */ PLUGINXX_IFACE_CAPABILITIES_VERSION,
-    /* struct_size */ sizeof(PluginxxCapabilitiesIface),
+const PluginxxCapabilitiesInterface g_fakeCapabilities = {
+    /* version */ PLUGINXX_INTERFACE_CAPABILITIES_VERSION,
+    /* struct_size */ sizeof(PluginxxCapabilitiesInterface),
     /* register_capability */ fakeRegisterCapability,
     /* unregister_capability */ nullptr,
     /* invoke_capability */ nullptr,
@@ -139,9 +139,9 @@ const PluginxxCapabilitiesIface g_fakeCapabilities = {
     /* unregister_capability_ex */ nullptr,
 };
 
-const AgentxxPluginGraphIface g_fakeGraph = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginGraphIface),
+const AgentxxPluginGraphInterface g_fakeGraph = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginGraphInterface),
     /* register_node_type */ fakeRegisterGraphNodeType,
     /* unregister_node_type */ nullptr,
     /* get_graph_json */ nullptr,
@@ -199,9 +199,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeSleep(
 );
 
 /// 伪调度表: 驱动两成员走同一份 fake 实现 (v2 起 coroutine_runtime 已并入 scheduler)
-const PluginxxSchedulerIface g_fakeScheduler = {
-    /* version */ PLUGINXX_IFACE_SCHEDULER_VERSION,
-    /* struct_size */ sizeof(PluginxxSchedulerIface),
+const PluginxxSchedulerInterface g_fakeScheduler = {
+    /* version */ PLUGINXX_INTERFACE_SCHEDULER_VERSION,
+    /* struct_size */ sizeof(PluginxxSchedulerInterface),
     /* is_io_thread */ fakeIsIoThread,
     /* sleep */ fakeSleep,
     /* offload */ nullptr,
@@ -295,10 +295,10 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeOpenOverlay(
     return fakeAcceptedHandle();
 }
 
-/// 伪声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiIface`): 本模块只用内容推送
-const PluginxxUiIface g_fakeUi = {
-    /* version */ PLUGINXX_IFACE_UI_VERSION,
-    /* struct_size */ sizeof(PluginxxUiIface),
+/// 伪声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiInterface`): 本模块只用内容推送
+const PluginxxUiInterface g_fakeUi = {
+    /* version */ PLUGINXX_INTERFACE_UI_VERSION,
+    /* struct_size */ sizeof(PluginxxUiInterface),
     /* register_entry */ nullptr,
     /* unregister_entry */ nullptr,
     /* list_entries */ nullptr,
@@ -314,9 +314,9 @@ const PluginxxUiIface g_fakeUi = {
 };
 
 /// 伪 client UI 表 (只填本模块用到的成员; 其余为 NULL = 该子能力不支持)
-const AgentxxClientUiIface g_fakeClientUi = {
-    /* version */ AGENTXX_IFACE_CLIENT_UI_VERSION,
-    /* struct_size */ sizeof(AgentxxClientUiIface),
+const AgentxxClientUiInterface g_fakeClientUi = {
+    /* version */ AGENTXX_INTERFACE_CLIENT_UI_VERSION,
+    /* struct_size */ sizeof(AgentxxClientUiInterface),
     /* register_command */ nullptr,
     /* unregister_command */ nullptr,
     /* show_toast */ nullptr,
@@ -446,22 +446,22 @@ const void* PLUGINXX_CALL fakeQueryInterface(const PluginxxHost*, const Pluginxx
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == AGENTXX_PLUGIN_IFACE_AGENT_TOOLS) {
+    if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS) {
         return &g_fakeTools;
     }
-    if (name == PLUGINXX_IFACE_CAPABILITIES) {
+    if (name == PLUGINXX_INTERFACE_CAPABILITIES) {
         return &g_fakeCapabilities;
     }
-    if (name == AGENTXX_PLUGIN_IFACE_AGENT_GRAPH) {
+    if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH) {
         return &g_fakeGraph;
     }
-    if (name == PLUGINXX_IFACE_SCHEDULER) {
+    if (name == PLUGINXX_INTERFACE_SCHEDULER) {
         return &g_fakeScheduler;
     }
-    if (name == AGENTXX_IFACE_CLIENT_UI) {
+    if (name == AGENTXX_INTERFACE_CLIENT_UI) {
         return &g_fakeClientUi;
     }
-    if (name == PLUGINXX_IFACE_UI) {
+    if (name == PLUGINXX_INTERFACE_UI) {
         return &g_fakeUi;
     }
     return nullptr;
@@ -476,12 +476,12 @@ const void* PLUGINXX_CALL
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == AGENTXX_IFACE_CLIENT_UI || name == PLUGINXX_IFACE_UI
-        || name == AGENTXX_IFACE_CLIENT_SESSION
-        || name == AGENTXX_IFACE_CLIENT_WIRE || name == AGENTXX_IFACE_CLIENT_SELF
-        || name == AGENTXX_IFACE_CLIENT_TIMER || name == AGENTXX_IFACE_CLIENT_KEYBIND
-        || name == PLUGINXX_IFACE_LOG || name == PLUGINXX_IFACE_JSON
-        || name == PLUGINXX_IFACE_BROADCASTS) {
+    if (name == AGENTXX_INTERFACE_CLIENT_UI || name == PLUGINXX_INTERFACE_UI
+        || name == AGENTXX_INTERFACE_CLIENT_SESSION
+        || name == AGENTXX_INTERFACE_CLIENT_WIRE || name == AGENTXX_INTERFACE_CLIENT_SELF
+        || name == AGENTXX_INTERFACE_CLIENT_TIMER || name == AGENTXX_INTERFACE_CLIENT_KEYBIND
+        || name == PLUGINXX_INTERFACE_LOG || name == PLUGINXX_INTERFACE_JSON
+        || name == PLUGINXX_INTERFACE_BROADCASTS) {
         return nullptr;
     }
     return fakeQueryInterface(host, iid);
@@ -697,9 +697,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeSendInputDelayed(
     return fakeAcceptedHandle();
 }
 
-const AgentxxPluginRuntimeIface g_fakeRuntime = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginRuntimeIface),
+const AgentxxPluginRuntimeInterface g_fakeRuntime = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginRuntimeInterface),
     /* mount_root */ fakeMountRootAccepted,
     /* unmount_root */ nullptr,
     /* open_channel */ nullptr,
@@ -728,7 +728,7 @@ const void* PLUGINXX_CALL
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME) {
+    if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME) {
         return &g_fakeRuntime;
     }
     return fakeQueryInterface(nullptr, iid);
@@ -747,7 +747,7 @@ void runAsyncTableOpCase(TestResult& result) {
     const PluginxxHost host{&g_runtimeVtable, nullptr};
     SdkCtx             ctx;
     ctx.host  = &host;
-    ctx.iface = AgentIfaces::query(&host);
+    ctx.iface = AgentInterfaces::query(&host);
     XX_TEST_EXPECT_TRUE(ctx.iface.runtime != nullptr);
 
     g_asyncSend.calls.store(0);
@@ -822,7 +822,7 @@ TestResult testPluginSdk() {
         XX_TEST_EXPECT_EQ(r.error(), std::string{"boom: why"});
 
         NetResult bad;
-        bad.code = PLUGINXX_RESULT_ERR_ARG;
+        bad.code = PLUGINXX_RESULT_ERROR_ARG;
         XX_TEST_EXPECT_FALSE(bad.accepted());
         XX_TEST_EXPECT_EQ(bad.error(), std::string{"invalid_argument"});
 
@@ -859,9 +859,9 @@ TestResult testPluginSdk() {
         XX_TEST_EXPECT_TRUE(threw);
 
         auto badWs = netWsConnect(nullptr, nullptr, "ws://127.0.0.1:1", {}, "{bad");
-        XX_TEST_EXPECT_EQ(badWs.code, PLUGINXX_RESULT_ERR_ARG);
+        XX_TEST_EXPECT_EQ(badWs.code, PLUGINXX_RESULT_ERROR_ARG);
         auto badRespond = netHttpRespond(nullptr, nullptr, 1, "body", 200, "text/plain", "[1]");
-        XX_TEST_EXPECT_EQ(badRespond.code, PLUGINXX_RESULT_ERR_ARG);
+        XX_TEST_EXPECT_EQ(badRespond.code, PLUGINXX_RESULT_ERROR_ARG);
     }
 
     // ToolSchemaBuilder: 属性与必填名单经公共 addProp 维护
@@ -1219,7 +1219,7 @@ TestResult testPluginSdk() {
     {
         ClientPluginBase client;
         client.host  = &host;
-        client.iface = ClientIfaces::query(&host);
+        client.iface = ClientInterfaces::query(&host);
         XX_TEST_EXPECT_TRUE(client.iface.ui == &g_fakeUi);
         XX_TEST_EXPECT_TRUE(client.iface.clientUi == &g_fakeClientUi);
 
@@ -1376,7 +1376,7 @@ TestResult testPluginSdk() {
         const PluginxxHost legacyHost{&g_legacyVtable, nullptr};
         ClientPluginBase   client;
         client.host  = &legacyHost;
-        client.iface = ClientIfaces::query(&legacyHost);
+        client.iface = ClientInterfaces::query(&legacyHost);
         XX_TEST_EXPECT_TRUE(client.iface.ui == nullptr);
 
         std::vector<pluginxx::ui::ItemPtr> items;

@@ -659,7 +659,7 @@ public:
     /// 主程序向客户端插件提供的接口表数量 (文档里的数字有常量可校验)
     /// - 10 张通用表 (由插件框架实现: log/json/config/plugins/broadcasts/
     ///   scheduler/tasks/cancel/capabilities; 两侧同一套)
-    /// - 7 张自有表：`agentxx.ui` (声明式界面, 共享库的 `PluginxxUiIface`) 加
+    /// - 7 张自有表：`agentxx.ui` (声明式界面, 共享库的 `PluginxxUiInterface`) 加
     ///   `agentxx.client.*` (ui/session/wire/self/timer/keybind)
     /// - `net` 由本主程序实现, 单独一张 (`agentxx.net`), 不计入上面两组
     /// - 增删接口表时同时更新本常量与 `docs/zh-cn/design/plugins.md` §9 与根 `AGENTS.md`

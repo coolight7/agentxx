@@ -208,9 +208,9 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_get_own_resources(
 }
 
 
-static const AgentxxPluginResourcesIface g_ifaceResources = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginResourcesIface),
+static const AgentxxPluginResourcesInterface g_interfaceResources = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginResourcesInterface),
     /* register_skill_dir */ xx_register_skill_dir,
     /* unregister_skill_dir */ xx_unregister_skill_dir,
     /* register_memory_file */ xx_register_memory_file,
@@ -220,8 +220,8 @@ static const AgentxxPluginResourcesIface g_ifaceResources = {
     /* get_own_resources */ xx_get_own_resources,
 };
 
-const AgentxxPluginResourcesIface* vtableResourcesIface() {
-    return &g_ifaceResources;
+const AgentxxPluginResourcesInterface* vtableResourcesInterface() {
+    return &g_interfaceResources;
 }
 
 } // namespace plugin

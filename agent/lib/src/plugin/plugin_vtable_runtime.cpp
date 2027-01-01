@@ -776,9 +776,9 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_list_async_work(
     });
 }
 
-static const AgentxxPluginRuntimeIface g_ifaceRuntime = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginRuntimeIface),
+static const AgentxxPluginRuntimeInterface g_interfaceRuntime = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginRuntimeInterface),
     /* mount_root */ xx_runtime_mount_root,
     /* unmount_root */ xx_runtime_unmount_root,
     /* open_channel */ xx_runtime_open_channel,
@@ -801,8 +801,8 @@ static const AgentxxPluginRuntimeIface g_ifaceRuntime = {
     /* list_async_work */ xx_runtime_list_async_work,
 };
 
-const AgentxxPluginRuntimeIface* vtableRuntimeIface() {
-    return &g_ifaceRuntime;
+const AgentxxPluginRuntimeInterface* vtableRuntimeInterface() {
+    return &g_interfaceRuntime;
 }
 
 } // namespace plugin

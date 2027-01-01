@@ -98,7 +98,7 @@ WireHelloAck helloAckFromJson(const utilxx_base::Json& j) {
 utilxx_base::Json toJson(const WireReply& msg) {
     utilxx_base::Json j = {
         {"type",  MsgType::Reply},
-        {"reqId", msg.reqId     },
+        {"requestId", msg.requestId     },
         {"ok",    msg.ok        },
     };
     if (!msg.ok) {
@@ -115,7 +115,7 @@ utilxx_base::Json toJson(const WireReply& msg) {
 
 WireReply replyFromJson(const utilxx_base::Json& j) {
     WireReply reply;
-    reply.reqId  = readReqId(j);
+    reply.requestId  = readReqId(j);
     reply.ok     = j.value("ok", false);
     reply.reason = j.value("reason", std::string{});
     reply.error  = j.value("error", std::string{});

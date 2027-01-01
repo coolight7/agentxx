@@ -63,11 +63,11 @@ int32_t ClientCommandService::registerCommand(
     void*                        ud
 ) {
     if (!inst || !exec || name.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!mgr_->acceptsRegistration(inst)) {
         XX_LOGW("[client_plugin] `{}` registerCommand rejected: closing or disabled", inst->name);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     std::string nameStr{name};
     std::string descStr{description};
@@ -78,14 +78,14 @@ int32_t ClientCommandService::registerCommand(
             "[client_plugin] command `{}` rejected: interface agentxx.client.command unsupported",
             nameStr
         );
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     {
         std::lock_guard<std::mutex> lock(mgr_->uiMutex_);
         for (const auto& c : mgr_->uiRegistry_->commands) {
             if (c.name == nameStr) {
                 XX_LOGW("[client_plugin] command `{}` already registered", nameStr);
-                return AGENTXX_RESULT_ERR_CONFLICT;
+                return AGENTXX_RESULT_ERROR_CONFLICT;
             }
         }
     }
@@ -110,7 +110,7 @@ int32_t ClientCommandService::unregisterCommand(
     std::string_view      name
 ) {
     if (!inst || name.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     std::string nameStr{name};
     {
@@ -212,7 +212,7 @@ void ClientCommandService::invokeCommand(
         [execute, cmdUd, name, argsJson, notify, owner, raw]() mutable {
             auto           argsSv = agentxx::plugin::PluginStringView::from(argsJson);
             PluginxxString err{nullptr, 0};
-            int32_t        rc = AGENTXX_RESULT_ERR_INTERNAL;
+            int32_t        rc = AGENTXX_RESULT_ERROR_INTERNAL;
             try {
                 rc = execute(cmdUd, &argsSv, &notify, &err);
             } catch (const std::exception& e) {

@@ -35,7 +35,7 @@ using namespace agentxx::plugin;
 struct ClientCtx : agentxx::plugin::ClientPluginBase {
     /// "agentxx.client.ui" 展示接口表 (Info 段落/工具装饰/action/overlay;
     /// CLI 等不支持时成员 NULL 降级: planning 仍推送内容, 只是按钮不可点)
-    const AgentxxClientUiIface* ui = nullptr;
+    const AgentxxClientUiInterface* ui = nullptr;
     std::string                 last_plan_json;    ///< 最近一次规划内容缓存 (Info 段落)
     /// Info 栏段落 "Plan" (插槽 `info` 上的内容; 主程序不支持时保持 NULL)
     std::shared_ptr<agentxx::plugin::Content> section;

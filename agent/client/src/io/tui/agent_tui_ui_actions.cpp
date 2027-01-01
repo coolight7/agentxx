@@ -588,7 +588,7 @@ void TUIClientAgentIO::flushClosedModal() {
 }
 
 void TUIClientAgentIO::requestFirstSessionListPage() {
-    // 请求服务端持久化会话列表首页 (应答按 reqId 配对写回 sharedState);
+    // 请求服务端持久化会话列表首页 (应答按 requestId 配对写回 sharedState);
     // 重置分页状态使弹窗先显示 loading; keyset 游标 beforeMs=0 表示从最新开始,
     // 仅取 kSessionListPageSize 条, 浏览到末尾时经 ctx.requestMoreSessions 续取
     std::string kind;
@@ -600,9 +600,9 @@ void TUIClientAgentIO::requestFirstSessionListPage() {
         st.sessionListTotalCount  = 0;
         kind                      = st.sessionListKind;
     });
-    // 应答必须与请求登记配对: 未登记的 reqId 在 onReply 里被当成别处的应答丢弃,
+    // 应答必须与请求登记配对: 未登记的 requestId 在 onReply 里被当成别处的应答丢弃,
     // 会话列表会一直停在 loading
-    const uint64_t reqId = requestSessionListPage(
+    const uint64_t requestId = requestSessionListPage(
         0,
         "",
         kSessionListPageSize,
@@ -610,7 +610,7 @@ void TUIClientAgentIO::requestFirstSessionListPage() {
         {kind}
     );
     notePendingReply(
-        reqId,
+        requestId,
         PendingReply{PendingReplyKind::SessionList, currentSessionId()}
     );
 }
@@ -652,9 +652,9 @@ void TUIClientAgentIO::openSessionSelector() {
     });
     // 会话改名: 发 rename_session, 结果经 onSessionRenameResult 写回
     overlay->onRename([this](std::string sessionId, std::string title) {
-        const uint64_t reqId = requestRenameSession(sessionId, title);
+        const uint64_t requestId = requestRenameSession(sessionId, title);
         notePendingReply(
-            reqId,
+            requestId,
             PendingReply{PendingReplyKind::RenameSession, sessionId, title}
         );
     });
@@ -793,7 +793,7 @@ void TUIClientAgentIO::toggleFullAuth() {
         agentxx::agent::WirePermissionSet set;
         set.agentId  = agentId();
         set.fullAuth = next;
-        set.reqId    = nextReqId();
+        set.requestId    = nextReqId();
         sendToPeer(std::move(set));
     }
     uiToast(next ? std::string{tr("toast.fullAuthOn")} : std::string{tr("toast.fullAuthOff")}, 0);

@@ -29,11 +29,11 @@ void SessionEventFanout::removeObserver(size_t id) {
 
 void SessionEventFanout::replyOk(
     const std::shared_ptr<AgentIOTransportBase>& transport,
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     utilxx_base::Json                            data
 ) {
     WireReply reply;
-    reply.reqId = reqId;
+    reply.requestId = requestId;
     reply.ok    = true;
     if (!data.is_null()) {
         reply.data = std::move(data);
@@ -43,13 +43,13 @@ void SessionEventFanout::replyOk(
 
 void SessionEventFanout::replyFail(
     const std::shared_ptr<AgentIOTransportBase>& transport,
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     std::string_view                             reason,
     std::string                                  error,
     utilxx_base::Json                            data
 ) {
     WireReply reply;
-    reply.reqId  = reqId;
+    reply.requestId  = requestId;
     reply.ok     = false;
     reply.reason = std::string{reason};
     reply.error  = std::move(error);

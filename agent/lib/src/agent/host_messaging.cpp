@@ -11,7 +11,7 @@
 namespace agentxx {
 namespace agent {
 
-asio::awaitable<events::RespHostMessage> HostMessaging::sendMessage(events::ReqHostMessage req
+asio::awaitable<events::RespHostMessage> HostMessaging::sendMessage(events::RequestHostMessage req
 ) const {
     // 本地 mailbox 路由 (扩展点: 持久会话 agent 挂接)
     auto it = mailboxes_.find(req.toAgentId);
@@ -50,7 +50,7 @@ void HostMessaging::unregisterRemoteAgent(std::string_view agentId) {
 
 asio::awaitable<events::RespHostMessage> HostMessaging::sendViaA2a(
     std::shared_ptr<agentxx::protocol::A2aClient> client,
-    const events::ReqHostMessage&                 req
+    const events::RequestHostMessage&                 req
 ) const {
     // 1) SendMessage → 服务端创建 task
     auto sendResult = co_await client->sendMessage(req.message);

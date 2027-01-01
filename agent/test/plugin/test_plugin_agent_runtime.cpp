@@ -29,7 +29,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
-#include "agentxx/plugin/api/plugin_iface_meta.h"
+#include "agentxx/plugin/api/plugin_interface_meta.h"
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/api/plugin_spec.h"
@@ -133,15 +133,15 @@ struct RuntimeReply {
 /// 表成员是异步操作约定: 这里用测试专用的 [agentxx::test::tableOpWait]
 /// (提交 + 完成回调 + 条件变量) 换取同步形状。
 ///
-/// - `Member` 是表成员指针 (如 `&AgentxxPluginRuntimeIface::mount_root`);
+/// - `Member` 是表成员指针 (如 `&AgentxxPluginRuntimeInterface::mount_root`);
 /// - 其余参数原样转发, 完成回调由本函数补在末尾。
 template<auto Member, typename... Args>
 RuntimeReply callRuntime(
     const PluginxxHost*               host,
-    const AgentxxPluginRuntimeIface*  rt,
+    const AgentxxPluginRuntimeInterface*  rt,
     Args&&... args
 ) {
-    const auto caps  = agentxx::plugin::AgentIfaces::query(host);
+    const auto caps  = agentxx::plugin::AgentInterfaces::query(host);
     auto       tuple = std::make_tuple(std::forward<Args>(args)...);
     const auto res   = agentxx::test::tableOpWait(
         host,
@@ -562,9 +562,9 @@ asio::awaitable<void> runBody(
 
     auto                       inst = makeInstance(mgr, ex, "runtime_probe");
     const PluginxxHost*        hostView = inst->hostView();
-    const AgentxxPluginRuntimeIface* runtime
-        = static_cast<const AgentxxPluginRuntimeIface*>(
-            queryTable(hostView, AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME)
+    const AgentxxPluginRuntimeInterface* runtime
+        = static_cast<const AgentxxPluginRuntimeInterface*>(
+            queryTable(hostView, AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME)
         );
 
     // ===================== 1. 表头与版本门槛 =====================
@@ -574,16 +574,16 @@ asio::awaitable<void> runBody(
         if (runtime == nullptr) {
             co_return;
         }
-        XX_TEST_EXPECT_EQ(runtime->version, AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION);
-        XX_TEST_EXPECT_EQ(runtime->struct_size, uint32_t{sizeof(AgentxxPluginRuntimeIface)});
-        XX_TEST_EXPECT_TRUE(pluginxx::validateInterface<AgentxxPluginRuntimeIface>(runtime) != nullptr);
+        XX_TEST_EXPECT_EQ(runtime->version, AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_VERSION);
+        XX_TEST_EXPECT_EQ(runtime->struct_size, uint32_t{sizeof(AgentxxPluginRuntimeInterface)});
+        XX_TEST_EXPECT_TRUE(pluginxx::validateInterface<AgentxxPluginRuntimeInterface>(runtime) != nullptr);
         // 门槛: 版本不足或基线字节数不足都判空
-        AgentxxPluginRuntimeIface probe = *runtime;
-        probe.version                   = AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_MIN_VERSION - 1;
-        XX_TEST_EXPECT_TRUE(pluginxx::validateInterface<AgentxxPluginRuntimeIface>(&probe) == nullptr);
+        AgentxxPluginRuntimeInterface probe = *runtime;
+        probe.version                   = AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_MIN_VERSION - 1;
+        XX_TEST_EXPECT_TRUE(pluginxx::validateInterface<AgentxxPluginRuntimeInterface>(&probe) == nullptr);
         probe            = *runtime;
-        probe.struct_size = AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE - 1;
-        XX_TEST_EXPECT_TRUE(pluginxx::validateInterface<AgentxxPluginRuntimeIface>(&probe) == nullptr);
+        probe.struct_size = AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_BASELINE_SIZE - 1;
+        XX_TEST_EXPECT_TRUE(pluginxx::validateInterface<AgentxxPluginRuntimeInterface>(&probe) == nullptr);
         // 全部入口都在
         XX_TEST_EXPECT_TRUE(runtime->mount_root != nullptr);
         XX_TEST_EXPECT_TRUE(runtime->open_channel != nullptr);
@@ -625,7 +625,7 @@ asio::awaitable<void> runBody(
             AgentxxPluginAsyncWorkSpec noTool{};
             noTool.struct_size = sizeof(AgentxxPluginAsyncWorkSpec);
             noTool.name        = PluginStringView::from(name);
-            const auto reply   = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
+            const auto reply   = callRuntime<&AgentxxPluginRuntimeInterface::submit_async_work>(
                 hostView,
                 runtime,
                 &noTool
@@ -641,7 +641,7 @@ asio::awaitable<void> runBody(
             toolSpec.struct_size    = sizeof(AgentxxPluginAsyncWorkSpec);
             toolSpec.tool_name      = PluginStringView::from(toolName);
             toolSpec.tool_args_json = PluginStringView::from(badArgs);
-            const auto reply        = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
+            const auto reply        = callRuntime<&AgentxxPluginRuntimeInterface::submit_async_work>(
                 hostView,
                 runtime,
                 &toolSpec
@@ -676,7 +676,7 @@ asio::awaitable<void> runBody(
         };
         spec.user_data = &counter;
 
-        const auto submitReply = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
+        const auto submitReply = callRuntime<&AgentxxPluginRuntimeInterface::submit_async_work>(
             hostView,
             runtime,
             &spec
@@ -701,7 +701,7 @@ asio::awaitable<void> runBody(
 
         {
             auto       id    = PluginStringView::from(asyncId);
-            const auto reply = callRuntime<&AgentxxPluginRuntimeIface::get_async_work>(
+            const auto reply = callRuntime<&AgentxxPluginRuntimeInterface::get_async_work>(
                 hostView,
                 runtime,
                 &id
@@ -718,7 +718,7 @@ asio::awaitable<void> runBody(
         // 4) 清单里能查到 (按会话过滤为空时也给本实例全部)
         {
             const PluginxxStringView empty{};
-            const auto reply = callRuntime<&AgentxxPluginRuntimeIface::list_async_work>(
+            const auto reply = callRuntime<&AgentxxPluginRuntimeInterface::list_async_work>(
                 hostView,
                 runtime,
                 &empty
@@ -738,13 +738,13 @@ asio::awaitable<void> runBody(
             auto otherView = other->hostView();
             auto id        = PluginStringView::from(asyncId);
             const auto cancelReply
-                = callRuntime<&AgentxxPluginRuntimeIface::cancel_async_work>(
+                = callRuntime<&AgentxxPluginRuntimeInterface::cancel_async_work>(
                     otherView,
                     runtime,
                     &id
                 );
             XX_TEST_EXPECT_TRUE(failedWith(cancelReply, "invalid_argument"));
-            const auto getReply = callRuntime<&AgentxxPluginRuntimeIface::get_async_work>(
+            const auto getReply = callRuntime<&AgentxxPluginRuntimeInterface::get_async_work>(
                 otherView,
                 runtime,
                 &id
@@ -755,7 +755,7 @@ asio::awaitable<void> runBody(
         // 7) 自己的任务已结束: 取消报状态错 (不是"找不到")
         {
             auto       id    = PluginStringView::from(asyncId);
-            const auto reply = callRuntime<&AgentxxPluginRuntimeIface::cancel_async_work>(
+            const auto reply = callRuntime<&AgentxxPluginRuntimeInterface::cancel_async_work>(
                 hostView,
                 runtime,
                 &id
@@ -769,7 +769,7 @@ asio::awaitable<void> runBody(
             AgentxxPluginAsyncWorkSpec toolSpec{};
             toolSpec.struct_size = sizeof(AgentxxPluginAsyncWorkSpec);
             toolSpec.tool_name   = PluginStringView::from(missingTool);
-            const auto reply     = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
+            const auto reply     = callRuntime<&AgentxxPluginRuntimeInterface::submit_async_work>(
                 hostView,
                 runtime,
                 &toolSpec
@@ -798,7 +798,7 @@ asio::awaitable<void> runBody(
             delaySpec.tool_name        = PluginStringView::from(missingTool);
             delaySpec.delay_ms         = 60000;
             delaySpec.queue_timeout_ms = 5000;
-            const auto reply           = callRuntime<&AgentxxPluginRuntimeIface::submit_async_work>(
+            const auto reply           = callRuntime<&AgentxxPluginRuntimeInterface::submit_async_work>(
                 hostView,
                 runtime,
                 &delaySpec
@@ -815,7 +815,7 @@ asio::awaitable<void> runBody(
                 XX_TEST_EXPECT_TRUE(entry.find("\"queued\"") != std::string::npos);
                 // 延时中取消: 立即终态, 不会等到延时结束
                 auto       id       = PluginStringView::from(delayedId);
-                const auto cancelRc = callRuntime<&AgentxxPluginRuntimeIface::cancel_async_work>(
+                const auto cancelRc = callRuntime<&AgentxxPluginRuntimeInterface::cancel_async_work>(
                     hostView,
                     runtime,
                     &id
@@ -870,8 +870,8 @@ asio::awaitable<void> runBody(
         lonelyMgr->setIoExecutor(ex);
         auto lonelyInst = makeInstance(lonelyMgr, ex, "lonely_probe");
         auto lonelyView = lonelyInst->hostView();
-        const auto* lonelyRuntime = static_cast<const AgentxxPluginRuntimeIface*>(
-            queryTable(lonelyView, AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME)
+        const auto* lonelyRuntime = static_cast<const AgentxxPluginRuntimeInterface*>(
+            queryTable(lonelyView, AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME)
         );
         XX_TEST_EXPECT_TRUE(lonelyRuntime != nullptr);
         if (lonelyRuntime != nullptr) {
@@ -879,7 +879,7 @@ asio::awaitable<void> runBody(
             spec.struct_size = sizeof(AgentxxPluginMountRootSpec);
             spec.name        = PluginStringView::fromCstr("lonely");
             const auto reply
-                = callRuntime<&AgentxxPluginRuntimeIface::mount_root>(lonelyView, lonelyRuntime, &spec);
+                = callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(lonelyView, lonelyRuntime, &spec);
             // 容器不在: 受理后由业务层报不支持 (原因里带 `unsupported`)
             XX_TEST_EXPECT_TRUE(failedWith(reply, "unsupported"));
         }
@@ -896,21 +896,21 @@ asio::awaitable<void> runBody(
         // (a) config_json 不是合法 JSON
         spec.config_json = PluginStringView::fromCstr("{ not json");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec),
+            callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec),
             "invalid_argument"
         ));
 
         // (b) 合法 JSON 但模型不在可用列表里
         spec.config_json = PluginStringView::fromCstr(R"({"model":"no-such-model"})");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec),
+            callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec),
             "invalid_argument"
         ));
 
         // (c) 挂载策略混进 config_json: 只有一个来源, 两处都给按参数错误处理
         spec.config_json = PluginStringView::fromCstr(R"({"pluginMount":"all"})");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec),
+            callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec),
             "invalid_argument"
         ));
 
@@ -918,7 +918,7 @@ asio::awaitable<void> runBody(
         spec.config_json   = PluginStringView::fromCstr("{}");
         spec.mount_plugins = PluginStringView::fromCstr(R"({"mode":"every"})");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec),
+            callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec),
             "invalid_argument"
         ));
 
@@ -936,7 +936,7 @@ asio::awaitable<void> runBody(
         spec.config_json = PluginStringView::from(std::string_view{cfgA});
         // 根不挂任何插件 (只有内置工具)
         spec.mount_plugins = PluginStringView::fromCstr(R"({"mode":"none"})");
-        const auto reply   = callRuntime<&AgentxxPluginRuntimeIface::mount_root>(
+        const auto reply   = callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(
             hostView,
             runtime,
             &spec
@@ -960,7 +960,7 @@ asio::awaitable<void> runBody(
         spec.title       = PluginStringView::fromCstr("测试通道 A");
         spec.on_event    = &onChannelEvent;
         spec.user_data   = &sinkA;
-        const auto reply = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(
+        const auto reply = callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(
             hostView,
             runtime,
             &spec
@@ -1016,12 +1016,12 @@ asio::awaitable<void> runBody(
         spec.on_event    = &onChannelEvent;
         spec.user_data   = &sinkA;
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &spec),
+            callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(hostView, runtime, &spec),
             "conflict"
         ));
         // 换个 sessionId 就能开; 用完就关 (不占会话占用)
         spec.session_id  = PluginStringView::fromCstr("rt_sess_dup_free");
-        const auto dup   = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(
+        const auto dup   = callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(
             hostView,
             runtime,
             &spec
@@ -1030,7 +1030,7 @@ asio::awaitable<void> runBody(
         const int64_t dupId = dup.id();
         if (dupId > 0) {
             XX_TEST_EXPECT_TRUE(
-                callRuntime<&AgentxxPluginRuntimeIface::close_channel>(hostView, runtime, dupId).ok
+                callRuntime<&AgentxxPluginRuntimeInterface::close_channel>(hostView, runtime, dupId).ok
             );
         }
         // 缺 on_event 回调: 参数错误
@@ -1039,7 +1039,7 @@ asio::awaitable<void> runBody(
         bad.root_id     = PluginStringView::from(std::string_view{rootA});
         bad.session_id  = PluginStringView::fromCstr("rt_sess_no_cb");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(hostView, runtime, &bad),
             "invalid_argument"
         ));
         // 未知根: 不存在
@@ -1047,7 +1047,7 @@ asio::awaitable<void> runBody(
         bad.user_data = &sinkA;
         bad.root_id   = PluginStringView::fromCstr("ext:nobody:1");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(hostView, runtime, &bad),
             "not_found"
         ));
     }
@@ -1062,7 +1062,7 @@ asio::awaitable<void> runBody(
 
         const std::string input = R"({"text":"你好"})";
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelA,
@@ -1092,7 +1092,7 @@ asio::awaitable<void> runBody(
 
         // 参数校验: 空文本 / 非法 JSON / 非法 delivery / 不存在的通道
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelA,
@@ -1101,7 +1101,7 @@ asio::awaitable<void> runBody(
             "invalid_argument"
         ));
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelA,
@@ -1110,7 +1110,7 @@ asio::awaitable<void> runBody(
             "invalid_argument"
         ));
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelA,
@@ -1119,7 +1119,7 @@ asio::awaitable<void> runBody(
             "invalid_argument"
         ));
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 999999,
@@ -1132,7 +1132,7 @@ asio::awaitable<void> runBody(
     // ===================== 8. 清单 / 通道状态 / 上下文查询 =====================
     {
         const auto listReply
-            = callRuntime<&AgentxxPluginRuntimeIface::list_runtime>(hostView, runtime);
+            = callRuntime<&AgentxxPluginRuntimeInterface::list_runtime>(hostView, runtime);
         XX_TEST_EXPECT_TRUE(listReply.ok);
         const auto text = listReply.text;
         XX_TEST_EXPECT_FALSE(text.empty());
@@ -1152,7 +1152,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(state["timers"].is_array());
 
         // 通道状态
-        const auto chReply = callRuntime<&AgentxxPluginRuntimeIface::get_channel_state>(
+        const auto chReply = callRuntime<&AgentxxPluginRuntimeInterface::get_channel_state>(
             hostView,
             runtime,
             channelA
@@ -1169,12 +1169,12 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(chState.contains("workDir"));
         // 不存在的通道: 查询失败
         XX_TEST_EXPECT_FALSE(
-            callRuntime<&AgentxxPluginRuntimeIface::get_channel_state>(hostView, runtime, 999999).ok
+            callRuntime<&AgentxxPluginRuntimeInterface::get_channel_state>(hostView, runtime, 999999).ok
         );
 
         // 上下文: 刚跑过一轮, 至少 system + user + assistant
         const auto ctxReply
-            = callRuntime<&AgentxxPluginRuntimeIface::get_context_messages>(
+            = callRuntime<&AgentxxPluginRuntimeInterface::get_context_messages>(
                 hostView,
                 runtime,
                 channelA
@@ -1205,7 +1205,7 @@ asio::awaitable<void> runBody(
         spec.name        = PluginStringView::fromCstr("probe2");
         spec.config_json = PluginStringView::from(std::string_view{cfgB});
         const auto mountB
-            = callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec);
         XX_TEST_EXPECT_TRUE(mountB.ok);
         rootB = mountB.text;
         XX_TEST_EXPECT_TRUE(!rootB.empty());
@@ -1220,7 +1220,7 @@ asio::awaitable<void> runBody(
             chSpec.session_id = PluginStringView::fromCstr("rt_sess_a");
             chSpec.on_event   = &onChannelEvent;
             chSpec.user_data  = &sinkB;
-            const auto channelReply = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(
+            const auto channelReply = callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(
                 hostView,
                 runtime,
                 &chSpec
@@ -1243,7 +1243,7 @@ asio::awaitable<void> runBody(
         sinkB.clear();
         if (channelB > 0) {
             XX_TEST_EXPECT_TRUE(
-                callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+                callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                     hostView,
                     runtime,
                     channelA,
@@ -1252,7 +1252,7 @@ asio::awaitable<void> runBody(
                     .ok
             );
             XX_TEST_EXPECT_TRUE(
-                callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+                callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                     hostView,
                     runtime,
                     channelB,
@@ -1288,7 +1288,7 @@ asio::awaitable<void> runBody(
         spec.name        = PluginStringView::fromCstr("third");
         spec.config_json = PluginStringView::from(std::string_view{cfgA});
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec),
+            callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec),
             "limit_exceeded"
         ));
         XX_TEST_EXPECT_EQ(host->rootCount(), size_t{2});
@@ -1296,7 +1296,7 @@ asio::awaitable<void> runBody(
         // 另一个实例的根与本实例无关: 关掉通道 B 后把 B 卸掉, 再用同一个 id 装回来
         if (channelB > 0) {
             XX_TEST_EXPECT_TRUE(
-                callRuntime<&AgentxxPluginRuntimeIface::close_channel>(hostView, runtime, channelB)
+                callRuntime<&AgentxxPluginRuntimeInterface::close_channel>(hostView, runtime, channelB)
                     .ok
             );
             channelB = 0;
@@ -1317,7 +1317,7 @@ asio::awaitable<void> runBody(
         spec.channel_id  = channelA;
         int64_t    queueTrigger = 0;
         const auto queueReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &spec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &spec);
         XX_TEST_EXPECT_TRUE(queueReply.ok);
         queueTrigger = queueReply.id();
         XX_TEST_EXPECT_TRUE(queueTrigger > 0);
@@ -1326,32 +1326,32 @@ asio::awaitable<void> runBody(
         AgentxxPluginTriggerSpec bad = spec;
         bad.topic                    = PluginStringView::fromCstr("");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &bad),
             "invalid_argument"
         ));
         bad        = spec;
         bad.policy = 99;
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &bad),
             "invalid_argument"
         ));
         bad            = spec;
         bad.channel_id = 999999;
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &bad),
             "not_found"
         ));
         bad          = spec;
         bad.delivery = PluginStringView::fromCstr("no-such");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &bad),
             "invalid_argument"
         ));
 
         // 发一条事件: 载荷里的 text 直接成为输入
         sinkA.clear();
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::emit_event>(
+            callRuntime<&AgentxxPluginRuntimeInterface::emit_event>(
                 hostView,
                 runtime,
                 &SvArg(std::string_view{topic}),
@@ -1376,13 +1376,13 @@ asio::awaitable<void> runBody(
         merge.debounce_ms              = 120;
         merge.topic                    = PluginStringView::fromCstr("plugin.runtime_probe.batch");
         const auto mergeReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &merge);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &merge);
         XX_TEST_EXPECT_TRUE(mergeReply.ok);
         const int64_t mergeTrigger = mergeReply.id();
         sinkA.clear();
         for (int i = 0; i < 3; ++i) {
             XX_TEST_EXPECT_TRUE(
-                callRuntime<&AgentxxPluginRuntimeIface::emit_event>(
+                callRuntime<&AgentxxPluginRuntimeInterface::emit_event>(
                     hostView,
                     runtime,
                     &SvArg("plugin.runtime_probe.batch"),
@@ -1408,7 +1408,7 @@ asio::awaitable<void> runBody(
         drop.policy                   = AGENTXX_PLUGIN_TRIGGER_POLICY_DROP_IF_BUSY;
         drop.topic                    = PluginStringView::fromCstr("plugin.runtime_probe.drop");
         const auto dropReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &drop);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &drop);
         XX_TEST_EXPECT_TRUE(dropReply.ok);
         const int64_t dropTrigger = dropReply.id();
         // 让这一轮慢下来: 先起一轮, 等它变忙, 再发事件 (应被丢弃)
@@ -1416,7 +1416,7 @@ asio::awaitable<void> runBody(
         sinkA.clear();
         const int requestBefore = g_da_sim_request_count.load();
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelA,
@@ -1430,7 +1430,7 @@ asio::awaitable<void> runBody(
             [&]() { return sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START) > 0; }
         ));
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::emit_event>(
+            callRuntime<&AgentxxPluginRuntimeInterface::emit_event>(
                 hostView,
                 runtime,
                 &SvArg("plugin.runtime_probe.drop"),
@@ -1449,7 +1449,7 @@ asio::awaitable<void> runBody(
 
         // 清单里能看到丢弃计数
         const auto dropList
-            = callRuntime<&AgentxxPluginRuntimeIface::list_runtime>(hostView, runtime);
+            = callRuntime<&AgentxxPluginRuntimeInterface::list_runtime>(hostView, runtime);
         XX_TEST_EXPECT_TRUE(dropList.ok);
         const auto listed  = utilxx_base::Json::parse(dropList.text);
         int        dropped = 0;
@@ -1462,7 +1462,7 @@ asio::awaitable<void> runBody(
 
         // 注销: 三个都撤掉; 再注销一次报不存在
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_trigger>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_trigger>(
                 hostView,
                 runtime,
                 mergeTrigger
@@ -1470,7 +1470,7 @@ asio::awaitable<void> runBody(
                 .ok
         );
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_trigger>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_trigger>(
                 hostView,
                 runtime,
                 dropTrigger
@@ -1478,7 +1478,7 @@ asio::awaitable<void> runBody(
                 .ok
         );
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_trigger>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_trigger>(
                 hostView,
                 runtime,
                 queueTrigger
@@ -1486,7 +1486,7 @@ asio::awaitable<void> runBody(
                 .ok
         );
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_trigger>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_trigger>(
                 hostView,
                 runtime,
                 queueTrigger
@@ -1496,7 +1496,7 @@ asio::awaitable<void> runBody(
         // 注销之后事件不再投递
         sinkA.clear();
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::emit_event>(
+            callRuntime<&AgentxxPluginRuntimeInterface::emit_event>(
                 hostView,
                 runtime,
                 &SvArg(std::string_view{topic}),
@@ -1520,7 +1520,7 @@ asio::awaitable<void> runBody(
         once.interval_ms    = 0;
         once.input_json     = PluginStringView::fromCstr(R"({"text":"一次性提醒"})");
         const auto onceReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &once);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &once);
         XX_TEST_EXPECT_TRUE(onceReply.ok);
         const int64_t onceId = onceReply.id();
         XX_TEST_EXPECT_TRUE(onceId > 0);
@@ -1536,7 +1536,7 @@ asio::awaitable<void> runBody(
         );
         // 一次性定时器触发后不在了
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_timer>(hostView, runtime, onceId),
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_timer>(hostView, runtime, onceId),
             "not_found"
         ));
 
@@ -1546,7 +1546,7 @@ asio::awaitable<void> runBody(
         periodic.interval_ms            = 40;
         periodic.input_json             = PluginStringView::fromCstr(R"({"text":"周期提醒"})");
         const auto periodicReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &periodic);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &periodic);
         XX_TEST_EXPECT_TRUE(periodicReply.ok);
         const int64_t periodicId = periodicReply.id();
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
@@ -1554,7 +1554,7 @@ asio::awaitable<void> runBody(
             30s,
             [&]() {
                 const auto current
-                    = callRuntime<&AgentxxPluginRuntimeIface::list_runtime>(hostView, runtime);
+                    = callRuntime<&AgentxxPluginRuntimeInterface::list_runtime>(hostView, runtime);
                 if (!current.ok) {
                     return false;
                 }
@@ -1568,11 +1568,11 @@ asio::awaitable<void> runBody(
             }
         ));
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_timer>(hostView, runtime, periodicId)
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_timer>(hostView, runtime, periodicId)
                 .ok
         );
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_timer>(hostView, runtime, periodicId),
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_timer>(hostView, runtime, periodicId),
             "not_found"
         ));
 
@@ -1580,25 +1580,25 @@ asio::awaitable<void> runBody(
         AgentxxPluginTimerSpec bad = once;
         bad.input_json             = PluginStringView::fromCstr("");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &bad),
             "invalid_argument"
         ));
         bad            = once;
         bad.input_json = PluginStringView::fromCstr("{");
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &bad),
             "invalid_argument"
         ));
         bad            = once;
         bad.channel_id = 999999;
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &bad),
             "not_found"
         ));
         bad                = once;
         bad.first_delay_ms = -5;
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &bad),
+            callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &bad),
             "invalid_argument"
         ));
     }
@@ -1613,7 +1613,7 @@ asio::awaitable<void> runBody(
         spec.channel_id  = channelA;
         int64_t    triggerId = 0;
         const auto triggerReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_trigger>(hostView, runtime, &spec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_trigger>(hostView, runtime, &spec);
         XX_TEST_EXPECT_TRUE(triggerReply.ok);
         triggerId = triggerReply.id();
         AgentxxPluginTimerSpec timerSpec{};
@@ -1623,13 +1623,13 @@ asio::awaitable<void> runBody(
         timerSpec.input_json     = PluginStringView::fromCstr(R"({"text":"不会触发"})");
         int64_t    timerId = 0;
         const auto timerReply
-            = callRuntime<&AgentxxPluginRuntimeIface::register_timer>(hostView, runtime, &timerSpec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::register_timer>(hostView, runtime, &timerSpec);
         XX_TEST_EXPECT_TRUE(timerReply.ok);
         timerId = timerReply.id();
 
         sinkA.clear();
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::close_channel>(hostView, runtime, channelA).ok
+            callRuntime<&AgentxxPluginRuntimeInterface::close_channel>(hostView, runtime, channelA).ok
         );
         // 关闭事件恰好一条, 且之后不再有事件; 事件经插件执行线程投递, 等它到达再数
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
@@ -1643,7 +1643,7 @@ asio::awaitable<void> runBody(
 
         // 关闭之后通道不可用
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelA,
@@ -1652,12 +1652,12 @@ asio::awaitable<void> runBody(
             "not_found"
         ));
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::close_channel>(hostView, runtime, channelA),
+            callRuntime<&AgentxxPluginRuntimeInterface::close_channel>(hostView, runtime, channelA),
             "not_found"
         ));
         // 连带注销: 触发器与定时器都随通道消失
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_trigger>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_trigger>(
                 hostView,
                 runtime,
                 triggerId
@@ -1665,12 +1665,12 @@ asio::awaitable<void> runBody(
             "not_found"
         ));
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::unregister_timer>(hostView, runtime, timerId),
+            callRuntime<&AgentxxPluginRuntimeInterface::unregister_timer>(hostView, runtime, timerId),
             "not_found"
         ));
         // 根还在, 但下面已经没有通道
         const auto closedList
-            = callRuntime<&AgentxxPluginRuntimeIface::list_runtime>(hostView, runtime);
+            = callRuntime<&AgentxxPluginRuntimeInterface::list_runtime>(hostView, runtime);
         XX_TEST_EXPECT_TRUE(closedList.ok);
         const auto listed   = utilxx_base::Json::parse(closedList.text);
         const auto rootJson = findRootJson(listed, rootA);
@@ -1684,7 +1684,7 @@ asio::awaitable<void> runBody(
         chSpec.on_event    = &onChannelEvent;
         chSpec.user_data   = &again;
         const auto reopenReply
-            = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &chSpec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(hostView, runtime, &chSpec);
         XX_TEST_EXPECT_TRUE(reopenReply.ok);
         const int64_t reopened = reopenReply.id();
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
@@ -1694,7 +1694,7 @@ asio::awaitable<void> runBody(
         ));
         // 重开时可以换模型 / 取消 (本轮没在跑, 取消只是空操作)
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::select_model>(
+            callRuntime<&AgentxxPluginRuntimeInterface::select_model>(
                 hostView,
                 runtime,
                 reopened,
@@ -1703,7 +1703,7 @@ asio::awaitable<void> runBody(
                 .ok
         );
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::select_model>(
+            callRuntime<&AgentxxPluginRuntimeInterface::select_model>(
                 hostView,
                 runtime,
                 reopened,
@@ -1712,10 +1712,10 @@ asio::awaitable<void> runBody(
                 .ok
         );
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::cancel>(hostView, runtime, reopened).ok
+            callRuntime<&AgentxxPluginRuntimeInterface::cancel>(hostView, runtime, reopened).ok
         );
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::select_model>(
+            callRuntime<&AgentxxPluginRuntimeInterface::select_model>(
                 hostView,
                 runtime,
                 reopened,
@@ -1724,12 +1724,12 @@ asio::awaitable<void> runBody(
             "invalid_argument"
         ));
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::cancel>(hostView, runtime, 999999),
+            callRuntime<&AgentxxPluginRuntimeInterface::cancel>(hostView, runtime, 999999),
             "not_found"
         ));
         // 谁也不能应答一个不存在的中断
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::respond_interrupt>(
+            callRuntime<&AgentxxPluginRuntimeInterface::respond_interrupt>(
                 hostView,
                 runtime,
                 reopened,
@@ -1750,7 +1750,7 @@ asio::awaitable<void> runBody(
         chSpec.on_event    = &onChannelEvent;
         chSpec.user_data   = &victim;
         const auto victimReply
-            = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &chSpec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(hostView, runtime, &chSpec);
         XX_TEST_EXPECT_TRUE(victimReply.ok);
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
@@ -1759,7 +1759,7 @@ asio::awaitable<void> runBody(
         ));
 
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::unmount_root>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unmount_root>(
                 hostView,
                 runtime,
                 &SvArg(std::string_view{rootA})
@@ -1776,7 +1776,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(host->findRoot(rootA) == nullptr);
         // 已卸掉的根: 再卸一次报不存在
         XX_TEST_EXPECT_TRUE(failedWith(
-            callRuntime<&AgentxxPluginRuntimeIface::unmount_root>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unmount_root>(
                 hostView,
                 runtime,
                 &SvArg(std::string_view{rootA})
@@ -1785,7 +1785,7 @@ asio::awaitable<void> runBody(
         ));
         // 别的实例的根同样按不存在处理
         XX_TEST_EXPECT_TRUE(
-            callRuntime<&AgentxxPluginRuntimeIface::unmount_root>(
+            callRuntime<&AgentxxPluginRuntimeInterface::unmount_root>(
                 hostView,
                 runtime,
                 &SvArg(std::string_view{rootB})
@@ -1798,19 +1798,19 @@ asio::awaitable<void> runBody(
     // ===================== 14b. 会话表追加成员 (v8) =====================
     // 会话表作用域是插件挂载: 建一个真根 (非内置, 用完可卸) 并为它建挂载
     {
-        auto sessionIface = static_cast<const AgentxxPluginSessionIface*>(
-            queryTable(hostView, AGENTXX_PLUGIN_IFACE_AGENT_SESSION)
+        auto sessionInterface = static_cast<const AgentxxPluginSessionInterface*>(
+            queryTable(hostView, AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION)
         );
-        XX_TEST_EXPECT_TRUE(sessionIface != nullptr);
-        if (sessionIface != nullptr) {
-            XX_TEST_EXPECT_EQ(sessionIface->version, AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION);
-            XX_TEST_EXPECT_TRUE(sessionIface->list_sessions != nullptr);
-            XX_TEST_EXPECT_TRUE(sessionIface->focus_session != nullptr);
-            XX_TEST_EXPECT_TRUE(sessionIface->unfocus_session != nullptr);
-            XX_TEST_EXPECT_TRUE(sessionIface->submit_input != nullptr);
-            XX_TEST_EXPECT_TRUE(sessionIface->cancel_session != nullptr);
-            XX_TEST_EXPECT_TRUE(sessionIface->query_session != nullptr);
-            XX_TEST_EXPECT_TRUE(sessionIface->run_agent_session != nullptr);
+        XX_TEST_EXPECT_TRUE(sessionInterface != nullptr);
+        if (sessionInterface != nullptr) {
+            XX_TEST_EXPECT_EQ(sessionInterface->version, AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_VERSION);
+            XX_TEST_EXPECT_TRUE(sessionInterface->list_sessions != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionInterface->focus_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionInterface->unfocus_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionInterface->submit_input != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionInterface->cancel_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionInterface->query_session != nullptr);
+            XX_TEST_EXPECT_TRUE(sessionInterface->run_agent_session != nullptr);
 
             auto pause = [&](int ms) -> asio::awaitable<void> {
                 asio::steady_timer timer(ex);
@@ -1865,7 +1865,7 @@ asio::awaitable<void> runBody(
                     hostView,
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         auto sv = PluginStringView::from(params.data(), params.size());
-                        return sessionIface->run_agent_session(
+                        return sessionInterface->run_agent_session(
                             hostView,
                             &scope,
                             &sv,
@@ -1883,7 +1883,7 @@ asio::awaitable<void> runBody(
                     hostView,
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         auto sv = PluginStringView::from(params.data(), params.size());
-                        return sessionIface->list_sessions(hostView, &scope, &sv, cb, ud, err);
+                        return sessionInterface->list_sessions(hostView, &scope, &sv, cb, ud, err);
                     }
                 );
             };
@@ -1894,7 +1894,7 @@ asio::awaitable<void> runBody(
                     hostView,
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         auto sv = PluginStringView::from(sid.data(), sid.size());
-                        return sessionIface->query_session(hostView, &scope, &sv, cb, ud, err);
+                        return sessionInterface->query_session(hostView, &scope, &sv, cb, ud, err);
                     }
                 );
             };
@@ -1907,7 +1907,7 @@ asio::awaitable<void> runBody(
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         auto sidSv = PluginStringView::from(sid.data(), sid.size());
                         auto inSv  = PluginStringView::from(input.data(), input.size());
-                        return sessionIface
+                        return sessionInterface
                             ->submit_input(hostView, &scope, &sidSv, &inSv, cb, ud, err);
                     }
                 );
@@ -1919,7 +1919,7 @@ asio::awaitable<void> runBody(
                     hostView,
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         auto sv = PluginStringView::from(sid.data(), sid.size());
-                        return sessionIface->cancel_session(hostView, &scope, &sv, cb, ud, err);
+                        return sessionInterface->cancel_session(hostView, &scope, &sv, cb, ud, err);
                     }
                 );
             };
@@ -1932,7 +1932,7 @@ asio::awaitable<void> runBody(
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         auto sv = PluginStringView::from(sid.data(), sid.size());
                         if (on) {
-                            return sessionIface->focus_session(
+                            return sessionInterface->focus_session(
                                 hostView,
                                 &scope,
                                 &sv,
@@ -1941,7 +1941,7 @@ asio::awaitable<void> runBody(
                                 err
                             );
                         }
-                        return sessionIface->unfocus_session(
+                        return sessionInterface->unfocus_session(
                             hostView,
                             &scope,
                             &sv,
@@ -2404,7 +2404,7 @@ asio::awaitable<void> runBody(
         spec.config_json = PluginStringView::from(std::string_view{cfgA});
         std::string rootC;
         const auto  mountReply
-            = callRuntime<&AgentxxPluginRuntimeIface::mount_root>(hostView, runtime, &spec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::mount_root>(hostView, runtime, &spec);
         XX_TEST_EXPECT_TRUE(mountReply.ok);
         rootC = mountReply.text;
         XX_TEST_EXPECT_FALSE(rootC.empty());
@@ -2416,7 +2416,7 @@ asio::awaitable<void> runBody(
         chSpec.on_event    = &onChannelEvent;
         chSpec.user_data   = &sinkC;
         const auto channelReply
-            = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &chSpec);
+            = callRuntime<&AgentxxPluginRuntimeInterface::open_channel>(hostView, runtime, &chSpec);
         XX_TEST_EXPECT_TRUE(channelReply.ok);
         const int64_t channelC = channelReply.id();
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
@@ -2439,7 +2439,7 @@ asio::awaitable<void> runBody(
         // 禁用后本实例的一切入口都先被框架挡下 (admission lease 不再发放), 因此这里
         // 拿到的是"未受理"而不是"通道不存在"
         const auto afterDisable
-            = callRuntime<&AgentxxPluginRuntimeIface::send_input>(
+            = callRuntime<&AgentxxPluginRuntimeInterface::send_input>(
                 hostView,
                 runtime,
                 channelC,
@@ -2447,7 +2447,7 @@ asio::awaitable<void> runBody(
             );
         XX_TEST_EXPECT_FALSE(afterDisable.ok);
         const auto afterDisableList
-            = callRuntime<&AgentxxPluginRuntimeIface::list_runtime>(hostView, runtime);
+            = callRuntime<&AgentxxPluginRuntimeInterface::list_runtime>(hostView, runtime);
         XX_TEST_EXPECT_FALSE(afterDisableList.ok);
         // 根与通道的确已经被回收 (从主程序侧看)
         XX_TEST_EXPECT_TRUE(host->findRoot(rootC) == nullptr);

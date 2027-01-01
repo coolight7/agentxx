@@ -30,8 +30,8 @@ void emitOwnedEvent(const AgentxxFFICallbacks& cb, int32_t type, std::string jso
 /// 并把 FFI 侧的调用请求转成 Wire 消息。
 ///
 /// 应答分流 (提交 + 应答模型):
-/// - 应答里 `reqId > 0`: 交给运行期按 reqId 结算对应调用 (不另发广播事件)
-/// - 应答里 `reqId == 0`: 不是应答 (别的客户端的请求结果 / 服务端主动广播),
+/// - 应答里 `requestId > 0`: 交给运行期按 requestId 结算对应调用 (不另发广播事件)
+/// - 应答里 `requestId == 0`: 不是应答 (别的客户端的请求结果 / 服务端主动广播),
 ///   只记一条调试日志后丢弃; 模型与权限等状态走各自的 wire 消息
 /// - 其余不认识的类型委托基类处理
 ///
@@ -57,7 +57,7 @@ public:
     /// 发一条调用应答事件 (EVENT_RESULT); **必须在 client io 线程调用**
     /// - [op] op 名; [ok]/[code]/[errorName]/[message]/[result] 为应答内容
     void emitCallResult(
-        uint64_t          reqId,
+        uint64_t          requestId,
         std::string_view  op,
         bool              ok,
         int32_t           code,
@@ -106,10 +106,10 @@ public:
     // -----------------------------------------------------------------------
 
     /// 一次调用的应答
-    /// - [result] 成功时给结果 (`resp:*` 类 op 为去掉 type/reqId 的应答 JSON)
+    /// - [result] 成功时给结果 (`resp:*` 类 op 为去掉 type/requestId 的应答 JSON)
     /// - [ok] false 时 [reason] 是机器可读原因, [message] 是给人看的说明
     std::function<void(
-        uint64_t                  reqId,
+        uint64_t                  requestId,
         utilxx_base::Json         result,
         bool                      ok,
         std::string               reason,
@@ -155,8 +155,8 @@ private:
     /// 非合批的增量发出 (EVENT_DELTA)
     void emitDeltaEvent(const agent::WireDelta& delta) override;
 
-    /// 应答分流: reqId > 0 交给运行期结算, 0 按广播处理
-    void dispatchReply(uint64_t reqId, utilxx_base::Json json, bool ok, std::string reason, std::string message);
+    /// 应答分流: requestId > 0 交给运行期结算, 0 按广播处理
+    void dispatchReply(uint64_t requestId, utilxx_base::Json json, bool ok, std::string reason, std::string message);
 
     /// 就绪信号与初始模型状态都到了才发 EVENT_READY (client io 线程)
     void maybeEmitReady();

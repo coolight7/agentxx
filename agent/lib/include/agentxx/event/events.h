@@ -54,25 +54,25 @@ struct Topic {
     inline static constexpr std::string_view AgentRoundStart{"agentxx.agent.round.start"};
 
     /// ===== 请求-响应事件 (RequestResponseStream<TReq, TResp>) =====
-    /// 中断 HIL: ReqInterrupt / RespInterrupt
+    /// 中断 HIL: RequestInterrupt / RespInterrupt
     inline static constexpr std::string_view Interrupt{"agentxx.agent.service.interrupt"};
 
-    /// 权限询问: ReqPermission / RespPermission
+    /// 权限询问: RequestPermission / RespPermission
     inline static constexpr std::string_view Permission{"agentxx.agent.service.permission"};
 
-    /// subagent 委派 (统一批量语义): ReqSubagentBatch / RespSubagentBatch
+    /// subagent 委派 (统一批量语义): RequestSubagentBatch / RespSubagentBatch
     /// - 单任务与多任务统一为 tasks 数组 (单任务 = 1 个 task)
     inline static constexpr std::string_view Subagent{"agentxx.agent.service.subagent"};
 
     /// subagent 进度 (单向, 供 UI 观测): EventSubagentProgress
     inline static constexpr std::string_view SubagentProgress{"agentxx.agent.subagent.progress"};
 
-    /// 跨 agent 查询: ReqCrossAgent / RespCrossAgent
+    /// 跨 agent 查询: RequestCrossAgent / RespCrossAgent
     /// - 任一 agent (含 subagent) 可向指定 agentName 发起查询
     /// - 目标 agent 的持有者 (AgentHost) 应答
     inline static constexpr std::string_view CrossAgent{"agentxx.agent.service.crossagent"};
 
-    /// 工具执行权限检查: ReqToolPermissionCheck / RespToolPermissionCheck
+    /// 工具执行权限检查: RequestToolPermissionCheck / RespToolPermissionCheck
     inline static constexpr std::string_view ToolPermissionCheck{
         "agentxx.agent.service.permission.check"
     };
@@ -91,7 +91,7 @@ struct Topic {
         "agentxx.agent.service.permission.full_auth"
     };
 
-    /// subagent 工具执行 (请求-响应): ReqSubagentExecute / RespSubagentExecute
+    /// subagent 工具执行 (请求-响应): RequestSubagentExecute / RespSubagentExecute
     inline static constexpr std::string_view SubagentExecute{
         "agentxx.agent.service.subagent.execute"
     };
@@ -244,7 +244,7 @@ struct EventError {
 /// - 中断请求由 Session 在捕获 NodeInterrupt 后发出
 /// - 处理者 (InterruptHandler / UI 模块) 写回用户输入
 
-struct ReqInterrupt {
+struct RequestInterrupt {
     std::string agentName;
     std::string sessionId;
     /// 中断源节点名
@@ -258,7 +258,7 @@ struct ReqInterrupt {
     /// 中断结果写回的 resultId (对应 InterruptHandleArg.resultId)
     std::string resultId;
     /// 这次询问的请求编号 (同一会话里每开一个中断位置加一)
-    uint64_t reqId = 0;
+    uint64_t requestId = 0;
     /// 发起询问时的写入代次 (取消之后代次变了, 旧应答作废)
     uint64_t epoch = 0;
 };
@@ -269,7 +269,7 @@ struct RespInterrupt {
     /// 写回到 interruptResult channel 的值 (json 字符串)
     std::string resultJson;
     /// 回显请求的编号与代次 (与请求不一致的应答由 AgentRunner 判为失效)
-    uint64_t reqId = 0;
+    uint64_t requestId = 0;
     uint64_t epoch = 0;
 };
 
@@ -277,7 +277,7 @@ struct RespInterrupt {
 /// - 权限策略判定留在 PermissionMiddlewareHandle 栈内
 /// - 当策略为 INTERRUPT 时, 走总线询问用户/外部授权者
 
-struct ReqPermission {
+struct RequestPermission {
     std::string agentName;
     std::string sessionId;
     std::string toolName;
@@ -312,14 +312,14 @@ struct RespPermission {
 
 /// ===== 请求-响应: subagent 委派 (统一批量) =====
 /// - 父 agent 经 NodeInterrupt 触发 subagent 委派中断 (中断名统一为 "subagent")
-/// - Session 发出 ReqSubagentBatch, AgentHost 应答
+/// - Session 发出 RequestSubagentBatch, AgentHost 应答
 /// - 响应到达后 Session resume 父 graph, 注入结果
 
 /// 单个子代理任务: 与后台任务提交共用 [agentxx::base::SubagentTask] 这一份字段定义
 /// (带 `async` 标记是否后台提交)
 using SubagentBatchItem = agentxx::base::SubagentTask;
 
-struct ReqSubagentBatch {
+struct RequestSubagentBatch {
     std::string parentAgentName;
     std::string parentSessionId;
     /// 父会话取消令牌 (可空): 取消时级联中止全部在跑子代理
@@ -332,7 +332,7 @@ struct ReqSubagentBatch {
 /// - 目标 agent 持有者 (AgentHost) 注册 server 响应
 /// - 实现 agent 间 actor 式通信
 
-struct ReqCrossAgent {
+struct RequestCrossAgent {
     /// 发起查询的 agent 名
     std::string fromAgent;
     /// 发起方的会话 id
@@ -380,7 +380,7 @@ struct RespSubagentBatch {
 /// - 代码与插件填完整字段 (可指定会话种类 / 是否写会话库 / 接受外部输入 / 模型 /
 ///   系统提示词 / 工具 / 挂载 / 工作目录 / 语言 / 权限)
 /// - 一次性子代理 (`acceptExternalInput = false`) 用同一份实现, 跑一轮后释放
-struct ReqAgentRun {
+struct RequestAgentRun {
     /// 目标 agent 会话 id; 空 = 新建一个 agent 会话
     std::string agentSessionId;
     /// agent 模板名 (空 = 默认 `agentxx.agent_task`)
@@ -454,7 +454,7 @@ struct RespAgentRun {
     bool        interrupted = false;
 };
 
-struct ReqAgentCancel {
+struct RequestAgentCancel {
     std::string agentSessionId;
     /// 可选: 写进日志的取消原因
     std::string reason;
@@ -465,7 +465,7 @@ struct RespAgentCancel {
     std::string message;
 };
 
-struct ReqAgentQuery {
+struct RequestAgentQuery {
     std::string agentSessionId;
     /// 查询项: `info` (默认) / `interrupt` / `result`
     std::string opt;
@@ -484,7 +484,7 @@ struct RespAgentQuery {
 /// ===== 权限检查与规则设置 =====
 
 /// 工具执行权限检查 (service.permission.check)
-struct ReqToolPermissionCheck {
+struct RequestToolPermissionCheck {
     std::string       agentName;
     std::string       sessionId;
     std::string       toolName;
@@ -525,7 +525,7 @@ struct EventPermissionFullAuthChanged {
 /// ===== subagent 工具执行 =====
 
 /// subagent 工具执行请求/响应 (service.subagent.execute)
-struct ReqSubagentExecute {
+struct RequestSubagentExecute {
     utilxx_base::Json arguments;
 };
 

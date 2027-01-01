@@ -107,10 +107,10 @@
 
 两个长上下文模块 (`resource_tui_longctx` / `resource_server_longctx`) 单次运行要写
 GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指定。两者共用一套变量名,
-只是前缀不同: TUI 形态用 `AGENTXX_TUI_CTX_*`, 仅 server 形态用 `AGENTXX_SRV_CTX_*`;
+只是前缀不同: TUI 形态用 `AGENTXX_TUI_CONTEXT_*`, 仅 server 形态用 `AGENTXX_SRV_CONTEXT_*`;
 默认值相同 (采样点 `tok100K,tok200K,20M,100M,200M,1G,2G` 共 7 档, 单条 8 KB, 会话库开,
 5 个 agent 插件, 压缩触发点 500K token 即模型上限 682,666); 采样点里 `tok` 前缀按
-**活上下文 token** 解析, 其余按**累计内容字节**解析, 例如 `AGENTXX_SRV_CTX_POINTS=tok100K,20M`
+**活上下文 token** 解析, 其余按**累计内容字节**解析, 例如 `AGENTXX_SRV_CONTEXT_POINTS=tok100K,20M`
 只跑两档。仅 server 形态的汇总表最后一列是"每轮ms" (区间内平均每轮耗时), TUI 形态是
 "帧ms"; 两个形态同档位的 RSS 差值就是界面线程 + 客户端插件 + 渲染缓存的代价
 (同一进程里只差这几块)。[第 19](benchmark/2026-11-26_576f36ce-tui-longctx.md)、[第 20](benchmark/2026-11-28_tui-longctx-gb.md)、[第 21](benchmark/2026-12-05_longctx-7pt.md) 节用的是旧的两种写法 (纯 token / 纯字节), 复现时
@@ -342,10 +342,10 @@ process_base → agent_constructed → tui_started → agent_init_done
 
 基准程序新增两项开关 (默认关, 不影响其它基准的读数):
 
-- `AGENTXX_SRV_CTX_HEAP_BLOCKS=1` (`AGENTXX_TUI_CTX_HEAP_BLOCKS` 同义): 每个采样点用
+- `AGENTXX_SRV_CONTEXT_HEAP_BLOCKS=1` (`AGENTXX_TUI_CONTEXT_HEAP_BLOCKS` 同义): 每个采样点用
   `HeapWalk` 遍历本进程所有堆, 按块大小分 8 档统计忙碌块, 并给出最大的 8 个块;
   同时打印"采样动作本身 (读快照 + 逻辑内存统计) 增加的堆活对象"。
-- `AGENTXX_SRV_CTX_HEAP_COMPACT=1`: 全部采样点跑完后做一次堆收缩
+- `AGENTXX_SRV_CONTEXT_HEAP_COMPACT=1`: 全部采样点跑完后做一次堆收缩
   (Windows `HeapCompact`, Linux `malloc_trim`), 打印归还量与收缩后的堆数据。
   只放在最后, 避免改变前面各点的读数。
 

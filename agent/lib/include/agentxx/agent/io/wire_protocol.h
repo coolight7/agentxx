@@ -15,8 +15,8 @@ namespace agent {
 namespace io {
 
 /// 双向 WS JSON 消息类型常量 (协议 v6)
-/// - 约定: `{"type": "<msgType>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`
-/// - 请求必带 `reqId`, 必回一条 `reply`; 推送不带 `reqId`
+/// - 约定: `{"type": "<msgType>", "requestId"?, "agentId"?, "sessionId"?, ...payload}`
+/// - 请求必带 `requestId`, 必回一条 `reply`; 推送不带 `requestId`
 struct MsgType {
     // ===== 连接级 (不带地址) =====
     inline static constexpr std::string_view Hello      = "hello";
@@ -89,41 +89,41 @@ struct CloseReason {
 };
 
 // ---------------------------------------------------------------------------
-// 请求/应答相关性 (reqId) 与地址字段
+// 请求/应答相关性 (requestId) 与地址字段
 // ---------------------------------------------------------------------------
 
-/// 写入请求/应答相关性字段: `reqId == 0` 时不写 (只有推送没有 reqId)
-inline void putReqId(utilxx_base::Json& j, uint64_t reqId) {
-    if (reqId != 0) {
-        j["reqId"] = reqId;
+/// 写入请求/应答相关性字段: `requestId == 0` 时不写 (只有推送没有 requestId)
+inline void putReqId(utilxx_base::Json& j, uint64_t requestId) {
+    if (requestId != 0) {
+        j["requestId"] = requestId;
     }
 }
 
 /// 读取请求/应答相关性字段 (缺字段 = 0)
 inline uint64_t readReqId(const utilxx_base::Json& j) {
-    return j.value("reqId", uint64_t{0});
+    return j.value("requestId", uint64_t{0});
 }
 
 /// 给已拼接好的 JSON 补上请求/应答相关性字段
-/// - 只对带 `reqId` 成员的消息生效, 其余类型原样返回 (模板内 `if constexpr` 判断)
+/// - 只对带 `requestId` 成员的消息生效, 其余类型原样返回 (模板内 `if constexpr` 判断)
 template <typename T>
 inline utilxx_base::Json withReqId(utilxx_base::Json j, const T& msg) {
-    if constexpr (requires { msg.reqId; }) {
-        putReqId(j, static_cast<uint64_t>(msg.reqId));
+    if constexpr (requires { msg.requestId; }) {
+        putReqId(j, static_cast<uint64_t>(msg.requestId));
     }
     return j;
 }
 
 /// 把 JSON 里的请求/应答相关性字段写回已解析的消息
-/// - 只对带 `reqId` 成员的消息类型生效 (其余消息忽略)
-inline void assignReqId(WireMessage& msg, uint64_t reqId) {
-    if (reqId == 0) {
+/// - 只对带 `requestId` 成员的消息类型生效 (其余消息忽略)
+inline void assignReqId(WireMessage& msg, uint64_t requestId) {
+    if (requestId == 0) {
         return;
     }
     std::visit(
-        [reqId](auto& m) {
-            if constexpr (requires { m.reqId; }) {
-                m.reqId = reqId;
+        [requestId](auto& m) {
+            if constexpr (requires { m.requestId; }) {
+                m.requestId = requestId;
             }
         },
         msg

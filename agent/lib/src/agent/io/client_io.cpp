@@ -66,9 +66,9 @@ void ClientAgentIOBase::setAgentId(std::string agentId) {
 }
 
 uint64_t ClientAgentIOBase::requestCancel(std::string sessionId) {
-    const uint64_t reqId = nextReqId();
-    sendToPeer(WireCancel{.agentId = agentId_, .sessionId = std::move(sessionId), .reqId = reqId});
-    return reqId;
+    const uint64_t requestId = nextReqId();
+    sendToPeer(WireCancel{.agentId = agentId_, .sessionId = std::move(sessionId), .requestId = requestId});
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestSessionFocus(
@@ -78,7 +78,7 @@ uint64_t ClientAgentIOBase::requestSessionFocus(
     uint64_t    lastSeq,
     uint64_t    afterViewSeq
 ) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     const std::string usedLanguage = language.empty() ? std::string{"en"} : std::move(language);
     // 记下这次的关注参数: 传输层重连后再收到 hello_ack 时按它重新关注
     if (!sessionId.empty()) {
@@ -87,41 +87,41 @@ uint64_t ClientAgentIOBase::requestSessionFocus(
     sendToPeer(WireSessionFocus{
         .agentId      = agentId_,
         .sessionId    = std::move(sessionId),
-        .reqId        = reqId,
+        .requestId        = requestId,
         .lastSeq      = lastSeq,
         .afterViewSeq = afterViewSeq,
         .historyTail  = historyTail,
         .language     = usedLanguage,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestSessionUnfocus(std::string sessionId) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     focusRequests_.erase(sessionId);
     sendToPeer(WireSessionUnfocus{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
-        .reqId     = reqId,
+        .requestId     = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestSelectModel(std::string sessionId, std::string model) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     sendToPeer(WireSelectModel{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
         .model     = std::move(model),
-        .reqId     = reqId,
+        .requestId     = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestAppendComponentInfo(std::string /*sessionId*/) {
-    const uint64_t reqId = nextReqId();
-    sendToPeer(WireGetAppendComponentInfo{.agentId = agentId_, .reqId = reqId});
-    return reqId;
+    const uint64_t requestId = nextReqId();
+    sendToPeer(WireGetAppendComponentInfo{.agentId = agentId_, .requestId = requestId});
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestViewMessagesPage(
@@ -129,15 +129,15 @@ uint64_t ClientAgentIOBase::requestViewMessagesPage(
     uint64_t    beforeIndex,
     uint32_t    count
 ) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     sendToPeer(WireGetViewMessages{
         .agentId     = agentId_,
         .sessionId   = std::move(sessionId),
         .beforeIndex = beforeIndex,
         .count       = count,
-        .reqId       = reqId,
+        .requestId       = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestSessionListPage(
@@ -147,7 +147,7 @@ uint64_t ClientAgentIOBase::requestSessionListPage(
     std::string                     keyword,
     const std::vector<std::string>& kinds
 ) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     sendToPeer(WireListSessions{
         .agentId  = agentId_,
         .beforeMs = beforeMs,
@@ -155,31 +155,31 @@ uint64_t ClientAgentIOBase::requestSessionListPage(
         .limit    = count,
         .keyword  = std::move(keyword),
         .kinds    = kinds,
-        .reqId    = reqId,
+        .requestId    = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestRenameSession(std::string sessionId, std::string title) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     sendToPeer(WireRenameSession{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
         .title     = std::move(title),
-        .reqId     = reqId,
+        .requestId     = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::requestPluginDataUp(std::string topic, std::string data) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     sendToPeer(WirePluginDataUp{
         .agentId = agentId_,
         .topic   = std::move(topic),
         .data    = std::move(data),
-        .reqId   = reqId,
+        .requestId   = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 uint64_t ClientAgentIOBase::sendUserInput(std::string sessionId, std::string text) {
@@ -187,14 +187,14 @@ uint64_t ClientAgentIOBase::sendUserInput(std::string sessionId, std::string tex
     emitEventSink([&](ClientEventSink& sink) {
         sink.onUserInput(sessionId, text);
     });
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     sendToPeer(WireUserInput{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
         .text      = std::move(text),
-        .reqId     = reqId,
+        .requestId     = requestId,
     });
-    return reqId;
+    return requestId;
 }
 
 void ClientAgentIOBase::onServerReady() {

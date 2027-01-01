@@ -486,9 +486,9 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
         if (agentCtxPtr && agentCtxPtr->bus) {
             auto resp
                 = co_await agentCtxPtr->bus
-                      ->request<events::ReqToolPermissionCheck, events::RespToolPermissionCheck>(
+                      ->request<events::RequestToolPermissionCheck, events::RespToolPermissionCheck>(
                           events::Topic::ToolPermissionCheck,
-                          events::ReqToolPermissionCheck{
+                          events::RequestToolPermissionCheck{
                               .agentName = agentCtxPtr->agentConfig
                                                ? agentCtxPtr->agentConfig->agentName
                                                : std::string{},

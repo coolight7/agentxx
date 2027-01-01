@@ -1,7 +1,7 @@
 /// 插件开发 SDK (C++ header-only) —— client 侧业务部分
 ///
 /// 包含本头即可写 client 侧插件: `ClientPluginBase` (实例上下文基类, 接口表聚合为
-/// `ClientIfaces`)、client 六张表的调用形态、界面组件构建、工具栏装饰 / 面板 / Info
+/// `ClientInterfaces`)、client 六张表的调用形态、界面组件构建、工具栏装饰 / 面板 / Info
 /// 段落 / overlay / 定时器 / 快捷键便捷方法, 以及 `AGENTXX_CLIENT_PLUGIN_*_EXPORT` 导出宏。
 ///
 /// 通用设施 (`pluginxx::kit` 名字、广播 / 网络便捷入口) 在 `plugin_kit.h`, 本头已包含它。
@@ -22,67 +22,67 @@ namespace plugin {
 /// 与 agent 侧同一套通用表 (log/json/config/plugins/broadcasts/scheduler/
 /// coroutine/tasks/cancel/capabilities), 另加 client 自有表
 /// (`agentxx.client.*`: ui/session/wire/self/timer/keybind) 与网络表 (`agentxx.net`)。
-struct ClientIfaces {
-    /// 声明式界面 (`agentxx.ui`, 共享库的 `PluginxxUiIface`): 声明项 / 内容 / 插件自建插槽 / 通知
-    const PluginxxUiIface*            ui       = nullptr;
+struct ClientInterfaces {
+    /// 声明式界面 (`agentxx.ui`, 共享库的 `PluginxxUiInterface`): 声明项 / 内容 / 插件自建插槽 / 通知
+    const PluginxxUiInterface*            ui       = nullptr;
     /// 客户端自有界面能力 (`agentxx.client.ui`): 命令 / toast / 工具装饰 / 动作回调 / overlay
-    const AgentxxClientUiIface*       clientUi = nullptr;
-    const AgentxxClientSessionIface* session = nullptr; ///< "agentxx.client.session"
-    const AgentxxClientWireIface*    wire    = nullptr; ///< "agentxx.client.wire"
-    const AgentxxClientSelfIface*    self    = nullptr; ///< "agentxx.client.self"
-    const PluginxxJsonIface*         json    = nullptr; ///< "pluginxx.json"
-    const PluginxxLogIface*          log     = nullptr; ///< "pluginxx.log"
-    const AgentxxClientTimerIface*   timer   = nullptr; ///< "agentxx.client.timer"
-    const AgentxxClientKeybindIface* keybind = nullptr; ///< "agentxx.client.keybind"
+    const AgentxxClientUiInterface*       clientUi = nullptr;
+    const AgentxxClientSessionInterface* session = nullptr; ///< "agentxx.client.session"
+    const AgentxxClientWireInterface*    wire    = nullptr; ///< "agentxx.client.wire"
+    const AgentxxClientSelfInterface*    self    = nullptr; ///< "agentxx.client.self"
+    const PluginxxJsonInterface*         json    = nullptr; ///< "pluginxx.json"
+    const PluginxxLogInterface*          log     = nullptr; ///< "pluginxx.log"
+    const AgentxxClientTimerInterface*   timer   = nullptr; ///< "agentxx.client.timer"
+    const AgentxxClientKeybindInterface* keybind = nullptr; ///< "agentxx.client.keybind"
     /// 广播 (声明 / 发布 / 订阅 / 读当前值 / 结束): client 侧事件的唯一通道
     /// - 客户端频道 (`agentxx.client.ready` / `connection_state` / `user_input` /
     ///   `delta` / `turn_end` / `session_switch` / `ui_layout`) 由主程序启动时声明,
     ///   插件订阅即可, 不需要先声明; 跨端数据走
     ///   `agentxx.client.plugin.<插件名>.<事件>`
-    const PluginxxBroadcastsIface* broadcasts = nullptr;
+    const PluginxxBroadcastsInterface* broadcasts = nullptr;
     /// 网络 (`<应用名>.net`): HTTP / TCP / WS / UDP; 与 agent 侧同一个网络服务
     /// - 网络服务自有线程, 同步 `call` 不投递到 client io 线程 (不阻塞界面)
     /// - 资源按插件实例记账: 禁用/卸载时整批收掉 (服务、连接、未完成请求)
-    const PluginxxNetIface* net = nullptr;
+    const PluginxxNetInterface* net = nullptr;
     /// 配置查询 (本插件条目参数 / 配置文件路径 / 语言)
-    const PluginxxConfigIface* config = nullptr; ///< "pluginxx.config"
+    const PluginxxConfigInterface* config = nullptr; ///< "pluginxx.config"
     /// 本主程序已加载的插件清单 (自描述查询)
-    const PluginxxPluginsIface* plugins = nullptr; ///< "pluginxx.plugins"
+    const PluginxxPluginsInterface* plugins = nullptr; ///< "pluginxx.plugins"
     /// 取消 (通用表): 每个异步操作句柄都能在这里取消
-    const PluginxxCancelIface* cancel = nullptr; ///< "pluginxx.cancel"
+    const PluginxxCancelInterface* cancel = nullptr; ///< "pluginxx.cancel"
     /// 调度 (通用表): 睡眠 / 卸载 / io 线程判定
-    const PluginxxSchedulerIface* scheduler = nullptr; ///< "pluginxx.scheduler"
+    const PluginxxSchedulerInterface* scheduler = nullptr; ///< "pluginxx.scheduler"
     /// 后台任务 (通用表): kit 的协程 `spawn` 用它登记取消
-    const PluginxxTasksIface* tasks = nullptr; ///< "pluginxx.tasks"
+    const PluginxxTasksInterface* tasks = nullptr; ///< "pluginxx.tasks"
     /// 能力 (通用表): 与 agent 侧同一张表, 客户端插件也能声明 / 登记 / 调用能力
-    /// (`pluginxx::capabilityAsync` 等 kit 入口用 `CapabilitiesIfaces` 聚合, 这里给查询入口)
-    const PluginxxCapabilitiesIface* capabilities = nullptr; ///< "pluginxx.capabilities"
+    /// (`pluginxx::capabilityAsync` 等 kit 入口用 `CapabilitiesInterfaces` 聚合, 这里给查询入口)
+    const PluginxxCapabilitiesInterface* capabilities = nullptr; ///< "pluginxx.capabilities"
 
     /// 从主程序查询全部已知 client 侧接口表 (host 为空时返回全 NULL 聚合)
-    static ClientIfaces query(const PluginxxHost* host) {
-        ClientIfaces f;
+    static ClientInterfaces query(const PluginxxHost* host) {
+        ClientInterfaces f;
         if (!host || !host->vtable || !host->vtable->query_interface) {
             return f;
         }
-        f.ui       = queryInterface<PluginxxUiIface>(host, AGENTXX_IFACE_UI);
-        f.clientUi = queryInterface<AgentxxClientUiIface>(host, AGENTXX_IFACE_CLIENT_UI);
-        f.session = queryInterface<AgentxxClientSessionIface>(host, AGENTXX_IFACE_CLIENT_SESSION);
-        f.wire    = queryInterface<AgentxxClientWireIface>(host, AGENTXX_IFACE_CLIENT_WIRE);
-        f.self    = queryInterface<AgentxxClientSelfIface>(host, AGENTXX_IFACE_CLIENT_SELF);
-        f.json    = queryInterface<PluginxxJsonIface>(host, PLUGINXX_IFACE_JSON);
-        f.log     = queryInterface<PluginxxLogIface>(host, PLUGINXX_IFACE_LOG);
-        f.timer   = queryInterface<AgentxxClientTimerIface>(host, AGENTXX_IFACE_CLIENT_TIMER);
-        f.keybind = queryInterface<AgentxxClientKeybindIface>(host, AGENTXX_IFACE_CLIENT_KEYBIND);
+        f.ui       = queryInterface<PluginxxUiInterface>(host, AGENTXX_INTERFACE_UI);
+        f.clientUi = queryInterface<AgentxxClientUiInterface>(host, AGENTXX_INTERFACE_CLIENT_UI);
+        f.session = queryInterface<AgentxxClientSessionInterface>(host, AGENTXX_INTERFACE_CLIENT_SESSION);
+        f.wire    = queryInterface<AgentxxClientWireInterface>(host, AGENTXX_INTERFACE_CLIENT_WIRE);
+        f.self    = queryInterface<AgentxxClientSelfInterface>(host, AGENTXX_INTERFACE_CLIENT_SELF);
+        f.json    = queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
+        f.log     = queryInterface<PluginxxLogInterface>(host, PLUGINXX_INTERFACE_LOG);
+        f.timer   = queryInterface<AgentxxClientTimerInterface>(host, AGENTXX_INTERFACE_CLIENT_TIMER);
+        f.keybind = queryInterface<AgentxxClientKeybindInterface>(host, AGENTXX_INTERFACE_CLIENT_KEYBIND);
         f.broadcasts
-            = queryInterface<PluginxxBroadcastsIface>(host, PLUGINXX_IFACE_BROADCASTS);
-        f.net      = queryInterface<PluginxxNetIface>(host, PLUGINXX_IFACE_NET);
-        f.config   = queryInterface<PluginxxConfigIface>(host, PLUGINXX_IFACE_CONFIG);
-        f.plugins  = queryInterface<PluginxxPluginsIface>(host, PLUGINXX_IFACE_PLUGINS);
-        f.cancel    = queryInterface<PluginxxCancelIface>(host, PLUGINXX_IFACE_CANCEL);
-        f.scheduler = queryInterface<PluginxxSchedulerIface>(host, PLUGINXX_IFACE_SCHEDULER);
-        f.tasks     = queryInterface<PluginxxTasksIface>(host, PLUGINXX_IFACE_TASKS);
+            = queryInterface<PluginxxBroadcastsInterface>(host, PLUGINXX_INTERFACE_BROADCASTS);
+        f.net      = queryInterface<PluginxxNetInterface>(host, PLUGINXX_INTERFACE_NET);
+        f.config   = queryInterface<PluginxxConfigInterface>(host, PLUGINXX_INTERFACE_CONFIG);
+        f.plugins  = queryInterface<PluginxxPluginsInterface>(host, PLUGINXX_INTERFACE_PLUGINS);
+        f.cancel    = queryInterface<PluginxxCancelInterface>(host, PLUGINXX_INTERFACE_CANCEL);
+        f.scheduler = queryInterface<PluginxxSchedulerInterface>(host, PLUGINXX_INTERFACE_SCHEDULER);
+        f.tasks     = queryInterface<PluginxxTasksInterface>(host, PLUGINXX_INTERFACE_TASKS);
         f.capabilities
-            = queryInterface<PluginxxCapabilitiesIface>(host, PLUGINXX_IFACE_CAPABILITIES);
+            = queryInterface<PluginxxCapabilitiesInterface>(host, PLUGINXX_INTERFACE_CAPABILITIES);
         return f;
     }
 };
@@ -101,7 +101,7 @@ struct ClientIfaces {
 ///
 /// 失败原因由主程序自己记日志 (插件拿不到, 也不需要)。
 template<typename StartFn>
-inline bool clientTableCall(const PluginxxHost* host, const ClientIfaces&, StartFn&& start) {
+inline bool clientTableCall(const PluginxxHost* host, const ClientInterfaces&, StartFn&& start) {
     PluginxxString err{nullptr, 0};
     auto*          handle = start(nullptr, nullptr, &err);
     if (err.data != nullptr && host != nullptr) {
@@ -338,14 +338,14 @@ inline Handle* clientHandleOf(const pluginxx::detail::TableOpResult& result) {
 /// 更新/删除工具消息装饰 (空 decorJson = 删除); 返回 0 成功
 inline int32_t clientUpdateToolDecor(
     const PluginxxHost*        host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     std::string_view           toolCallId,
     std::string_view           decorJson
 ) {
     if (!host || !ui || !ui->update_tool_decor) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
-    const auto iface = ClientIfaces::query(host);
+    const auto iface = ClientInterfaces::query(host);
     auto       tcid  = PluginStringView::from(toolCallId.data(), toolCallId.size());
     auto       decor = PluginStringView::from(decorJson.data(), decorJson.size());
     clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
@@ -357,13 +357,13 @@ inline int32_t clientUpdateToolDecor(
 /// 打开通用 overlay (**提交即返回**); 返回 `AGENTXX_RESULT_OK` 表示已提交
 inline int32_t clientOpenOverlay(
     const PluginxxHost*        host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     const AgentxxOverlaySpec*  spec
 ) {
     if (!host || !ui || !ui->open_overlay || !spec) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
-    const auto iface = ClientIfaces::query(host);
+    const auto iface = ClientInterfaces::query(host);
     clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
         return ui->open_overlay(host, spec, cb, ud, err);
     });
@@ -373,7 +373,7 @@ inline int32_t clientOpenOverlay(
 /// 绑定动作处理器 (**提交即返回**); 返回是否已提交
 inline bool clientBindAction(
     const PluginxxHost*        host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     std::string_view           targetId,
     AgentxxUiActionFn          onAction,
     void*                      userData
@@ -381,7 +381,7 @@ inline bool clientBindAction(
     if (!host || !ui || !ui->bind_action_handler || !onAction) {
         return false;
     }
-    const auto iface  = ClientIfaces::query(host);
+    const auto iface  = ClientInterfaces::query(host);
     auto       target = PluginStringView::from(targetId.data(), targetId.size());
     return clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
         return ui->bind_action_handler(host, &target, onAction, userData, cb, ud, err);
@@ -391,14 +391,14 @@ inline bool clientBindAction(
 /// 发一条跨端事件到 agent 侧 (**提交即返回**); 返回是否已提交
 inline bool clientSendPluginData(
     const PluginxxHost*          host,
-    const AgentxxClientWireIface* wire,
+    const AgentxxClientWireInterface* wire,
     std::string_view             topic,
     std::string_view             json
 ) {
     if (!host || !wire || !wire->send_plugin_data || topic.empty()) {
         return false;
     }
-    const auto iface   = ClientIfaces::query(host);
+    const auto iface   = ClientInterfaces::query(host);
     auto       t       = PluginStringView::from(topic.data(), topic.size());
     auto       payload = PluginStringView::from(json.data(), json.size());
     return clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
@@ -449,7 +449,7 @@ inline asio::awaitable<bool> clientRegisterCommandAsync(
 /// 注销斜杠命令 (只提交, 不等结果)
 inline void clientUnregisterCommand(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     std::string_view            name
 ) {
     if (!host || !ui || !ui->unregister_command || name.empty()) {
@@ -721,14 +721,14 @@ inline asio::awaitable<bool> clientUnregisterToolRowAsync(Ctx& ctx, std::string_
 /// 提交即返回: 从任何线程都能调 (包括广播回调与网络线程)。
 inline int32_t clientPushContent(
     const PluginxxHost*     host,
-    const PluginxxUiIface*  ui,
+    const PluginxxUiInterface*  ui,
     std::string_view            id,
     std::string_view            documentJson
 ) {
     if (!host || !ui || !ui->push_content || id.empty() || documentJson.empty()) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
-    const auto iface = ClientIfaces::query(host);
+    const auto iface = ClientInterfaces::query(host);
     auto       idSv  = PluginStringView::from(id.data(), id.size());
     auto       docSv = PluginStringView::from(documentJson.data(), documentJson.size());
     clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
@@ -740,14 +740,14 @@ inline int32_t clientPushContent(
 /// 让主程序按当前变量重新生成 ([ids] 为空 = 该插槽上本插件的全部内容)
 inline int32_t clientRefreshContent(
     const PluginxxHost*             host,
-    const PluginxxUiIface*          ui,
+    const PluginxxUiInterface*          ui,
     std::string_view                slot,
     const std::vector<std::string>& ids = {}
 ) {
     if (!host || !ui || !ui->update_slot || slot.empty()) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
-    const auto        iface   = ClientIfaces::query(host);
+    const auto        iface   = ClientInterfaces::query(host);
     auto              slotSv  = PluginStringView::from(slot.data(), slot.size());
     const std::string idsJson = detail::depsJsonOf(ids);
     auto              idsSv   = PluginStringView::from(idsJson);
@@ -787,7 +787,7 @@ struct ContentSpec {
 /// 确实要提前释放时先用 [clientUnregisterContentAsync] 注销。
 class Content {
 public:
-    Content(const PluginxxHost* host, const PluginxxUiIface* ui, ContentSpec spec) :
+    Content(const PluginxxHost* host, const PluginxxUiInterface* ui, ContentSpec spec) :
         host_(host),
         ui_(ui),
         spec_(std::move(spec)) {}
@@ -816,7 +816,7 @@ public:
     /// 生成函数 (插件执行线程) 只读它。
     int32_t publish(std::string documentJson) {
         if (documentJson.empty()) {
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
         }
         {
             std::lock_guard<std::mutex> lock{mtx_};
@@ -888,7 +888,7 @@ public:
 
 private:
     const PluginxxHost*         host_ = nullptr;
-    const PluginxxUiIface*      ui_   = nullptr;
+    const PluginxxUiInterface*      ui_   = nullptr;
     ContentSpec                 spec_;
     mutable std::mutex          mtx_;
     std::string                 snapshot_;
@@ -1085,14 +1085,14 @@ struct DiffSegment {
 
 /// 客户端插件实例上下文基类
 ///
-/// 继承 `pluginxx::PluginBaseT<ClientIfaces>`: 拿 `host` / `iface` / `log` 与协程驱动
+/// 继承 `pluginxx::PluginBaseT<ClientInterfaces>`: 拿 `host` / `iface` / `log` 与协程驱动
 /// `bridge()` / `spawn(...)`。`start` 里的注册事务写成协程，用
 /// `finishLater(notify)` + `spawn` + 逐条 `co_await clientTableOpAsync(...)`;
 /// 展台类的查询 (客户端状态 / 区域尺寸 / 语言 …) 也都是协程形态 (`*Async`)。
-class ClientPluginBase : public pluginxx::PluginBaseT<ClientIfaces> {
+class ClientPluginBase : public pluginxx::PluginBaseT<ClientInterfaces> {
 public:
 
-    using Base = pluginxx::PluginBaseT<ClientIfaces>;
+    using Base = pluginxx::PluginBaseT<ClientInterfaces>;
 
     kit::ActionController actions;
 
@@ -1308,7 +1308,7 @@ public:
         std::string_view optionsJson = {}
     ) const {
         if (!host || !iface.clientUi || !iface.clientUi->open_overlay) {
-            return AGENTXX_RESULT_ERR_UNSUPPORTED;
+            return AGENTXX_RESULT_ERROR_UNSUPPORTED;
         }
         AgentxxOverlaySpec spec{};
         spec.version      = 1;
@@ -1365,10 +1365,10 @@ public:
     /// - 空 `toolCallId` 或主程序不支持消息装饰时返回非 0 (插件应降级为不装饰)
     int32_t setToolDecor(std::string_view toolCallId, const DecorSpec& decor) const {
         if (!host || !iface.clientUi || !iface.clientUi->update_tool_decor) {
-            return AGENTXX_RESULT_ERR_UNSUPPORTED;
+            return AGENTXX_RESULT_ERROR_UNSUPPORTED;
         }
         if (toolCallId.empty()) {
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
         }
         utilxx_base::Json j = utilxx_base::Json::object();
         if (!decor.title.empty()) {
@@ -1396,13 +1396,13 @@ public:
                 return iface.clientUi->update_tool_decor(host, &tid, &sv, cb, ud, err);
             }
         );
-        return submitted ? AGENTXX_RESULT_OK : AGENTXX_RESULT_ERR_FAILED;
+        return submitted ? AGENTXX_RESULT_OK : AGENTXX_RESULT_ERROR_FAILED;
     }
 
     /// 清除某次工具调用的消息装饰 (空 `toolCallId` = 清除本插件全部装饰)
     int32_t clearToolDecor(std::string_view toolCallId = {}) const {
         if (!host || !iface.clientUi || !iface.clientUi->update_tool_decor) {
-            return AGENTXX_RESULT_ERR_UNSUPPORTED;
+            return AGENTXX_RESULT_ERROR_UNSUPPORTED;
         }
         auto tid = PluginStringView::from(toolCallId.data(), toolCallId.size());
         auto sv  = PluginStringView::from("", 0);
@@ -1413,7 +1413,7 @@ public:
                 return iface.clientUi->update_tool_decor(host, &tid, &sv, cb, ud, err);
             }
         );
-        return submitted ? AGENTXX_RESULT_OK : AGENTXX_RESULT_ERR_FAILED;
+        return submitted ? AGENTXX_RESULT_OK : AGENTXX_RESULT_ERROR_FAILED;
     }
 
     // ==================== 能力协商查询 ====================
@@ -1559,7 +1559,7 @@ public:
 
         TimerHandle(
             const PluginxxHost*                    h,
-            const AgentxxClientTimerIface*         table,
+            const AgentxxClientTimerInterface*         table,
             AgentxxTimer*                          t,
             std::shared_ptr<std::function<void()>> fn
         ) :
@@ -1596,7 +1596,7 @@ public:
     private:
 
         const PluginxxHost*            host_  = nullptr;
-        const AgentxxClientTimerIface* table_ = nullptr;
+        const AgentxxClientTimerInterface* table_ = nullptr;
         AgentxxTimer*                  timer_ = nullptr;
         std::shared_ptr<std::function<void()>> fn_;
     };
@@ -1670,7 +1670,7 @@ public:
 
         KeybindHandle(
             const PluginxxHost*                    h,
-            const AgentxxClientKeybindIface*       table,
+            const AgentxxClientKeybindInterface*       table,
             AgentxxKeybind*                        b,
             std::shared_ptr<std::function<void()>> fn
         ) :
@@ -1702,7 +1702,7 @@ public:
     private:
 
         const PluginxxHost*              host_  = nullptr;
-        const AgentxxClientKeybindIface* table_ = nullptr;
+        const AgentxxClientKeybindInterface* table_ = nullptr;
         AgentxxKeybind*                  bind_  = nullptr;
         std::shared_ptr<std::function<void()>> fn_;
     };
@@ -1782,9 +1782,9 @@ inline void logClientCreateFailure(
     if (!host || !host->vtable || !host->vtable->query_interface) {
         return;
     }
-    auto  iid = PluginStringView::fromCstr(PLUGINXX_IFACE_LOG);
+    auto  iid = PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
     auto* iface
-        = static_cast<const PluginxxLogIface*>(host->vtable->query_interface(host, &iid));
+        = static_cast<const PluginxxLogInterface*>(host->vtable->query_interface(host, &iid));
     if (!iface || !iface->log) {
         return;
     }

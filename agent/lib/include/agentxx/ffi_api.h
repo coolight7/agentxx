@@ -24,11 +24,11 @@
 ///     - **具名导出函数**: 每个能力一个符号 (`agentxx_ffi_input_send` /
 ///       `agentxx_ffi_cli_exec` / ...), 入参是结构体。绑定生成器 (ffigen/cbindgen 等)
 ///       能据此生成带类型的签名, 字段写错/漏填在编译期就暴露;
-///   - 两者都立即返回 `reqId`, 执行结果晚些经 `AGENTXX_FFI_EVENT_RESULT` 事件送达
-///     (`{reqId, op, ok, result?|error?}`); 具名函数就相当于用它的 op 名调通用入口
-///   - 同一句柄上可以同时有任意多个未完成调用, 每个 reqId 各自匹配自己的应答
-///   - **每个受理成功的 reqId 恰好收到一条应答**: 成功、失败、超时、被取消、收尾中断
-///     都算; 只有"同步参数校验失败"不会有应答 (那种情况不写 out_req_id, 返回错误码)
+///   - 两者都立即返回 `requestId`, 执行结果晚些经 `AGENTXX_FFI_EVENT_RESULT` 事件送达
+///     (`{requestId, op, ok, result?|error?}`); 具名函数就相当于用它的 op 名调通用入口
+///   - 同一句柄上可以同时有任意多个未完成调用, 每个 requestId 各自匹配自己的应答
+///   - **每个受理成功的 requestId 恰好收到一条应答**: 成功、失败、超时、被取消、收尾中断
+///     都算; 只有"同步参数校验失败"不会有应答 (那种情况不写 out_request_id, 返回错误码)
 ///   - 调用线程上**不会出现跨线程等待** —— 事件回调线程里也可以放心调 call/call_cancel
 ///   - 需要"前一步真的生效再发下一步"时, 先 await 前一步的应答再提交下一步; 同时提交
 ///     多个调用不保证完成顺序 (见 docs/zh-cn/design/ffi.md 的"顺序与取消")
@@ -44,7 +44,7 @@
 ///   - `AGENTXX_FFI_EVENT_STOPPED` 是**最后一个**事件; 收到它之后不会再有回调
 ///
 /// 错误处理约定:
-///   - 同步错误: 返回值 = 错误码 (AGENTXX_FFI_OK=0 成功, 见 AGENTXX_FFI_ERR_*);
+///   - 同步错误: 返回值 = 错误码 (AGENTXX_FFI_OK=0 成功, 见 AGENTXX_FFI_ERROR_*);
 ///     可选的 AgentxxString* log 参数非 NULL 时, 函数在出错时填入详情字符串,
 ///     嵌入方程序用后必须以 agentxx_ffi_string_free 释放; 成功/无日志时 log->data 为 NULL
 ///   - 异步错误 (执行期失败): 经 `EVENT_RESULT` 的 `error` 字段上报, 其中 `error.name`
@@ -55,9 +55,9 @@
 ///   - agentxx_ffi_create 在任意线程调用, 同步完成 (毫秒级: 解析配置 + 构造 agent)
 ///   - agentxx_ffi_start 受理即返回, 就绪后回调 `EVENT_READY`
 ///   - agentxx_ffi_stop 受理即返回 (任意线程, 含事件回调内), 收尾完成后回调
-///     `EVENT_STOPPED` (幂等: 重复调用不再发事件); 收尾期间提交的 call 返回 ERR_STATE
+///     `EVENT_STOPPED` (幂等: 重复调用不再发事件); 收尾期间提交的 call 返回 ERROR_STATE
 ///   - agentxx_ffi_destroy 只在 Created / Stopped 状态成功 (纯释放, 不再阻塞收尾);
-///     其余状态返回 ERR_STATE 并提示"先 stop 并等 EVENT_STOPPED"
+///     其余状态返回 ERROR_STATE 并提示"先 stop 并等 EVENT_STOPPED"
 #ifndef AGENTXX_FFI_API_H
 #define AGENTXX_FFI_API_H
 
@@ -118,18 +118,18 @@ extern "C" {
 
 /* ==================== 错误码 ==================== */
 
-#define AGENTXX_FFI_OK            0  ///< 成功
-#define AGENTXX_FFI_ERR_INVALID   -1 ///< 参数非法 (NULL 句柄/空串/未知 op/字段类型错)
-#define AGENTXX_FFI_ERR_STATE     -2 ///< 状态不允许 (未 start / 已 stop / 运行中 destroy)
-#define AGENTXX_FFI_ERR_JSON      -3 ///< JSON 解析失败
-#define AGENTXX_FFI_ERR_CONFIG    -4 ///< 配置非法 (模型缺失/字段类型错误)
-#define AGENTXX_FFI_ERR_INIT      -5 ///< agent init 失败 (详见 log / EVENT_ERROR)
-#define AGENTXX_FFI_ERR_INTERRUPT -6 ///< 中断请求无效 (id 不存在/已应答/已过期)
-#define AGENTXX_FFI_ERR_TIMEOUT   -7 ///< 本次调用超时 (也可出现在 EVENT_RESULT 里)
-#define AGENTXX_FFI_ERR_OOM       -8 ///< 内存分配失败
-#define AGENTXX_FFI_ERR_CANCELED  -9 ///< 调用被 call_cancel 取消 / 收尾时仍未完成
-#define AGENTXX_FFI_ERR_REJECTED -10 ///< 服务端拒绝 (error.name 给结构化原因)
-#define AGENTXX_FFI_ERR_INTERNAL -99 ///< 内部异常 (log 含详细信息)
+#define AGENTXX_FFI_OK                0 ///< 成功
+#define AGENTXX_FFI_ERROR_INVALID    -1 ///< 参数非法 (NULL 句柄/空串/未知 op/字段类型错)
+#define AGENTXX_FFI_ERROR_STATE      -2 ///< 状态不允许 (未 start / 已 stop / 运行中 destroy)
+#define AGENTXX_FFI_ERROR_JSON       -3 ///< JSON 解析失败
+#define AGENTXX_FFI_ERROR_CONFIG     -4 ///< 配置非法 (模型缺失/字段类型错误)
+#define AGENTXX_FFI_ERROR_INIT       -5 ///< agent init 失败 (详见 log / EVENT_ERROR)
+#define AGENTXX_FFI_ERROR_INTERRUPT  -6 ///< 中断请求无效 (id 不存在/已应答/已过期)
+#define AGENTXX_FFI_ERROR_TIMEOUT    -7 ///< 本次调用超时 (也可出现在 EVENT_RESULT 里)
+#define AGENTXX_FFI_ERROR_OOM        -8 ///< 内存分配失败
+#define AGENTXX_FFI_ERROR_CANCELED   -9 ///< 调用被 call_cancel 取消 / 收尾时仍未完成
+#define AGENTXX_FFI_ERROR_REJECTED  -10 ///< 服务端拒绝 (error.name 给结构化原因)
+#define AGENTXX_FFI_ERROR_INTERNAL  -99 ///< 内部异常 (log 含详细信息)
 
 /* ==================== 基础字符串结构体 ==================== */
 
@@ -234,18 +234,18 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 typedef enum AgentxxFFIEventType {
     AGENTXX_FFI_EVENT_READY = 0,          ///< 服务端就绪, 可开始发送输入: {"sessionId"}
     AGENTXX_FFI_EVENT_STOPPED,            ///< 收尾完成 (最后一个事件): {}
-    AGENTXX_FFI_EVENT_RESULT,             ///< 调用应答: {reqId, op, ok, result?|error?}
+    AGENTXX_FFI_EVENT_RESULT,             ///< 调用应答: {requestId, op, ok, result?|error?}
     AGENTXX_FFI_EVENT_ERROR,              ///< 与具体调用无关的内部错误: {code, name, message}
     AGENTXX_FFI_EVENT_SYNC,               ///< 完整/部分历史同步: wire sync JSON
     AGENTXX_FFI_EVENT_DELTA,              ///< 流式增量: wire delta JSON (kind=text_token/...)
     AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH,   ///< 文本/思考增量合批: {msgId, kind, text}
     AGENTXX_FFI_EVENT_TURN_END,           ///< 轮次结束: wire turn_result JSON
-    AGENTXX_FFI_EVENT_CONTEXT_STATS,      ///< 上下文统计: wire context_stats JSON
+    AGENTXX_FFI_EVENT_CONTEXT_STATISTICS, ///< 上下文统计: wire context_stats JSON
     AGENTXX_FFI_EVENT_MODEL_INFO,         ///< 模型状态广播 (非应答): wire model_info JSON
     AGENTXX_FFI_EVENT_COMPONENTS,         ///< 启动组件 (MCP/Skill/Memory/插件): wire JSON
     AGENTXX_FFI_EVENT_MESSAGE_QUEUE,      ///< 消息队列变化: {sessionId, items[], state}
     AGENTXX_FFI_EVENT_PERMISSION_STATE,   ///< 权限状态广播 (非应答): {fullAuth}
-    AGENTXX_FFI_EVENT_INTERRUPT_REQ,      ///< HIL 中断询问: {interruptId, agentId, sessionId, agentType, sessionTitle, node, handle, argJson, createdAtMs, deadlineMs}
+    AGENTXX_FFI_EVENT_INTERRUPT_REQUEST,  ///< HIL 中断询问: {interruptId, agentId, sessionId, agentType, sessionTitle, node, handle, argJson, createdAtMs, deadlineMs}
     AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED,  ///< 中断已过期/已取消: {interruptId}
     AGENTXX_FFI_EVENT_HOST_TOOL_CALL,     ///< 嵌入方程序工具调用请求
     AGENTXX_FFI_EVENT_HOST_TOOL_CANCELED, ///< 嵌入方程序工具调用取消: {callId, reason}
@@ -298,7 +298,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_stop(AgentxxFFIAgent* a, AgentxxString* log);
 
 /// 销毁句柄 (纯释放, 不阻塞收尾): 只在 Created / Stopped 状态成功
-/// - 其余状态返回 AGENTXX_FFI_ERR_STATE (先 stop 并等 EVENT_STOPPED 再 destroy)
+/// - 其余状态返回 AGENTXX_FFI_ERROR_STATE (先 stop 并等 EVENT_STOPPED 再 destroy)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* log);
 
@@ -317,14 +317,14 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 /// - `args`:
 ///   - [a]            句柄
 ///   - [request_json] 请求 JSON 文本 (UTF-8)
-///   - [out_req_id]   成功时写入本次调用的序号 (非 NULL); 同步失败时不写 (保持 0)
+///   - [out_request_id]   成功时写入本次调用的序号 (非 NULL); 同步失败时不写 (保持 0)
 ///   - [log]          同步失败的原因
 /// - `return` AGENTXX_FFI_OK = 已受理 (结果经 `EVENT_RESULT`); 其余为同步参数/状态错误
 ///   (这种失败不会产生应答)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_call(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* request_json,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 );
 
@@ -332,11 +332,11 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_call(
 ///
 /// - 只停止"这次等待", 不撤回已经提交给服务端的操作 (要撤回输入请用 `input.cancel`)
 /// - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
-/// - `req_id` 不存在 (已完成/从未发出) 返回 AGENTXX_FFI_OK, 并在 log 里说明
+/// - `request_id` 不存在 (已完成/从未发出) 返回 AGENTXX_FFI_OK, 并在 log 里说明
 ///   "already completed" —— 让竞态里的调用方不必把幂等取消当成错误
 /// - 可以取消本地 op (它们本就立即完成, 实际上取消不到)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
-    agentxx_ffi_call_cancel(AgentxxFFIAgent* a, uint64_t req_id, AgentxxString* log);
+    agentxx_ffi_call_cancel(AgentxxFFIAgent* a, uint64_t request_id, AgentxxString* log);
 
 /* ==================== 具名入口 (每个能力一个符号) ====================
  *
@@ -345,13 +345,13 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
  * - `input.send` / `hosttool.respond` 完全不走 JSON, 与 op 共用同一份校验与投递函数;
  * - `cli.exec` 的命令参数本身就是一段形状由命令自己决定的 JSON, 因此只构一次对象。
  *
- * 两者返回同样的 `reqId` 并靠 `EVENT_RESULT` 回结果, 语义完全一致。
+ * 两者返回同样的 `requestId` 并靠 `EVENT_RESULT` 回结果, 语义完全一致。
  *
  * 共同约定:
  * - 结构体首字段都是 `struct_size`, 必须不小于 `sizeof(结构体)`;
  * - 字符串成员是 `AgentxxStringView` (借用, 只在调用期间有效);
  * - [timeout_ms] `< 0` 用 op 自带默认值, `0` 不限, `> 0` 该毫秒数;
- * - 同步参数错误返回 AGENTXX_FFI_ERR_INVALID/JSON 且不写 out_req_id、不发应答;
+ * - 同步参数错误返回 AGENTXX_FFI_ERROR_INVALID/JSON 且不写 out_request_id、不发应答;
  *   受理后本次调用恰好一条应答 (与 `agentxx_ffi_call` 相同)。
  */
 
@@ -370,7 +370,7 @@ typedef struct AgentxxFFICliRequest {
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_cli_exec(
     AgentxxFFIAgent*           a,
     const AgentxxFFICliRequest* request,
-    uint64_t*                  out_req_id,
+    uint64_t*                  out_request_id,
     AgentxxString*             log
 );
 
@@ -390,7 +390,7 @@ typedef struct AgentxxFFIInputSend {
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_input_send(
     AgentxxFFIAgent*           a,
     const AgentxxFFIInputSend* request,
-    uint64_t*                  out_req_id,
+    uint64_t*                  out_request_id,
     AgentxxString*             log
 );
 
@@ -410,7 +410,7 @@ typedef struct AgentxxFFIHostToolResult {
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_host_tool_respond(
     AgentxxFFIAgent*                a,
     const AgentxxFFIHostToolResult* request,
-    uint64_t*                       out_req_id,
+    uint64_t*                       out_request_id,
     AgentxxString*                  log
 );
 
@@ -442,11 +442,11 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
  *   `handled:false` / `matched:false`), 调用方不必按错误处理, 也不必先探测能力。
  *
  * 入参校验 (启用插件时):
- * - 必填 id / name / keys / tool_call_id 为空、枚举越界、尺寸为负 → AGENTXX_FFI_ERR_INVALID
+ * - 必填 id / name / keys / tool_call_id 为空、枚举越界、尺寸为负 → AGENTXX_FFI_ERROR_INVALID
  *   (嵌入方程序的拼接错误不会被当成"插件没内容"静默吞掉)
- * - args_json / value_json 语法错 → AGENTXX_FFI_ERR_JSON; args_json 不是 JSON 对象 →
- *   AGENTXX_FFI_ERR_INVALID
- * - 句柄已停止 → AGENTXX_FFI_ERR_STATE
+ * - args_json / value_json 语法错 → AGENTXX_FFI_ERROR_JSON; args_json 不是 JSON 对象 →
+ *   AGENTXX_FFI_ERROR_INVALID
+ * - 句柄已停止 → AGENTXX_FFI_ERROR_STATE
  */
 
 /// 动作类型 (FFI 面自己的取值; 与描述层的动作种类一一对应)
@@ -622,7 +622,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
 /// 上报嵌入方程序自己的连接状态 (写入 `agentxx.client.state` 与 `get_client_state()`)
 ///
 /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
-///   (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERR_INVALID`)
+///   (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERROR_INVALID`)
 /// - [startup_progress] 启动进度 (可空)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
     AgentxxFFIAgent*         a,
@@ -636,10 +636,10 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
  * 跨进程界面 (Flutter 等) 用这一组把内容运行时当成插件内容来源: 按挂载点激活插槽,
  * 拿到整份条目后只收变化 (slot_changed 事件), 不再每次去问注册表快照。
  *
- * 与前面几个导出不同, 这一组的函数走“提交 + 应答”: 返回 reqId, 结果经 `EVENT_RESULT`
+ * 与前面几个导出不同, 这一组的函数走“提交 + 应答”: 返回 requestId, 结果经 `EVENT_RESULT`
  * 回来 (op 名在应答的 `op` 字段, 与 `client_ui.*` 同名 op 共用同一份实现)。
  * 原因是内容运行时只在主程序的 client io 线程上修改, 调用线程不能同步等它。
- * 入参校验在受理前完成: 不合法的入参返回错误码且不写 out_req_id, 也不发应答。
+ * 入参校验在受理前完成: 不合法的入参返回错误码且不写 out_request_id, 也不发应答。
  */
 
 /// 一次插槽激活 (跨进程界面按挂载点激活; 每次激活得到自己的句柄)
@@ -673,7 +673,7 @@ typedef struct AgentxxClientUiScopeUpdate {
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_activate(
     AgentxxFFIAgent*               a,
     const AgentxxClientUiActivate* request,
-    uint64_t*                      out_req_id,
+    uint64_t*                      out_request_id,
     AgentxxString*                 log
 );
 
@@ -683,7 +683,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_activate(
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_deactivate(
     AgentxxFFIAgent* a,
     int64_t          handle,
-    uint64_t*        out_req_id,
+    uint64_t*        out_request_id,
     AgentxxString*   log
 );
 
@@ -694,7 +694,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_deactivate(
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_update_scope(
     AgentxxFFIAgent*                  a,
     const AgentxxClientUiScopeUpdate* request,
-    uint64_t*                         out_req_id,
+    uint64_t*                         out_request_id,
     AgentxxString*                    log
 );
 
@@ -706,7 +706,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_selected(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* slot,
     const AgentxxStringView* item_id,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 );
 
@@ -717,7 +717,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_route(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* slot,
     const AgentxxStringView* route,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 );
 
@@ -729,7 +729,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_route(
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_registrations(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* slot,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 );
 

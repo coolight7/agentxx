@@ -118,18 +118,18 @@ int32_t PluginManager::runtimeRegisterTrigger(
 ) {
     if (inst == nullptr || spec == nullptr || outTriggerId == nullptr) {
         err = "register_trigger: 参数为空";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     const std::string topic = svToStr(spec->topic);
     if (topic.empty()) {
         err = "register_trigger: topic 必填";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (spec->policy != AGENTXX_PLUGIN_TRIGGER_POLICY_QUEUE
         && spec->policy != AGENTXX_PLUGIN_TRIGGER_POLICY_COALESCE
         && spec->policy != AGENTXX_PLUGIN_TRIGGER_POLICY_DROP_IF_BUSY) {
         err = fmt::format("register_trigger: policy 取值非法 {}", spec->policy);
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, spec->channel_id);
     if (channel == nullptr) {
@@ -137,7 +137,7 @@ int32_t PluginManager::runtimeRegisterTrigger(
             "register_trigger: 通道 {} 不存在或不属于本实例",
             spec->channel_id
         );
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     const std::string delivery = svToStr(spec->delivery);
     if (!delivery.empty() && !agent::InputDelivery::known(delivery)) {
@@ -145,14 +145,14 @@ int32_t PluginManager::runtimeRegisterTrigger(
             "register_trigger: delivery 取值非法 '{}' (支持 next-turn/next-step/inject/collect)",
             delivery
         );
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (runtimeTriggers_.size() + runtimeTimers_.size() >= kMaxTriggersPerInstance) {
         err = fmt::format(
             "register_trigger: 触发器与定时器合计已达上限 {}",
             kMaxTriggersPerInstance
         );
-        return AGENTXX_RESULT_ERR_LIMIT;
+        return AGENTXX_RESULT_ERROR_LIMIT;
     }
 
     auto trigger        = std::make_shared<RuntimeTrigger>();
@@ -162,7 +162,7 @@ int32_t PluginManager::runtimeRegisterTrigger(
     std::string topicErr;
     if (!agentxx::events::naming::validateReadableTopic(topic, &topicErr)) {
         err = fmt::format("register_trigger: {}", topicErr);
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     trigger->topic      = topic;
     trigger->channelId  = spec->channel_id;
@@ -175,7 +175,7 @@ int32_t PluginManager::runtimeRegisterTrigger(
     auto registry = broadcasts();
     if (!registry) {
         err = "register_trigger: 本进程没有广播注册表";
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     ensureTopicBroadcast(trigger->topic);
     std::weak_ptr<PluginManager> weakSelf = weak_from_this();
@@ -196,7 +196,7 @@ int32_t PluginManager::runtimeRegisterTrigger(
     );
     if (trigger->subscriptionId == 0) {
         err = fmt::format("register_trigger: 订阅频道 '{}' 失败: {}", trigger->topic, subError);
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
     if (trigger->policy == AGENTXX_PLUGIN_TRIGGER_POLICY_COALESCE) {
         trigger->debounceTimer = std::make_shared<asio::steady_timer>(ioExecutor());
@@ -215,7 +215,7 @@ int32_t PluginManager::runtimeRegisterTrigger(
 
 int32_t PluginManager::runtimeUnregisterTrigger(PluginInstance* inst, int64_t triggerId) {
     if (inst == nullptr || triggerId <= 0) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto it = std::find_if(
         runtimeTriggers_.begin(),
@@ -225,7 +225,7 @@ int32_t PluginManager::runtimeUnregisterTrigger(PluginInstance* inst, int64_t tr
         }
     );
     if (it == runtimeTriggers_.end() || (*it)->owner != inst->name) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     auto trigger = *it;
     if (trigger->subscriptionId != 0) {
@@ -244,7 +244,7 @@ int32_t PluginManager::runtimeUnregisterTrigger(PluginInstance* inst, int64_t tr
 int32_t
     PluginManager::runtimeEmitEvent(PluginInstance* inst, std::string_view topic, std::string_view payload) {
     if (inst == nullptr || topic.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 插件发事件 = 向广播频道发布: 与插件自己直接 publish 同一套校验 (只能写 plugin.*)
     // 频道还没人声明时按名字补一条 (属主 = 名字里的插件), 否则这次发布会被“未声明”拒掉
@@ -255,7 +255,7 @@ int32_t
         XX_LOGW("runtime emit rejected: `{}` ({})", topic, publishError);
     }
     return rc == PLUGINXX_RESULT_OK ? AGENTXX_RESULT_OK
-                                    : AGENTXX_RESULT_ERR_FAILED;
+                                    : AGENTXX_RESULT_ERROR_FAILED;
 }
 
 void PluginManager::onTriggerEvent(int64_t triggerId, std::string_view payload) {
@@ -372,37 +372,37 @@ int32_t PluginManager::runtimeRegisterTimer(
 ) {
     if (inst == nullptr || spec == nullptr || outTimerId == nullptr) {
         err = "register_timer: 参数为空";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, spec->channel_id);
     if (channel == nullptr) {
         err = fmt::format("register_timer: 通道 {} 不存在或不属于本实例", spec->channel_id);
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     const std::string inputJson = svToStr(spec->input_json);
     if (inputJson.empty()) {
         err = "register_timer: input_json 必填 (形状同 send_input)";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 输入先解析一次: 参数写错现在就能报, 不用等到第一次触发
     if (auto parsed = agent::parseUserInputJson(inputJson); !parsed.has_value()) {
         err = fmt::format("register_timer: {}", parsed.error().message);
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (spec->first_delay_ms < 0 || spec->interval_ms < 0) {
         err = "register_timer: first_delay_ms / interval_ms 不能为负";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (runtimeTriggers_.size() + runtimeTimers_.size() >= kMaxTriggersPerInstance) {
         err = fmt::format(
             "register_timer: 触发器与定时器合计已达上限 {}",
             kMaxTriggersPerInstance
         );
-        return AGENTXX_RESULT_ERR_LIMIT;
+        return AGENTXX_RESULT_ERROR_LIMIT;
     }
     if (!ioExecutor()) {
         err = "register_timer: 本进程没有可用的 io 执行器";
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
 
     auto timer        = std::make_shared<RuntimeTimer>();
@@ -494,7 +494,7 @@ void PluginManager::fireTimer(int64_t timerId) {
 
 int32_t PluginManager::runtimeUnregisterTimer(PluginInstance* inst, int64_t timerId) {
     if (inst == nullptr || timerId <= 0) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto it = std::find_if(
         runtimeTimers_.begin(),
@@ -504,7 +504,7 @@ int32_t PluginManager::runtimeUnregisterTimer(PluginInstance* inst, int64_t time
         }
     );
     if (it == runtimeTimers_.end() || (*it)->owner != inst->name) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if ((*it)->timer) {
         (*it)->timer->cancel();

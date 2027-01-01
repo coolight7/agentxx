@@ -87,7 +87,7 @@ void setError(const PluginxxHost* host, PluginxxString* out, const char* text) {
     out->size    = size;
 }
 
-const void* queryIface(const PluginxxHost* host, const char* iid) {
+const void* queryInterface(const PluginxxHost* host, const char* iid) {
     const auto view = sv(iid);
     return host->vtable->query_interface(host, &view);
 }
@@ -190,7 +190,7 @@ struct ProbeCtx {
 /// 注册一份界面内容: 声明项 (位置/标题) + 内容 (生成函数) + 推一份文档自检
 bool registerContent(
     const PluginxxHost*         host,
-    const PluginxxUiIface*      ui,
+    const PluginxxUiInterface*      ui,
     const char*                 id,
     const char*                 slot,
     const char*                 title,
@@ -245,9 +245,9 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
         return false;
     };
     const auto* clientUi
-        = static_cast<const AgentxxClientUiIface*>(queryIface(host, AGENTXX_IFACE_CLIENT_UI));
+        = static_cast<const AgentxxClientUiInterface*>(queryInterface(host, AGENTXX_INTERFACE_CLIENT_UI));
     const auto* ui
-        = static_cast<const PluginxxUiIface*>(queryIface(host, PLUGINXX_IFACE_UI));
+        = static_cast<const PluginxxUiInterface*>(queryInterface(host, PLUGINXX_INTERFACE_UI));
     if (!ui || !ui->register_entry || !ui->register_content || !ui->push_content) {
         return fail("client start: ui table missing declarative content members");
     }
@@ -310,7 +310,7 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
     }
 
     const auto* broadcasts
-        = static_cast<const PluginxxBroadcastsIface*>(queryIface(host, PLUGINXX_IFACE_BROADCASTS)
+        = static_cast<const PluginxxBroadcastsInterface*>(queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS)
         );
     if (!broadcasts || !broadcasts->subscribe_broadcast) {
         return fail("client start: broadcasts table missing subscribe_broadcast");

@@ -1104,7 +1104,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_destroy(
 
 /// client 侧每实例上下文 (多实例约定: 原进程级 static 状态全部移入)
 struct ClientCtx : agentxx::plugin::ClientPluginBase {
-    const AgentxxClientUiIface*   ui           = nullptr;
+    const AgentxxClientUiInterface*   ui           = nullptr;
     /// Info 段落内容 (声明项 + 内容; 卸载时由主程序撤销)
     std::shared_ptr<agentxx::plugin::Content> section;
     bool                          loaded       = false;
@@ -1234,7 +1234,7 @@ extern "C" PLUGINXX_EXPORT int32_t agentxx_client_plugin_get_info(PluginxxInfo* 
 
 /// client 侧实例构造: 只查接口表 (UI 项由 create 的注册事务负责)
 static std::string codegraphClientCtor(ClientCtx& ctx) {
-    ctx.ui = agentxx::plugin::queryInterface<AgentxxClientUiIface>(ctx.host, AGENTXX_IFACE_CLIENT_UI);
+    ctx.ui = agentxx::plugin::queryInterface<AgentxxClientUiInterface>(ctx.host, AGENTXX_INTERFACE_CLIENT_UI);
     return {};
 }
 

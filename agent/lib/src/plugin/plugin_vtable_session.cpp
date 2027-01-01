@@ -692,7 +692,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_update_llm_messages(
 }
 
 // =====================================================================
-// 接口表: 会话控制 (agentxx.agent.session v8 追加; 读取须用 ifaceHas)
+// 接口表: 会话控制 (agentxx.agent.session v8 追加; 读取须用 interfaceHas)
 // =====================================================================
 
 static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_list_sessions(
@@ -915,9 +915,9 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_run_agent_session(
     });
 }
 
-static const AgentxxPluginSessionIface g_ifaceSession = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginSessionIface),
+static const AgentxxPluginSessionInterface g_interfaceSession = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginSessionInterface),
     /* get_share_store */ xx_get_share_store,
     /* add_share_store */ xx_add_share_store,
     /* get_session_work_dir */ xx_session_work_dir,
@@ -942,8 +942,8 @@ static const AgentxxPluginSessionIface g_ifaceSession = {
     /* run_agent_session */ xx_session_run_agent_session,
 };
 
-const AgentxxPluginSessionIface* vtableSessionIface() {
-    return &g_ifaceSession;
+const AgentxxPluginSessionInterface* vtableSessionInterface() {
+    return &g_interfaceSession;
 }
 
 } // namespace plugin

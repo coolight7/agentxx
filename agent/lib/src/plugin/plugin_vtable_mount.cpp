@@ -62,15 +62,15 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_mount_get(
     });
 }
 
-static const AgentxxPluginMountIface g_ifaceMount = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginMountIface),
+static const AgentxxPluginMountInterface g_interfaceMount = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginMountInterface),
     /* list */ xx_mount_list,
     /* get */ xx_mount_get,
 };
 
-const AgentxxPluginMountIface* vtableMountIface() {
-    return &g_ifaceMount;
+const AgentxxPluginMountInterface* vtableMountInterface() {
+    return &g_interfaceMount;
 }
 
 } // namespace plugin

@@ -509,14 +509,14 @@ int32_t
     ClientOverlayService::openOverlay(ClientPluginInstance* inst, const AgentxxOverlaySpec* spec) {
     if (!inst || !spec || spec->version != 1
         || !agentxx::plugin::specSizeOk<AgentxxOverlaySpec>(spec->struct_size)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!mgr_->acceptsRegistration(inst)) {
         XX_LOGW("[client_plugin] `{}` openOverlay rejected: closing or disabled", inst->name);
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (spec->kind < AGENTXX_OVERLAY_MERMAID || spec->kind > AGENTXX_OVERLAY_CUSTOM) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!mgr_->hostSupportedInterfaces().contains(
             std::string{plugin_interfaces::ClientOverlay}
@@ -524,10 +524,10 @@ int32_t
         XX_LOGW(
             "[client_plugin] open_overlay rejected: interface agentxx.client.overlay unsupported"
         );
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     if (!mgr_->uiAdapter_) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     const std::string title   = svToStr(spec->title);
     const std::string payload = svToStr(spec->payload);
@@ -536,7 +536,7 @@ int32_t
                                     : svToStr(spec->options_json);
     if (!acceptUiJsonSize(payload, "open_overlay payload", inst->name)
         || !acceptUiJsonSize(options, "open_overlay options_json", inst->name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
 
     // 非 CUSTOM 类型的 payload 不是块树，不支持绑定
@@ -552,7 +552,7 @@ int32_t
     const utilxx_base::Json parsed = parseJsonOrNull(payload);
     if (!parsed.is_object() && !parsed.is_array()) {
         XX_LOGW("[client_plugin] `{}` open_overlay: payload is not a JSON object/array", inst->name);
-        return AGENTXX_RESULT_ERR_JSON;
+        return AGENTXX_RESULT_ERROR_JSON;
     }
     UiOverlaySurface surface;
     surface.plugin      = inst->name;

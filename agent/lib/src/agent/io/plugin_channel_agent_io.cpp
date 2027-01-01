@@ -214,7 +214,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
             utilxx_base::Json payload = utilxx_base::Json::object();
             payload["phase"]          = std::string{io::genPhaseToString(delta.genPhase)};
             payload["toolName"]       = delta.toolName;
-            emit(AGENTXX_PLUGIN_CHANNEL_EVENT_GEN_STATUS, 0, {}, &payload);
+            emit(AGENTXX_PLUGIN_CHANNEL_EVENT_GENERATION_STATUS, 0, {}, &payload);
             break;
         }
         case T::TurnStart:
@@ -264,7 +264,7 @@ void PluginChannelAgentIO::onContextStats(const WireContextStats& stats) {
         {"cachedPromptTokens", stats.cachedPromptTokens},
     };
     lastTps_ = stats.tps;
-    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATS, 0, {}, &payload);
+    emit(AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATISTICS, 0, {}, &payload);
 }
 
 void PluginChannelAgentIO::onServerReady() {

@@ -258,7 +258,7 @@ ClientCall clientCall(const PluginxxHost* host, StartFn&& start) {
 
 static int32_t uiBindAction(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     std::string_view            target,
     AgentxxUiActionFn           fn,
     void*                       ud
@@ -275,7 +275,7 @@ static int32_t uiBindAction(
 
 static int32_t uiUnbindAction(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     std::string_view            target
 ) {
     if (!ui || !ui->unbind_action_handler) {
@@ -290,7 +290,7 @@ static int32_t uiUnbindAction(
 
 static int32_t uiOpenOverlay(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     const AgentxxOverlaySpec*   spec
 ) {
     if (!ui || !ui->open_overlay || !spec) {
@@ -302,7 +302,7 @@ static int32_t uiOpenOverlay(
     return call.ok() ? 0 : -1;
 }
 
-static int32_t uiCloseOverlay(const PluginxxHost* host, const AgentxxClientUiIface* ui) {
+static int32_t uiCloseOverlay(const PluginxxHost* host, const AgentxxClientUiInterface* ui) {
     if (!ui || !ui->close_overlay) {
         return -1;
     }
@@ -314,7 +314,7 @@ static int32_t uiCloseOverlay(const PluginxxHost* host, const AgentxxClientUiIfa
 
 static int32_t uiUpdateToolDecor(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const AgentxxClientUiInterface* ui,
     std::string_view            toolCallId,
     std::string_view            decorJson
 ) {
@@ -332,7 +332,7 @@ static int32_t uiUpdateToolDecor(
 /// 注册一份声明项 (界面内容的位置与参数); 返回 0 成功
 static int32_t uiRegisterUiItem(
     const PluginxxHost*         host,
-    const PluginxxUiIface*      ui,
+    const PluginxxUiInterface*      ui,
     std::string_view            id,
     std::string_view            slot,
     std::string_view            dataJson
@@ -358,7 +358,7 @@ static int32_t uiRegisterUiItem(
 /// 推一份算好的界面内容 (内容要已注册); 返回 0 成功
 static int32_t uiPushContent(
     const PluginxxHost*         host,
-    const PluginxxUiIface*      ui,
+    const PluginxxUiInterface*      ui,
     std::string_view            id,
     std::string_view            docJson
 ) {
@@ -375,7 +375,7 @@ static int32_t uiPushContent(
 
 static AgentxxTimer* timerSet(
     const PluginxxHost*            host,
-    const AgentxxClientTimerIface* table,
+    const AgentxxClientTimerInterface* table,
     const AgentxxTimerSpec*        spec
 ) {
     if (!table || !table->set_timer || !spec) {
@@ -388,7 +388,7 @@ static AgentxxTimer* timerSet(
 }
 
 static void
-    timerCancel(const PluginxxHost* host, const AgentxxClientTimerIface* table, AgentxxTimer* timer) {
+    timerCancel(const PluginxxHost* host, const AgentxxClientTimerInterface* table, AgentxxTimer* timer) {
     if (!table || !table->cancel_timer) {
         return;
     }
@@ -398,7 +398,7 @@ static void
 /// 关联区域是否可见; 未上报/非法 = 0 (与表成员的取值相同)
 static int32_t timerIsVisible(
     const PluginxxHost*            host,
-    const AgentxxClientTimerIface* table,
+    const AgentxxClientTimerInterface* table,
     std::string_view               ownerId
 ) {
     if (!table || !table->is_visible) {
@@ -413,7 +413,7 @@ static int32_t timerIsVisible(
 
 static AgentxxKeybind* keybindRegister(
     const PluginxxHost*              host,
-    const AgentxxClientKeybindIface* table,
+    const AgentxxClientKeybindInterface* table,
     const AgentxxKeybindSpec*        spec
 ) {
     if (!table || !table->register_keybind || !spec) {
@@ -427,7 +427,7 @@ static AgentxxKeybind* keybindRegister(
 
 static void keybindUnregister(
     const PluginxxHost*              host,
-    const AgentxxClientKeybindIface* table,
+    const AgentxxClientKeybindInterface* table,
     AgentxxKeybind*                  bind
 ) {
     if (!table || !table->unregister_keybind) {
@@ -438,7 +438,7 @@ static void keybindUnregister(
 
 /// 已注册快捷键列表 JSON (失败返回空串)
 static std::string
-    keybindList(const PluginxxHost* host, const AgentxxClientKeybindIface* table) {
+    keybindList(const PluginxxHost* host, const AgentxxClientKeybindInterface* table) {
     if (!table || !table->list_keybinds) {
         return {};
     }
@@ -1378,13 +1378,13 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
     // ---- 2.4 接口表: `<应用名>.net` (客户端也提供网络能力) ----
     try {
-        auto ifaceNet = agentxx::plugin::queryInterface<PluginxxNetIface>(
+        auto interfaceNet = agentxx::plugin::queryInterface<PluginxxNetInterface>(
             inst->hostView(),
-            PLUGINXX_IFACE_NET
+            PLUGINXX_INTERFACE_NET
         );
-        XX_TEST_EXPECT_TRUE(ifaceNet != nullptr);
-        if (ifaceNet) {
-            XX_TEST_EXPECT_EQ(ifaceNet->version, PLUGINXX_IFACE_NET_VERSION);
+        XX_TEST_EXPECT_TRUE(interfaceNet != nullptr);
+        if (interfaceNet) {
+            XX_TEST_EXPECT_EQ(interfaceNet->version, PLUGINXX_INTERFACE_NET_VERSION);
 
             // 表入口是异步操作约定: 提交后结果经完成回调交回 (client io 线程)
             struct WaitDone {
@@ -1401,7 +1401,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     = agentxx::plugin::PluginStringView::from(argsText, std::strlen(argsText));
                 int64_t        requestId = 0;
                 PluginxxString err{};
-                auto*          handle   = ifaceNet->call(
+                auto*          handle   = interfaceNet->call(
                     inst->hostView(),
                     &opSv,
                     &argsSv,
@@ -1456,7 +1456,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 PluginxxStringView argsSv = agentxx::plugin::PluginStringView::from("{}", 2);
                 PluginxxString     err{};
                 int64_t            requestId = 0;
-                auto*              handle    = ifaceNet->call(
+                auto*              handle    = interfaceNet->call(
                     inst->hostView(),
                     &opSv,
                     &argsSv,
@@ -1474,8 +1474,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             // cancel 不存在的请求: 参数层给出 NOT_FOUND
             {
                 PluginxxString out{};
-                XX_TEST_EXPECT_EQ(ifaceNet->cancel(inst->hostView(), 999999, &out),
-                                  PLUGINXX_RESULT_ERR_NOT_FOUND);
+                XX_TEST_EXPECT_EQ(interfaceNet->cancel(inst->hostView(), 999999, &out),
+                                  PLUGINXX_RESULT_ERROR_NOT_FOUND);
                 if (out.data) {
                     agentxx::plugin::PluginString::free(inst->hostView(), &out);
                 }
@@ -1491,22 +1491,22 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
     // ---- 2.5 接口表: agentxx.client.self get_language / set_language ----
     try {
-        auto ifaceSelf = agentxx::plugin::queryInterface<AgentxxClientSelfIface>(
+        auto interfaceSelf = agentxx::plugin::queryInterface<AgentxxClientSelfInterface>(
             inst->hostView(),
-            AGENTXX_IFACE_CLIENT_SELF
+            AGENTXX_INTERFACE_CLIENT_SELF
         );
-        XX_TEST_EXPECT_TRUE(ifaceSelf != nullptr);
-        if (ifaceSelf) {
-            XX_TEST_EXPECT_EQ(ifaceSelf->version, AGENTXX_IFACE_CLIENT_SELF_VERSION);
+        XX_TEST_EXPECT_TRUE(interfaceSelf != nullptr);
+        if (interfaceSelf) {
+            XX_TEST_EXPECT_EQ(interfaceSelf->version, AGENTXX_INTERFACE_CLIENT_SELF_VERSION);
             auto host  = inst->hostView();
             auto getLanguage = [&]() {
                 return clientCall(host, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifaceSelf->get_language(host, cb, ud, err);
+                    return interfaceSelf->get_language(host, cb, ud, err);
                 });
             };            auto setLanguage = [&](std::string_view lang) {
                 auto sv = agentxx::plugin::PluginStringView::from(lang.data(), lang.size());
                 return clientCall(host, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifaceSelf->set_language(host, &sv, cb, ud, err);
+                    return interfaceSelf->set_language(host, &sv, cb, ud, err);
                 });
             };
             // 默认语言为 "en"
@@ -1642,7 +1642,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     try {
         // 通用能力表在 client 侧同样可查 (双端插件的 client 入口也能注册能力)
         XX_TEST_EXPECT_TRUE(
-            agentxx::plugin::ClientIfaces::query(inst->hostView()).capabilities != nullptr
+            agentxx::plugin::ClientInterfaces::query(inst->hostView()).capabilities != nullptr
         );
         // client 入口登记的 `example.demo`: 插件写短名, 主程序补 `plugin.<插件 id>.`
         XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
@@ -1658,7 +1658,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_EQ(demoCall.status, PLUGINXX_OPERATOR_OK);
         XX_TEST_EXPECT_TRUE(demoCall.payload.find("example_plugin") != std::string::npos);
 
-        const auto wire = agentxx::plugin::ClientIfaces::query(inst->hostView()).wire;
+        const auto wire = agentxx::plugin::ClientInterfaces::query(inst->hostView()).wire;
         XX_TEST_EXPECT_TRUE(wire != nullptr && wire->send_plugin_data != nullptr);
         auto host = inst->hostView();
         // 主题写全名: `agentxx.client.plugin.<本实例插件名>.<事件>`
@@ -1828,7 +1828,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             ++(*static_cast<std::atomic<int>*>(ud));
         };
         const auto broadcasts8
-            = agentxx::plugin::ClientIfaces::query(inst2->hostView()).broadcasts;
+            = agentxx::plugin::ClientInterfaces::query(inst2->hostView()).broadcasts;
         XX_TEST_EXPECT_TRUE(
             broadcasts8 != nullptr && broadcasts8->subscribe_broadcast != nullptr
         );
@@ -1938,7 +1938,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         if (instCfg) {
             XX_TEST_EXPECT_EQ(instCfg->args.value("client_key", std::string{}), "client_val");
             // agentxx.client.self 接口表 get_plugin_args 返回实例 args
-            const auto self9 = agentxx::plugin::ClientIfaces::query(instCfg->hostView()).self;
+            const auto self9 = agentxx::plugin::ClientInterfaces::query(instCfg->hostView()).self;
             XX_TEST_EXPECT_TRUE(self9 != nullptr && self9->get_plugin_args != nullptr);
             if (self9 && self9->get_plugin_args) {
                 const auto args = clientCall(
@@ -2111,7 +2111,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         // 拷贝真实可加载的示例库, manifest 声明本主程序不支持的必选接口
         auto gateDir
             = fs::temp_directory_path()
-              / ("agentxx_iface_gate_"
+              / ("agentxx_interface_gate_"
                  + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::error_code ec;
         fs::create_directories(gateDir, ec);
@@ -2134,7 +2134,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         if (copied) {
             {
                 std::ofstream f(gateDir / "plugin.yaml", std::ios::binary | std::ios::trunc);
-                f << "name: gate_missing_iface\nentry: libexample_plugin.so\ndepends:\n"
+                f << "name: gate_missing_interface\nentry: libexample_plugin.so\ndepends:\n"
                      "interfaces:\n  require:\n    - agentxx.client.panel\n    - vendor.nonexistent\n";
             }
             size_t skippedBefore = mgr->skippedPlugins().size();
@@ -2156,7 +2156,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             //      READY payload 携带接口清单
             {
                 std::ofstream f(gateDir / "plugin.yaml", std::ios::binary | std::ios::trunc);
-                f << "name: gate_ok_iface\nentry: libexample_plugin.so\ndepends:\n"
+                f << "name: gate_ok_interface\nentry: libexample_plugin.so\ndepends:\n"
                      "interfaces:\n  require:\n    - agentxx.client.command\n"
                      "    - agentxx.client.msg_decor\n"
                      "  optional:\n    - agentxx.client.toast\n";
@@ -2184,7 +2184,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     }
                 };
                 const auto broadcasts11
-                    = agentxx::plugin::ClientIfaces::query(okInst->hostView()).broadcasts;
+                    = agentxx::plugin::ClientInterfaces::query(okInst->hostView()).broadcasts;
                 auto sub = broadcasts11
                                ? agentxx::test::subscribeBroadcastWait(
                                      okInst->hostView(),
@@ -2226,7 +2226,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         {
             auto sidesDir
                 = fs::temp_directory_path()
-                  / ("agentxx_iface_sides_"
+                  / ("agentxx_interface_sides_"
                      + std::to_string(
                          std::chrono::steady_clock::now().time_since_epoch().count()
                      ));
@@ -2278,7 +2278,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             if (pluginDirReady(mathPath)) {
                 auto mathSidesDir
                     = fs::temp_directory_path()
-                      / ("agentxx_iface_sides_math_"
+                      / ("agentxx_interface_sides_math_"
                          + std::to_string(
                              std::chrono::steady_clock::now().time_since_epoch().count()
                          ));
@@ -3473,7 +3473,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto exInst = co_await mgr->loadNativeAsync(exPath);
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
-            const auto ui = agentxx::plugin::ClientIfaces::query(exInst->hostView()).clientUi;
+            const auto ui = agentxx::plugin::ClientInterfaces::query(exInst->hostView()).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->bind_action_handler != nullptr);
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->unbind_action_handler != nullptr);
             if (ui && ui->bind_action_handler && ui->unbind_action_handler) {
@@ -3613,7 +3613,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto exInst = co_await mgr->loadNativeAsync(exPath);
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
-            const auto ui = agentxx::plugin::ClientIfaces::query(exInst->hostView()).clientUi;
+            const auto ui = agentxx::plugin::ClientInterfaces::query(exInst->hostView()).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->open_overlay != nullptr);
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->close_overlay != nullptr);
             if (ui && ui->open_overlay && ui->close_overlay) {
@@ -3665,7 +3665,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
                 SdkProbe sdk;
                 sdk.host            = exInst->hostView();
-                sdk.iface           = agentxx::plugin::ClientIfaces::query(exInst->hostView());
+                sdk.iface           = agentxx::plugin::ClientInterfaces::query(exInst->hostView());
                 const int beforeSdk = adapter->overlayOpenCount();
 
                 XX_TEST_EXPECT_EQ(
@@ -4170,7 +4170,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             // 装饰 (update_tool_decor) 优先, 但缺某一项时回落注册项 (不是清空)
             {
                 std::string decorJson = R"({"title":"ReadDecor"})";
-                auto        ui = agentxx::plugin::ClientIfaces::query(fsInst->hostView()).clientUi;
+                auto        ui = agentxx::plugin::ClientInterfaces::query(fsInst->hostView()).clientUi;
                 XX_TEST_EXPECT_TRUE(ui != nullptr && ui->update_tool_decor != nullptr);
                 if (ui && ui->update_tool_decor) {
                     XX_TEST_EXPECT_EQ(
@@ -4257,7 +4257,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto first  = co_await mgr->loadNativeAsync(fsPath);
         XX_TEST_EXPECT_TRUE(first != nullptr);
         if (first) {
-            const auto ui = agentxx::plugin::ClientIfaces::query(first->hostView()).clientUi;
+            const auto ui = agentxx::plugin::ClientInterfaces::query(first->hostView()).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->bind_action_handler != nullptr);
             if (ui && ui->bind_action_handler) {
                 auto secSv = agentxx::plugin::PluginStringView::fromCstr("gen_sec");
@@ -4289,7 +4289,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     co_await drainPlugin(mgr, "agentxx_filesystem");
                     XX_TEST_EXPECT_EQ(hits.load(), 1);
                     // 新实例重新绑定后, 新代次点击正常派发
-                    const auto ui2 = agentxx::plugin::ClientIfaces::query(second->hostView()).clientUi;
+                    const auto ui2 = agentxx::plugin::ClientInterfaces::query(second->hostView()).clientUi;
                     XX_TEST_EXPECT_TRUE(ui2 != nullptr && ui2->bind_action_handler != nullptr);
                     if (ui2 && ui2->bind_action_handler) {
                         XX_TEST_EXPECT_EQ(
@@ -4610,9 +4610,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
             // 控制块视图地址保持稳定; 接口表本身是进程级静态只读, 查询仍可用
             XX_TEST_EXPECT_TRUE(oldHost->vtable != nullptr);
-            auto ui = agentxx::plugin::queryInterface<PluginxxUiIface>(
+            auto ui = agentxx::plugin::queryInterface<PluginxxUiInterface>(
                 oldHost,
-                PLUGINXX_IFACE_UI
+                PLUGINXX_INTERFACE_UI
             );
             XX_TEST_EXPECT_TRUE(ui != nullptr);
             if (ui) {
@@ -5292,7 +5292,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         agentxx::client::TuiPluginAdapter tuiAdapter{
             std::weak_ptr<agentxx::client::TUIClientAgentIO>{}
         };
-        const auto tuiIfaces = tuiAdapter.supportedInterfaces();
+        const auto tuiInterfaces = tuiAdapter.supportedInterfaces();
 
         // 29.1 表整体 + 全部已实现子能力 (第三方插件按表名声明时同样不再误报)
         const std::string_view tuiUiInterfaces[] = {
@@ -5308,16 +5308,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             pi::ClientTimer,
             pi::ClientKeybind,
         };
-        for (auto ifaceName : tuiUiInterfaces) {
-            XX_TEST_EXPECT_TRUE(tuiIfaces.contains(std::string{ifaceName}));
+        for (auto interfaceName : tuiUiInterfaces) {
+            XX_TEST_EXPECT_TRUE(tuiInterfaces.contains(std::string{interfaceName}));
         }
         // 完整客户端界面集 (plugin_interfaces 里的一份清单, FFI 门面也用它):
         // 表整体、声明式界面表与全部细粒度能力都在内
         {
             const auto fullSet = agentxx::plugin::clientUiFullInterfaceSet();
-            XX_TEST_EXPECT_EQ(tuiIfaces.size(), fullSet.size());
+            XX_TEST_EXPECT_EQ(tuiInterfaces.size(), fullSet.size());
             for (const auto& name : fullSet) {
-                XX_TEST_EXPECT_TRUE(tuiIfaces.contains(name));
+                XX_TEST_EXPECT_TRUE(tuiInterfaces.contains(name));
             }
             XX_TEST_EXPECT_TRUE(fullSet.contains(std::string{pi::ClientDeclarativeUi}));
             XX_TEST_EXPECT_TRUE(fullSet.contains(std::string{pi::ClientLayout}));
@@ -5363,7 +5363,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 const auto declared
                     = agentxx::plugin::parsePluginDeclaredSides(declSides, pluginName);
                 XX_TEST_EXPECT_TRUE(declared.declared && (declared.agent || declared.client));
-                auto check = agentxx::plugin::checkInterfacesForSide(decl, tuiIfaces, false);
+                auto check = agentxx::plugin::checkInterfacesForSide(decl, tuiInterfaces, false);
                 if (!check.satisfied || !check.missingOptional.empty()) {
                     std::string missing;
                     for (const auto& n : check.missingRequired) {
@@ -5397,15 +5397,15 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrT->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instT = co_await mgrT->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(instT != nullptr);
-        auto ifaceTimer = agentxx::plugin::queryInterface<AgentxxClientTimerIface>(
+        auto interfaceTimer = agentxx::plugin::queryInterface<AgentxxClientTimerInterface>(
             instT->hostView(),
-            AGENTXX_IFACE_CLIENT_TIMER
+            AGENTXX_INTERFACE_CLIENT_TIMER
         );
-        XX_TEST_EXPECT_TRUE(ifaceTimer != nullptr);
-        if (instT && ifaceTimer) {
-            XX_TEST_EXPECT_EQ(ifaceTimer->version, AGENTXX_IFACE_CLIENT_TIMER_VERSION);
-            XX_TEST_EXPECT_TRUE(ifaceTimer->set_timer != nullptr);
-            XX_TEST_EXPECT_TRUE(ifaceTimer->cancel_timer != nullptr);
+        XX_TEST_EXPECT_TRUE(interfaceTimer != nullptr);
+        if (instT && interfaceTimer) {
+            XX_TEST_EXPECT_EQ(interfaceTimer->version, AGENTXX_INTERFACE_CLIENT_TIMER_VERSION);
+            XX_TEST_EXPECT_TRUE(interfaceTimer->set_timer != nullptr);
+            XX_TEST_EXPECT_TRUE(interfaceTimer->cancel_timer != nullptr);
 
             struct Counter {
                 int ticks = 0;
@@ -5429,10 +5429,10 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             {
                 auto bad    = makeSpec(60, 0, false);
                 bad.version = 2;
-                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), ifaceTimer, &bad) == nullptr);
+                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), interfaceTimer, &bad) == nullptr);
                 bad.version  = 1;
                 bad.on_timer = nullptr;
-                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), ifaceTimer, &bad) == nullptr);
+                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), interfaceTimer, &bad) == nullptr);
             }
 
             // 30.2 一次性定时器: 触发恰好一次 (间隔低于下限时按 50ms 处理)
@@ -5440,7 +5440,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             {
                 counter.ticks = 0;
                 auto  spec    = makeSpec(10, 0, false);
-                auto* oneShot = timerSet(instT->hostView(), ifaceTimer, &spec);
+                auto* oneShot = timerSet(instT->hostView(), interfaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(oneShot != nullptr);
                 XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
                     return counter.ticks >= 1;
@@ -5449,14 +5449,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
                     return counter.ticks != 1;
                 }, 150));                                             // 不再触发
-                timerCancel(instT->hostView(), ifaceTimer, oneShot); // 已结束: 幂等
+                timerCancel(instT->hostView(), interfaceTimer, oneShot); // 已结束: 幂等
             }
 
             // 30.3 周期定时器: repeat 次数上限到达后自动停止
             {
                 counter.ticks  = 0;
                 auto  spec     = makeSpec(50, 3, false);
-                auto* periodic = timerSet(instT->hostView(), ifaceTimer, &spec);
+                auto* periodic = timerSet(instT->hostView(), interfaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(periodic != nullptr);
                 XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
                     return counter.ticks >= 3;
@@ -5469,10 +5469,10 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
             // 30.4 区域可见性门控 (is_visible + pause_when_hidden)
             {
-                XX_TEST_EXPECT_EQ(timerIsVisible(instT->hostView(), ifaceTimer, "example_plugin.panel"), 0);
+                XX_TEST_EXPECT_EQ(timerIsVisible(instT->hostView(), interfaceTimer, "example_plugin.panel"), 0);
                 counter.ticks = 0;
                 auto  spec    = makeSpec(50, 0, true); // 不可见 → 跳过回调 (计时继续)
-                auto* hidden  = timerSet(instT->hostView(), ifaceTimer, &spec);
+                auto* hidden  = timerSet(instT->hostView(), interfaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(hidden != nullptr);
                 // 不可见期间等满一个窗口, 计数仍为 0
                 XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
@@ -5480,7 +5480,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }, 160));
 
                 mgrT->reportRegionVisible("example_plugin.panel", true);
-                XX_TEST_EXPECT_EQ(timerIsVisible(instT->hostView(), ifaceTimer, "example_plugin.panel"), 1);
+                XX_TEST_EXPECT_EQ(timerIsVisible(instT->hostView(), interfaceTimer, "example_plugin.panel"), 1);
                 XX_TEST_EXPECT_TRUE(mgrT->isRegionVisible("example_plugin.panel"));
                 // 可见性变化不影响已在计时的一次性定时器: 它会在下一次到期时回调
                 counter.ticks = 0;
@@ -5494,10 +5494,10 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 // 不可见时取消 (cancel_timer 任何时候都有效)
                 counter.ticks  = 0;
                 auto  spec2    = makeSpec(50, 5, false);
-                auto* cancelMe = timerSet(instT->hostView(), ifaceTimer, &spec2);
+                auto* cancelMe = timerSet(instT->hostView(), interfaceTimer, &spec2);
                 XX_TEST_EXPECT_TRUE(cancelMe != nullptr);
-                timerCancel(instT->hostView(), ifaceTimer, cancelMe);
-                timerCancel(instT->hostView(), ifaceTimer, cancelMe); // 重复取消幂等
+                timerCancel(instT->hostView(), interfaceTimer, cancelMe);
+                timerCancel(instT->hostView(), interfaceTimer, cancelMe); // 重复取消幂等
                 XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
                     return counter.ticks != 0;
                 }, 200)); // 取消后不再回调
@@ -5508,11 +5508,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 mgrT->setAnimationEnabled(false);
                 XX_TEST_EXPECT_FALSE(mgrT->animationEnabled());
                 auto spec = makeSpec(50, 0, false);
-                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), ifaceTimer, &spec) == nullptr);
+                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), interfaceTimer, &spec) == nullptr);
                 mgrT->setAnimationEnabled(true);
-                auto ok = timerSet(instT->hostView(), ifaceTimer, &spec);
+                auto ok = timerSet(instT->hostView(), interfaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(ok != nullptr);
-                timerCancel(instT->hostView(), ifaceTimer, ok);
+                timerCancel(instT->hostView(), interfaceTimer, ok);
             }
 
             // 30.6 单实例数量上限 (超出返回 NULL, 插件自行降级)
@@ -5520,16 +5520,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 std::vector<AgentxxTimer*> timers;
                 for (size_t i = 0; i < 8; ++i) {
                     auto  spec = makeSpec(1000, 0, false);
-                    auto* t    = timerSet(instT->hostView(), ifaceTimer, &spec);
+                    auto* t    = timerSet(instT->hostView(), interfaceTimer, &spec);
                     if (t) {
                         timers.push_back(t);
                     }
                 }
                 XX_TEST_EXPECT_EQ(timers.size(), size_t{8});
                 auto spec = makeSpec(1000, 0, false);
-                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), ifaceTimer, &spec) == nullptr);
+                XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), interfaceTimer, &spec) == nullptr);
                 for (auto* t : timers) {
-                    timerCancel(instT->hostView(), ifaceTimer, t);
+                    timerCancel(instT->hostView(), interfaceTimer, t);
                 }
             }
 
@@ -5537,7 +5537,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             {
                 counter.ticks = 0;
                 auto  spec    = makeSpec(50, 100, false);
-                auto* live    = timerSet(instT->hostView(), ifaceTimer, &spec);
+                auto* live    = timerSet(instT->hostView(), interfaceTimer, &spec);
                 XX_TEST_EXPECT_TRUE(live != nullptr);
                 XX_TEST_EXPECT_TRUE(co_await mgrT->unloadAsync("example_plugin"));
                 XX_TEST_EXPECT_EQ(instT->timers.size(), size_t{0});
@@ -5561,13 +5561,13 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrK->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instK = co_await mgrK->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(instK != nullptr);
-        auto ifaceKey = agentxx::plugin::queryInterface<AgentxxClientKeybindIface>(
+        auto interfaceKey = agentxx::plugin::queryInterface<AgentxxClientKeybindInterface>(
             instK->hostView(),
-            AGENTXX_IFACE_CLIENT_KEYBIND
+            AGENTXX_INTERFACE_CLIENT_KEYBIND
         );
-        XX_TEST_EXPECT_TRUE(ifaceKey != nullptr);
-        if (instK && ifaceKey) {
-            XX_TEST_EXPECT_EQ(ifaceKey->version, AGENTXX_IFACE_CLIENT_KEYBIND_VERSION);
+        XX_TEST_EXPECT_TRUE(interfaceKey != nullptr);
+        if (instK && interfaceKey) {
+            XX_TEST_EXPECT_EQ(interfaceKey->version, AGENTXX_INTERFACE_CLIENT_KEYBIND_VERSION);
 
             struct KeyCounter {
                 int hits = 0;
@@ -5616,7 +5616,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             // 31.2 注册/查询/派发/注销
             {
                 auto  spec = makeSpec("ctrl+alt+k", "test keybind");
-                auto* bind = keybindRegister(instK->hostView(), ifaceKey, &spec);
+                auto* bind = keybindRegister(instK->hostView(), interfaceKey, &spec);
                 XX_TEST_EXPECT_TRUE(bind != nullptr);
                 XX_TEST_EXPECT_TRUE(mgrK->hasKeybind("ctrl+alt+k"));
                 XX_TEST_EXPECT_FALSE(mgrK->hasKeybind("ctrl+alt+j"));
@@ -5631,7 +5631,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
                 // list_keybinds 表接口 (JSON)
                 {
-                    const std::string json = keybindList(instK->hostView(), ifaceKey);
+                    const std::string json = keybindList(instK->hostView(), interfaceKey);
                     XX_TEST_EXPECT_TRUE(!json.empty());
                     XX_TEST_EXPECT_TRUE(json.find("ctrl+alt+k") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(json.find("example_plugin") != std::string::npos);
@@ -5639,7 +5639,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 // 冲突: 同键位重复注册 (同实例或跨实例) 一律拒绝
                 auto dup = makeSpec("ctrl+alt+k", "dup");
                 XX_TEST_EXPECT_TRUE(
-                    keybindRegister(instK->hostView(), ifaceKey, &dup) == nullptr
+                    keybindRegister(instK->hostView(), interfaceKey, &dup) == nullptr
                 );
 
                 keyCounter.hits = 0;
@@ -5654,32 +5654,32 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     return keyCounter.hits != 1;
                 }, 150));
 
-                keybindUnregister(instK->hostView(), ifaceKey, bind);
+                keybindUnregister(instK->hostView(), interfaceKey, bind);
                 XX_TEST_EXPECT_FALSE(mgrK->hasKeybind("ctrl+alt+k"));
                 XX_TEST_EXPECT_EQ(mgrK->keybinds().size(), size_t{0});
                 mgrK->postKeybindInvocation("ctrl+alt+k");
                 XX_TEST_EXPECT_FALSE(co_await waitUntil([&] {
                     return keyCounter.hits != 1;
                 }, 150));                                              // 已注销: 不再回调
-                keybindUnregister(instK->hostView(), ifaceKey, bind);  // 重复注销幂等
+                keybindUnregister(instK->hostView(), interfaceKey, bind);  // 重复注销幂等
             }
 
             // 31.3 非法键位注册被拒绝
             {
                 auto bad = makeSpec("q", "no modifier");
                 XX_TEST_EXPECT_TRUE(
-                    keybindRegister(instK->hostView(), ifaceKey, &bad) == nullptr
+                    keybindRegister(instK->hostView(), interfaceKey, &bad) == nullptr
                 );
                 auto bad2 = makeSpec("ctrl+nosuchkey", "bad key");
                 XX_TEST_EXPECT_TRUE(
-                    keybindRegister(instK->hostView(), ifaceKey, &bad2) == nullptr
+                    keybindRegister(instK->hostView(), interfaceKey, &bad2) == nullptr
                 );
             }
 
             // 31.4 卸载: 注册表移除 (按键不再派发)
             {
                 auto  spec = makeSpec("ctrl+shift+p", "unload case");
-                auto* bind = keybindRegister(instK->hostView(), ifaceKey, &spec);
+                auto* bind = keybindRegister(instK->hostView(), interfaceKey, &spec);
                 XX_TEST_EXPECT_TRUE(bind != nullptr);
                 XX_TEST_EXPECT_TRUE(mgrK->hasKeybind("ctrl+shift+p"));
                 keyCounter.hits = 0;
@@ -5791,12 +5791,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrCap->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instCap = co_await mgrCap->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(instCap != nullptr);
-        auto* ifaceUi = agentxx::plugin::queryInterface<PluginxxUiIface>(
+        auto* interfaceUi = agentxx::plugin::queryInterface<PluginxxUiInterface>(
             instCap->hostView(),
-            PLUGINXX_IFACE_UI
+            PLUGINXX_INTERFACE_UI
         );
-        XX_TEST_EXPECT_TRUE(ifaceUi != nullptr);
-        if (instCap && ifaceUi) {
+        XX_TEST_EXPECT_TRUE(interfaceUi != nullptr);
+        if (instCap && interfaceUi) {
             // 超大内容: 单条 JSON 超过 1 MiB (主程序在入口处直接拒绝, 不解析不落快照)
             const std::string huge = std::string{"{\"items\":[{\"kind\":\"text\",\"text\":\""}
                                      + std::string(1024 * 1024 + 64, 'x') + "\"}]}";
@@ -5812,7 +5812,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
             // 正常大小先推一次: 后续"拒绝"要与这次的内容对比
             const std::string small{R"({"blocks":[{"kind":"text","text":"ok"}]})"};
-            XX_TEST_EXPECT_EQ(uiPushContent(instCap->hostView(), ifaceUi, panelId, small), 0);
+            XX_TEST_EXPECT_EQ(uiPushContent(instCap->hostView(), interfaceUi, panelId, small), 0);
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
                 auto snap = mgrCap->uiContentSnapshot();
                 if (!snap) {
@@ -5822,7 +5822,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 return c != nullptr && c->json == small;
             }));
 
-            XX_TEST_EXPECT_TRUE(uiPushContent(instCap->hostView(), ifaceUi, panelId, huge) != 0);
+            XX_TEST_EXPECT_TRUE(uiPushContent(instCap->hostView(), interfaceUi, panelId, huge) != 0);
 
             // 内容保持为上一次成功推送 (拒绝不留半截状态)
             {
@@ -5884,11 +5884,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 if (!instC) {
                     co_return;
                 }
-                auto* ifaceTimerC = agentxx::plugin::queryInterface<AgentxxClientTimerIface>(
+                auto* interfaceTimerC = agentxx::plugin::queryInterface<AgentxxClientTimerInterface>(
                     instC->hostView(),
-                    AGENTXX_IFACE_CLIENT_TIMER
+                    AGENTXX_INTERFACE_CLIENT_TIMER
                 );
-                if (ifaceTimerC == nullptr) {
+                if (interfaceTimerC == nullptr) {
                     co_return;
                 }
                 // 周期定时器 (interval=50ms): 第一次回调占住插件执行线程 370ms ——
@@ -5917,7 +5917,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     }
                 };
                 periodic.user_data = &probe;
-                (void)timerSet(instC->hostView(), ifaceTimerC, &periodic);
+                (void)timerSet(instC->hostView(), interfaceTimerC, &periodic);
                 loaded.store(true);
             }),
             asio::detached
@@ -6493,7 +6493,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 bad.type = PluginxxStringView{badType.data(), badType.size()};
                 XX_TEST_EXPECT_EQ(
                     mgrUi->registerUiEntry(instGen.get(), &bad),
-                    PLUGINXX_RESULT_ERR_NOT_DECLARED
+                    PLUGINXX_RESULT_ERROR_NOT_DECLARED
                 );
             }
 
@@ -7070,7 +7070,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 other.id = PluginxxStringView{otherId.data(), otherId.size()};
                 XX_TEST_EXPECT_EQ(
                     mgrUi->defineUiSlot(instGen.get(), &other),
-                    PLUGINXX_RESULT_ERR_PERMISSION
+                    PLUGINXX_RESULT_ERROR_PERMISSION
                 );
 
                 XX_TEST_EXPECT_TRUE(co_await mgrUi->disable("example_plugin"));
@@ -7996,7 +7996,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto exInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
-            const auto ui     = agentxx::plugin::ClientIfaces::query(exInst->hostView()).clientUi;
+            const auto ui     = agentxx::plugin::ClientInterfaces::query(exInst->hostView()).clientUi;
             auto       exHost = exInst->hostView();
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->open_overlay != nullptr);
             if (ui && ui->open_overlay) {
@@ -8122,7 +8122,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(decorInst != nullptr);
         if (decorInst) {
             auto       decorHost = decorInst->hostView();
-            const auto ui        = agentxx::plugin::ClientIfaces::query(decorHost).clientUi;
+            const auto ui        = agentxx::plugin::ClientInterfaces::query(decorHost).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->update_tool_decor != nullptr);
             if (ui && ui->update_tool_decor) {
                 const std::string vol   = "plugin.example_plugin.volume";
@@ -8554,7 +8554,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(sessInst != nullptr);
         if (sessInst) {
             auto       sessHost = sessInst->hostView();
-            const auto ui       = agentxx::plugin::ClientIfaces::query(sessHost).clientUi;
+            const auto ui       = agentxx::plugin::ClientInterfaces::query(sessHost).clientUi;
             const std::string sessPayload = R"JSON({
                 "broadcasts": { "sess": "agentxx.session.id" },
                 "blocks": [ { "kind": "Text", "text": { "var": "sess" } } ]
@@ -8600,7 +8600,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(themeInst != nullptr);
         if (themeInst) {
             auto       themeHost = themeInst->hostView();
-            const auto themeUi   = agentxx::plugin::ClientIfaces::query(themeHost).clientUi;
+            const auto themeUi   = agentxx::plugin::ClientInterfaces::query(themeHost).clientUi;
             const std::string themePayload = R"JSON({
                 "broadcasts": {
                     "model": "agentxx.model.name",

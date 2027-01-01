@@ -65,9 +65,9 @@ using ChatbotNetEventHandler = void(PLUGINXX_CALL*)(const PluginxxStringView*, v
 /// 网络入口 (主程序给的几个句柄 + 几个直白方法)
 struct ChatbotNet {
     const PluginxxHost*            host       = nullptr;
-    const PluginxxNetIface*        net        = nullptr;
-    const PluginxxSchedulerIface*  scheduler  = nullptr;
-    const PluginxxBroadcastsIface* broadcasts = nullptr;
+    const PluginxxNetInterface*        net        = nullptr;
+    const PluginxxSchedulerInterface*  scheduler  = nullptr;
+    const PluginxxBroadcastsInterface* broadcasts = nullptr;
     /// 本插件的网络事件频道 `plugin.<插件 id>.net` (插件入口填)
     std::string eventTopic;
 

@@ -11,20 +11,20 @@
 
 ### 20.1 规则变更: 采样点改字节, 累计拆成两条路径
 
-- 采样点单位从 token 改成**累计内容字节** (`AGENTXX_TUI_CTX_POINTS=20M,100M,200M,1G,2G`,
+- 采样点单位从 token 改成**累计内容字节** (`AGENTXX_TUI_CONTEXT_POINTS=20M,100M,200M,1G,2G`,
   支持 K/M/G); 采样点名字带 `b` 后缀 (`ctx20mb` / `ctx2gb`), 与旧批次 `ctx2m` (2M token) 区分。
-- 累计方式默认 `history`: 真实轮次先累积 `AGENTXX_TUI_CTX_REAL_BYTES` (默认 2 MB),
+- 累计方式默认 `history`: 真实轮次先累积 `AGENTXX_TUI_CONTEXT_REAL_BYTES` (默认 2 MB),
   其余按差额**注入展示历史** (调 `Session::appendViewMessage`, 与真实轮次同一条内存/写入数据库
   路径, 每 1024 条 flush 一次), 注入后让客户端重新尾窗同步 (`historyTail=100`)。
   - 原因: 真实轮次地板约 140 ms/轮、本次实测 8.6 KB/980 ms 一轮 —— 单条 8 KB 跑到 2 GB
     要 24 万轮 (≈ 65 小时); 而把单条消息放大到 256 KB 会让 400 条窗口直接 100 MB
     (窗口按**条数**淘汰)。
-  - `AGENTXX_TUI_CTX_MODE=turns` 可退回纯真实轮次 (只适合小型采样点)。
+  - `AGENTXX_TUI_CONTEXT_MODE=turns` 可退回纯真实轮次 (只适合小型采样点)。
   - 已否决的提速办法: 一轮注入多条 `next-step` 消息 —— 没赶上本轮 modelcall 边界的输入会被
     `rolloverLeftoverNextStepInputs` 合并成一条 `source=event:pending-rollover` 的 event
     输入, 展示行变成 57 KB 的合并行 (窗口 12~15 MB), 吞吐也只有 67 ms/条。
 - 同一套驱动与采样点另有**仅 server 形态** (`resource_server_longctx`): 服务端侧创建的内容相同,
-  客户端只作协议端点、不启动 FTXUI、不加载客户端插件, 环境变量前缀换成 `AGENTXX_SRV_CTX_`。
+  客户端只作协议端点、不启动 FTXUI、不加载客户端插件, 环境变量前缀换成 `AGENTXX_SRV_CONTEXT_`。
   两个形态同档位的 RSS 差值就是界面线程 + 客户端插件 + 渲染缓存的代价。
 
 ### 20.2 结果 (两次运行, 同参数)
@@ -297,5 +297,5 @@ set MIMALLOC_PAGE_COMMIT_ON_DEMAND=1
 agentxx_benchmark.exe resource_tui_longctx
 
 :: 单点验证 (约 3.5 min)
-set AGENTXX_TUI_CTX_POINTS=20M
+set AGENTXX_TUI_CONTEXT_POINTS=20M
 ```

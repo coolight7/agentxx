@@ -301,9 +301,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeRegisterTool(
     PluginxxString* error_out
 );
 
-const PluginxxSchedulerIface g_fakeScheduler = {
-    /* version */ PLUGINXX_IFACE_SCHEDULER_VERSION,
-    /* struct_size */ sizeof(PluginxxSchedulerIface),
+const PluginxxSchedulerInterface g_fakeScheduler = {
+    /* version */ PLUGINXX_INTERFACE_SCHEDULER_VERSION,
+    /* struct_size */ sizeof(PluginxxSchedulerInterface),
     /* is_io_thread */ fakeIsIoThread,
     /* sleep */ fakeSleep,
     /* offload */ fakeOffload,
@@ -311,21 +311,21 @@ const PluginxxSchedulerIface g_fakeScheduler = {
     /* cancel_driver */ fakeCancelDriver,
 };
 
-const PluginxxCancelIface g_fakeCancel = {
-    /* version */ PLUGINXX_IFACE_CANCEL_VERSION,
-    /* struct_size */ sizeof(PluginxxCancelIface),
+const PluginxxCancelInterface g_fakeCancel = {
+    /* version */ PLUGINXX_INTERFACE_CANCEL_VERSION,
+    /* struct_size */ sizeof(PluginxxCancelInterface),
     /* op_cancel */ fakeOpCancel,
 };
 
-const PluginxxLogIface g_fakeLog = {
-    /* version */ PLUGINXX_IFACE_LOG_VERSION,
-    /* struct_size */ sizeof(PluginxxLogIface),
+const PluginxxLogInterface g_fakeLog = {
+    /* version */ PLUGINXX_INTERFACE_LOG_VERSION,
+    /* struct_size */ sizeof(PluginxxLogInterface),
     /* log */ fakeLog,
 };
 
-const AgentxxPluginToolsIface g_fakeTools = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginToolsIface),
+const AgentxxPluginToolsInterface g_fakeTools = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginToolsInterface),
     /* register_tool */ fakeRegisterTool,
     /* unregister_tool */ nullptr,
     /* call_tool */ nullptr,
@@ -344,34 +344,34 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeRegisterTask(
 
 void PLUGINXX_CALL fakeCancelTask(PluginxxOperatorHandle*) {}
 
-const PluginxxTasksIface g_fakeTasks = {
-    /* version */ PLUGINXX_IFACE_TASKS_VERSION,
-    /* struct_size */ sizeof(PluginxxTasksIface),
+const PluginxxTasksInterface g_fakeTasks = {
+    /* version */ PLUGINXX_INTERFACE_TASKS_VERSION,
+    /* struct_size */ sizeof(PluginxxTasksInterface),
     /* register_task */ fakeRegisterTask,
     /* cancel_task */ fakeCancelTask,
 };
 
 /// 用例可临时置空来验证"主程序不提供驱动时"的回退路径。
-const PluginxxSchedulerIface* g_schedulerForTest = &g_fakeScheduler;
+const PluginxxSchedulerInterface* g_schedulerForTest = &g_fakeScheduler;
 
 const void* PLUGINXX_CALL fakeQueryInterface(const PluginxxHost*, const PluginxxStringView* iid) {
     if (!iid || !iid->data) {
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == PLUGINXX_IFACE_SCHEDULER) {
+    if (name == PLUGINXX_INTERFACE_SCHEDULER) {
         return g_schedulerForTest;
     }
-    if (name == PLUGINXX_IFACE_CANCEL) {
+    if (name == PLUGINXX_INTERFACE_CANCEL) {
         return &g_fakeCancel;
     }
-    if (name == PLUGINXX_IFACE_LOG) {
+    if (name == PLUGINXX_INTERFACE_LOG) {
         return &g_fakeLog;
     }
-    if (name == AGENTXX_PLUGIN_IFACE_AGENT_TOOLS) {
+    if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS) {
         return &g_fakeTools;
     }
-    if (name == PLUGINXX_IFACE_TASKS) {
+    if (name == PLUGINXX_INTERFACE_TASKS) {
         return &g_fakeTasks;
     }
     return nullptr;

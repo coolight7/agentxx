@@ -43,7 +43,7 @@ namespace agent {
 ///   - 多 client-io 下的数据归属与转发规则:
 ///     - 会话状态 (当前模型/会话绑定/消息队列/上下文统计) 只由 server 端点持有并修改,
 ///       client-io 之间不直接通信; client-io 的操作都发给它执行
-///     - 请求/应答只回发起方: 带 reqId 的应答、查询结果 (模型/上下文/会话列表/
+///     - 请求/应答只回发起方: 带 requestId 的应答、查询结果 (模型/上下文/会话列表/
 ///       历史分页/目录/组件清单)、增删模型结果
 ///     - 状态变更广播给所有 client-io: 实时增量、轮次结果、上下文统计、消息队列、
 ///       中断询问与结束、权限状态、模型变更 (WireModelInfo changed=true)、
@@ -54,10 +54,10 @@ public:
 
     virtual ~AgentIOBase();
 
-    /// 分配一个请求序号 (请求必须带 reqId 且必有一条应答; 不关心应答的调用方
-    /// 用完丢弃即可, 应答会被应答分发器按 reqId 丢弃)
+    /// 分配一个请求序号 (请求必须带 requestId 且必有一条应答; 不关心应答的调用方
+    /// 用完丢弃即可, 应答会被应答分发器按 requestId 丢弃)
     uint64_t nextReqId() noexcept {
-        return ++reqIdSeq_;
+        return ++requestIdSeq_;
     }
 
     /// 经一条连接发送消息 (判空、判活、比较发送状态; 不依赖端点实例)
@@ -84,7 +84,7 @@ protected:
     virtual void onConnectionClosed(const std::shared_ptr<AgentIOTransportBase>& /*from*/) {}
 
     /// 请求序号: 连接上的请求共用这一套号 (定时器 / 界面 / FFI 调用), 可能跨线程分配
-    std::atomic<uint64_t> reqIdSeq_{0};
+    std::atomic<uint64_t> requestIdSeq_{0};
 };
 
 /// client 端点基类: 只连接一个 server 的端点 (界面与嵌入式)
@@ -116,7 +116,7 @@ public:
     }
 
     /// 请求取消指定会话当前轮次 [client]
-    /// - 返回值是本次请求的 `reqId` (应答按它配对; 不关心应答的调用方忽略即可)
+    /// - 返回值是本次请求的 `requestId` (应答按它配对; 不关心应答的调用方忽略即可)
     virtual uint64_t requestCancel(std::string sessionId);
 
     /// 关注一个会话 [client]: 服务端回 `reply.data = {workDir, title}`, 随后推该会话的状态
@@ -174,7 +174,7 @@ public:
 
     /// 插件数据上行 [client]: 服务端把数据发布到对应根的事件总线
     /// - `topic` 必须是 `agentxx.client.*` (服务端校验, 不通过回 invalid_args)
-    /// - 返回值是本次请求的 reqId (应答无人配对, 失败时客户端只记日志)
+    /// - 返回值是本次请求的 requestId (应答无人配对, 失败时客户端只记日志)
     virtual uint64_t requestPluginDataUp(std::string topic, std::string data);
 
     /// 发送用户输入到对端 [client]

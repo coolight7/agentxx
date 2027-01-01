@@ -64,7 +64,7 @@ inline std::string_view toSv(const AgentxxStringView* sv) {
 ///   io 线程 → join → 置 Stopped → 发 `EVENT_STOPPED`。它只做收尾, 不接受调用。
 /// - 两端点通过进程内 ChannelAgentIOTransport::makePair(clientEx, agentEx) 直连。
 ///
-/// 调用模型: 所有业务操作都走 [call] —— 提交后立即返回 reqId, 结果经 `EVENT_RESULT`
+/// 调用模型: 所有业务操作都走 [call] —— 提交后立即返回 requestId, 结果经 `EVENT_RESULT`
 /// 由 client io 线程发出; 调用线程上没有任何跨线程等待 (事件回调里也能调)。
 class FfiAgentRuntime : public std::enable_shared_from_this<FfiAgentRuntime> {
 public:
@@ -140,7 +140,7 @@ public:
     // -------------------------------------------------------------------
 
     /// 提交一次调用 (通用入口: 解析 `{op,args,timeoutMs}` 信封)
-    /// - [outReqId] 受理成功时写入 reqId; 同步失败时不写
+    /// - [outReqId] 受理成功时写入 requestId; 同步失败时不写
     /// - `return` 0 = 已受理 (结果经 EVENT_RESULT); 其余为同步错误 (不会有应答)
     int call(std::string_view requestJson, uint64_t* outReqId, std::string& err);
 
@@ -168,7 +168,7 @@ public:
     );
 
     /// 取消一次仍在等待的调用 (只停等待, 不撤回服务端操作)
-    int callCancel(uint64_t reqId, std::string& err);
+    int callCancel(uint64_t requestId, std::string& err);
 
     // -------------------------------------------------------------------
     // 本地同步信息
@@ -230,7 +230,7 @@ public:
 
     /// 一次调用的应答到达 (client io 线程)
     void onCallReply(
-        uint64_t          reqId,
+        uint64_t          requestId,
         utilxx_base::Json result,
         bool              ok,
         std::string       reason,
@@ -245,7 +245,7 @@ public:
 
 private:
 
-    /// 三个入口共用: 登记 reqId、建 CallContext、跑执行体
+    /// 三个入口共用: 登记 requestId、建 CallContext、跑执行体
     /// - [timeoutMs] 已换定为实际值 (< 0 表示用 op 默认值)
     int submitPrepared(
         const FfiOpDef&                                   def,
@@ -304,7 +304,7 @@ private:
     void joinFinishThreadIfNeeded();
 
     /// 应答投递 (client io 线程同步发, 其余线程 post 过去)
-    void deliverResult(uint64_t reqId, std::string_view op, const CallOutcome& outcome);
+    void deliverResult(uint64_t requestId, std::string_view op, const CallOutcome& outcome);
 
     /// 排定日志搬运 (client io; 1s 一次)
     void scheduleLogPump();

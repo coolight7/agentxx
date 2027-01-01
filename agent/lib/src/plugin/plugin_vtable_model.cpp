@@ -27,14 +27,14 @@ static PluginxxOperatorHandle* PLUGINXX_CALL
 }
 
 
-static const AgentxxPluginModelIface g_ifaceModel = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_MODEL_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginModelIface),
+static const AgentxxPluginModelInterface g_interfaceModel = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginModelInterface),
     /* get_config */ xx_model_get_config,
 };
 
-const AgentxxPluginModelIface* vtableModelIface() {
-    return &g_ifaceModel;
+const AgentxxPluginModelInterface* vtableModelInterface() {
+    return &g_interfaceModel;
 }
 
 } // namespace plugin

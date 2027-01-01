@@ -270,10 +270,10 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
             {"sessionId", sessionId        }
         };
         auto resp = co_await agent.agentContext->bus->request<
-            agentxx::events::ReqToolPermissionCheck,
+            agentxx::events::RequestToolPermissionCheck,
             agentxx::events::RespToolPermissionCheck>(
             agentxx::events::Topic::ToolPermissionCheck,
-            agentxx::events::ReqToolPermissionCheck{
+            agentxx::events::RequestToolPermissionCheck{
                 .agentName = agent.agentContext->agentConfig->agentName,
                 .sessionId = sessionId,
                 .toolName  = "agentxx_filesystem_write",
@@ -841,7 +841,7 @@ asio::awaitable<void> test_agent_context_not_in_graph_state() {
     co_await agent.init();
 
     // 用户输入带唯一标记 + 8 KB 正文, 便于在图状态载荷里查找
-    const std::string marker   = "MARKER_CTX_OUT_OF_GRAPH_STATE";
+    const std::string marker   = "MARKER_CONTEXT_OUT_OF_GRAPH_STATE";
     std::string       bigInput = marker + std::string(8000, 'x');
 
     auto result = co_await agent.runTurnAsync("state_ctx_test", bigInput, nullptr);
@@ -1744,17 +1744,17 @@ asio::awaitable<void> test_agent_build_system_prompt_and_wire_get_context() {
     fx->hello();
     fx->focus("sys_prompt_session", 0);
 
-    // 请求当前会话的 LLM 上下文 (请求带 reqId, 应答是 reply, data = {messages})
-    const uint64_t reqId = fx->nextReqId();
+    // 请求当前会话的 LLM 上下文 (请求带 requestId, 应答是 reply, data = {messages})
+    const uint64_t requestId = fx->nextReqId();
     agentxx::agent::WireGetContext ctxReq;
     ctxReq.agentId   = "root";
     ctxReq.sessionId = "sys_prompt_session";
-    ctxReq.reqId     = reqId;
+    ctxReq.requestId     = requestId;
     fx->send(agentxx::agent::WireMessage{std::move(ctxReq)});
 
     auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-        [reqId](const agentxx::agent::WireReply& r) {
-            return r.reqId == reqId;
+        [requestId](const agentxx::agent::WireReply& r) {
+            return r.requestId == requestId;
         }
     );
     XX_TEST_EXPECT_TRUE(reply.has_value());
@@ -1983,7 +1983,7 @@ asio::awaitable<void> test_agent_permission_state_wire() {
         agentxx::agent::WirePermissionSet set;
         set.agentId  = "root";
         set.fullAuth = true;
-        set.reqId    = fx->nextReqId();
+        set.requestId    = fx->nextReqId();
         fx->send(agentxx::agent::WireMessage{std::move(set)});
     }
     XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
@@ -2001,7 +2001,7 @@ asio::awaitable<void> test_agent_permission_state_wire() {
         agentxx::agent::WirePermissionSet set;
         set.agentId  = "root";
         set.fullAuth = false;
-        set.reqId    = fx->nextReqId();
+        set.requestId    = fx->nextReqId();
         fx->send(agentxx::agent::WireMessage{std::move(set)});
     }
     XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {

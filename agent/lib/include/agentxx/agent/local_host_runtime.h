@@ -142,7 +142,7 @@ public:
 
     // ----- 控制命令 (任意线程; 内部投递到 client io 线程后发 wire 消息) -----
 
-    /// 投递一条用户输入 (没填的地址与 reqId 自动补齐)
+    /// 投递一条用户输入 (没填的地址与 requestId 自动补齐)
     void sendInput(WireUserInput input);
 
     /// 请求取消当前轮次

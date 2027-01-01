@@ -170,9 +170,9 @@ void TUIClientAgentIO::setupUiContext() {
     // 会话改名回调: 弹窗内确认改名后发送 WireRenameSession, 结果经
     // onSessionRenameResult 写回列表标题/提示
     ctx_.renameSession = [this](std::string sessionId, std::string title) {
-        const uint64_t reqId = requestRenameSession(sessionId, title);
+        const uint64_t requestId = requestRenameSession(sessionId, title);
         notePendingReply(
-            reqId,
+            requestId,
             PendingReply{PendingReplyKind::RenameSession, sessionId, title}
         );
     };

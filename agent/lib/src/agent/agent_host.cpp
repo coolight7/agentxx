@@ -199,9 +199,9 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
     // agent.spawn (RR): 任意调用方经 agent 节点容器总线派生独立子代理
     // (包装为单任务批量请求, 统一走 spawnBatch 路径)
     host->hostBus_
-        ->getRR<events::ReqHostSpawn, events::RespHostSpawn>(events::HostTopic::AgentSpawn)
+        ->getRR<events::RequestHostSpawn, events::RespHostSpawn>(events::HostTopic::AgentSpawn)
         .registerServer(
-            [self](const events::ReqHostSpawn& req, size_t)
+            [self](const events::RequestHostSpawn& req, size_t)
                 -> asio::awaitable<events::RespHostSpawn> {
                 auto ptr = self.lock();
                 if (!ptr) {
@@ -210,7 +210,7 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
                         .errorMessage = "AgentHost no longer available",
                     };
                 }
-                auto batchResp = co_await ptr->spawnBatch(events::ReqSubagentBatch{
+                auto batchResp = co_await ptr->spawnBatch(events::RequestSubagentBatch{
                     .parentAgentName = "",
                     .parentSessionId  = req.parentAgentId,
                     .cancelToken     = req.cancelToken,
@@ -241,9 +241,9 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
 
     // agent.message (RR): 任意→任意 agent 消息 (mailbox 路由)
     host->hostBus_
-        ->getRR<events::ReqHostMessage, events::RespHostMessage>(events::HostTopic::AgentMessage)
+        ->getRR<events::RequestHostMessage, events::RespHostMessage>(events::HostTopic::AgentMessage)
         .registerServer(
-            [self](const events::ReqHostMessage& req, size_t)
+            [self](const events::RequestHostMessage& req, size_t)
                 -> asio::awaitable<events::RespHostMessage> {
                 auto ptr = self.lock();
                 if (!ptr) {
@@ -427,17 +427,17 @@ size_t AgentHost::registerSubagentService(std::shared_ptr<BaseAgent> rootAgent) 
     }
     // 根的全局总线上 registerServer 子代理委派 (中断路径, 统一批量语义):
     // - SubAgentManagerTool 抛 NodeInterrupt → BaseAgent 中断循环 →
-    //   agentContext->bus->request(service.subagent, ReqSubagentBatch) → 到达本容器
+    //   agentContext->bus->request(service.subagent, RequestSubagentBatch) → 到达本容器
     // - 容器派生独立 agent 运行 (单任务 = 1 个 task), 结果经 interruptResult 写回
     // - 闭包把该根的上下文带进 spawnBatch: 派生配置/工具继承/用量记账
     //   都落到那一个根 (多根场景下不能串到内置根)
     std::weak_ptr<AgentHost>    self = weak_from_this();
     std::weak_ptr<AgentContext> rootCtx = ctx;
-    auto&                       rr = ctx->bus->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
+    auto&                       rr = ctx->bus->getRR<events::RequestSubagentBatch, events::RespSubagentBatch>(
         events::Topic::Subagent
     );
     return rr.registerServer(
-        [self, rootCtx](const events::ReqSubagentBatch& req, size_t)
+        [self, rootCtx](const events::RequestSubagentBatch& req, size_t)
             -> asio::awaitable<events::RespSubagentBatch> {
             auto ptr = self.lock();
             if (!ptr) {
@@ -707,7 +707,7 @@ void AgentHost::unregisterSubagentService(std::string_view agentId) {
     }
     auto ctx = mounted->agent ? mounted->agent->getContext() : nullptr;
     if (mounted->subagentServerId != 0 && ctx && ctx->bus) {
-        ctx->bus->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
+        ctx->bus->getRR<events::RequestSubagentBatch, events::RespSubagentBatch>(
                       events::Topic::Subagent
         )
             .unregisterServer(mounted->subagentServerId);
@@ -847,7 +847,7 @@ std::string AgentHost::primaryRootAgentId() const {
 
 asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
     AgentHost::createAgentSessionFromRequest(
-        events::ReqAgentRun           req,
+        events::RequestAgentRun           req,
         std::string                   agentType,
         std::string                   requestedSessionId,
         std::shared_ptr<AgentContext> callerCtx,
@@ -1268,12 +1268,12 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
         std::string                 nestedParentSession = agentSessionId;
         std::weak_ptr<AgentHost>    selfWeak            = weak_from_this();
         subCtx->bus
-            ->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
+            ->getRR<events::RequestSubagentBatch, events::RespSubagentBatch>(
                 events::Topic::Subagent
             )
             .registerServer(
                 [selfWeak, parentCtxWeak, nestedParentSession](
-                    const events::ReqSubagentBatch& batchReq,
+                    const events::RequestSubagentBatch& batchReq,
                     size_t
                 ) -> asio::awaitable<events::RespSubagentBatch> {
                     auto ptr = selfWeak.lock();
@@ -1444,7 +1444,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     }
 
     // 子代理任务转成统一会话创建请求; 一次性预设: 不写会话库、不接受外部输入
-    events::ReqAgentRun  req;
+    events::RequestAgentRun  req;
     req.agentType                 = task.agentType;
     req.systemPrompt              = task.systemPrompt;
     req.message                   = task.message;
@@ -1668,7 +1668,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
 }
 
 asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
-    const events::ReqSubagentBatch& req,
+    const events::RequestSubagentBatch& req,
     std::shared_ptr<AgentContext>   parentAgentCtx
 ) {
     events::RespSubagentBatch batchResp;
@@ -1894,11 +1894,11 @@ size_t AgentHost::registerAgentService(
     std::weak_ptr<AgentContext> callerCtx = agentCtx;
     size_t                      count     = 0;
 
-    auto& runRR = agentCtx->bus->getRR<events::ReqAgentRun, events::RespAgentRun>(
+    auto& runRR = agentCtx->bus->getRR<events::RequestAgentRun, events::RespAgentRun>(
         events::Topic::AgentRun
     );
     const size_t runServerId = runRR.registerServer(
-        [self, callerCtx](const events::ReqAgentRun& req, size_t)
+        [self, callerCtx](const events::RequestAgentRun& req, size_t)
             -> asio::awaitable<events::RespAgentRun> {
             auto ptr = self.lock();
             if (!ptr) {
@@ -1907,7 +1907,7 @@ size_t AgentHost::registerAgentService(
                 resp.errorMessage = "AgentHost no longer available";
                 co_return resp;
             }
-            events::ReqAgentRun forwarded = req;
+            events::RequestAgentRun forwarded = req;
             auto                ctx       = callerCtx.lock();
             if (ctx) {
                 forwarded.callerAgentId = ctx->agentId;
@@ -1920,11 +1920,11 @@ size_t AgentHost::registerAgentService(
     }
     ++count;
 
-    auto& cancelRR = agentCtx->bus->getRR<events::ReqAgentCancel, events::RespAgentCancel>(
+    auto& cancelRR = agentCtx->bus->getRR<events::RequestAgentCancel, events::RespAgentCancel>(
         events::Topic::AgentCancel
     );
     const size_t cancelServerId = cancelRR.registerServer(
-        [self](const events::ReqAgentCancel& req, size_t) -> asio::awaitable<events::RespAgentCancel> {
+        [self](const events::RequestAgentCancel& req, size_t) -> asio::awaitable<events::RespAgentCancel> {
             auto ptr = self.lock();
             if (!ptr) {
                 events::RespAgentCancel resp;
@@ -1940,11 +1940,11 @@ size_t AgentHost::registerAgentService(
     }
     ++count;
 
-    auto& queryRR = agentCtx->bus->getRR<events::ReqAgentQuery, events::RespAgentQuery>(
+    auto& queryRR = agentCtx->bus->getRR<events::RequestAgentQuery, events::RespAgentQuery>(
         events::Topic::AgentQuery
     );
     const size_t queryServerId = queryRR.registerServer(
-        [self, callerCtx](const events::ReqAgentQuery& req, size_t)
+        [self, callerCtx](const events::RequestAgentQuery& req, size_t)
             -> asio::awaitable<events::RespAgentQuery> {
             auto ptr = self.lock();
             if (!ptr) {
@@ -1953,7 +1953,7 @@ size_t AgentHost::registerAgentService(
                 resp.errorMessage = "AgentHost no longer available";
                 co_return resp;
             }
-            events::ReqAgentQuery forwarded = req;
+            events::RequestAgentQuery forwarded = req;
             auto                  ctx       = callerCtx.lock();
             if (ctx) {
                 forwarded.callerAgentId = ctx->agentId;
@@ -1976,19 +1976,19 @@ void AgentHost::unregisterAgentService(
 ) {
     if (agentCtx && agentCtx->bus) {
         if (runId != 0) {
-            agentCtx->bus->getRR<events::ReqAgentRun, events::RespAgentRun>(
+            agentCtx->bus->getRR<events::RequestAgentRun, events::RespAgentRun>(
                               events::Topic::AgentRun
             )
                 .unregisterServer(runId);
         }
         if (cancelId != 0) {
-            agentCtx->bus->getRR<events::ReqAgentCancel, events::RespAgentCancel>(
+            agentCtx->bus->getRR<events::RequestAgentCancel, events::RespAgentCancel>(
                               events::Topic::AgentCancel
             )
                 .unregisterServer(cancelId);
         }
         if (queryId != 0) {
-            agentCtx->bus->getRR<events::ReqAgentQuery, events::RespAgentQuery>(
+            agentCtx->bus->getRR<events::RequestAgentQuery, events::RespAgentQuery>(
                               events::Topic::AgentQuery
             )
                 .unregisterServer(queryId);
@@ -2048,7 +2048,7 @@ asio::awaitable<void> AgentHost::destroyAgentSession(std::string_view agentSessi
 }
 
 asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
-    events::ReqAgentRun           req,
+    events::RequestAgentRun           req,
     std::shared_ptr<AgentContext> callerCtx
 ) {
     events::RespAgentRun resp;
@@ -2139,7 +2139,7 @@ asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
 
     if (!runtime) {
         // 新建或从会话库加载: 与所有入口共用统一创建实现 (请求字段原样带入)
-        events::ReqAgentRun createReq = req;
+        events::RequestAgentRun createReq = req;
         // 本入口必须可寻址: 会话要建运行时并登记 (一次性预设不走这里)
         createReq.acceptExternalInput = true;
         if (createReq.sessionKind.empty()) {
@@ -2281,7 +2281,7 @@ asio::awaitable<events::RespAgentRun> AgentHost::runAgentSession(
     co_return resp;
 }
 
-events::RespAgentCancel AgentHost::cancelAgentSession(const events::ReqAgentCancel& req) {
+events::RespAgentCancel AgentHost::cancelAgentSession(const events::RequestAgentCancel& req) {
     events::RespAgentCancel resp;
     auto                    rec = findAgentSession(req.agentSessionId);
     if (!rec) {
@@ -2313,7 +2313,7 @@ events::RespAgentCancel AgentHost::cancelAgentSession(const events::ReqAgentCanc
 }
 
 events::RespAgentQuery AgentHost::queryAgentSession(
-    const events::ReqAgentQuery&  req,
+    const events::RequestAgentQuery&  req,
     std::shared_ptr<AgentContext> callerCtx
 ) {
     events::RespAgentQuery resp;

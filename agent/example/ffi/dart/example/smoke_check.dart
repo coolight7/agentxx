@@ -423,13 +423,13 @@ Future<void> _scenarioD(_MockServer mock) async {
       mock.responseDelayMs = 0;
     }
 
-    // 取消已完成的 reqId 是幂等的 (静默返回)
-    final reqId = client.callNoWait('model.list');
-    if (reqId <= 0) {
-      throw StateError('callNoWait 未返回 reqId');
+    // 取消已完成的 requestId 是幂等的 (静默返回)
+    final requestId = client.callNoWait('model.list');
+    if (requestId <= 0) {
+      throw StateError('callNoWait 未返回 requestId');
     }
-    client.cancelCall(reqId);
-    client.cancelCall(reqId); // 重复取消不应抛
+    client.cancelCall(requestId);
+    client.cancelCall(requestId); // 重复取消不应抛
   } finally {
     await client.dispose();
   }

@@ -113,9 +113,9 @@ asio::awaitable<void> test_interrupt_bus_request_response() {
     io->registerSessionBus(sessionBus);
 
     auto resp = co_await sessionBus
-                    ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+                    ->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                         agentxx::events::Topic::Interrupt,
-                        agentxx::events::ReqInterrupt{
+                        agentxx::events::RequestInterrupt{
                             .agentName         = "test",
                             .sessionId         = "t1",
                             .interruptNode     = "tool_x",
@@ -136,9 +136,9 @@ asio::awaitable<void> test_interrupt_bus_request_response() {
     // 新总线 (无任何 server) 上 request 应超时返回 nullopt
     auto deadBus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     auto resp2
-        = co_await deadBus->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+        = co_await deadBus->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
             agentxx::events::Topic::Interrupt,
-            agentxx::events::ReqInterrupt{
+            agentxx::events::RequestInterrupt{
                 .agentName         = "test",
                 .sessionId         = "t1",
                 .interruptNode     = "n",
@@ -162,7 +162,7 @@ asio::awaitable<void> test_permission_bus_request_response() {
     io->permissionAllow = true;
     io->registerSessionBus(sessionBus);
 
-    auto reqAllow = agentxx::events::ReqPermission{
+    auto reqAllow = agentxx::events::RequestPermission{
         .agentName     = "test",
         .sessionId     = "t1",
         .toolName      = "filesystem_write",
@@ -172,7 +172,7 @@ asio::awaitable<void> test_permission_bus_request_response() {
     };
 
     auto resp = co_await sessionBus
-                    ->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+                    ->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                         agentxx::events::Topic::Permission,
                         reqAllow,
                         std::chrono::seconds(5)
@@ -185,7 +185,7 @@ asio::awaitable<void> test_permission_bus_request_response() {
     // 切换为拒绝
     io->permissionAllow = false;
     auto respDeny       = co_await sessionBus
-                        ->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+                        ->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                             agentxx::events::Topic::Permission,
                             reqAllow,
                             std::chrono::seconds(5)
@@ -198,7 +198,7 @@ asio::awaitable<void> test_permission_bus_request_response() {
     // 无 server 的总线应超时
     auto deadBus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     auto resp2   = co_await deadBus
-                     ->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+                     ->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                          agentxx::events::Topic::Permission,
                          reqAllow,
                          std::chrono::milliseconds(200)
@@ -214,11 +214,11 @@ asio::awaitable<void> test_registerOnBus_no_accumulation() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
     auto& interruptRR
-        = sessionBus->getRR<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+        = sessionBus->getRR<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
             agentxx::events::Topic::Interrupt
         );
     auto& permRR
-        = sessionBus->getRR<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+        = sessionBus->getRR<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
             agentxx::events::Topic::Permission
         );
 
@@ -239,9 +239,9 @@ asio::awaitable<void> test_registerOnBus_no_accumulation() {
     // 重注册后 handler 仍可用, 且反映 IO 当前状态 (最新)
     io->interruptTag = "v2";
     auto resp        = co_await sessionBus
-                    ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+                    ->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                         agentxx::events::Topic::Interrupt,
-                        agentxx::events::ReqInterrupt{
+                        agentxx::events::RequestInterrupt{
                             .agentName         = "t",
                             .sessionId         = "t",
                             .interruptNode     = "n",
@@ -267,25 +267,25 @@ asio::awaitable<void> test_interrupt_bus_custom_handler() {
 
     // 注册一个自定义 handler, 直接返回固定结果
     auto& rr
-        = agentContext->bus->getRR<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+        = agentContext->bus->getRR<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
             agentxx::events::Topic::Interrupt
         );
     rr.registerServer(
-        [](const agentxx::events::ReqInterrupt& req,
+        [](const agentxx::events::RequestInterrupt& req,
            size_t /*corrId*/) -> asio::awaitable<agentxx::events::RespInterrupt> {
             co_return agentxx::events::RespInterrupt{
                 .handled    = true,
                 .resultJson = fmt::format("\"custom_ok_{}\"", req.handleName),
-                .reqId      = req.reqId,
+                .requestId      = req.requestId,
                 .epoch      = req.epoch,
             };
         }
     );
 
     auto resp = co_await agentContext->bus
-                    ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+                    ->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                         agentxx::events::Topic::Interrupt,
-                        agentxx::events::ReqInterrupt{
+                        agentxx::events::RequestInterrupt{
                             .agentName         = "t",
                             .sessionId         = "t",
                             .interruptNode     = "n",
@@ -1112,7 +1112,7 @@ asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
     io->permissionAllow = true;
     io->registerSessionBus(sessionBus);
 
-    auto req = agentxx::events::ReqPermission{
+    auto req = agentxx::events::RequestPermission{
         .agentName     = "test",
         .sessionId     = "t1",
         .toolName      = "agentxx_filesystem_write",
@@ -1121,7 +1121,7 @@ asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
         .argumentsJson = R"({"path":"/data/projects/ui/out.txt"})",
     };
     auto resp = co_await sessionBus
-                    ->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+                    ->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                         agentxx::events::Topic::Permission,
                         req,
                         std::chrono::seconds(5)
@@ -1209,7 +1209,7 @@ asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
     auto reqDir   = req;
     reqDir.target = "/data/projects/ui/";
     auto respDir  = co_await sessionBus
-                       ->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+                       ->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                            agentxx::events::Topic::Permission,
                            reqDir,
                            std::chrono::seconds(5)
@@ -1306,9 +1306,9 @@ asio::awaitable<void> test_malformed_result_rejected() {
     io->malformedResult = true;
     io->registerSessionBus(sessionBus);
     auto resp = co_await sessionBus
-                    ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+                    ->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                         agentxx::events::Topic::Interrupt,
-                        agentxx::events::ReqInterrupt{
+                        agentxx::events::RequestInterrupt{
                             .agentName         = "test",
                             .sessionId         = "t1",
                             .interruptNode     = "tool_x",
@@ -1325,9 +1325,9 @@ asio::awaitable<void> test_malformed_result_rejected() {
 
     // 权限: 结果非对象 → 拒绝
     auto respPerm = co_await sessionBus
-                        ->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+                        ->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                             agentxx::events::Topic::Permission,
-                            agentxx::events::ReqPermission{
+                            agentxx::events::RequestPermission{
                                 .agentName     = "test",
                                 .sessionId     = "t1",
                                 .toolName      = "agentxx_filesystem_write",
@@ -1501,9 +1501,9 @@ asio::awaitable<void> test_hil_interrupt_result_object_values_only() {
 
     // 直接经总线请求 HIL 中断, 断言 resultJson 为 values 对象 (控件 id → 值)
     auto resp = co_await sessionBus
-                    ->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+                    ->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                         agentxx::events::Topic::Interrupt,
-                        agentxx::events::ReqInterrupt{
+                        agentxx::events::RequestInterrupt{
                             .agentName         = "test",
                             .sessionId         = "t1",
                             .interruptNode     = "tool_x",

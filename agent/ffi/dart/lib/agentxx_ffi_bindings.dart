@@ -51,20 +51,20 @@ class AgentxxFfiBindings {
   /// - `args`:
   /// - [a]            句柄
   /// - [request_json] 请求 JSON 文本 (UTF-8)
-  /// - [out_req_id]   成功时写入本次调用的序号 (非 NULL); 同步失败时不写 (保持 0)
+  /// - [out_request_id]   成功时写入本次调用的序号 (非 NULL); 同步失败时不写 (保持 0)
   /// - [log]          同步失败的原因
   /// - `return` AGENTXX_FFI_OK = 已受理 (结果经 `EVENT_RESULT`); 其余为同步参数/状态错误
   /// (这种失败不会产生应答)
   int agentxx_ffi_call(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxStringView> request_json,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_call(
       a,
       request_json,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -84,17 +84,17 @@ class AgentxxFfiBindings {
   ///
   /// - 只停止"这次等待", 不撤回已经提交给服务端的操作 (要撤回输入请用 `input.cancel`)
   /// - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
-  /// - `req_id` 不存在 (已完成/从未发出) 返回 AGENTXX_FFI_OK, 并在 log 里说明
+  /// - `request_id` 不存在 (已完成/从未发出) 返回 AGENTXX_FFI_OK, 并在 log 里说明
   /// "already completed" —— 让竞态里的调用方不必把幂等取消当成错误
   /// - 可以取消本地 op (它们本就立即完成, 实际上取消不到)
   int agentxx_ffi_call_cancel(
     ffi.Pointer<AgentxxFFIAgent> a,
-    int req_id,
+    int request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_call_cancel(
       a,
-      req_id,
+      request_id,
       log,
     );
   }
@@ -110,13 +110,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_cli_exec(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxFFICliRequest> request,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_cli_exec(
       a,
       request,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -182,13 +182,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_client_ui_activate(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxClientUiActivate> request,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_client_ui_activate(
       a,
       request,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -211,7 +211,7 @@ class AgentxxFfiBindings {
   /// 上报嵌入方程序自己的连接状态 (写入 `agentxx.client.state` 与 `get_client_state()`)
   ///
   /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
-  /// (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERR_INVALID`)
+  /// (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERROR_INVALID`)
   /// - [startup_progress] 启动进度 (可空)
   int agentxx_ffi_client_ui_client_state(
     ffi.Pointer<AgentxxFFIAgent> a,
@@ -327,13 +327,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_client_ui_deactivate(
     ffi.Pointer<AgentxxFFIAgent> a,
     int handle,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_client_ui_deactivate(
       a,
       handle,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -437,13 +437,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_client_ui_registrations(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxStringView> slot,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_client_ui_registrations(
       a,
       slot,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -510,14 +510,14 @@ class AgentxxFfiBindings {
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxStringView> slot,
     ffi.Pointer<AgentxxStringView> route,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_client_ui_set_route(
       a,
       slot,
       route,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -547,14 +547,14 @@ class AgentxxFfiBindings {
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxStringView> slot,
     ffi.Pointer<AgentxxStringView> item_id,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_client_ui_set_selected(
       a,
       slot,
       item_id,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -656,13 +656,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_client_ui_update_scope(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxClientUiScopeUpdate> request,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_client_ui_update_scope(
       a,
       request,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -721,7 +721,7 @@ class AgentxxFfiBindings {
           ffi.Pointer<AgentxxString>)>();
 
   /// 销毁句柄 (纯释放, 不阻塞收尾): 只在 Created / Stopped 状态成功
-  /// - 其余状态返回 AGENTXX_FFI_ERR_STATE (先 stop 并等 EVENT_STOPPED 再 destroy)
+  /// - 其余状态返回 AGENTXX_FFI_ERROR_STATE (先 stop 并等 EVENT_STOPPED 再 destroy)
   int agentxx_ffi_destroy(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxString> log,
@@ -811,13 +811,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_host_tool_respond(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxFFIHostToolResult> request,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_host_tool_respond(
       a,
       request,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -840,13 +840,13 @@ class AgentxxFfiBindings {
   int agentxx_ffi_input_send(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxFFIInputSend> request,
-    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<ffi.Uint64> out_request_id,
     ffi.Pointer<AgentxxString> log,
   ) {
     return _agentxx_ffi_input_send(
       a,
       request,
-      out_req_id,
+      out_request_id,
       log,
     );
   }
@@ -994,27 +994,27 @@ class AgentxxFfiBindings {
 
 const int AGENTXX_FFI_API_VERSION = 7;
 
-const int AGENTXX_FFI_ERR_CANCELED = -9;
+const int AGENTXX_FFI_ERROR_CANCELED = -9;
 
-const int AGENTXX_FFI_ERR_CONFIG = -4;
+const int AGENTXX_FFI_ERROR_CONFIG = -4;
 
-const int AGENTXX_FFI_ERR_INIT = -5;
+const int AGENTXX_FFI_ERROR_INIT = -5;
 
-const int AGENTXX_FFI_ERR_INTERNAL = -99;
+const int AGENTXX_FFI_ERROR_INTERNAL = -99;
 
-const int AGENTXX_FFI_ERR_INTERRUPT = -6;
+const int AGENTXX_FFI_ERROR_INTERRUPT = -6;
 
-const int AGENTXX_FFI_ERR_INVALID = -1;
+const int AGENTXX_FFI_ERROR_INVALID = -1;
 
-const int AGENTXX_FFI_ERR_JSON = -3;
+const int AGENTXX_FFI_ERROR_JSON = -3;
 
-const int AGENTXX_FFI_ERR_OOM = -8;
+const int AGENTXX_FFI_ERROR_OOM = -8;
 
-const int AGENTXX_FFI_ERR_REJECTED = -10;
+const int AGENTXX_FFI_ERROR_REJECTED = -10;
 
-const int AGENTXX_FFI_ERR_STATE = -2;
+const int AGENTXX_FFI_ERROR_STATE = -2;
 
-const int AGENTXX_FFI_ERR_TIMEOUT = -7;
+const int AGENTXX_FFI_ERROR_TIMEOUT = -7;
 
 const int AGENTXX_FFI_OK = 0;
 
@@ -1231,7 +1231,7 @@ enum AgentxxFFIEventType {
   /// < 收尾完成 (最后一个事件): {}
   AGENTXX_FFI_EVENT_STOPPED(1),
 
-  /// < 调用应答: {reqId, op, ok, result?|error?}
+  /// < 调用应答: {requestId, op, ok, result?|error?}
   AGENTXX_FFI_EVENT_RESULT(2),
 
   /// < 与具体调用无关的内部错误: {code, name, message}
@@ -1250,7 +1250,7 @@ enum AgentxxFFIEventType {
   AGENTXX_FFI_EVENT_TURN_END(7),
 
   /// < 上下文统计: wire context_stats JSON
-  AGENTXX_FFI_EVENT_CONTEXT_STATS(8),
+  AGENTXX_FFI_EVENT_CONTEXT_STATISTICS(8),
 
   /// < 模型状态广播 (非应答): wire model_info JSON
   AGENTXX_FFI_EVENT_MODEL_INFO(9),
@@ -1265,7 +1265,7 @@ enum AgentxxFFIEventType {
   AGENTXX_FFI_EVENT_PERMISSION_STATE(12),
 
   /// < HIL 中断询问: {interruptId, agentId, sessionId, agentType, sessionTitle, node, handle, argJson, createdAtMs, deadlineMs}
-  AGENTXX_FFI_EVENT_INTERRUPT_REQ(13),
+  AGENTXX_FFI_EVENT_INTERRUPT_REQUEST(13),
 
   /// < 中断已过期/已取消: {interruptId}
   AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED(14),
@@ -1294,12 +1294,12 @@ enum AgentxxFFIEventType {
         5 => AGENTXX_FFI_EVENT_DELTA,
         6 => AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH,
         7 => AGENTXX_FFI_EVENT_TURN_END,
-        8 => AGENTXX_FFI_EVENT_CONTEXT_STATS,
+        8 => AGENTXX_FFI_EVENT_CONTEXT_STATISTICS,
         9 => AGENTXX_FFI_EVENT_MODEL_INFO,
         10 => AGENTXX_FFI_EVENT_COMPONENTS,
         11 => AGENTXX_FFI_EVENT_MESSAGE_QUEUE,
         12 => AGENTXX_FFI_EVENT_PERMISSION_STATE,
-        13 => AGENTXX_FFI_EVENT_INTERRUPT_REQ,
+        13 => AGENTXX_FFI_EVENT_INTERRUPT_REQUEST,
         14 => AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED,
         15 => AGENTXX_FFI_EVENT_HOST_TOOL_CALL,
         16 => AGENTXX_FFI_EVENT_HOST_TOOL_CANCELED,

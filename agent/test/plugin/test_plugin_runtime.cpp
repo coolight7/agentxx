@@ -404,22 +404,22 @@ void PLUGINXX_CALL
 
 /// 接口表严格协商探针：伪装主程序只返回一次可控接口表，用于验证 SDK 对
 /// version / struct_size / NULL 表的拒绝行为（plugin.md 第 11.1 节）。
-struct FakeIfaceHost {
+struct FakeInterfaceHost {
     PluginxxHost                   host{};
-    const AgentxxPluginToolsIface* table = nullptr;
+    const AgentxxPluginToolsInterface* table = nullptr;
 };
 
-const void* PLUGINXX_CALL fakeIfaceQuery(const PluginxxHost* host, const PluginxxStringView*) {
-    auto* self = static_cast<FakeIfaceHost*>(host ? host->opaque : nullptr);
+const void* PLUGINXX_CALL fakeInterfaceQuery(const PluginxxHost* host, const PluginxxStringView*) {
+    auto* self = static_cast<FakeInterfaceHost*>(host ? host->opaque : nullptr);
     return self ? static_cast<const void*>(self->table) : nullptr;
 }
 
-const PluginxxHostVtable g_fakeIfaceVtable = {
+const PluginxxHostVtable g_fakeInterfaceVtable = {
     /* struct_size */ sizeof(PluginxxHostVtable),
     /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ nullptr,
     /* free */ nullptr,
-    /* query_interface */ fakeIfaceQuery,
+    /* query_interface */ fakeInterfaceQuery,
 };
 
 /// 加载一个“激活且导出 stop”的伪实例: destroy 计数挂在 pluginCtx 上。
@@ -450,11 +450,11 @@ struct LifecycleProbe {
     /// start 失败前是否真的登记过工具（证明失败回滚清掉了"部分注册"）。
     bool                           partialRegistration = false;
     const PluginxxHost*            host                = nullptr;
-    const AgentxxPluginToolsIface* tools               = nullptr;
-    const AgentxxPluginGraphIface* graph               = nullptr;
+    const AgentxxPluginToolsInterface* tools               = nullptr;
+    const AgentxxPluginGraphInterface* graph               = nullptr;
     /// 表调用阻塞形态需要 (表成员是异步约定, 生命周期入口要用阻塞形态等完成)
-    const PluginxxCancelIface*    cancel    = nullptr;
-    const PluginxxSchedulerIface* scheduler = nullptr;
+    const PluginxxCancelInterface*    cancel    = nullptr;
+    const PluginxxSchedulerInterface* scheduler = nullptr;
     /// start 失败前是否真的登记过图节点类型（证明图注册同样回滚）。
     bool                  partialGraphRegistration = false;
     AgentxxPluginToolSpec spec{};
@@ -1126,7 +1126,7 @@ TestResult testPluginRuntime() {
         //    经 tasks/scheduler 表进主程序, 入口处的状态门比管理器方法更靠前
         //    (曾因入口用严格判定而让 stop 里的清理协程根本起不来)。
         const PluginxxHost* hostView = f.provider->hostControl->host();
-        auto                ifaceOf  = [](const PluginxxHost* h, const char* iid) -> const void* {
+        auto                interfaceOf  = [](const PluginxxHost* h, const char* iid) -> const void* {
             if (!h || !h->vtable || !h->vtable->query_interface) {
                 return nullptr;
             }
@@ -1134,9 +1134,9 @@ TestResult testPluginRuntime() {
             return h->vtable->query_interface(h, &sv);
         };
         const auto* tasks
-            = static_cast<const PluginxxTasksIface*>(ifaceOf(hostView, PLUGINXX_IFACE_TASKS));
+            = static_cast<const PluginxxTasksInterface*>(interfaceOf(hostView, PLUGINXX_INTERFACE_TASKS));
         const auto* scheduler
-            = static_cast<const PluginxxSchedulerIface*>(ifaceOf(hostView, PLUGINXX_IFACE_SCHEDULER)
+            = static_cast<const PluginxxSchedulerInterface*>(interfaceOf(hostView, PLUGINXX_INTERFACE_SCHEDULER)
             );
         XX_TEST_EXPECT_TRUE(tasks != nullptr && tasks->register_task != nullptr);
         XX_TEST_EXPECT_TRUE(scheduler != nullptr && scheduler->sleep != nullptr);
@@ -1663,21 +1663,21 @@ TestResult testPluginRuntime() {
             {7, offsetof(AgentxxPluginToolSpec, execute_start)},
             {8, sizeof(PluginxxCapabilitySpec)},
             {9, sizeof(PluginxxOperatorNotify)},
-            {10, sizeof(AgentxxPluginToolsIface)},
-            {11, offsetof(AgentxxPluginToolsIface, struct_size)},
-            {12, sizeof(PluginxxSchedulerIface)},
-            {13, sizeof(PluginxxTasksIface)},
-            {14, sizeof(AgentxxClientUiIface)},
+            {10, sizeof(AgentxxPluginToolsInterface)},
+            {11, offsetof(AgentxxPluginToolsInterface, struct_size)},
+            {12, sizeof(PluginxxSchedulerInterface)},
+            {13, sizeof(PluginxxTasksInterface)},
+            {14, sizeof(AgentxxClientUiInterface)},
             {15, PLUGINXX_API_VERSION},
             {16, AGENTXX_CLIENT_PLUGIN_API_VERSION},
-            {17, AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION},
-            {18, offsetof(PluginxxSchedulerIface, request_driver)},
-            {19, offsetof(PluginxxSchedulerIface, cancel_driver)},
-            {20, PLUGINXX_IFACE_CAPABILITIES_VERSION},
+            {17, AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION},
+            {18, offsetof(PluginxxSchedulerInterface, request_driver)},
+            {19, offsetof(PluginxxSchedulerInterface, cancel_driver)},
+            {20, PLUGINXX_INTERFACE_CAPABILITIES_VERSION},
             {21, sizeof(AgentxxPluginToolPermissionSpec)},
             {22, offsetof(AgentxxPluginToolPermissionSpec, target_arg)},
-            {23, sizeof(AgentxxPluginPermissionIface)},
-            {24, AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION},
+            {23, sizeof(AgentxxPluginPermissionInterface)},
+            {24, AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION},
             {25, sizeof(AgentxxPluginPermissionPathQuery)},
             {26, offsetof(AgentxxPluginPermissionPathQuery, paths)},
             {27, AGENTXX_PLUGIN_PERMISSION_DECISION_ASK},
@@ -1692,8 +1692,8 @@ TestResult testPluginRuntime() {
 
     /// 版本对 + 基线判定 (plugin-version §3.2/§3.3) 与跨边界结构体长度门槛 (§3.5):
     /// - `validateInterface`: 版本低于最低 / 表长低于基线 → 拒绝; 更高版本 + 完整长度 → 接受;
-    /// - `ifaceHas`: 表长覆盖某成员为真 (追加成员段的唯一判据), NULL 表为假;
-    /// - `ifaceHasVersion`: 语义档位两态;
+    /// - `interfaceHas`: 表长覆盖某成员为真 (追加成员段的唯一判据), NULL 表为假;
+    /// - `interfaceHasVersion`: 语义档位两态;
     /// - `specSizeOk`: `0` (基线布局) 与 `>= 基线` 接受, 低于基线拒绝;
     /// - `specHas`: 追加字段可读判定两态。
     {
@@ -1714,18 +1714,18 @@ TestResult testPluginRuntime() {
         table.version = 1;
         // 只覆盖基线成员: 追加成员判为不可用
         table.struct_size = baseEnd;
-        XX_TEST_EXPECT_TRUE(pluginxx::ifaceHas<&FakeTable::base_member>(&table));
-        XX_TEST_EXPECT_TRUE(!pluginxx::ifaceHas<&FakeTable::added_member>(&table));
+        XX_TEST_EXPECT_TRUE(pluginxx::interfaceHas<&FakeTable::base_member>(&table));
+        XX_TEST_EXPECT_TRUE(!pluginxx::interfaceHas<&FakeTable::added_member>(&table));
         // 覆盖到追加成员: 可用
         table.struct_size = addedEnd;
-        XX_TEST_EXPECT_TRUE(pluginxx::ifaceHas<&FakeTable::added_member>(&table));
+        XX_TEST_EXPECT_TRUE(pluginxx::interfaceHas<&FakeTable::added_member>(&table));
         XX_TEST_EXPECT_TRUE(
-            !pluginxx::ifaceHas<&FakeTable::base_member>(static_cast<const FakeTable*>(nullptr))
+            !pluginxx::interfaceHas<&FakeTable::base_member>(static_cast<const FakeTable*>(nullptr))
         );
         // 语义档位
-        XX_TEST_EXPECT_TRUE(pluginxx::ifaceHasVersion(&table, 1));
-        XX_TEST_EXPECT_TRUE(!pluginxx::ifaceHasVersion(&table, 2));
-        XX_TEST_EXPECT_TRUE(!pluginxx::ifaceHasVersion(static_cast<const FakeTable*>(nullptr), 1));
+        XX_TEST_EXPECT_TRUE(pluginxx::interfaceHasVersion(&table, 1));
+        XX_TEST_EXPECT_TRUE(!pluginxx::interfaceHasVersion(&table, 2));
+        XX_TEST_EXPECT_TRUE(!pluginxx::interfaceHasVersion(static_cast<const FakeTable*>(nullptr), 1));
 
         // 结构体长度门槛: 0 = 基线布局 / 基线 / 低于基线
         XX_TEST_EXPECT_TRUE(agentxx::plugin::specSizeOk<FakeTable>(0));
@@ -1735,7 +1735,7 @@ TestResult testPluginRuntime() {
         XX_TEST_EXPECT_TRUE(
             !agentxx::plugin::specSizeOk<FakeTable>(static_cast<uint32_t>(sizeof(FakeTable) - 1))
         );
-        // 追加字段可读判定 (与 ifaceHas 同一思路, 长度由对方给)
+        // 追加字段可读判定 (与 interfaceHas 同一思路, 长度由对方给)
         XX_TEST_EXPECT_TRUE(!agentxx::plugin::specHas(&FakeTable::added_member, baseEnd));
         XX_TEST_EXPECT_TRUE(agentxx::plugin::specHas(&FakeTable::added_member, addedEnd));
     }
@@ -1802,49 +1802,49 @@ TestResult testPluginRuntime() {
 
     /// 接口表协商 —— 判定规则为
     /// `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE` (见
-    /// `pluginxx/api/iface_meta.h`): 低于最低版本、表长不足基线、NULL 表都必须被 SDK
+    /// `pluginxx/api/interface_meta.h`): 低于最低版本、表长不足基线、NULL 表都必须被 SDK
     /// 拒绝; 声明了更高版本的完整表必须接受 (不再写死字面量 1)。
     {
-        PluginxxStringView toolsIid  = PluginStringView::fromCstr(AGENTXX_PLUGIN_IFACE_AGENT_TOOLS);
-        const auto*        realTools = static_cast<const AgentxxPluginToolsIface*>(
+        PluginxxStringView toolsIid  = PluginStringView::fromCstr(AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS);
+        const auto*        realTools = static_cast<const AgentxxPluginToolsInterface*>(
             agentxx::plugin::xx_query_interface(nullptr, &toolsIid)
         );
         XX_TEST_EXPECT_TRUE(realTools != nullptr);
 
-        FakeIfaceHost fake;
-        fake.host.vtable = &g_fakeIfaceVtable;
+        FakeInterfaceHost fake;
+        fake.host.vtable = &g_fakeInterfaceVtable;
         fake.host.opaque = &fake;
 
         fake.table = realTools;
-        XX_TEST_EXPECT_TRUE(AgentIfaces::query(&fake.host).tools != nullptr);
+        XX_TEST_EXPECT_TRUE(AgentInterfaces::query(&fake.host).tools != nullptr);
 
         // 更高版本的完整表: 接受 (修掉"一张表升版连累所有表"的写法)
-        AgentxxPluginToolsIface newerVersion = *realTools;
-        newerVersion.version                 = AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION + 1;
+        AgentxxPluginToolsInterface newerVersion = *realTools;
+        newerVersion.version                 = AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION + 1;
         fake.table                           = &newerVersion;
-        XX_TEST_EXPECT_TRUE(AgentIfaces::query(&fake.host).tools != nullptr);
+        XX_TEST_EXPECT_TRUE(AgentInterfaces::query(&fake.host).tools != nullptr);
 
         // 低于最低版本: 拒绝
-        AgentxxPluginToolsIface oldVersion = *realTools;
-        oldVersion.version                 = AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_MIN_VERSION - 1;
+        AgentxxPluginToolsInterface oldVersion = *realTools;
+        oldVersion.version                 = AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_MIN_VERSION - 1;
         fake.table                         = &oldVersion;
-        XX_TEST_EXPECT_TRUE(AgentIfaces::query(&fake.host).tools == nullptr);
+        XX_TEST_EXPECT_TRUE(AgentInterfaces::query(&fake.host).tools == nullptr);
 
         // 表长不足基线 (模拟老主程序): 拒绝
-        AgentxxPluginToolsIface shortTable = *realTools;
-        shortTable.struct_size = static_cast<uint32_t>(sizeof(AgentxxPluginToolsIface) - 8);
+        AgentxxPluginToolsInterface shortTable = *realTools;
+        shortTable.struct_size = static_cast<uint32_t>(sizeof(AgentxxPluginToolsInterface) - 8);
         fake.table             = &shortTable;
-        XX_TEST_EXPECT_TRUE(AgentIfaces::query(&fake.host).tools == nullptr);
+        XX_TEST_EXPECT_TRUE(AgentInterfaces::query(&fake.host).tools == nullptr);
 
         // 表长等于基线: 接受
-        AgentxxPluginToolsIface baselineTable = *realTools;
+        AgentxxPluginToolsInterface baselineTable = *realTools;
         baselineTable.struct_size
-            = static_cast<uint32_t>(AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_BASELINE_SIZE);
+            = static_cast<uint32_t>(AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_BASELINE_SIZE);
         fake.table = &baselineTable;
-        XX_TEST_EXPECT_TRUE(AgentIfaces::query(&fake.host).tools != nullptr);
+        XX_TEST_EXPECT_TRUE(AgentInterfaces::query(&fake.host).tools != nullptr);
 
         fake.table = nullptr;
-        XX_TEST_EXPECT_TRUE(AgentIfaces::query(&fake.host).tools == nullptr);
+        XX_TEST_EXPECT_TRUE(AgentInterfaces::query(&fake.host).tools == nullptr);
     }
 
     /// 主程序控制块 —— 实例关闭后，插件保存的旧 host 指针仍然可读，但所有
@@ -1854,17 +1854,17 @@ TestResult testPluginRuntime() {
         const auto*    host = f.provider->hostView();
         XX_TEST_EXPECT_TRUE(host != nullptr);
         XX_TEST_EXPECT_TRUE(host->opaque != nullptr);
-        const auto ifaces = AgentIfaces::query(host);
-        XX_TEST_EXPECT_TRUE(ifaces.config != nullptr);
+        const auto interfaces = AgentInterfaces::query(host);
+        XX_TEST_EXPECT_TRUE(interfaces.config != nullptr);
 
         // config.get_plugin_args 是异步操作约定: 受理 + 完成回调, 这里阻塞等结果
         auto argsOf = [&](const PluginxxHost* target) {
             return agentxx::test::tableOpWait(
                 target,
-                ifaces.cancel,
-                ifaces.scheduler,
+                interfaces.cancel,
+                interfaces.scheduler,
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifaces.config->get_plugin_args(target, cb, ud, err);
+                    return interfaces.config->get_plugin_args(target, cb, ud, err);
                 }
             );
         };
@@ -1966,10 +1966,10 @@ TestResult testPluginRuntime() {
         auto inst              = f.instance("lifecycle_plugin", 7);
         auto probe             = std::make_shared<LifecycleProbe>();
         probe->host            = inst->hostView();
-        probe->tools           = AgentIfaces::query(probe->host).tools;
-        probe->graph           = AgentIfaces::query(probe->host).graph;
-        probe->cancel          = AgentIfaces::query(probe->host).cancel;
-        probe->scheduler       = AgentIfaces::query(probe->host).scheduler;
+        probe->tools           = AgentInterfaces::query(probe->host).tools;
+        probe->graph           = AgentInterfaces::query(probe->host).graph;
+        probe->cancel          = AgentInterfaces::query(probe->host).cancel;
+        probe->scheduler       = AgentInterfaces::query(probe->host).scheduler;
         probe->spec            = fakeTool(nullptr, false);
         probe->agentId         = f.manager->agentId();
         probe->ref.struct_size = sizeof(PluginxxScopeRef);
@@ -2219,8 +2219,8 @@ TestResult testPluginRuntime() {
     {
         RuntimeFixture f;
         const auto*    host   = f.provider->hostView();
-        const auto     ifaces = AgentIfaces::query(host);
-        XX_TEST_EXPECT_TRUE(ifaces.tools != nullptr);
+        const auto     interfaces = AgentInterfaces::query(host);
+        XX_TEST_EXPECT_TRUE(interfaces.tools != nullptr);
 
         // promise/spec 由 shared_ptr 持有：请求若始终未被执行，线程可在不访问
         // 悬垂栈对象的前提下结束（正常情况下会走 join）。
@@ -2230,15 +2230,15 @@ TestResult testPluginRuntime() {
         auto rcFuture  = rcPromise->get_future();
         // 挂载引用由值捕获带入工作线程 (raw() 指向自身, 因此不能捕指针)
         const agentxx::plugin::ScopeRef ref{"root", 0};
-        std::thread                     pluginThread([host, ifaces, spec, entered, rcPromise, ref] {
+        std::thread                     pluginThread([host, interfaces, spec, entered, rcPromise, ref] {
             entered->set_value();
             // 表成员是异步约定: 工作线程上用阻塞形态等结果 (入口拒绝或受理后失败)
             auto res = agentxx::test::tableOpWait(
                 host,
-                ifaces.cancel,
-                ifaces.scheduler,
+                interfaces.cancel,
+                interfaces.scheduler,
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifaces.tools->register_tool(host, ref.ptr(), spec.get(), cb, ud, err);
+                    return interfaces.tools->register_tool(host, ref.ptr(), spec.get(), cb, ud, err);
                 }
             );
             rcPromise->set_value(res.ok() ? 0 : -1);
@@ -2611,9 +2611,9 @@ TestResult testPluginRuntime() {
         ctx->bus = std::make_shared<agentxx::events::EventBus>(f.io.get_executor());
 
         const auto* host   = f.provider->hostView();
-        const auto  ifaces = AgentIfaces::query(host);
-        XX_TEST_EXPECT_TRUE(ifaces.broadcasts != nullptr);
-        if (!ifaces.broadcasts) {
+        const auto  interfaces = AgentInterfaces::query(host);
+        XX_TEST_EXPECT_TRUE(interfaces.broadcasts != nullptr);
+        if (!interfaces.broadcasts) {
             return result;
         }
         const auto topicSv      = PluginStringView::fromCstr("plugin.provider.topic");
@@ -2633,8 +2633,8 @@ TestResult testPluginRuntime() {
         auto broadcastOp = [&](auto&& start) {
             return agentxx::test::tableOpWait(
                 host,
-                ifaces.cancel,
-                ifaces.scheduler,
+                interfaces.cancel,
+                interfaces.scheduler,
                 std::forward<decltype(start)>(start)
             );
         };
@@ -2643,14 +2643,14 @@ TestResult testPluginRuntime() {
                 return false;
             }
             return broadcastOp([&](PluginxxOperatorCallback cb, void* cbUd, PluginxxString* err) {
-                       return ifaces.broadcasts->unsubscribe_broadcast(host, target, cb, cbUd, err);
+                       return interfaces.broadcasts->unsubscribe_broadcast(host, target, cb, cbUd, err);
                    }
             ).ok();
         };
         auto subscribeOf = [&](const PluginxxStringView* topic) {
             auto op
                 = broadcastOp([&](PluginxxOperatorCallback cb, void* cbUd, PluginxxString* err) {
-                      return ifaces.broadcasts->subscribe_broadcast(
+                      return interfaces.broadcasts->subscribe_broadcast(
                           host,
                           nullptr, ///< 主程序总线 (与 agent 无关的进程级事件)
                           topic,
@@ -2716,13 +2716,13 @@ TestResult testPluginRuntime() {
         auto*          host = f.provider->hostView();
         XX_TEST_EXPECT_TRUE(host != nullptr);
 
-        PluginxxStringView iid = PluginStringView::fromCstr(PLUGINXX_IFACE_SCHEDULER);
+        PluginxxStringView iid = PluginStringView::fromCstr(PLUGINXX_INTERFACE_SCHEDULER);
         const auto*        runtime
-            = static_cast<const PluginxxSchedulerIface*>(xx_query_interface(host, &iid));
+            = static_cast<const PluginxxSchedulerInterface*>(xx_query_interface(host, &iid));
         XX_TEST_EXPECT_TRUE(runtime != nullptr);
         if (runtime) {
-            XX_TEST_EXPECT_EQ(runtime->version, PLUGINXX_IFACE_SCHEDULER_VERSION);
-            XX_TEST_EXPECT_EQ(runtime->struct_size, uint32_t{sizeof(PluginxxSchedulerIface)});
+            XX_TEST_EXPECT_EQ(runtime->version, PLUGINXX_INTERFACE_SCHEDULER_VERSION);
+            XX_TEST_EXPECT_EQ(runtime->struct_size, uint32_t{sizeof(PluginxxSchedulerInterface)});
             XX_TEST_EXPECT_TRUE(runtime->request_driver != nullptr);
             XX_TEST_EXPECT_TRUE(runtime->cancel_driver != nullptr);
             XX_TEST_EXPECT_TRUE(runtime->is_io_thread != nullptr);
@@ -2923,7 +2923,7 @@ TestResult testPluginRuntime() {
     }
     /// 会话消息表 (agentxx.agent.session v5): 展示历史与 LLM 上下文的读 / 写
     ///
-    /// 走真实 vtable 入口 (xx_query_interface → g_ifaceSession) + 真实会话 (带会话库),
+    /// 走真实 vtable 入口 (xx_query_interface → g_interfaceSession) + 真实会话 (带会话库),
     /// 覆盖 append / update / set / count / get 的语义与几条边界:
     /// 会话不存在按失败交回、视觉为空的展示消息被丢弃、update 的 missing 列表、
     /// LLM 消息 id 在 replace 后仍能按 id 定位、流式输出中拒绝 set_view_messages。
@@ -2941,9 +2941,9 @@ TestResult testPluginRuntime() {
         XX_TEST_EXPECT_TRUE(session != nullptr);
 
         const auto* host   = f.provider->hostView();
-        const auto  ifaces = plugin::AgentIfaces::query(host);
-        XX_TEST_EXPECT_TRUE(ifaces.session != nullptr);
-        if (!ifaces.session) {
+        const auto  interfaces = plugin::AgentInterfaces::query(host);
+        XX_TEST_EXPECT_TRUE(interfaces.session != nullptr);
+        if (!interfaces.session) {
             return result;
         }
 
@@ -2958,7 +2958,7 @@ TestResult testPluginRuntime() {
             return PluginxxStringView{s.data(), static_cast<uint64_t>(s.size())};
         };
         auto call = [&](auto startFn) {
-            return agentxx::test::tableOpWait(host, ifaces.cancel, ifaces.scheduler, startFn);
+            return agentxx::test::tableOpWait(host, interfaces.cancel, interfaces.scheduler, startFn);
         };
         auto parse = [](const pluginxx::detail::TableOpResult& r) {
             return utilxx_base::Json::parse(std::string{r.text()});
@@ -2968,21 +2968,21 @@ TestResult testPluginRuntime() {
         {
             auto missing = makeSv("no-such-session");
             auto res     = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->get_view_messages(host, &ref, &missing, cb, ud, err);
+                return interfaces.session->get_view_messages(host, &ref, &missing, cb, ud, err);
             });
             XX_TEST_EXPECT_FALSE(res.ok());
             XX_TEST_EXPECT_TRUE(res.text().find("not found") != std::string_view::npos);
 
             auto emptySid = makeSv("");
             res           = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->count_llm_messages(host, &ref, &emptySid, cb, ud, err);
+                return interfaces.session->count_llm_messages(host, &ref, &emptySid, cb, ud, err);
             });
             XX_TEST_EXPECT_FALSE(res.ok());
 
             auto sid  = makeSv("msg-session");
             auto junk = makeSv("{not json");
             res       = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->append_view_messages(host, &ref, &sid, &junk, cb, ud, err);
+                return interfaces.session->append_view_messages(host, &ref, &sid, &junk, cb, ud, err);
             });
             XX_TEST_EXPECT_FALSE(res.ok());
             XX_TEST_EXPECT_TRUE(res.text().find("not valid JSON") != std::string_view::npos);
@@ -2999,7 +2999,7 @@ TestResult testPluginRuntime() {
                 {"role":"assistant","text":"   "}
             ])");
             auto res  = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->append_view_messages(host, &ref, &sid, &body, cb, ud, err);
+                return interfaces.session->append_view_messages(host, &ref, &sid, &body, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(res.ok());
             if (!res.ok()) {
@@ -3017,13 +3017,13 @@ TestResult testPluginRuntime() {
             XX_TEST_EXPECT_EQ(session->viewMessageCount(), size_t{2});
 
             auto countRes = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->count_view_messages(host, &ref, &sid, cb, ud, err);
+                return interfaces.session->count_view_messages(host, &ref, &sid, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(countRes.ok());
             XX_TEST_EXPECT_EQ(std::string{countRes.text()}, std::string{"2"});
 
             auto getRes = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->get_view_messages(host, &ref, &sid, cb, ud, err);
+                return interfaces.session->get_view_messages(host, &ref, &sid, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(getRes.ok());
             auto rows = parse(getRes);
@@ -3048,7 +3048,7 @@ TestResult testPluginRuntime() {
             );
             auto body = makeSv(bodyText);
             auto res  = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->update_view_messages(host, &ref, &sid, &body, cb, ud, err);
+                return interfaces.session->update_view_messages(host, &ref, &sid, &body, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(res.ok());
             auto out = parse(res);
@@ -3070,7 +3070,7 @@ TestResult testPluginRuntime() {
                     {"role":"tip","text":"plugin tip","tip":{"tip_level":"warning"}}])"
             );
             auto res = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->set_view_messages(host, &ref, &sid, &body, cb, ud, err);
+                return interfaces.session->set_view_messages(host, &ref, &sid, &body, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(res.ok());
             auto ids = parse(res);
@@ -3098,7 +3098,7 @@ TestResult testPluginRuntime() {
                     {"role":"assistant","content":"answer","id":"ignored"}])"
             );
             auto res = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->append_llm_messages(host, &ref, &sid, &body, cb, ud, err);
+                return interfaces.session->append_llm_messages(host, &ref, &sid, &body, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(res.ok());
             auto ids = parse(res);
@@ -3106,14 +3106,14 @@ TestResult testPluginRuntime() {
             XX_TEST_EXPECT_TRUE(ids[0].get<std::string>().starts_with("llm_"));
 
             auto countRes = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->count_llm_messages(host, &ref, &sid, cb, ud, err);
+                return interfaces.session->count_llm_messages(host, &ref, &sid, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(countRes.ok());
             XX_TEST_EXPECT_EQ(std::string{countRes.text()}, std::string{"2"});
             XX_TEST_EXPECT_EQ(session->messagesCount(), size_t{2});
 
             auto getRes = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->get_llm_messages(host, &ref, &sid, cb, ud, err);
+                return interfaces.session->get_llm_messages(host, &ref, &sid, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(getRes.ok());
             auto rows = parse(getRes);
@@ -3134,7 +3134,7 @@ TestResult testPluginRuntime() {
             );
             auto updateBody = makeSv(updateText);
             auto updateRes  = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session
+                return interfaces.session
                     ->update_llm_messages(host, &ref, &sid, &updateBody, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(updateRes.ok());
@@ -3151,7 +3151,7 @@ TestResult testPluginRuntime() {
             // set: 整段替换后 id 全部重新分配, 旧 id 不再命中
             auto setBody = makeSv(R"([{"role":"system","content":"fresh"}])");
             auto setRes  = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->set_llm_messages(host, &ref, &sid, &setBody, cb, ud, err);
+                return interfaces.session->set_llm_messages(host, &ref, &sid, &setBody, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(setRes.ok());
             auto freshIds = parse(setRes);
@@ -3163,7 +3163,7 @@ TestResult testPluginRuntime() {
             );
             auto staleBody = makeSv(staleText);
             auto staleRes  = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session
+                return interfaces.session
                     ->update_llm_messages(host, &ref, &sid, &staleBody, cb, ud, err);
             });
             XX_TEST_EXPECT_TRUE(staleRes.ok());
@@ -3181,7 +3181,7 @@ TestResult testPluginRuntime() {
             ));
             auto body = makeSv(R"([{"role":"user","text":"x"}])");
             auto res  = call([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ifaces.session->set_view_messages(host, &ref, &sid, &body, cb, ud, err);
+                return interfaces.session->set_view_messages(host, &ref, &sid, &body, cb, ud, err);
             });
             XX_TEST_EXPECT_FALSE(res.ok());
             XX_TEST_EXPECT_TRUE(res.text().find("streaming") != std::string_view::npos);

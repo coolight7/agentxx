@@ -17,10 +17,10 @@ namespace ffi {
 
 namespace {
 
-/// 去掉应答里的信封字段 (`type`) 与相关性字段 (`reqId`)
+/// 去掉应答里的信封字段 (`type`) 与相关性字段 (`requestId`)
 ///
 /// 应答里的 `result` 是"应答本体": 调用方已经在 `EVENT_RESULT` 的信封上看到了
-/// op 与 reqId, 结果里再带一份没有意义。
+/// op 与 requestId, 结果里再带一份没有意义。
 utilxx_base::Json stripEnvelope(const utilxx_base::Json& j) {
     utilxx_base::Json out = utilxx_base::Json::object();
     if (!j.is_object()) {
@@ -28,7 +28,7 @@ utilxx_base::Json stripEnvelope(const utilxx_base::Json& j) {
     }
     for (const auto& [key, value] : j.items()) {
         const std::string_view k{key};
-        if (k == "type" || k == "reqId") {
+        if (k == "type" || k == "requestId") {
             continue;
         }
         out[key] = value;
@@ -98,7 +98,7 @@ void FfiClientAgentIO::emitEvent(int32_t type, std::string json) {
 }
 
 void FfiClientAgentIO::emitCallResult(
-    uint64_t                 reqId,
+    uint64_t                 requestId,
     std::string_view         op,
     bool                     ok,
     int32_t                  code,
@@ -110,7 +110,7 @@ void FfiClientAgentIO::emitCallResult(
         return;
     }
     utilxx_base::Json j = utilxx_base::Json::object();
-    j["reqId"]           = reqId;
+    j["requestId"]           = requestId;
     j["op"]              = op;
     j["ok"]              = ok;
     if (ok) {
@@ -196,7 +196,7 @@ void FfiClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
     if (stats.contextTokens == 0 && stats.maxContextTokens == 0 && stats.tps <= 0.0) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVENT_CONTEXT_STATS, dump(agent::io::toJson(stats)));
+    emitEvent(AGENTXX_FFI_EVENT_CONTEXT_STATISTICS, dump(agent::io::toJson(stats)));
 }
 
 void FfiClientAgentIO::onServerReady() {
@@ -230,19 +230,19 @@ void FfiClientAgentIO::onRuntimeStopping() {
 }
 
 void FfiClientAgentIO::dispatchReply(
-    uint64_t          reqId,
+    uint64_t          requestId,
     utilxx_base::Json json,
     bool              ok,
     std::string       reason,
     std::string       message
 ) {
-    if (reqId == 0) {
-        // reqId == 0: 不是应答 (别的客户端的请求结果 / 服务端主动广播)
-        XX_LOGD("[ffi] reply without reqId ignored (type=`{}`)", json.value("type", std::string{}));
+    if (requestId == 0) {
+        // requestId == 0: 不是应答 (别的客户端的请求结果 / 服务端主动广播)
+        XX_LOGD("[ffi] reply without requestId ignored (type=`{}`)", json.value("type", std::string{}));
         return;
     }
     if (onCallReply) {
-        onCallReply(reqId, std::move(json), ok, std::move(reason), std::move(message));
+        onCallReply(requestId, std::move(json), ok, std::move(reason), std::move(message));
     }
 }
 
@@ -256,7 +256,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 if (!m.data.is_null()) {
                     data = m.data;
                 }
-                dispatchReply(m.reqId, std::move(data), m.ok, m.reason, m.error);
+                dispatchReply(m.requestId, std::move(data), m.ok, m.reason, m.error);
             } else if constexpr (std::is_same_v<T, agent::WirePendingInterrupts>) {
                 // 待处理中断全量列表: 基类对比新旧后回调本类
                 handlePendingInterrupts(m);
@@ -299,12 +299,12 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 j["message"]        = m.message;
                 emitEvent(AGENTXX_FFI_EVENT_ERROR, dump(j));
             } else if constexpr (std::is_same_v<T, agent::WireHostToolCall>) {
-                pendingHostToolCalls_.insert(static_cast<int64_t>(m.reqId));
+                pendingHostToolCalls_.insert(static_cast<int64_t>(m.requestId));
                 if (!wantsEvents()) {
                     return;
                 }
                 utilxx_base::Json j = {
-                    {"callId",     m.reqId    },
+                    {"callId",     m.requestId    },
                     {"name",       m.name     },
                     {"argsJson",   m.argsJson },
                     {"agentId",    m.agentId  },
@@ -355,7 +355,7 @@ void FfiClientAgentIO::onInterruptAppeared(const agent::WirePendingInterrupt& it
     j["argJson"]        = item.argJson;
     j["createdAtMs"]    = item.createdAtMs;
     j["deadlineMs"]     = item.deadlineMs;
-    emitEvent(AGENTXX_FFI_EVENT_INTERRUPT_REQ, dump(j));
+    emitEvent(AGENTXX_FFI_EVENT_INTERRUPT_REQUEST, dump(j));
 
     // 挂起等待嵌入方程序 `interrupt.respond`
     auto self = shared_from_this();

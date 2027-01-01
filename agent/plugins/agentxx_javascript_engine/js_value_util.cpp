@@ -234,8 +234,8 @@ int32_t permissionScopeOf(JSContext* ctx, JSValueConst v) {
 
 /// 能力登记的 `impls` 取值 ("one" | "many", 缺省 many)
 int32_t capabilityImplsOf(JSContext* ctx, JSValueConst opt) {
-    return propString(ctx, opt, "impls") == "one" ? PLUGINXX_CAPABILITY_IMPLS_ONE
-                                                   : PLUGINXX_CAPABILITY_IMPLS_MANY;
+    return propString(ctx, opt, "impls") == "one" ? PLUGINXX_CAPABILITY_IMPLEMENTATIONS_ONE
+                                                   : PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY;
 }
 
 /// 能力登记的 `merge` 取值 ("none" | "first" | "veto", 缺省 first)
@@ -256,7 +256,7 @@ uint32_t capabilityPhasesOf(JSContext* ctx, JSValueConst opt) {
     uint32_t mask     = 0;
     for (const auto& name : jsStringArray(ctx, phasesVal)) {
         if (name == "impl") {
-            mask |= PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
+            mask |= PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
         } else if (name == "before") {
             mask |= PLUGINXX_CAPABILITY_PHASE_MASK_BEFORE;
         } else if (name == "after") {
@@ -264,7 +264,7 @@ uint32_t capabilityPhasesOf(JSContext* ctx, JSValueConst opt) {
         }
     }
     JS_FreeValue(ctx, phasesVal);
-    return mask == 0 ? PLUGINXX_CAPABILITY_PHASE_MASK_IMPL : mask;
+    return mask == 0 ? PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION : mask;
 }
 
 /// 生成上下文：把广播 id 作键的上下文换成脚本写的名字，`args` / `values` / `data` 原样保留
@@ -397,11 +397,11 @@ const char* channelEventName(int32_t kind) {
             return "tool_start";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END:
             return "tool_end";
-        case AGENTXX_PLUGIN_CHANNEL_EVENT_GEN_STATUS:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_GENERATION_STATUS:
             return "gen_status";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END:
             return "turn_end";
-        case AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATS:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATISTICS:
             return "context_stats";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK:
             return "input_ack";

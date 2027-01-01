@@ -118,11 +118,11 @@ void TUIClientAgentIO::onServerReady() {
         st.startupProgress.clear();
     }
     // 拉取启动信息 (MCP/Skill/Memory/插件清单): 服务端 init 完成之后才会齐全,
-    // 所以在这里请求一次 (应答经 onReply 按 reqId 配对)
+    // 所以在这里请求一次 (应答经 onReply 按 requestId 配对)
     if (transport_ && !componentsRequested_.exchange(true, std::memory_order_acq_rel)) {
-        const uint64_t reqId = requestAppendComponentInfo(currentSessionId());
+        const uint64_t requestId = requestAppendComponentInfo(currentSessionId());
         notePendingReply(
-            reqId,
+            requestId,
             PendingReply{PendingReplyKind::AppendComponents, currentSessionId()}
         );
     }
@@ -187,14 +187,14 @@ uint64_t TUIClientAgentIO::requestAddModel(const agentxx::agent::ModelConfig& mc
         return 0;
     }
     auto add  = agentxx::agent::io::modelAddOfConfig(agentId(), currentSessionId(), mc);
-    add.reqId = nextReqId();
-    const uint64_t reqId = add.reqId;
+    add.requestId = nextReqId();
+    const uint64_t requestId = add.requestId;
     notePendingReply(
-        reqId,
+        requestId,
         PendingReply{PendingReplyKind::AddModel, currentSessionId(), {}, mc.name}
     );
     sendToPeer(std::move(add));
-    return reqId;
+    return requestId;
 }
 
 void TUIClientAgentIO::setPendingModel(std::string model) {
@@ -308,7 +308,7 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                 }
                 onMessageQueueUpdate(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireReply>) {
-                // 所有请求的应答 (按 reqId 配对): 分页 / 会话列表 / 改名 / 输入 /
+                // 所有请求的应答 (按 requestId 配对): 分页 / 会话列表 / 改名 / 输入 /
                 // 模型 / 目录 / 启动信息等
                 onReply(m);
             }
@@ -342,8 +342,8 @@ void TUIClientAgentIO::sendUserInputLocked(
         msg.model       = std::move(pendingModel);
         msg.attachments = std::move(attachments);
         msg.delivery    = std::string{agentxx::agent::InputDelivery::NextTurn};
-        msg.reqId       = nextReqId();
-        notePendingReply(msg.reqId, PendingReply{PendingReplyKind::UserInput, sessionId});
+        msg.requestId       = nextReqId();
+        notePendingReply(msg.requestId, PendingReply{PendingReplyKind::UserInput, sessionId});
         sendToPeer(std::move(msg));
     }
     // 通知事件接收器 (用户输入事件; 任意线程安全, 内部按需 post 到 io 线程)
@@ -590,9 +590,9 @@ void TUIClientAgentIO::requestOlderHistory() {
     // 响应丢了由看门狗放开 (见 onHistoryPageTimeout)
     suspendHistoryScroll();
     const std::string sessionId = currentSessionId();
-    const uint64_t    reqId
+    const uint64_t    requestId
         = requestViewMessagesPage(sessionId, beforeIndex, kHistoryPageSize);
-    notePendingReply(reqId, PendingReply{PendingReplyKind::ViewMessagesPage, sessionId});
+    notePendingReply(requestId, PendingReply{PendingReplyKind::ViewMessagesPage, sessionId});
 }
 
 void TUIClientAgentIO::suspendHistoryScroll() {
@@ -658,15 +658,15 @@ uint64_t TUIClientAgentIO::requestSessionFocus(
     uint64_t    lastSeq,
     uint64_t    afterViewSeq
 ) {
-    const uint64_t reqId = ClientAgentIOBase::requestSessionFocus(
+    const uint64_t requestId = ClientAgentIOBase::requestSessionFocus(
         sessionId,
         historyTail,
         std::move(language),
         lastSeq,
         afterViewSeq
     );
-    notePendingReply(reqId, PendingReply{PendingReplyKind::Focus, std::move(sessionId)});
-    return reqId;
+    notePendingReply(requestId, PendingReply{PendingReplyKind::Focus, std::move(sessionId)});
+    return requestId;
 }
 
 void TUIClientAgentIO::onHelloAck(const agentxx::agent::WireHelloAck& ack) {
@@ -700,19 +700,19 @@ void TUIClientAgentIO::requestServerListDir(
     std::vector<std::string>                        allowedExtensions,
     std::function<void(const ServerListDirResult&)> callback
 ) {
-    const uint64_t reqId = nextReqId();
+    const uint64_t requestId = nextReqId();
     if (callback) {
         std::lock_guard<std::mutex> lock(listDirMutex_);
-        pendingListDirCallbacks_[reqId] = std::move(callback);
+        pendingListDirCallbacks_[requestId] = std::move(callback);
     }
     notePendingReply(
-        reqId,
+        requestId,
         PendingReply{PendingReplyKind::ListDir, currentSessionId()}
     );
     sendToPeer(agentxx::agent::WireListDir{
         .agentId           = agentId(),
         .sessionId         = currentSessionId(),
-        .reqId             = reqId,
+        .requestId             = requestId,
         .path              = std::move(path),
         .allowedExtensions = std::move(allowedExtensions),
     });
@@ -795,7 +795,7 @@ void TUIClientAgentIO::requestNextSessionListPage() {
         beforeId = st.sessionList.back().sessionId;
         kind     = st.sessionListKind;
     }
-    const uint64_t reqId = requestSessionListPage(
+    const uint64_t requestId = requestSessionListPage(
         beforeMs,
         std::move(beforeId),
         kSessionListPageSize,
@@ -803,7 +803,7 @@ void TUIClientAgentIO::requestNextSessionListPage() {
         {kind}
     );
     notePendingReply(
-        reqId,
+        requestId,
         PendingReply{PendingReplyKind::SessionList, currentSessionId()}
     );
 }
@@ -1259,45 +1259,45 @@ void TUIClientAgentIO::onAgentList(const agentxx::agent::WireAgentList& list) {
     }
 }
 
-void TUIClientAgentIO::notePendingReply(uint64_t reqId, PendingReply pending) {
-    if (reqId == 0) {
+void TUIClientAgentIO::notePendingReply(uint64_t requestId, PendingReply pending) {
+    if (requestId == 0) {
         return;
     }
     {
         std::lock_guard<std::mutex> lock(pendingReplyMutex_);
-        pendingReplies_[reqId] = std::move(pending);
+        pendingReplies_[requestId] = std::move(pending);
     }
     // 超时定时器在客户端执行器上创建 (定时器操作只在该线程进行)
     auto weak = weak_from_this();
-    asio::post(ex_, [weak, reqId]() {
+    asio::post(ex_, [weak, requestId]() {
         auto self = weak.lock();
         if (!self) {
             return;
         }
         {
             std::lock_guard<std::mutex> lock(self->pendingReplyMutex_);
-            if (self->pendingReplies_.find(reqId) == self->pendingReplies_.end()) {
+            if (self->pendingReplies_.find(requestId) == self->pendingReplies_.end()) {
                 return; // 已被应答或清理
             }
         }
         auto timer = std::make_shared<asio::steady_timer>(self->ex_);
         timer->expires_after(kPendingReplyTimeout);
-        timer->async_wait([weak, reqId, timer](utilxx_base::AsioErrorCode ec) {
+        timer->async_wait([weak, requestId, timer](utilxx_base::AsioErrorCode ec) {
             if (ec) {
                 return; // 已取消
             }
             if (auto owner = weak.lock()) {
-                owner->onPendingReplyTimeout(reqId);
+                owner->onPendingReplyTimeout(requestId);
             }
         });
     });
 }
 
-void TUIClientAgentIO::onPendingReplyTimeout(uint64_t reqId) {
+void TUIClientAgentIO::onPendingReplyTimeout(uint64_t requestId) {
     PendingReply pending;
     {
         std::lock_guard<std::mutex> lock(pendingReplyMutex_);
-        auto                        it = pendingReplies_.find(reqId);
+        auto                        it = pendingReplies_.find(requestId);
         if (it == pendingReplies_.end()) {
             return; // 已被应答或清理
         }
@@ -1305,12 +1305,12 @@ void TUIClientAgentIO::onPendingReplyTimeout(uint64_t reqId) {
         pendingReplies_.erase(it);
     }
     const std::string error{tr("toast.requestTimeout")};
-    XX_LOGW("[tui] request {} timed out: {}", reqId, error);
-    failPendingReply(reqId, pending, error);
+    XX_LOGW("[tui] request {} timed out: {}", requestId, error);
+    failPendingReply(requestId, pending, error);
 }
 
 void TUIClientAgentIO::failPendingReply(
-    uint64_t            reqId,
+    uint64_t            requestId,
     const PendingReply& pending,
     const std::string&  error
 ) {
@@ -1351,7 +1351,7 @@ void TUIClientAgentIO::failPendingReply(
             std::function<void(const ServerListDirResult&)> cb;
             {
                 std::lock_guard<std::mutex> lock(listDirMutex_);
-                auto                        it = pendingListDirCallbacks_.find(reqId);
+                auto                        it = pendingListDirCallbacks_.find(requestId);
                 if (it != pendingListDirCallbacks_.end()) {
                     cb = std::move(it->second);
                     pendingListDirCallbacks_.erase(it);
@@ -1363,7 +1363,7 @@ void TUIClientAgentIO::failPendingReply(
         } break;
         case PendingReplyKind::Other:
         default:
-            XX_LOGW("[tui] request {} failed: {}", reqId, error);
+            XX_LOGW("[tui] request {} failed: {}", requestId, error);
             break;
     }
 }
@@ -1374,8 +1374,8 @@ void TUIClientAgentIO::clearPendingRequests(const std::string& reason) {
         std::lock_guard<std::mutex> lock(pendingReplyMutex_);
         pending.swap(pendingReplies_);
     }
-    for (auto& [reqId, entry] : pending) {
-        failPendingReply(reqId, entry, reason);
+    for (auto& [requestId, entry] : pending) {
+        failPendingReply(requestId, entry, reason);
     }
     // 回调表里剩下的 (请求表中已没有对应项) 同样按失败回调, 不留在表里
     std::unordered_map<uint64_t, std::function<void(const ServerListDirResult&)>> callbacks;
@@ -1383,8 +1383,8 @@ void TUIClientAgentIO::clearPendingRequests(const std::string& reason) {
         std::lock_guard<std::mutex> lock(listDirMutex_);
         callbacks.swap(pendingListDirCallbacks_);
     }
-    for (auto& [reqId, cb] : callbacks) {
-        (void)reqId;
+    for (auto& [requestId, cb] : callbacks) {
+        (void)requestId;
         ServerListDirResult res;
         res.ok    = false;
         res.error = reason;
@@ -1395,9 +1395,9 @@ void TUIClientAgentIO::clearPendingRequests(const std::string& reason) {
 }
 
 std::optional<TUIClientAgentIO::PendingReply>
-    TUIClientAgentIO::takePendingReply(uint64_t reqId) {
+    TUIClientAgentIO::takePendingReply(uint64_t requestId) {
     std::lock_guard<std::mutex> lock(pendingReplyMutex_);
-    auto                        it = pendingReplies_.find(reqId);
+    auto                        it = pendingReplies_.find(requestId);
     if (it == pendingReplies_.end()) {
         return std::nullopt;
     }
@@ -1407,14 +1407,14 @@ std::optional<TUIClientAgentIO::PendingReply>
 }
 
 void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
-    auto pending = takePendingReply(reply.reqId);
+    auto pending = takePendingReply(reply.requestId);
     if (!pending.has_value()) {
         // 不是本端登记的请求: 关注会话以外的请求 (取消 / 选模型 / 清队列 等)
         // 不需要处理应答, 失败时只记日志
         if (!reply.ok) {
             XX_LOGW(
                 "[tui] request {} failed: {} ({})",
-                reply.reqId,
+                reply.requestId,
                 reply.error,
                 reply.reason
             );
@@ -1542,7 +1542,7 @@ void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
             std::function<void(const ServerListDirResult&)> cb;
             {
                 std::lock_guard<std::mutex> lock(listDirMutex_);
-                auto                        it = pendingListDirCallbacks_.find(reply.reqId);
+                auto                        it = pendingListDirCallbacks_.find(reply.requestId);
                 if (it != pendingListDirCallbacks_.end()) {
                     cb = std::move(it->second);
                     pendingListDirCallbacks_.erase(it);
@@ -1559,7 +1559,7 @@ void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
             if (!reply.ok) {
                 XX_LOGW(
                     "[tui] request {} failed: {} ({})",
-                    reply.reqId,
+                    reply.requestId,
                     reply.error,
                     reply.reason
                 );
@@ -1592,7 +1592,7 @@ void TUIClientAgentIO::submitInterruptResponse(
     if (!canceled) {
         msg.result = std::move(result);
     }
-    msg.reqId    = nextReqId();
+    msg.requestId    = nextReqId();
     msg.canceled = canceled;
     sendToPeer(std::move(msg));
     postRedraw();

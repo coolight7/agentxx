@@ -10,7 +10,7 @@ struct PathQueryState {
     const PluginxxHost*                 host   = nullptr;
     JsEngine*                           engine = nullptr;
     JSContext*                          ctx    = nullptr;
-    const AgentxxPluginPermissionIface* iface  = nullptr;
+    const AgentxxPluginPermissionInterface* iface  = nullptr;
     JsPluginCtx*                        pctx   = nullptr;
     std::string                         sessionId;
     int32_t                             scope       = 0;
@@ -129,7 +129,7 @@ JSValue JsEngine::bridgeCall(
     }
     const PluginxxHost* host = pctx->host;
     // COM 风格接口表查询 (进程级静态数据; 各能力经稳定 IID 分发)
-    const agentxx::plugin::AgentIfaces iface  = agentxx::plugin::AgentIfaces::query(host);
+    const agentxx::plugin::AgentInterfaces iface  = agentxx::plugin::AgentInterfaces::query(host);
     (void)engine;
 
     /// 会话消息只读成员 (get / count) 的 JS 桥
@@ -505,19 +505,19 @@ JSValue JsEngine::bridgeCall(
 
                     // 脚本初始化事务: 注册成功登记撤销动作 (顶层失败/实例卸载时回滚)
                     pctx->rollbackActions.push_back(
-                        [host, toolsIface = iface.tools, pctxRaw = pctx, name]() {
-                            if (toolsIface == nullptr || toolsIface->unregister_tool == nullptr) {
+                        [host, toolsInterface = iface.tools, pctxRaw = pctx, name]() {
+                            if (toolsInterface == nullptr || toolsInterface->unregister_tool == nullptr) {
                                 return;
                             }
                             submitTableOpNoWait(
                                 host,
-                                [toolsIface, host, pctxRaw, nameSvText = std::string(name)](
+                                [toolsInterface, host, pctxRaw, nameSvText = std::string(name)](
                                     PluginxxOperatorCallback cb,
                                     void*                     ud,
                                     PluginxxString*           err
                                 ) {
                                     auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
-                                    return toolsIface->unregister_tool(
+                                    return toolsInterface->unregister_tool(
                                         host,
                                         pctxRaw->scope(),
                                         &nameSv,
@@ -971,20 +971,20 @@ JSValue JsEngine::bridgeCall(
                         return JS_FALSE;
                     }
                     pctx->rollbackActions.push_back(
-                        [host, resIfaces = iface, pctxRaw = pctx, p, isSkillDir]() {
-                            if (!resIfaces.resources) {
+                        [host, resInterfaces = iface, pctxRaw = pctx, p, isSkillDir]() {
+                            if (!resInterfaces.resources) {
                                 return;
                             }
-                            if (isSkillDir && resIfaces.resources->unregister_skill_dir) {
+                            if (isSkillDir && resInterfaces.resources->unregister_skill_dir) {
                                 submitTableOpNoWait(
                                     host,
-                                    [resIfaces, host, pctxRaw, pathSvText = std::string(p)](
+                                    [resInterfaces, host, pctxRaw, pathSvText = std::string(p)](
                                         PluginxxOperatorCallback cb,
                                         void*                     ud,
                                         PluginxxString*           err
                                     ) {
                                         auto pathSv = agentxx::plugin::PluginStringView::from(pathSvText.data(), pathSvText.size());
-                                        return resIfaces.resources->unregister_skill_dir(
+                                        return resInterfaces.resources->unregister_skill_dir(
                                             host,
                                             pctxRaw->scope(),
                                             &pathSv,
@@ -995,17 +995,17 @@ JSValue JsEngine::bridgeCall(
                                     }
                                 );
                             } else if (
-                                !isSkillDir && resIfaces.resources->unregister_memory_file
+                                !isSkillDir && resInterfaces.resources->unregister_memory_file
                             ) {
                                 submitTableOpNoWait(
                                     host,
-                                    [resIfaces, host, pctxRaw, pathSvText = std::string(p)](
+                                    [resInterfaces, host, pctxRaw, pathSvText = std::string(p)](
                                         PluginxxOperatorCallback cb,
                                         void*                     ud,
                                         PluginxxString*           err
                                     ) {
                                         auto pathSv = agentxx::plugin::PluginStringView::from(pathSvText.data(), pathSvText.size());
-                                        return resIfaces.resources->unregister_memory_file(
+                                        return resInterfaces.resources->unregister_memory_file(
                                             host,
                                             pctxRaw->scope(),
                                             &pathSv,
@@ -1128,20 +1128,20 @@ JSValue JsEngine::bridgeCall(
                         return JS_FALSE;
                     }
                     pctx->rollbackActions.push_back(
-                        [host, resIfaces = iface, pctxRaw = pctx, ns]() {
-                            if (!resIfaces.resources
-                                || !resIfaces.resources->unregister_mcp_server) {
+                        [host, resInterfaces = iface, pctxRaw = pctx, ns]() {
+                            if (!resInterfaces.resources
+                                || !resInterfaces.resources->unregister_mcp_server) {
                                 return;
                             }
                             submitTableOpNoWait(
                                 host,
-                                [resIfaces, host, pctxRaw, nsSvText = std::string(ns)](
+                                [resInterfaces, host, pctxRaw, nsSvText = std::string(ns)](
                                     PluginxxOperatorCallback cb,
                                     void*                     ud,
                                     PluginxxString*           err
                                 ) {
                                     auto nsSv = agentxx::plugin::PluginStringView::from(nsSvText.data(), nsSvText.size());
-                                    return resIfaces.resources->unregister_mcp_server(
+                                    return resInterfaces.resources->unregister_mcp_server(
                                         host,
                                         pctxRaw->scope(),
                                         &nsSv,
@@ -1350,19 +1350,19 @@ JSValue JsEngine::bridgeCall(
                     }
                     // 实例卸下时撤销声明 (主程序也会按挂载记录撤销, 这里保持两侧一致)
                     pctx->rollbackActions.push_back(
-                        [host, permIface = iface.permission, pctxRaw = pctx, toolName]() {
-                            if (!permIface || !permIface->unregister_tool_permission) {
+                        [host, permInterface = iface.permission, pctxRaw = pctx, toolName]() {
+                            if (!permInterface || !permInterface->unregister_tool_permission) {
                                 return;
                             }
                             submitTableOpNoWait(
                                 host,
-                                [permIface, host, pctxRaw, nameSvText = std::string(toolName)](
+                                [permInterface, host, pctxRaw, nameSvText = std::string(toolName)](
                                     PluginxxOperatorCallback cb,
                                     void*                     ud,
                                     PluginxxString*           err
                                 ) {
                                     auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
-                                    return permIface->unregister_tool_permission(
+                                    return permInterface->unregister_tool_permission(
                                         host,
                                         pctxRaw->scope(),
                                         &nameSv,
@@ -1700,70 +1700,70 @@ JSValue JsEngine::bridgeCall(
             return sessionMessageReadJs(
                 /*asArray=*/true,
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->get_view_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->get_view_messages; }
             );
 
         case B_COUNT_VIEW_MESSAGES:
             return sessionMessageReadJs(
                 /*asArray=*/false,
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->count_view_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->count_view_messages; }
             );
 
         case B_SET_VIEW_MESSAGES:
             return sessionMessageWriteJs(
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
                 argc >= 2 ? argv[1] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->set_view_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->set_view_messages; }
             );
 
         case B_APPEND_VIEW_MESSAGES:
             return sessionMessageWriteJs(
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
                 argc >= 2 ? argv[1] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->append_view_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->append_view_messages; }
             );
 
         case B_UPDATE_VIEW_MESSAGES:
             return sessionMessageWriteJs(
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
                 argc >= 2 ? argv[1] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->update_view_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->update_view_messages; }
             );
 
         case B_GET_LLM_MESSAGES:
             return sessionMessageReadJs(
                 /*asArray=*/true,
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->get_llm_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->get_llm_messages; }
             );
 
         case B_COUNT_LLM_MESSAGES:
             return sessionMessageReadJs(
                 /*asArray=*/false,
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->count_llm_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->count_llm_messages; }
             );
 
         case B_SET_LLM_MESSAGES:
             return sessionMessageWriteJs(
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
                 argc >= 2 ? argv[1] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->set_llm_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->set_llm_messages; }
             );
 
         case B_APPEND_LLM_MESSAGES:
             return sessionMessageWriteJs(
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
                 argc >= 2 ? argv[1] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->append_llm_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->append_llm_messages; }
             );
 
         case B_UPDATE_LLM_MESSAGES:
             return sessionMessageWriteJs(
                 argc >= 1 ? argv[0] : JS_UNDEFINED,
                 argc >= 2 ? argv[1] : JS_UNDEFINED,
-                [](const AgentxxPluginSessionIface* s) { return s->update_llm_messages; }
+                [](const AgentxxPluginSessionInterface* s) { return s->update_llm_messages; }
             );
 
         case B_GET_GRAPH_JSON: {

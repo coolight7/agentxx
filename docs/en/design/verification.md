@@ -110,7 +110,7 @@ copied into concurrent batches, so it cannot hold move-only tokens.
   policy generation); it no longer writes `approvedTargets_`;
 - removed: `approvedTargets_`, `ApprovedTargets`, `reverifyApprovedTargets`, `ReverifyResult`,
   `approvedTargetsKey`, `reverifyServerId_`, and the event bus topics
-  `Topic::PermissionReverify` / `ReqPermissionReverify` / `RespPermissionReverify`.
+  `Topic::PermissionReverify` / `RequestPermissionReverify` / `RespPermissionReverify`.
 
 ### 2.2.2 Entry point for argument changes after approval
 
@@ -126,11 +126,11 @@ call; cancel and interrupt are rethrown as usual.
 `AgentRunner::run`:
 
 - each HIL interrupt argument first calls `open_interrupt(requestId, writerEpoch)` (`requestId`
-  comes from `Session::nextInterruptRequestId`), and `ReqInterrupt` carries `reqId` / `epoch`;
+  comes from `Session::nextInterruptRequestId`), and `RequestInterrupt` carries `requestId` / `epoch`;
 - when an answer comes back and the cancel token is set, `cancel()` runs first (advances the
-  generation and clears the interrupt slot), then `resolve_interrupt(reqId, epoch)`; a code
+  generation and clears the interrupt slot), then `resolve_interrupt(requestId, epoch)`; a code
   other than `Ok` (a late answer after cancel) only logs, the resume value is not written back;
-- `RespInterrupt` gains `reqId` / `epoch` (the responder echoes them back unchanged);
+- `RespInterrupt` gains `requestId` / `epoch` (the responder echoes them back unchanged);
   `SessionIO::registerSessionBus` and `installAsyncInterruptResponders` echo them as well;
 - the runner calls `resolve_interrupt` with the request's own id and epoch, so a responder
   that leaves the echo at 0 (a server registered directly in tests) is accepted too.

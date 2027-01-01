@@ -799,7 +799,7 @@ struct FfiBenchEvents {
     bool   stopped = false;
     size_t turnEnd = 0;
 
-    /// 应答: reqId → (ok, error.name, result JSON 文本)
+    /// 应答: requestId → (ok, error.name, result JSON 文本)
     struct Reply {
         bool        ok = false;
         std::string errorName;
@@ -855,15 +855,15 @@ struct FfiBenchEvents {
     }
 
     /// 等某条调用的应答
-    bool waitReply(uint64_t reqId, std::chrono::milliseconds timeout, Reply& out) {
+    bool waitReply(uint64_t requestId, std::chrono::milliseconds timeout, Reply& out) {
         std::unique_lock<std::mutex> lock(mutex);
-        const bool                   hit = cv.wait_for(lock, timeout, [this, reqId] {
-            return replies.find(reqId) != replies.end();
+        const bool                   hit = cv.wait_for(lock, timeout, [this, requestId] {
+            return replies.find(requestId) != replies.end();
         });
         if (!hit) {
             return false;
         }
-        out = replies[reqId];
+        out = replies[requestId];
         return true;
     }
 
@@ -922,12 +922,12 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
         ev->deltaEvents.fetch_add(1, std::memory_order_relaxed);
         ev->deltaBytes.fetch_add(text.size(), std::memory_order_relaxed);
     } else if (type == AGENTXX_FFI_EVENT_RESULT) {
-        uint64_t     reqId = 0;
+        uint64_t     requestId = 0;
         bool         ok    = false;
         Reply        reply;
         try {
             auto j = neograph::json::parse(text);
-            reqId  = j.value("reqId", uint64_t{0});
+            requestId  = j.value("requestId", uint64_t{0});
             ok     = j.value("ok", false);
             if (ok) {
                 if (ev->keepResult.load(std::memory_order_relaxed)) {
@@ -941,12 +941,12 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
                 reply.errorMessage = err.value("message", std::string{});
             }
         } catch (...) {
-            // 解析失败也照常按 reqId=0 记一条 (不会命中任何等待)
+            // 解析失败也照常按 requestId=0 记一条 (不会命中任何等待)
         }
         reply.ok = ok;
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
-            ev->replies[reqId] = std::move(reply);
+            ev->replies[requestId] = std::move(reply);
         }
         ev->cv.notify_all();
     } else if (type == AGENTXX_FFI_EVENT_SYNC) {
@@ -1065,22 +1065,22 @@ public:
         return out;
     }
 
-    /// 只提交, 返回 reqId (0 = 同步失败)
+    /// 只提交, 返回 requestId (0 = 同步失败)
     uint64_t submit(std::string_view op, const neograph::json& args, int32_t timeoutMs = 0) {
         if (handle_ == nullptr) {
             return 0;
         }
         const std::string reqJson = requestJson(op, args, timeoutMs);
         AgentxxStringView reqSv{reqJson.data(), static_cast<uint64_t>(reqJson.size())};
-        uint64_t          reqId = 0;
+        uint64_t          requestId = 0;
         AgentxxString     log{nullptr, 0};
-        const int32_t     rc = lib_.fnCall(handle_, &reqSv, &reqId, &log);
+        const int32_t     rc = lib_.fnCall(handle_, &reqSv, &requestId, &log);
         noteLog(log);
         if (rc != AGENTXX_FFI_OK) {
             lastError_ = fmt::format("{}: submit failed: code {}", op, rc);
             return 0;
         }
-        return reqId;
+        return requestId;
     }
 
     /// 提交并等应答 (超时也算失败)
@@ -1091,12 +1091,12 @@ public:
         std::chrono::milliseconds   timeout = std::chrono::seconds{30},
         int32_t                     timeoutMs = 0
     ) {
-        const uint64_t reqId = submit(op, args, timeoutMs);
-        if (reqId == 0) {
+        const uint64_t requestId = submit(op, args, timeoutMs);
+        if (requestId == 0) {
             return false;
         }
-        if (!events_.waitReply(reqId, timeout, reply)) {
-            lastError_ = fmt::format("{}: EVENT_RESULT timeout (reqId={})", op, reqId);
+        if (!events_.waitReply(requestId, timeout, reply)) {
+            lastError_ = fmt::format("{}: EVENT_RESULT timeout (requestId={})", op, requestId);
             return false;
         }
         return true;
@@ -1647,16 +1647,16 @@ void benchResourceFfi(BenchReporter& reporter) {
                 auto&  ev       = h.events();
                 size_t baseline = ev.syncGenerationCount();
                 const auto t0   = std::chrono::steady_clock::now();
-                const uint64_t reqId
+                const uint64_t requestId
                     = h.submit("session.switch", neograph::json{{"sessionId", longSessionId}});
                 ev.waitSyncBeyond(baseline, std::chrono::seconds{30});
                 const auto t1 = std::chrono::steady_clock::now();
                 SyncRun    run;
                 run.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 ev.snapSync(run.bytes, run.msgs);
-                if (reqId != 0) {
+                if (requestId != 0) {
                     FfiBenchEvents::Reply reply;
-                    ev.waitReply(reqId, std::chrono::seconds{30}, reply);
+                    ev.waitReply(requestId, std::chrono::seconds{30}, reply);
                 }
                 std::cout << "  [resource][ffi] sync tail " << label << ": "
                           << fmt::format("{:.1f} ms, {} bytes, {} messages", run.ms, run.bytes, run.msgs)

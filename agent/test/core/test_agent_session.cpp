@@ -2067,7 +2067,7 @@ asio::awaitable<void> test_agent_session_agent_type_templates() {
 
                 // 绕过工具直接请求主程序: 主程序同样拒绝并列出可用模板
                 {
-                    events::ReqAgentRun req;
+                    events::RequestAgentRun req;
                     req.agentType       = "agentxx.no_such_type2";
                     req.message         = "x";
                     req.callerSessionId = "parent-session";
@@ -2124,7 +2124,7 @@ asio::awaitable<void> test_agent_session_wire_events() {
     // ---- 阶段 A: 建立一个 agent 会话, 拿到会话 id ----
     agentxx::events::RespAgentRun firstResp;
     co_await fx->awaitPumping<int>([&]() -> asio::awaitable<int> {
-        agentxx::events::ReqAgentRun req;
+        agentxx::events::RequestAgentRun req;
         req.agentType       = "agentxx.agent_task";
         req.message         = "first message";
         req.callerSessionId = "parent-session";
@@ -2163,7 +2163,7 @@ asio::awaitable<void> test_agent_session_wire_events() {
 
     agentxx::events::RespAgentRun secondResp;
     co_await fx->awaitPumping<int>([&]() -> asio::awaitable<int> {
-        agentxx::events::ReqAgentRun req;
+        agentxx::events::RequestAgentRun req;
         req.agentSessionId  = aId;
         req.message         = "second question";
         req.callerSessionId = "parent-session";
@@ -2214,7 +2214,7 @@ asio::awaitable<void> test_agent_session_wire_events() {
         asio::co_spawn(
             ex,
             [&]() -> asio::awaitable<void> {
-                agentxx::events::ReqAgentRun req;
+                agentxx::events::RequestAgentRun req;
                 req.agentSessionId  = aId;
                 req.message         = "cancel me";
                 req.callerSessionId = "parent-session";
@@ -2244,7 +2244,7 @@ asio::awaitable<void> test_agent_session_wire_events() {
         asio::co_spawn(
             ex,
             [&]() -> asio::awaitable<void> {
-                agentxx::events::ReqAgentRun req;
+                agentxx::events::RequestAgentRun req;
                 req.agentSessionId  = aId;
                 req.message         = "trigger interrupt";
                 req.callerSessionId = "parent-session";
@@ -2286,7 +2286,7 @@ asio::awaitable<void> test_agent_session_wire_events() {
         answer.sessionId   = aId;
         answer.interruptId = interruptId;
         answer.result      = Json{{"allow", "true"}};
-        answer.reqId       = fx->nextReqId();
+        answer.requestId       = fx->nextReqId();
         fx->send(agentxx::agent::WireMessage{std::move(answer)});
 
         const bool done = co_await fx->waitUntil([&] { return *hilDone; }, 10000);

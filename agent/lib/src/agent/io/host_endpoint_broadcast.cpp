@@ -37,12 +37,12 @@ void HostEndpoint::handleBroadcastWatch(
     auto pluginHost = hostPtr ? hostPtr->pluginHost() : nullptr;
     if (!pluginHost) {
         XX_LOGD("[host_endpoint] broadcast_watch ignored: no plugin manager");
-        replyOk(transport, req.reqId);
+        replyOk(transport, req.requestId);
         return;
     }
     auto registry = pluginHost->broadcasts();
     if (!registry) {
-        replyOk(transport, req.reqId);
+        replyOk(transport, req.requestId);
         return;
     }
     auto* watch = connections_.findBroadcasts(transport);
@@ -106,7 +106,7 @@ void HostEndpoint::handleBroadcastWatch(
             sendBroadcastValue(transport, id, value);
         }
     }
-    replyOk(transport, req.reqId);
+    replyOk(transport, req.requestId);
 }
 
 void HostEndpoint::onBroadcastDeclared(std::string_view id) {

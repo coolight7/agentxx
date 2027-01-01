@@ -56,12 +56,12 @@ public:
     void handleRegister(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireHostToolRegister&                  req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleUnregister(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireHostToolUnregister&                req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
 
 private:

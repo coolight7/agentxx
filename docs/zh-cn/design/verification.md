@@ -100,7 +100,7 @@ Lean 里已证明的性质，见 `Tool.lean`：
   `approvedTargets_`；
 - 删除的内容：`approvedTargets_`、`ApprovedTargets`、`reverifyApprovedTargets`、
   `ReverifyResult`、`approvedTargetsKey`、`reverifyServerId_`，以及事件总线上的
-  `Topic::PermissionReverify` / `ReqPermissionReverify` / `RespPermissionReverify`。
+  `Topic::PermissionReverify` / `RequestPermissionReverify` / `RespPermissionReverify`。
 
 ### 2.2.2 批准后改参数入口
 
@@ -115,13 +115,13 @@ Lean 里已证明的性质，见 `Tool.lean`：
 循环里：
 
 - 每个 HIL 中断参数先 `open_interrupt(requestId, writerEpoch)`，其中 `requestId` 由
-  `Session::nextInterruptRequestId` 发出；`ReqInterrupt` 带上 `reqId` / `epoch`；
+  `Session::nextInterruptRequestId` 发出；`RequestInterrupt` 带上 `requestId` / `epoch`；
 - 应答回来后如果取消令牌已置位，先 `cancel()`，推进代次并清掉中断位置，再
-  `resolve_interrupt(reqId, epoch)`；判定码不是 `Ok` 时只记日志，这种情况是取消后的迟到
+  `resolve_interrupt(requestId, epoch)`；判定码不是 `Ok` 时只记日志，这种情况是取消后的迟到
   应答，不写回 resume 值；
-- `RespInterrupt` 新增 `reqId` / `epoch`，应答者原样回显；`SessionIO::registerSessionBus` 与
+- `RespInterrupt` 新增 `requestId` / `epoch`，应答者原样回显；`SessionIO::registerSessionBus` 与
   `installAsyncInterruptResponders` 已同步回显；
-- 请求方按自己的 `reqId` / `epoch` 调 `resolve_interrupt`，不要求应答者回显；
+- 请求方按自己的 `requestId` / `epoch` 调 `resolve_interrupt`，不要求应答者回显；
   测试里直接 `registerServer` 的应答者回显为 0 也照常受理。
 
 ### 2.3 其余受检模块

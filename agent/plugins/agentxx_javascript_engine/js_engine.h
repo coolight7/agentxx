@@ -303,9 +303,9 @@ public:
     void setEngineHost(const PluginxxHost* host) {
         engineHost_ = host;
         if (host && host->vtable && host->vtable->query_interface) {
-            auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_IFACE_LOG);
-            logIface_
-                = static_cast<const PluginxxLogIface*>(host->vtable->query_interface(host, &iidSv));
+            auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
+            logInterface_
+                = static_cast<const PluginxxLogInterface*>(host->vtable->query_interface(host, &iidSv));
         }
     }
 
@@ -314,7 +314,7 @@ public:
     void guardLog(const char* msg) const noexcept {
         agentxx::plugin::logTo(
             engineHost_,
-            logIface_,
+            logInterface_,
             4,
             "agentxx_javascript_engine",
             msg ? msg : ""
@@ -325,7 +325,7 @@ public:
     void logAt(int level, const char* msg) const noexcept {
         agentxx::plugin::logTo(
             engineHost_,
-            logIface_,
+            logInterface_,
             level,
             "agentxx_javascript_engine",
             msg ? msg : ""
@@ -352,7 +352,7 @@ public:
 private:
 
     /// 主程序 log 接口表缓存 (setEngineHost 加载; 随实例生死)
-    const PluginxxLogIface* logIface_ = nullptr;
+    const PluginxxLogInterface* logInterface_ = nullptr;
 
 public:
 
@@ -468,8 +468,8 @@ public:
         std::string       out    = "[";
         bool              first  = true;
         const std::string prefix = instanceKeyPrefix(name);
-        const agentxx::plugin::AgentIfaces iface
-            = agentxx::plugin::AgentIfaces::query(engineHost_);
+        const agentxx::plugin::AgentInterfaces iface
+            = agentxx::plugin::AgentInterfaces::query(engineHost_);
         for (auto& [key, pctx] : plugins_) {
             if (!pctx || !pctx->ctx || key.rfind(prefix, 0) != 0) {
                 continue;
@@ -1199,7 +1199,7 @@ public:
     static JSValue capabilityProvideValue(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps,
+        const PluginxxCapabilitiesInterface* caps,
         int                              argc,
         JSValueConst*                    argv,
         bool                             pointMode,
@@ -1208,40 +1208,40 @@ public:
     static JSValue capabilityUnprovideValue(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps,
+        const PluginxxCapabilitiesInterface* caps,
         int                              argc,
         JSValueConst*                    argv
     );
     static JSValue capabilityListValue(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps
+        const PluginxxCapabilitiesInterface* caps
     );
     static JSValue capabilityInfoValue(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps,
+        const PluginxxCapabilitiesInterface* caps,
         int                              argc,
         JSValueConst*                    argv
     );
     static JSValue capabilityInvokeValue(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps,
+        const PluginxxCapabilitiesInterface* caps,
         int                              argc,
         JSValueConst*                    argv
     );
     static JSValue jsonEscapeValue(
         JSContext*               ctx,
         JsPluginCtx*             pctx,
-        const PluginxxJsonIface* jsonIface,
+        const PluginxxJsonInterface* jsonInterface,
         int                      argc,
         JSValueConst*            argv
     );
     static JSValue jsonGetStringValue(
         JSContext*               ctx,
         JsPluginCtx*             pctx,
-        const PluginxxJsonIface* jsonIface,
+        const PluginxxJsonInterface* jsonInterface,
         int                      argc,
         JSValueConst*            argv
     );
@@ -1972,7 +1972,7 @@ private:
     JSValue registerGraphNodeRow(
         JSContext*                     ctx,
         JsPluginCtx*                   pctx,
-        const AgentxxPluginGraphIface* graph,
+        const AgentxxPluginGraphInterface* graph,
         const std::string&             typeName,
         JSValueConst                   run,
         const std::string&             configSchema
@@ -1982,7 +1982,7 @@ private:
     void unregisterGraphNodeRow(
         JSContext*                     ctx,
         JsPluginCtx*                   pctx,
-        const AgentxxPluginGraphIface* graph,
+        const AgentxxPluginGraphInterface* graph,
         const std::string&             typeName
     );
 
@@ -1992,7 +1992,7 @@ private:
     JSValue provideCapabilityRow(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps,
+        const PluginxxCapabilitiesInterface* caps,
         const std::string&               id,
         const std::string&               ownerTag,
         JSValueConst                     handler,
@@ -2008,7 +2008,7 @@ private:
     void unprovideCapabilityRow(
         JSContext*                       ctx,
         JsPluginCtx*                     pctx,
-        const PluginxxCapabilitiesIface* caps,
+        const PluginxxCapabilitiesInterface* caps,
         const std::string&               id,
         const std::string&               ownerTag
     );
@@ -2461,7 +2461,7 @@ private:
         int                     magic,
         int                     argc,
         JSValueConst*           argv,
-        const PluginxxNetIface* net
+        const PluginxxNetInterface* net
     );
 
     // ==================== client 侧内容生成 (io 线程 → JS 线程) ====================

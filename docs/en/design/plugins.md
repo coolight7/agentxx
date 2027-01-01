@@ -40,7 +40,7 @@ Host (libagentxx / agentxx)
 Plugin Shared Library (Any compiler) ── PLUGINXX_EXPORT ── PluginBase context ── SDK registry
 ```
 
-- **Frozen Core vtable**: Contains only `alloc`, `free`, and `query_interface`. Will never be modified. All host capabilities are retrieved by querying dedicated interface tables via stable `IID` string identifiers (`AGENTXX_PLUGIN_QUERY_IFACE` macro).
+- **Frozen Core vtable**: Contains only `alloc`, `free`, and `query_interface`. Will never be modified. All host capabilities are retrieved by querying dedicated interface tables via stable `IID` string identifiers (`AGENTXX_PLUGIN_QUERY_INTERFACE` macro).
 - **Strict ABI Specification**:
   - 8-byte struct alignment: Headers uniformly wrap definitions in `#pragma pack(push, 8)` / `#pragma pack(pop)`.
   - Fixed-width primitive types: Naked `int`, `long`, and `size_t` are forbidden across boundaries; `int32_t`, `int64_t`, `uint64_t`, etc., are strictly required.
@@ -60,7 +60,7 @@ A single plugin shared library may be loaded simultaneously by multiple independ
 
 1. **No Mutable Global / Function-Static State**: All mutable state must be encapsulated within a heap context object allocated per instance (`*plugin_ctx`, typically inheriting from `kit::PluginBase`).
 2. **State Recovered via Context Closures**: All tools, hooks, and event callbacks must recover their instance context via `spec.user_data`.
-3. **Cache Interface Tables in Instance Context**: Results of `AgentIfaces` queries must be stored as instance members, preventing interference across instances. Adapters for offload thread pool asynchronous interfaces (`plugin_kit.h`) must be embedded within the caller's instance context and destroyed alongside the instance.
+3. **Cache Interface Tables in Instance Context**: Results of `AgentInterfaces` queries must be stored as instance members, preventing interference across instances. Adapters for offload thread pool asynchronous interfaces (`plugin_kit.h`) must be embedded within the caller's instance context and destroyed alongside the instance.
 
 ---
 
@@ -127,11 +127,11 @@ The plugin framework itself is split into a third standalone project, `agent/thi
 | Path | Contents |
 |---|---|
 | `pluginxx/api/` | Pure C ABI base (`abi.h`: export macros / calling convention / alignment / `StringView` / `String` / info / unified operation primitives / host vtable / entry symbol names) and the 10 generic interface tables (`tables.h`) |
-| `pluginxx/kit/` | Plugin-side C++ SDK (header-only): cross-boundary string helpers, generic table aggregate `PluginIfaceCore`, `Task<T>` anchored coroutines and anchored primitives (`sleep`/`yield`/`offload`/`invoke_cap`), `CancelRegistry`/`OpCtl`/`ArgReader`, background `spawn`, instance context base `PluginBaseT<IfacesT>`, export macros, plus `guard.h` (C ABI exception guard) |
+| `pluginxx/kit/` | Plugin-side C++ SDK (header-only): cross-boundary string helpers, generic table aggregate `PluginInterfaceCore`, `Task<T>` anchored coroutines and anchored primitives (`sleep`/`yield`/`offload`/`invoke_cap`), `CancelRegistry`/`OpCtl`/`ArgReader`, background `spawn`, instance context base `PluginBaseT<InterfacesT>`, export macros, plus `guard.h` (C ABI exception guard) |
 | `pluginxx/runtime/` | Host-side runtime: instance state machine / execution lease / delivery channel (`runtime.h`), coroutine driver tickets (`driver.h`), instance base + host control block (`instance_base.h`), manager base + vtable entry context (`manager_base.h`), unified operation driver (`op_driver.h`) |
-| `pluginxx/host/` | Generic host facilities: `loader.h` (dlopen/LoadLibrary), `manifest.h` (plugin.yaml / name inference / topological sort), `abi_util.h`, `capability_registry.h`, `event_bus.h`, `domain_hooks.h`, `host_core.h` (`PluginHostCore<InstanceT>`: generic table state and method implementations), `tables_impl.h` (C ABI entries + `queryGenericPluginIface<I,M>`), `lifecycle.h` (`PluginHostLifecycle<InstanceT>`: the shared lifecycle implementation) |
+| `pluginxx/host/` | Generic host facilities: `loader.h` (dlopen/LoadLibrary), `manifest.h` (plugin.yaml / name inference / topological sort), `abi_util.h`, `capability_registry.h`, `event_bus.h`, `domain_hooks.h`, `host_core.h` (`PluginHostCore<InstanceT>`: generic table state and method implementations), `tables_impl.h` (C ABI entries + `queryGenericPluginInterface<I,M>`), `lifecycle.h` (`PluginHostLifecycle<InstanceT>`: the shared lifecycle implementation) |
 
-- **Generic tables are defined *and* implemented in the kernel** (log/json/config/plugins/events/scheduler/coroutine_runtime/tasks/cancel/capabilities): a host only implements `pluginxx::DomainHooks` (event back end, worker pool, config/language/session work dir/cancel state/plugin listing) and routes `query_interface` through `queryGenericPluginIface` before dispatching its own domain tables.
+- **Generic tables are defined *and* implemented in the kernel** (log/json/config/plugins/events/scheduler/coroutine_runtime/tasks/cancel/capabilities): a host only implements `pluginxx::DomainHooks` (event back end, worker pool, config/language/session work dir/cancel state/plugin listing) and routes `query_interface` through `queryGenericPluginInterface` before dispatching its own domain tables.
 - **The lifecycle implementation lives in the kernel** (`host/lifecycle.h`): library loading and entry-symbol validation, `create`/`start` transactions, enable/disable cascades, `stop` completion, inflight drain waiting, `destroy` + dlclose, failure rollback and close timeout retry all have exactly one implementation. A host supplies a few seams:
   - pure virtual: `selfRef()` (manager self reference; the kernel cannot inherit `enable_shared_from_this` itself without creating an ambiguous multi-base lookup with the host manager), `createInstance(name)`, `hostVtable()`;
   - optional overrides: `detachDomainRegistrations`, `clearDomainRegistrations`, `detachDomainOwnedResources`, `applyDeclaredResources`, `releaseInstanceResources`, `onInstanceEnabledChanged`, `onInstanceLoaded`/`onInstanceUnloaded`, `cascadeUnloadEnabledOnly`, `logTag`.
@@ -291,7 +291,7 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
   (silent when the context is null; the 4-arg form serves plugins that only hold host + log iface)
 - `pluginStrdup(host, s)`: copy a C string via host `alloc` (for C ABI `char*` out-parameters)
 - `ctxGuardLogger(ctx)`: log closure used by `guardCall`/`guardCallVoid` C ABI guards
-- `jsonEscape(host, jsonIface, text)`: text to JSON string literal (host `json_escape` when
+- `jsonEscape(host, jsonInterface, text)`: text to JSON string literal (host `json_escape` when
   available, local escaping as fallback) for hand-assembled JSON text
 - Import inside the plugin namespace with `using agentxx::plugin::xxx;` (all built-in plugins do)
 
@@ -343,7 +343,7 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
      handling (the 8 ffmpeg / ffprobe / analysis entries of `agentxx_mediaxx`), OCR
      (`agentxx_paddle_ocr.ocr`), system load (`agentxx.system_usage`), the example
      (`example.demo`)): both entries of the plugin register an implementation row under the
-     same name (client uses the same capability table through `ClientIfaces::capabilities`),
+     same name (client uses the same capability table through `ClientInterfaces::capabilities`),
      and when the client host loads the plugin the row lands in the client host's capability
      table (process-wide scope). Tools, permissions, prompts and feature points stay agent-only.
      Official ids (`agentxx.*`) are declared first by each host (`declareAppCapabilities`).
@@ -374,7 +374,7 @@ provided on both sides), is not counted in those 20.
 |---|---|---|
 | `agentxx_agent_tools` | 3 | `register_tool/unregister_tool`, `call_tool_async` (cross-plugin invocation; completion guaranteed posted to the IO thread; cancel goes through `agentxx.cancel.op_cancel`). v3: success is expressed by the final result status, the text carries no `[Error]` prefix. |
 | `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (the tool provider declares its own limits) + `check_paths` (batched three-state path check, never asks/interrupts). |
-| `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (async since v4; v6 removed the `scope` parameter, so they read and write the session's own store by `session_id` + `ns`, see §8.1.3 of the Chinese doc) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). v7 appended `get_session_temp_dir(agent, session_id)` (the session temp directory `{system temp}/agentxx/{session id}/`; the path is built, never created) and set the baseline to that member's offset, so older plugins keep loading. v8 appended seven session control members — `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (session list with kind filter and paging, focus tracking, input delivery, cancel one turn, state query, create or continue an agent session); `MIN_VERSION` and the baseline stay unchanged and readers must gate them with `ifaceHas` (see §8.1.1 of the Chinese doc). The current IID is `agentxx_agent_session3` (v1 after the reset, v3 now): the store belongs to the session, removing the parameter changed the signature, so the table got a new IID and a reset version/struct size, and plugins using the shared store must be rebuilt. |
+| `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (async since v4; v6 removed the `scope` parameter, so they read and write the session's own store by `session_id` + `ns`, see §8.1.3 of the Chinese doc) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). v7 appended `get_session_temp_dir(agent, session_id)` (the session temp directory `{system temp}/agentxx/{session id}/`; the path is built, never created) and set the baseline to that member's offset, so older plugins keep loading. v8 appended seven session control members — `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (session list with kind filter and paging, focus tracking, input delivery, cancel one turn, state query, create or continue an agent session); `MIN_VERSION` and the baseline stay unchanged and readers must gate them with `interfaceHas` (see §8.1.1 of the Chinese doc). The current IID is `agentxx_agent_session3` (v1 after the reset, v3 now): the store belongs to the session, removing the parameter changed the signature, so the table got a new IID and a reset version/struct size, and plugins using the shared store must be rebuilt. |
 | `agentxx_agent_model` | 2 | `get_config(agent)` (the agent's main model and related config JSON). |
 | `agentxx_agent_prompt` | 3 | `get_prompt/set_prompt` (host prompt read/write) + `get_tool_prompt(tool_name)` (per-tool prompt config JSON `{depict, args}`, host-level; moved here from the framework table in v3). |
 | `agentxx_agent_resources` | 2 | `register_skill_dir/memory_file/mcp_server` (initialization phase only) + `get_own_resources` (immutable after freeze). |
@@ -394,8 +394,8 @@ only validate argument shapes; command-table operations go through `PluginComman
 
 Declared and implemented by the plugin framework (C ABI entry in `pluginxx/host/tables_impl.h`
 → `PluginHostCore`); the agent side and the client side each provide one copy, so plugins use
-the same calls on both ends. Both `AgentIfaces` and `ClientIfaces` carry a `capabilities`
-field (the same `PluginxxCapabilitiesIface`), so either entry of a dual-sided plugin can
+the same calls on both ends. Both `AgentInterfaces` and `ClientInterfaces` carry a `capabilities`
+field (the same `PluginxxCapabilitiesInterface`), so either entry of a dual-sided plugin can
 declare, register and invoke capabilities.
 
 | IID | Version | Capability |
@@ -473,7 +473,7 @@ now — the old `agentxx.client.events` / `.json` / `.log` tables are gone (the 
 
 | IID | Version | Capability |
 |---|---|---|
-| `agentxx.ui` | 4 | Declarative UI, the plugin framework's `PluginxxUiIface` shared with other applications: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (notification, same as a toast). Slots and broadcasts: §9.6 in the Chinese doc. |
+| `agentxx.ui` | 4 | Declarative UI, the plugin framework's `PluginxxUiInterface` shared with other applications: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (notification, same as a toast). Slots and broadcasts: §9.6 in the Chinese doc. |
 | `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 removed the tool-row callbacks (`register_tool_renderer / unregister_tool_renderer`) — a tool row is content on the `tool` slot; v5 removed the nine status-item / panel / Info-section members and their three handle types (those three places are content on the `status` / `panel` / `info` slots); v6 moved the declarative UI (entries / content / plugin-declared slots) to the shared table `agentxx.ui`. |
 | `agentxx_client_session` | 1 | `get_client_state` (snapshot JSON), `send_user_input`, `request_cancel`. |
 | `agentxx_client_wire` | 1 | `send_plugin_data(topic, json)` → published on the agent bus under the same topic (topic must be the full name `agentxx.client.plugin.<plugin name>.<event>`). |
@@ -595,9 +595,9 @@ The Agentxx client renders tool rows from declarative content. The TUI core is c
 
 ## 11. Worktrees & Session Working Directories
 
-- Plugins query the currently active session working directory via `AgentxxPluginSessionIface::get_session_work_dir(host, agent, thread_id)` (session worktree binding takes precedence; returns default working directory when `thread_id` is empty). SDK wrapper: `PluginBase::workDir(scope, key)`.
+- Plugins query the currently active session working directory via `AgentxxPluginSessionInterface::get_session_work_dir(host, agent, thread_id)` (session worktree binding takes precedence; returns default working directory when `thread_id` is empty). SDK wrapper: `PluginBase::workDir(scope, key)`.
 - Session temp directory: `get_session_temp_dir(host, agent, thread_id)` (appended at the end of the table in v7) returns `{system temp}/agentxx/{session id}/`, the same directory the system prompt names as the Temp dir. It only builds the path, never the directory; SDK wrapper: `PluginBase::tempDir(ctx, scope, sessionId)`. Converters put their intermediate files there so the files go away with the session and need no expiry cleanup.
-- Session cancel polling: `AgentxxPluginSessionIface::is_canceled(host, agent, thread_id)` (SDK: `PluginBase::sessionCancelled` — checks the local registry first, only asks the host when it misses).
+- Session cancel polling: `AgentxxPluginSessionInterface::is_canceled(host, agent, thread_id)` (SDK: `PluginBase::sessionCancelled` — checks the local registry first, only asks the host when it misses).
 - The `workDir` a tool body receives is supplied by the host with the call (`AgentxxPluginToolInvoke.work_dir`), so plugins never look it up in a table and no cross-thread `ioCallSync` happens.
 - Filesystem and command execution plugins dynamically resolve paths using the injected `sessionId` on each invocation; relative path references switch immediately upon session binding.
 
@@ -697,14 +697,14 @@ never receives a host executor.
 typedef struct PluginxxDriver PluginxxDriver;
 typedef void(PLUGINXX_CALL* PluginxxDriveOnceFn)(void* user_data);
 
-typedef struct PluginxxCoroutineRuntimeIface {
+typedef struct PluginxxCoroutineRuntimeInterface {
     int32_t  version;      // == 1
     uint32_t struct_size;
     PluginxxDriver* (PLUGINXX_CALL* request_driver)(
         const PluginxxHost*, PluginxxDriveOnceFn, void* user_data, PluginxxString* error_out);
     void   (PLUGINXX_CALL* cancel_driver)(PluginxxDriver*);
     int32_t(PLUGINXX_CALL* is_io_thread)(const PluginxxHost*);
-} PluginxxCoroutineRuntimeIface;
+} PluginxxCoroutineRuntimeInterface;
 ```
 
 **Contract (both sides)**
@@ -956,7 +956,7 @@ Costs and rules that must be respected together with the implementation:
 | C ABI | `test_plugin_abi_c17.c`: driver table 8-byte alignment, `version/struct_size` offsets, version value; item-by-item C++ cross-check (`plugin_runtime`) |
 | Host tickets | `plugin_runtime`: never inlined, at most one execution per ticket, no execution after cancel, lease held while queued, idempotent cancel, forged handle safely ignored, `Closing` admitted / `Closed` rejected, null callback returns `NULL + error_out` |
 | Kit bridge | `plugin_bridge` (fake host implementing the C ABI driver): no inlining, one `poll_one` per ticket, no spinning when idle, wake preserved in all three windows, no re-entrancy from host callbacks, single terminal state on cancel, refused driver finalises roots, stop cancels queued tickets, multi-instance isolation |
-| Kit controlled polling | `plugin_bridge`: first step never inlined; ticket requested immediately on progress; exactly one 10ms backoff when idle (no extra ticket); polling stops when the root finishes (in-flight backoff cancelled); cancel cancels the in-flight backoff and yields a single `CANCELLED` terminal state; `stop` finalises in-flight polled roots as `FAILED` exactly once and releases the `Job`; the burst cap produces a 1ms yield |
+| Kit controlled polling | `plugin_bridge`: first step never inlined; ticket requested immediately on progress; exactly one 10ms backoff when idle (no extra ticket); polling stops when the root finishes (in-flight backoff cancelled); cancel cancels the in-flight backoff and yields a single `CANCELED` terminal state; `stop` finalises in-flight polled roots as `FAILED` exactly once and releases the `Job`; the burst cap produces a 1ms yield |
 | End-to-end | `plugins`: `example_bridge` and `example_polled_timer` through the real host asserting `driverAvailable/onHostIoThread/pumpOnStart`, that host work keeps progressing while the plugin is suspended (same IO sequence) and that the native asio timer really expires; plus the 1000-concurrent tool-call stress case |
 | End-to-end (migrated plugins) | `plugins`: `agentxx_filesystem` read/write/edit (polled) alongside list (offload) in one instance; `agentxx_websearch` fetching through a local loopback HTTP server including 6 concurrent requests (non-blocking); `agentxx_execute_command` unloaded while `sleep 5` is in flight — cancel drain, pump stop, inflight reaching zero well before the command's own timeout |
 | Memory | `plugin_bridge` alone reports 0 leaks; plugin-focused ASan+LSan matches the pre-refactor baseline item by item (4480 bytes / 64 allocations) and is unchanged after adding the controlled-polling cases (in-flight unload / abandoned path) |

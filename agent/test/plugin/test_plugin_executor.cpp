@@ -546,8 +546,8 @@ asio::awaitable<void> test_table_op_wait_rejects_plugin_thread() {
     asio::post(thread->executor(), [&] {
         auto result = agentxx::test::tableOpWait(
             static_cast<const PluginxxHost*>(nullptr),
-            static_cast<const PluginxxCancelIface*>(nullptr),
-            static_cast<const PluginxxSchedulerIface*>(nullptr),
+            static_cast<const PluginxxCancelInterface*>(nullptr),
+            static_cast<const PluginxxSchedulerInterface*>(nullptr),
             [&startCalled](PluginxxOperatorCallback, void*, PluginxxString*)
                 -> PluginxxOperatorHandle* {
                 startCalled = true;

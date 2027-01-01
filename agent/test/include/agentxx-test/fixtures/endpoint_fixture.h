@@ -118,7 +118,7 @@ public:
     /// 发 hello (握手; 协议版本取当前版本)
     void hello();
 
-    /// 发 session_focus (关注一个会话); 返回请求的 reqId
+    /// 发 session_focus (关注一个会话); 返回请求的 requestId
     /// - `lastSeq` / `afterViewSeq` > 0 时声明客户端已持有的序号 (增量重放/补拉)
     uint64_t focus(
         const std::string& sessionId,
@@ -131,10 +131,10 @@ public:
     /// 发 session_unfocus
     uint64_t unfocus(const std::string& sessionId);
 
-    /// 发一条用户输入; 返回请求的 reqId
+    /// 发一条用户输入; 返回请求的 requestId
     uint64_t sendInput(const std::string& sessionId, std::string text, std::string model = {});
 
-    /// 发 cancel (取消当前轮次); 返回请求的 reqId
+    /// 发 cancel (取消当前轮次); 返回请求的 requestId
     uint64_t cancel(const std::string& sessionId);
 
     /// 取一条已收到的消息 (没有则空)

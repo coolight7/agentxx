@@ -242,51 +242,51 @@ public:
 
     // ----- 会话级消息处理 (由 AgentEndpoint 按地址路由进来) -----
     // - `sender` 是发起请求的连接 (应答只回它)
-    // - `reqId` 是请求序号 (原样回显)
+    // - `requestId` 是请求序号 (原样回显)
 
     void handleUserInput(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         WireUserInput                                input,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
-    void handleCancel(const std::shared_ptr<AgentIOTransportBase>& sender, uint64_t reqId);
+    void handleCancel(const std::shared_ptr<AgentIOTransportBase>& sender, uint64_t requestId);
     void handleInterruptAndRunNext(
         const std::shared_ptr<AgentIOTransportBase>& sender,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleSelectModel(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireSelectModel&                       req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleGetContext(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireGetContext&                        req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleCompactContext(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireCompactContext&                    req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleGetViewMessages(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireGetViewMessages&                   req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleClearMessageQueue(
         const std::shared_ptr<AgentIOTransportBase>& sender,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleRemoveQueueItem(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireRemoveQueueItem&                   req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleListDir(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireListDir&                           req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     /// 会话标题变化 (改名 / 自动标题) 后向关注者推送
     void publishTitle(const std::string& title);
@@ -435,11 +435,11 @@ private:
     }
     void wakeDriver() override;
     void notifyQueueChanged() override;
-    void persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId) override;
+    void persistInputAdmitted(const MessageQueueItem& item, uint64_t requestId) override;
     void persistInputDropped(std::string_view id) override;
     void replyUserInput(
         const std::shared_ptr<AgentIOTransportBase>& sender,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         std::string_view                             delivery,
         std::string_view                             status,
         std::string_view                             reason        = {},
@@ -485,7 +485,7 @@ private:
     /// 回一次请求结果: sender 为空时交给本地等待项, 否则回 WireReply 给发起连接
     void completeRequest(
         const std::shared_ptr<AgentIOTransportBase>& sender,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         ServiceResult                                result
     );
 
@@ -555,7 +555,7 @@ private:
 
     void subscribeSessionEvents();
     /// 发起一次压缩: 在总线发布压缩请求 (发布失败时移除等待项并回失败)
-    void publishCompactRequest(uint64_t reqId);
+    void publishCompactRequest(uint64_t requestId);
 
     asio::any_io_executor        ex_;
     std::weak_ptr<AgentEndpoint> agentEndpoint_;
@@ -747,54 +747,54 @@ public:
     void handleListSessions(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireListSessions&                      req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleRenameSession(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireRenameSession&                     req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleModelAdd(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireModelAdd&                          req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleModelRemove(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireModelRemove&                       req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handlePermissionSet(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WirePermissionSet&                     req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleHostToolRegister(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireHostToolRegister&                  req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleHostToolUnregister(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireHostToolUnregister&                req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handleGetAppendComponentInfo(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WireGetAppendComponentInfo&            req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
     void handlePluginDataUp(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         const WirePluginDataUp&                      req,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
 
     /// 处理会话级请求: 按 sessionId 找到/建出会话运行时再转发
     void routeSessionMessage(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         WireMessage                                  msg,
-        uint64_t                                     reqId
+        uint64_t                                     requestId
     );
 
     /// 一条连接关注了本根的一个会话: 首次关注时补发 agent 级状态
@@ -827,7 +827,7 @@ public:
     /// 界面连接全部断开时通知本根的会话运行时进入宽限期
     void notifyNoUiConnections();
 
-    /// 处理客户端对 `host_tool_call` 的应答 (由 HostEndpoint 按 reqId 转进来)
+    /// 处理客户端对 `host_tool_call` 的应答 (由 HostEndpoint 按 requestId 转进来)
     void handleHostToolReply(const std::shared_ptr<AgentIOTransportBase>& sender, const WireReply& reply);
 
 private:
@@ -993,14 +993,14 @@ public:
     /// 统一应答 (ok=true)
     void replyOk(
         const std::shared_ptr<AgentIOTransportBase>& transport,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         utilxx_base::Json                            data = {}
     );
     /// 统一应答 (ok=false)
     /// - `data` 非空时随失败应答一起回 (如输入被拒时的结构化原因)
     void replyFail(
         const std::shared_ptr<AgentIOTransportBase>& transport,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         std::string_view                             reason,
         std::string                                  error = {},
         utilxx_base::Json                            data  = {}
@@ -1086,7 +1086,7 @@ public:
     /// 本地投递一条消息 (没有连接: 应答丢弃; 无客户端端点的本地运行壳用)
     /// - 任意线程可调用: 不在容器 io 线程时先投递到那里再路由 (会话运行时只在
     ///   容器 io 线程上访问)
-    void submitLocalMessage(WireMessage msg, uint64_t reqId = 0);
+    void submitLocalMessage(WireMessage msg, uint64_t requestId = 0);
 
     /// 停止全部会话运行时 (运行壳关闭时)
     void shutdownSessions();
@@ -1200,7 +1200,7 @@ private:
     std::map<std::string, std::shared_ptr<AgentEndpoint>, std::less<>> agents_;
     /// 根清单快照 (挂载时填, 卸载时删)
     std::map<std::string, WireAgentInfo, std::less<>> agentInfos_;
-    /// host_tool_call 应答路由: 服务端统一分配的 reqId -> 目标根
+    /// host_tool_call 应答路由: 服务端统一分配的 requestId -> 目标根
     std::map<int64_t, std::string, std::less<>> pendingHostToolAgent_;
     /// host_tool_call 调用号 (全部根共用, 回话按调用号定位到发起根)
     int64_t                                    nextHostToolCallId_ = 1;

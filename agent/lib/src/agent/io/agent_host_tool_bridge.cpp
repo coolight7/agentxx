@@ -30,7 +30,7 @@ void AgentHostToolBridge::removeTools(const std::shared_ptr<AgentIOTransportBase
 void AgentHostToolBridge::handleRegister(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireHostToolRegister&                  req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = owner_.endpoint();
     if (!ep) {
@@ -42,7 +42,7 @@ void AgentHostToolBridge::handleRegister(
         XX_LOGW("[host_tool] agent toolRegistry not ready for host tool register");
         ep->replyFail(
             sender,
-            reqId,
+            requestId,
             WireReplyReason::InvalidState,
             "agent tool registry is not ready"
         );
@@ -84,13 +84,13 @@ void AgentHostToolBridge::handleRegister(
         }
         data.registered.push_back(toolInfo.name);
     }
-    ep->replyOk(sender, reqId, io::replyDataHostToolRegisterToJson(data));
+    ep->replyOk(sender, requestId, io::replyDataHostToolRegisterToJson(data));
 }
 
 void AgentHostToolBridge::handleUnregister(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireHostToolUnregister&                req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = owner_.endpoint();
     if (!ep) {
@@ -101,7 +101,7 @@ void AgentHostToolBridge::handleUnregister(
     if (!a || !a->agentContext || !a->agentContext->toolRegistry) {
         ep->replyFail(
             sender,
-            reqId,
+            requestId,
             WireReplyReason::InvalidState,
             "agent tool registry is not ready"
         );
@@ -119,14 +119,14 @@ void AgentHostToolBridge::handleUnregister(
             data.removed.push_back(name);
         }
     }
-    ep->replyOk(sender, reqId, io::replyDataHostToolUnregisterToJson(data));
+    ep->replyOk(sender, requestId, io::replyDataHostToolUnregisterToJson(data));
 }
 
 void AgentHostToolBridge::handleReply(
     const std::shared_ptr<AgentIOTransportBase>& /*sender*/,
     const WireReply&                             reply
 ) {
-    auto it = pendingCalls_.find(static_cast<int64_t>(reply.reqId));
+    auto it = pendingCalls_.find(static_cast<int64_t>(reply.requestId));
     if (it == pendingCalls_.end()) {
         return;
     }
@@ -140,7 +140,7 @@ void AgentHostToolBridge::failAll(std::string_view error) {
     for (auto& [id, pending] : pendingCalls_) {
         if (pending.ch) {
             WireReply failed;
-            failed.reqId  = static_cast<uint64_t>(id);
+            failed.requestId  = static_cast<uint64_t>(id);
             failed.ok     = false;
             failed.reason = std::string{WireReplyReason::InvalidState};
             failed.error  = std::string{error};
@@ -175,7 +175,7 @@ asio::awaitable<std::string> AgentHostToolBridge::callAsync(
     ep->registerHostToolPending(callId, owner_.agentId());
 
     WireHostToolCall call;
-    call.reqId      = static_cast<uint64_t>(callId);
+    call.requestId      = static_cast<uint64_t>(callId);
     call.agentId    = owner_.agentId();
     call.name       = std::string{name};
     call.argsJson   = args.is_string() ? args.get<std::string>() : args.dump();
@@ -191,7 +191,7 @@ asio::awaitable<std::string> AgentHostToolBridge::callAsync(
         timer->async_wait([ch, callId](const utilxx_base::AsioErrorCode& ec) {
             if (!ec) {
                 WireReply timeoutRes;
-                timeoutRes.reqId  = static_cast<uint64_t>(callId);
+                timeoutRes.requestId  = static_cast<uint64_t>(callId);
                 timeoutRes.ok     = false;
                 timeoutRes.reason = std::string{WireReplyReason::ToolFailed};
                 timeoutRes.error  = "host tool execution timed out";

@@ -103,16 +103,16 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_prompt_tool(
 }
 
 
-static const AgentxxPluginPromptIface g_ifacePrompt = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginPromptIface),
+static const AgentxxPluginPromptInterface g_interfacePrompt = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginPromptInterface),
     /* get_prompt */ xx_get_prompt,
     /* set_prompt */ xx_set_prompt,
     /* get_tool_prompt */ xx_prompt_tool,
 };
 
-const AgentxxPluginPromptIface* vtablePromptIface() {
-    return &g_ifacePrompt;
+const AgentxxPluginPromptInterface* vtablePromptInterface() {
+    return &g_interfacePrompt;
 }
 
 } // namespace plugin

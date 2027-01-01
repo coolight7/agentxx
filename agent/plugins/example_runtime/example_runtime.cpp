@@ -92,12 +92,12 @@ const char* eventName(int32_t kind) {
             return "TOOL_START";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END:
             return "TOOL_END";
-        case AGENTXX_PLUGIN_CHANNEL_EVENT_GEN_STATUS:
-            return "GEN_STATUS";
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_GENERATION_STATUS:
+            return "GENERATION_STATUS";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END:
             return "TURN_END";
-        case AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATS:
-            return "CONTEXT_STATS";
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATISTICS:
+            return "CONTEXT_STATISTICS";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK:
             return "INPUT_ACK";
         case AGENTXX_PLUGIN_CHANNEL_EVENT_QUEUE_STATE:

@@ -77,7 +77,7 @@ struct ClientRecorder {
                         const auto d = agentxx::agent::io::replyDataUserInputFromJson(m.data);
                         std::lock_guard<std::mutex> lock(mu);
                         acks.push_back(
-                            Ack{m.reqId, d.status, d.reason, d.detail, d.itemId, d.delivery}
+                            Ack{m.requestId, d.status, d.reason, d.detail, d.itemId, d.delivery}
                         );
                     }
                 } else if constexpr (std::is_same_v<T, agentxx::agent::WireError>) {
@@ -220,7 +220,7 @@ struct Fixture {
         agentxx::agent::WireSessionFocus focus;
         focus.agentId     = "root";
         focus.sessionId   = sessionId;
-        focus.reqId       = ++reqSeq;
+        focus.requestId       = ++reqSeq;
         focus.historyTail = 0;
         clientT->send(agentxx::agent::WireMessage{std::move(focus)});
     }
@@ -249,7 +249,7 @@ struct Fixture {
         agentxx::agent::WireCancel c;
         c.agentId   = "root";
         c.sessionId = sessionId;
-        c.reqId     = ++reqSeq;
+        c.requestId     = ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(c)});
     }
 
@@ -260,7 +260,7 @@ struct Fixture {
         input.sessionId = sessionId;
         input.text      = std::move(text);
         input.delivery  = std::move(delivery);
-        input.reqId     = (requestId != 0) ? requestId : ++reqSeq;
+        input.requestId     = (requestId != 0) ? requestId : ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
 };
@@ -483,7 +483,7 @@ asio::awaitable<void> test_input_ack_statuses() {
         input.agentId   = "root";
         input.sessionId = "other-session";
         input.text      = "hello other";
-        input.reqId     = 2;
+        input.requestId     = 2;
         fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
@@ -528,8 +528,8 @@ asio::awaitable<void> test_input_ack_statuses() {
         XX_TEST_EXPECT_EQ(ack->status, std::string{agentxx::agent::InputStatus::Queued});
     }
 
-    // ⑥ 不带请求序号 (reqId == 0): 照样受理并应答, 应答里的 reqId 是 0
-    //    (v6 每个请求都回一条 reply; 不带序号的客户端按 reqId 0 自行忽略)
+    // ⑥ 不带请求序号 (requestId == 0): 照样受理并应答, 应答里的 requestId 是 0
+    //    (v6 每个请求都回一条 reply; 不带序号的客户端按 requestId 0 自行忽略)
     const size_t before = fx->recorder->ackCount();
     {
         agentxx::agent::WireUserInput input;
@@ -537,7 +537,7 @@ asio::awaitable<void> test_input_ack_statuses() {
         input.sessionId = fx->sessionId;
         input.text      = "legacy input";
         input.delivery  = std::string{agentxx::agent::InputDelivery::NextTurn};
-        input.reqId     = 0;
+        input.requestId     = 0;
         fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
@@ -778,14 +778,14 @@ asio::awaitable<void> test_collect_persist_full_fields() {
         }
         void persistInputAdmitted(
             const agentxx::agent::MessageQueueItem& item,
-            uint64_t /*reqId*/
+            uint64_t /*requestId*/
         ) override {
             persisted = item;
         }
         void persistInputDropped(std::string_view /*id*/) override {}
         void replyUserInput(
             const std::shared_ptr<agentxx::agent::AgentIOTransportBase>& /*sender*/,
-            uint64_t /*reqId*/,
+            uint64_t /*requestId*/,
             std::string_view /*delivery*/,
             std::string_view /*status*/,
             std::string_view /*reason*/,
@@ -805,11 +805,11 @@ asio::awaitable<void> test_collect_persist_full_fields() {
     agentxx::agent::SessionInbox::CollectEntry first;
     first.text    = "part one";
     first.model   = "model-one";
-    first.reqId   = 1;
+    first.requestId   = 1;
     agentxx::agent::SessionInbox::CollectEntry second;
     second.text   = "part two";
     second.model  = "model-two";
-    second.reqId  = 2;
+    second.requestId  = 2;
     agentxx::agent::MediaAttachment att;
     att.type        = agentxx::agent::MediaType::Image;
     att.displayName = "a.png";
@@ -1020,7 +1020,7 @@ asio::awaitable<void> test_inbox_dropped_item_not_restored() {
                     .agentId   = "root",
                     .sessionId = fx->sessionId,
                     .itemId    = ack->itemId,
-                    .reqId     = ++fx->reqSeq,
+                    .requestId     = ++fx->reqSeq,
                 }
             });
         }
@@ -1030,7 +1030,7 @@ asio::awaitable<void> test_inbox_dropped_item_not_restored() {
             agentxx::agent::WireClearMessageQueue{
                 .agentId   = "root",
                 .sessionId = fx->sessionId,
-                .reqId     = ++fx->reqSeq,
+                .requestId     = ++fx->reqSeq,
             }
         });
         co_await spin(std::chrono::milliseconds{150});
@@ -1076,7 +1076,7 @@ asio::awaitable<void> test_connection_stage_guard() {
         early.agentId   = "root";
         early.sessionId = "stage-session-2";
         early.text      = "too early";
-        early.reqId     = 5;
+        early.requestId     = 5;
         peer->send(agentxx::agent::WireMessage{std::move(early)});
     }
     auto err = co_await peer->waitFor<agentxx::agent::WireError>(
@@ -1091,7 +1091,7 @@ asio::awaitable<void> test_connection_stage_guard() {
     }
     auto rejected = co_await peer->waitFor<agentxx::agent::WireReply>(
         [](const agentxx::agent::WireReply& r) {
-            return r.reqId == 5;
+            return r.requestId == 5;
         },
         3000
     );
@@ -1121,18 +1121,18 @@ asio::awaitable<void> test_connection_stage_guard() {
         XX_TEST_EXPECT_TRUE(ack->ok);
     }
 
-    // 3) 握手后同一连接的业务消息被受理 (应答带同一个 reqId)
+    // 3) 握手后同一连接的业务消息被受理 (应答带同一个 requestId)
     {
         agentxx::agent::WireUserInput late;
         late.agentId   = "root";
         late.sessionId = "stage_session";
         late.text      = "accepted now";
-        late.reqId     = 7;
+        late.requestId     = 7;
         peer->send(agentxx::agent::WireMessage{std::move(late)});
     }
     auto accepted = co_await peer->waitFor<agentxx::agent::WireReply>(
         [](const agentxx::agent::WireReply& r) {
-            return r.reqId == 7;
+            return r.requestId == 7;
         },
         3000
     );
@@ -1149,12 +1149,12 @@ asio::awaitable<void> test_connection_stage_guard() {
         rm.agentId   = "root";
         rm.sessionId = "stage_session";
         rm.itemId    = "no-such-item";
-        rm.reqId     = 8;
+        rm.requestId     = 8;
         peer->send(agentxx::agent::WireMessage{std::move(rm)});
     }
     auto rmReply = co_await peer->waitFor<agentxx::agent::WireReply>(
         [](const agentxx::agent::WireReply& r) {
-            return r.reqId == 8;
+            return r.requestId == 8;
         },
         3000
     );

@@ -326,7 +326,7 @@ void ClientToolRenderService::perform(
             view.maxWidth   = reqPtr->maxWidth;
             view.summary    = wantCollapsed;
             PluginxxString err{nullptr, 0};
-            int32_t        rc = AGENTXX_RESULT_ERR_INTERNAL;
+            int32_t        rc = AGENTXX_RESULT_ERROR_INTERNAL;
             try {
                 rc = ClientPluginManager::toolContentRender(
                     binding.get(),
@@ -368,12 +368,12 @@ int32_t ClientToolRenderService::updateToolDecor(
     std::string_view      decorJson
 ) {
     if (!inst) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     const std::string tid{toolCallId};
     const std::string json{decorJson};
     if (!acceptUiJsonSize(json, "update_tool_decor", inst->name)) {
-        return AGENTXX_RESULT_ERR_LIMIT;
+        return AGENTXX_RESULT_ERROR_LIMIT;
     }
 
     // 删除语义: decor_json 空串 (tid 空 = 本插件全部)
@@ -415,10 +415,10 @@ int32_t ClientToolRenderService::updateToolDecor(
     try {
         auto j = utilxx_base::Json::parse(json);
         if (!j.is_object()) {
-            return AGENTXX_RESULT_ERR_JSON;
+            return AGENTXX_RESULT_ERROR_JSON;
         }
         if (tid.empty()) {
-            return AGENTXX_RESULT_ERR_ARG; ///< 更新必须指明 tool_call_id (删除才允许空 = 全部)
+            return AGENTXX_RESULT_ERROR_ARG; ///< 更新必须指明 tool_call_id (删除才允许空 = 全部)
         }
         decor.plugin      = inst->name;
         decor.toolCallId  = tid;
@@ -431,7 +431,7 @@ int32_t ClientToolRenderService::updateToolDecor(
         decor.broadcasts = ui::broadcastsOf(j, "tool decor");
         decor.data       = pluginxx::ui::dataOf(j);
     } catch (...) {
-        return AGENTXX_RESULT_ERR_JSON; ///< JSON 非法
+        return AGENTXX_RESULT_ERROR_JSON; ///< JSON 非法
     }
 
     // 记下这份装饰读哪些广播, 再按当前值求值一次（原文留着, 广播命中时重算）

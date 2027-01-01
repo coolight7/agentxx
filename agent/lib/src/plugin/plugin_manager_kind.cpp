@@ -49,7 +49,7 @@ void PLUGINXX_CALL kindCallTrampoline(void* ud, int32_t status, const PluginxxSt
         text.assign(payload->data, static_cast<size_t>(payload->size));
     }
     if (holder->done) {
-        holder->done(status == PLUGINXX_OPERATOR_OK ? PLUGINXX_RESULT_OK : PLUGINXX_RESULT_ERR_STATE, text);
+        holder->done(status == PLUGINXX_OPERATOR_OK ? PLUGINXX_RESULT_OK : PLUGINXX_RESULT_ERROR_STATE, text);
     }
 }
 

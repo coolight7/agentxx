@@ -28,10 +28,10 @@ std::shared_ptr<agentxx::ffi::FfiClientPluginService> clientUiService(AgentxxFFI
     return a->impl->clientPlugins();
 }
 
-/// 句柄是否还能服务客户端界面调用 (停止后一律 ERR_STATE)
+/// 句柄是否还能服务客户端界面调用 (停止后一律 ERROR_STATE)
 bool clientUiUsable(AgentxxFFIAgent* a, AgentxxString* log) {
     if (a->impl->state() == FfiAgentRuntime::State::Stopped) {
-        ffiFail(AGENTXX_FFI_ERR_STATE, "句柄已停止, 不再接受客户端界面调用", log);
+        ffiFail(AGENTXX_FFI_ERROR_STATE, "句柄已停止, 不再接受客户端界面调用", log);
         return false;
     }
     return true;
@@ -44,7 +44,7 @@ int32_t beginClientUiOutCall(AgentxxFFIAgent* a, AgentxxString* out, AgentxxStri
         return rc;
     }
     if (!clientUiUsable(a, log)) {
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     return AGENTXX_FFI_OK;
 }
@@ -58,7 +58,7 @@ bool connStateValid(std::string_view state) {
 /// 客户端界面入参错误码 → 给调用方看的说明
 /// - action / command 两个入口的 JSON 入参校验只有这两种结果
 const char* uiActionArgError(int32_t code) {
-    if (code == AGENTXX_FFI_ERR_JSON) {
+    if (code == AGENTXX_FFI_ERROR_JSON) {
         return "args_json / value_json 不是合法 JSON";
     }
     return "args_json 必须是 JSON 对象";
@@ -80,7 +80,7 @@ std::string dispatchResultJson(const agentxx::ffi::FfiClientPluginService::Dispa
 }
 
 /// JSON 文本 → 对象 (空文本给空对象)
-/// - `return` 0 成功; AGENTXX_FFI_ERR_JSON 语法错; AGENTXX_FFI_ERR_INVALID 不是对象
+/// - `return` 0 成功; AGENTXX_FFI_ERROR_JSON 语法错; AGENTXX_FFI_ERROR_INVALID 不是对象
 int32_t parseObjectText(
     std::string_view   text,
     std::string_view   what,
@@ -95,18 +95,18 @@ int32_t parseObjectText(
         utilxx_base::Json parsed = utilxx_base::Json::parse(text);
         if (!parsed.is_object()) {
             err = std::string{what} + " 必须是 JSON 对象";
-            return AGENTXX_FFI_ERR_INVALID;
+            return AGENTXX_FFI_ERROR_INVALID;
         }
         out = std::move(parsed);
     } catch (...) {
         err = std::string{what} + " 不是合法 JSON";
-        return AGENTXX_FFI_ERR_JSON;
+        return AGENTXX_FFI_ERROR_JSON;
     }
     return AGENTXX_FFI_OK;
 }
 
 /// JSON 文本 → 字符串数组 (空文本给空数组)
-/// - `return` 同 [parseObjectText]; 元素不是字符串回 AGENTXX_FFI_ERR_INVALID
+/// - `return` 同 [parseObjectText]; 元素不是字符串回 AGENTXX_FFI_ERROR_INVALID
 int32_t parseStringArrayText(
     std::string_view          text,
     std::string_view          what,
@@ -121,18 +121,18 @@ int32_t parseStringArrayText(
         utilxx_base::Json parsed = utilxx_base::Json::parse(text);
         if (!parsed.is_array()) {
             err = std::string{what} + " 必须是 JSON 字符串数组";
-            return AGENTXX_FFI_ERR_INVALID;
+            return AGENTXX_FFI_ERROR_INVALID;
         }
         for (const auto& item : parsed) {
             if (!item.is_string()) {
                 err = std::string{what} + " 的元素必须是字符串";
-                return AGENTXX_FFI_ERR_INVALID;
+                return AGENTXX_FFI_ERROR_INVALID;
             }
             out.push_back(item.get<std::string>());
         }
     } catch (...) {
         err = std::string{what} + " 不是合法 JSON";
-        return AGENTXX_FFI_ERR_JSON;
+        return AGENTXX_FFI_ERROR_JSON;
     }
     return AGENTXX_FFI_OK;
 }
@@ -160,7 +160,7 @@ int32_t AGENTXX_FFI_CALL
         );
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -175,7 +175,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_content(
     }
     // 空 id 是调用方拼错了: 不能当“找不到内容”回, 否则错误的 id 会被当成正常空结果
     if (toSv(id).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "id 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "id 不能为空", log);
     }
     try {
         auto service = clientUiService(a);
@@ -185,7 +185,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_content(
         );
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -202,7 +202,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_request(
         return rc;
     }
     if (toSv(id).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "id 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "id 不能为空", log);
     }
     try {
         auto       service  = clientUiService(a);
@@ -213,7 +213,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_request(
         );
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -228,19 +228,19 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
     }
     std::string err;
     if (!inputStructValid(action, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     if (action->kind != AGENTXX_CLIENT_UI_ACTION_CALL
         && action->kind != AGENTXX_CLIENT_UI_ACTION_ROUTE
         && action->kind != AGENTXX_CLIENT_UI_ACTION_NONE) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "action.kind 取值非法", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "action.kind 取值非法", log);
     }
     // NONE 本来就没有动作名; CALL / ROUTE 必须给
     if (action->kind != AGENTXX_CLIENT_UI_ACTION_NONE && toSv(&action->name).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "action.name 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "action.name 不能为空", log);
     }
     if (!clientUiUsable(a, log)) {
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     try {
         auto        service = clientUiService(a);
@@ -256,7 +256,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
         fillString(out, dispatchResultJson(result));
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -271,7 +271,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
         return rc;
     }
     if (toSv(name).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "name 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "name 不能为空", log);
     }
     try {
         auto                                           service = clientUiService(a);
@@ -287,7 +287,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
         fillString(out, dispatchResultJson(result));
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -301,10 +301,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_keybind(
         return rc;
     }
     if (!clientUiUsable(a, log)) {
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     if (toSv(keys).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "keys 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "keys 不能为空", log);
     }
     try {
         auto                                           service = clientUiService(a);
@@ -317,7 +317,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_keybind(
         fillString(out, dispatchResultJson(result));
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -332,17 +332,17 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_tool_row(
     }
     std::string err;
     if (!inputStructValid(request, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     if (toSv(&request->tool_call_id).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "request.tool_call_id 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "request.tool_call_id 不能为空", log);
     }
     if (request->part != AGENTXX_CLIENT_UI_TOOL_SUMMARY
         && request->part != AGENTXX_CLIENT_UI_TOOL_BODY) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "request.part 取值非法", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "request.part 取值非法", log);
     }
     if (!clientUiUsable(a, log)) {
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     try {
         auto service = clientUiService(a);
@@ -353,7 +353,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_tool_row(
         );
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -369,13 +369,13 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
         return rc;
     }
     if (toSv(id).empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "id 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "id 不能为空", log);
     }
     if (width < 0 || height < 0) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "width / height 不能为负", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "width / height 不能为负", log);
     }
     if (!clientUiUsable(a, log)) {
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     try {
         if (auto service = clientUiService(a)) {
@@ -383,7 +383,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
         }
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -397,11 +397,11 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
         return rc;
     }
     if (!clientUiUsable(a, log)) {
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     if (!connStateValid(toSv(conn_state))) {
         return ffiFail(
-            AGENTXX_FFI_ERR_INVALID,
+            AGENTXX_FFI_ERROR_INVALID,
             "conn_state 只能是 connecting / ready / reconnecting / stopped (可空)",
             log
         );
@@ -412,7 +412,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
         }
         return ffiOk(log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -423,10 +423,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
 int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_activate(
     AgentxxFFIAgent*               a,
     const AgentxxClientUiActivate* request,
-    uint64_t*                      out_req_id,
+    uint64_t*                      out_request_id,
     AgentxxString*                 log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
@@ -434,14 +434,14 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_activate(
     }
     std::string err;
     if (!inputStructValid(request, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     const auto slot = svText(request->slot);
     if (slot.empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "activate.slot 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "activate.slot 不能为空", log);
     }
     if (request->parent < 0) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "activate.parent 不能为负", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "activate.parent 不能为负", log);
     }
     utilxx_base::Json        args;
     utilxx_base::Json        values;
@@ -478,29 +478,29 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_activate(
             "client_ui.activate",
             std::move(opArgs),
             -1,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_deactivate(
     AgentxxFFIAgent* a,
     int64_t          handle,
-    uint64_t*        out_req_id,
+    uint64_t*        out_request_id,
     AgentxxString*   log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (handle <= 0) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "deactivate.handle 必须 > 0", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "deactivate.handle 必须 > 0", log);
     }
     utilxx_base::Json opArgs = utilxx_base::Json::object();
     opArgs["handle"]        = handle;
@@ -510,22 +510,22 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_deactivate(
             "client_ui.deactivate",
             std::move(opArgs),
             -1,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_update_scope(
     AgentxxFFIAgent*                  a,
     const AgentxxClientUiScopeUpdate* request,
-    uint64_t*                         out_req_id,
+    uint64_t*                         out_request_id,
     AgentxxString*                    log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
@@ -533,10 +533,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_update_scope(
     }
     std::string err;
     if (!inputStructValid(request, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     if (request->handle <= 0) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "update_scope.handle 必须 > 0", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "update_scope.handle 必须 > 0", log);
     }
     const auto        argsText   = svText(request->args_json);
     const auto        valuesText = svText(request->values_json);
@@ -565,12 +565,12 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_update_scope(
             "client_ui.update_scope",
             std::move(opArgs),
             -1,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -578,10 +578,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_selected(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* slot,
     const AgentxxStringView* item_id,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
@@ -589,7 +589,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_selected(
     }
     const auto slotText = toSv(slot);
     if (slotText.empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "set_selected.slot 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "set_selected.slot 不能为空", log);
     }
     utilxx_base::Json opArgs = utilxx_base::Json::object();
     opArgs["slot"]          = std::string{slotText};
@@ -600,12 +600,12 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_selected(
             "client_ui.set_selected",
             std::move(opArgs),
             -1,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -613,10 +613,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_route(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* slot,
     const AgentxxStringView* route,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
@@ -624,7 +624,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_route(
     }
     const auto slotText = toSv(slot);
     if (slotText.empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "set_route.slot 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "set_route.slot 不能为空", log);
     }
     utilxx_base::Json opArgs = utilxx_base::Json::object();
     opArgs["slot"]          = std::string{slotText};
@@ -635,22 +635,22 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_route(
             "client_ui.set_route",
             std::move(opArgs),
             -1,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_registrations(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* slot,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
@@ -658,7 +658,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_registrations(
     }
     const auto slotText = toSv(slot);
     if (slotText.empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "registrations.slot 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "registrations.slot 不能为空", log);
     }
     utilxx_base::Json opArgs = utilxx_base::Json::object();
     opArgs["slot"]          = std::string{slotText};
@@ -668,12 +668,12 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_registrations(
             "client_ui.registrations",
             std::move(opArgs),
             -1,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 

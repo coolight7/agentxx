@@ -320,7 +320,7 @@ public:
 
     /// 把插件给的引用解析成挂载
     /// - 引用为空 / 长度不足 / id 不匹配 / seq 不匹配 → nullptr
-    /// - 解析失败时调用方转成 `AGENTXX_RESULT_ERR_NO_AGENT` (注册类) 或 `-1` (读取类)
+    /// - 解析失败时调用方转成 `AGENTXX_RESULT_ERROR_NO_AGENT` (注册类) 或 `-1` (读取类)
     PluginMount* mountOf(const PluginxxScopeRef* ref) const;
 
     /// 为某个 agent 建立挂载 (幂等: 同一 agentId 已有挂载时复用并补挂新实例)
@@ -778,7 +778,7 @@ public:
     /// 查询会话状态 (返回状态 JSON 文本; 不建运行时也不加载冷会话)
     std::string sessionQuery(const PluginxxScopeRef* agent, std::string_view sessionId);
 
-    /// 建立并运行一个 agent 会话 (paramsJson 字段与 events::ReqAgentRun 对应)
+    /// 建立并运行一个 agent 会话 (paramsJson 字段与 events::RequestAgentRun 对应)
     /// - 等这一轮跑完后返回结果 JSON 文本; 会话失败时抛异常
     asio::awaitable<std::string>
         sessionRunAgent(const PluginxxScopeRef* agent, std::string paramsJson);
@@ -903,7 +903,7 @@ public:
     // 插件禁用/卸载时按 owner 整批回收。
     //
     // 取容器的方式: 经主 agent 上下文里的 `host` 弱引用拿到 AgentHost (启动方
-    // 建容器时写入)。拿不到就是"本进程没有容器", 入口返回 ERR_UNSUPPORTED。
+    // 建容器时写入)。拿不到就是"本进程没有容器", 入口返回 ERROR_UNSUPPORTED。
 
     /// 本进程的 agent 容器 (没有则空)
     std::shared_ptr<agent::AgentHost> runtimeHost() const;
@@ -999,7 +999,7 @@ public:
     /// 取消一条后台任务 (只能取消本实例提交的)
     int32_t runtimeCancelAsyncWork(PluginInstance* inst, std::string_view asyncId);
 
-    /// 单条任务 JSON (只能看本实例提交的; 不存在返回 ERR_NOT_FOUND)
+    /// 单条任务 JSON (只能看本实例提交的; 不存在返回 ERROR_NOT_FOUND)
     std::string runtimeGetAsyncWork(PluginInstance* inst, std::string_view asyncId);
 
     /// 任务清单 JSON (`sessionId` 空 = 本实例提交的全部)

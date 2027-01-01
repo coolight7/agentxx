@@ -25,8 +25,8 @@ Core specifications and goals:
    through one implementation (see 4.3, 4.4).
 2. **Submit + reply call model**: there are two business entry points — the generic
    `agentxx_ffi_call(op, args)` and the named functions (`agentxx_ffi_input_send` /
-   `agentxx_ffi_cli_exec` / ...). Both return a `reqId` immediately and the outcome arrives
-   as an `EVENT_RESULT` event. Every accepted reqId gets **exactly one** reply.
+   `agentxx_ffi_cli_exec` / ...). Both return a `requestId` immediately and the outcome arrives
+   as an `EVENT_RESULT` event. Every accepted requestId gets **exactly one** reply.
 3. **Strict C ABI conventions**:
    - 8-byte struct alignment: global `#pragma pack(push, 8)`
    - Fixed-width primitive types: `int32_t` / `int64_t` / `uint32_t` / `uint64_t`
@@ -64,7 +64,7 @@ Each `FfiAgentRuntime` instance is self-contained and strongly isolated:
 │  ┌─────────────────────────┐  ┌───────────────────────────┐ │
 │  │ Client-IO Thread        │  │ FfiClientAgentIO          │ │
 │  │ (dedicated clientIoCtx_)│◄─┤ (ClientAgentIOBase endpt) │ │
-│  │                         │  │  reply routing by reqId   │ │
+│  │                         │  │  reply routing by requestId   │ │
 │  │ - Event dispatch & C cb │  │  interrupt parking/batch  │ │
 │  │ - Timeout check (1 tmr) │  │  log pump (1s)            │ │
 │  └─────────────┬───────────┘  └─────────────┬─────────────┘ │
@@ -148,17 +148,17 @@ typedef struct AgentxxString {
 
 // Error codes (int32_t)
 #define AGENTXX_FFI_OK              0
-#define AGENTXX_FFI_ERR_INVALID    -1   /* bad argument (NULL handle/empty/unknown op/type) */
-#define AGENTXX_FFI_ERR_STATE      -2   /* state not allowed (not started/stopped/destroy) */
-#define AGENTXX_FFI_ERR_JSON       -3   /* JSON parse failed */
-#define AGENTXX_FFI_ERR_CONFIG     -4   /* bad configuration (missing model/field type) */
-#define AGENTXX_FFI_ERR_INIT       -5   /* agent init failed */
-#define AGENTXX_FFI_ERR_INTERRUPT  -6   /* interrupt id invalid/answered/expired */
-#define AGENTXX_FFI_ERR_TIMEOUT    -7   /* call timeout (also appears inside EVENT_RESULT) */
-#define AGENTXX_FFI_ERR_OOM        -8
-#define AGENTXX_FFI_ERR_CANCELED   -9   /* canceled by call_cancel / still pending at stop */
-#define AGENTXX_FFI_ERR_REJECTED  -10   /* server rejected (error.name says why) */
-#define AGENTXX_FFI_ERR_INTERNAL  -99
+#define AGENTXX_FFI_ERROR_INVALID    -1   /* bad argument (NULL handle/empty/unknown op/type) */
+#define AGENTXX_FFI_ERROR_STATE      -2   /* state not allowed (not started/stopped/destroy) */
+#define AGENTXX_FFI_ERROR_JSON       -3   /* JSON parse failed */
+#define AGENTXX_FFI_ERROR_CONFIG     -4   /* bad configuration (missing model/field type) */
+#define AGENTXX_FFI_ERROR_INIT       -5   /* agent init failed */
+#define AGENTXX_FFI_ERROR_INTERRUPT  -6   /* interrupt id invalid/answered/expired */
+#define AGENTXX_FFI_ERROR_TIMEOUT    -7   /* call timeout (also appears inside EVENT_RESULT) */
+#define AGENTXX_FFI_ERROR_OOM        -8
+#define AGENTXX_FFI_ERROR_CANCELED   -9   /* canceled by call_cancel / still pending at stop */
+#define AGENTXX_FFI_ERROR_REJECTED  -10   /* server rejected (error.name says why) */
+#define AGENTXX_FFI_ERROR_INTERNAL  -99
 
 // Event callbacks (struct_size decides which fields this version may look at)
 typedef struct AgentxxFFICallbacks {
@@ -178,22 +178,22 @@ typedef struct AgentxxFFICallbacks {
 ### 4.2 Call Model (submit + reply + cancel)
 
 ```c
-uint64_t reqId = 0;
+uint64_t requestId = 0;
 AgentxxString log = {NULL, 0};
 AgentxxStringView req = {"{\"op\":\"model.list\",\"args\":{}}", 27};
-int32_t rc = agentxx_ffi_call(agent, &req, &reqId, &log);   /* accepted immediately */
-/* ... later on_event delivers EVENT_RESULT {reqId, op, ok, result?|error?} ... */
+int32_t rc = agentxx_ffi_call(agent, &req, &requestId, &log);   /* accepted immediately */
+/* ... later on_event delivers EVENT_RESULT {requestId, op, ok, result?|error?} ... */
 ```
 
 - `rc == AGENTXX_FFI_OK` means **accepted**: the outcome arrives as an `EVENT_RESULT` carrying
-  that `reqId`.
+  that `requestId`.
 - `rc != 0` is a synchronous failure (bad argument / bad state); there will be **no reply**,
   and `log` explains why.
 - Raced with `agentxx_ffi_stop`: once admission has stopped (state already `Stopping` /
-  the pending table has been drained) every new call returns `AGENTXX_FFI_ERR_STATE` with
+  the pending table has been drained) every new call returns `AGENTXX_FFI_ERROR_STATE` with
   no reply, and everything already accepted is settled as `canceled` — `rc` is the only
   thing that decides, there is no "accepted but never answered" state.
-- Any number of calls may be in flight on one handle; replies are matched by `reqId`.
+- Any number of calls may be in flight on one handle; replies are matched by `requestId`.
 - When "the previous step must be effective first", await its reply before submitting the
   next call. Concurrently submitted calls **do not complete in submission order**.
 - `timeoutMs` defaults to the per-op value in the table (`0` = no limit); a timeout arrives
@@ -202,14 +202,14 @@ int32_t rc = agentxx_ffi_call(agent, &req, &reqId, &log);   /* accepted immediat
 Cancellation:
 
 ```c
-agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
+agentxx_ffi_call_cancel(agent, requestId, &log);   /* any thread, idempotent */
 ```
 
 - Stops **this wait only**; it does not retract the operation already handed to the server
   (use `input.cancel` to retract an input).
 - The call settles immediately as `code=-9 canceled`; a late server reply is dropped (no
   second reply is produced).
-- An unknown `reqId` (already done / never issued) returns `OK` with "already completed" in
+- An unknown `requestId` (already done / never issued) returns `OK` with "already completed" in
   `log`, so races do not have to treat an idempotent cancel as an error.
 
 ### 4.3 Exported Symbol Inventory (33 symbols, see `agent/lib/ffi_symbols.map`)
@@ -303,7 +303,7 @@ pass `sessionId` in `args`; `session.switch` is the exception).
 | `model.add` | model config object (same fields as `create`'s `model_json`) | `reply` | 30s | result `{name}`; failure `code=-4` (it writes the yaml config) |
 | `model.remove` | `name` | `reply` | 30s | result `{name}`; removing the current model is rejected |
 | `session.list` | `beforeMs?` / `beforeId?` / `limit?` (default 50) / `keyword?` | `reply` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; each entry also carries `storeBytes` (bytes used on disk by that session directory), so the host can show storage usage and decide what to delete; when the fetch fails (broken store / unreadable dir) `sessions` is empty and `error` carries the reason — **a reply always arrives**, and a failure is never reported as "no sessions" |
-| `session.switch` | `sessionId` | `reply` | 60s | Switches the local default session binding: `session_unfocus`(old) then `session_focus`(new); the reply is sent after the focus is **committed** (result `{workDir, title}`); the history `EVENT_SYNC` / `EVENT_MODEL_INFO` / `EVENT_CONTEXT_STATS` were sent before it |
+| `session.switch` | `sessionId` | `reply` | 60s | Switches the local default session binding: `session_unfocus`(old) then `session_focus`(new); the reply is sent after the focus is **committed** (result `{workDir, title}`); the history `EVENT_SYNC` / `EVENT_MODEL_INFO` / `EVENT_CONTEXT_STATISTICS` were sent before it |
 | `session.rename` | `title` | `reply` | 10s | result `{title}`; empty title rejected |
 | `session.compact` | – | `reply` | 0 (no limit) | Acknowledged **after** compaction really finished |
 | `context.get` | `tail?` (last N messages only) | `reply` | 10s | `{messages[]}`; without `tail` the whole context is returned |
@@ -340,18 +340,18 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 |-------|---------|-------|
 | `EVENT_READY` | `{"sessionId"}` | Server ready; calls and inputs may be submitted |
 | `EVENT_STOPPED` | `{}` | Teardown finished — **the last event**, no callback follows |
-| `EVENT_RESULT` | `{reqId, op, ok, result?}` or `{reqId, op, ok:false, error:{code,name,message}}` | Call reply (exactly one per accepted reqId) |
+| `EVENT_RESULT` | `{requestId, op, ok, result?}` or `{requestId, op, ok:false, error:{code,name,message}}` | Call reply (exactly one per accepted requestId) |
 | `EVENT_ERROR` | `{code, name?, message}` | Internal error unrelated to a specific call |
 | `EVENT_SYNC` | wire sync JSON | Full / tail-window history sync (`fromIndex` / `totalMessages`) |
 | `EVENT_DELTA` | wire delta JSON | Streaming delta: message-level ops (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, all carrying `msgId`) plus UI-state ops; a tool call is an ordinary history row |
 | `EVENT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | Batched text/thinking delta (only with `delta.set_batch(>0)`) |
 | `EVENT_TURN_END` | wire turn_result JSON | Turn finished (`hasError` reports async errors) |
-| `EVENT_CONTEXT_STATS` | wire context_stats JSON | Context token stats + session totals (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
+| `EVENT_CONTEXT_STATISTICS` | wire context_stats JSON | Context token stats + session totals (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
 | `EVENT_MODEL_INFO` | wire `model_list` or `model_info` JSON | Model state pushes: both `model_list` (per root: `models[]` + each model's multimodal `capabilities[]`) and `model_info` (per session: `currentModel`) arrive through this event; tell them apart by the JSON `type` |
 | `EVENT_COMPONENTS` | wire append_component_info JSON | Startup components (MCP/Skill/Memory/plugins) |
 | `EVENT_MESSAGE_QUEUE` | wire message_queue_update JSON | Pending-input queue changes `{sessionId, items[], state?}` |
 | `EVENT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | Full-authorization state **broadcast** |
-| `EVENT_INTERRUPT_REQ` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL interrupt (a new entry in the server pending interrupt list; the list is shared by all sessions and unique by `interruptId`); `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
+| `EVENT_INTERRUPT_REQUEST` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL interrupt (a new entry in the server pending interrupt list; the list is shared by all sessions and unique by `interruptId`); `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
 | `EVENT_INTERRUPT_EXPIRED` | `{"interruptId"}` | The interrupt left the pending list (handled/expired/canceled), cannot be answered anymore |
 | `EVENT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
 | `EVENT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
@@ -423,7 +423,7 @@ side keeps two historic defaults of its own (`connectTimeoutSeconds` 16 s and
 
 ### 4.7 Interrupt UI Descriptor Rendering Guide (zero-semantics host rendering)
 
-`EVENT_INTERRUPT_REQ.argJson.ui` is a **self-contained form descriptor**: the host does not need
+`EVENT_INTERRUPT_REQUEST.argJson.ui` is a **self-contained form descriptor**: the host does not need
 to know any specific question kind (permission, repeat prompt, future additions) — render the
 block types below in order. Answer through `interrupt.respond` with
 `{"interruptId":N,"values":{"<control id>": value}}` (the FFI layer wraps it into the
@@ -482,7 +482,7 @@ cancel. Confirm submits the whole form; cancel cancels the interrupt request.
 **Example (permission answer with remember)**
 
 ```jsonc
-// EVENT_INTERRUPT_REQ.argJson.ui (excerpt; produced by preset::permissionCard)
+// EVENT_INTERRUPT_REQUEST.argJson.ui (excerpt; produced by preset::permissionCard)
 // Fixed copy only carries i18n keys (text/label/help are empty), hence no literal text here
 { "version": 1,
   "header": { "segments": [ {"labelKey":"interrupt.permissionBadge",
@@ -549,9 +549,9 @@ Created ──start()──► Starting ──ready──► Ready ──stop()�
 - `stop`: accepted immediately (any thread, including inside an event callback); `EVENT_STOPPED`
   is emitted when teardown finishes. It is **idempotent** (repeat calls emit nothing);
   calls submitted while Starting/Ready are still accepted, after Stopping they return
-  `ERR_STATE`
+  `ERROR_STATE`
 - `destroy`: succeeds **only in Created / Stopped**, and is a pure release (it never blocks on
-  teardown). Other states return `ERR_STATE` with "stop first and wait for EVENT_STOPPED";
+  teardown). Other states return `ERROR_STATE` with "stop first and wait for EVENT_STOPPED";
   calling it from an internal thread (event callback / finish thread) is rejected as well.
   Calls still pending during teardown are settled as `canceled` (before `EVENT_STOPPED`)
 
@@ -614,7 +614,7 @@ delta.set_batch {maxDelayMs: 0}       → disable (default: off, one event per d
 ```
 
 Limits and rejections (same rules as the wire side; exceeding a limit is a **synchronous**
-failure `AGENTXX_FFI_ERR_INVALID` and `log` names the offending item):
+failure `AGENTXX_FFI_ERROR_INVALID` and `log` names the offending item):
 
 | Item | Limit | Notes |
 | --- | --- | --- |
@@ -649,7 +649,7 @@ failure `AGENTXX_FFI_ERR_INVALID` and `log` names the offending item):
   before submitting the next call — that is the only reliable mechanism. `input.send` texts
   are enqueued in submission order regardless of reply order.
 - **Timeouts**: each call's initial limit is `timeoutMs` (default from the op table). When it
-  expires the FFI layer produces a `code=-7 timeout` reply itself and forgets the reqId, so a
+  expires the FFI layer produces a `code=-7 timeout` reply itself and forgets the requestId, so a
   server reply arriving later is dropped. A timeout does **not** retract the submitted
   operation (an input still runs, nobody waits for its result).
 - **Cancellation**: `call_cancel` only ends the wait, sharing the timeout path — so
@@ -706,9 +706,9 @@ arrays would drift from the library version, and content bodies are JSON anyway.
 | `agentxx_ffi_client_ui_set_route` | `slot` / `route` | `{slot,route}` (reply) | current route of the page-background slot |
 | `agentxx_ffi_client_ui_registrations` | `slot` | `{slot,items[]}` (reply) | registration candidates of one slot (listed even before generation) |
 
-The last six are **submit + reply**: they return a `reqId` and the result arrives through
+The last six are **submit + reply**: they return a `requestId` and the result arrives through
 `EVENT_RESULT` (op names `client_ui.*`, same implementation as the 4.4 ops of the same name); an
-invalid argument returns an error code directly (it neither writes `out_req_id` nor sends a
+invalid argument returns an error code directly (it neither writes `out_request_id` nor sends a
 reply). The content runtime is only modified on the host's client io thread, so those calls
 cannot hand back a result synchronously.
 
@@ -832,10 +832,10 @@ Other rules:
   `matched:false`), so no capability probing is needed
 - **Argument checks** (once plugins are enabled): an empty required `id` / `name` / `keys` /
   `tool_call_id`, an out-of-range enum value or a negative size returns
-  `AGENTXX_FFI_ERR_INVALID` (`action.name` is required only for CALL / ROUTE); a syntax
-  error in `args_json` / `value_json` returns `AGENTXX_FFI_ERR_JSON`, and `args_json` that
-  is not a JSON object returns `AGENTXX_FFI_ERR_INVALID`; a stopped handle returns
-  `AGENTXX_FFI_ERR_STATE`. Host-side mistakes are not silently reported as "the plugin had
+  `AGENTXX_FFI_ERROR_INVALID` (`action.name` is required only for CALL / ROUTE); a syntax
+  error in `args_json` / `value_json` returns `AGENTXX_FFI_ERROR_JSON`, and `args_json` that
+  is not a JSON object returns `AGENTXX_FFI_ERROR_INVALID`; a stopped handle returns
+  `AGENTXX_FFI_ERROR_STATE`. Host-side mistakes are not silently reported as "the plugin had
   no content"
 - **Session switch**: after `session.switch` the host clears its content cache and takes a new
   `snapshot`
@@ -874,7 +874,7 @@ await client.dispose();                                // destroy + release call
 Other languages follow the same pattern: resolve the whitelisted symbols with
 dlopen/dlsym (or the platform equivalent), register `AgentxxFFICallbacks`, free each payload
 right inside the callback (or copy what is needed), and turn `EVENT_RESULT` back into the
-language's Future/Promise by `reqId`. **Waiting synchronously for a native call to return a
+language's Future/Promise by `requestId`. **Waiting synchronously for a native call to return a
 result is not possible** — all waiting happens in the host's own event loop.
 
 ## 6. Testing
@@ -903,16 +903,16 @@ result is not possible** — all waiting happens in the host's own event loop.
   the listed sides are mounted; the effective sides are the intersection of what the current
   host supports, what the plugin manifest declares and what this config declares (the agent
   side of an FFI runtime is usually `agent`)
-- **Call table**: `CallRegistry` keeps `reqId → (op, deadline)`; timeouts use **one shared
+- **Call table**: `CallRegistry` keeps `requestId → (op, deadline)`; timeouts use **one shared
   `steady_timer`** plus an index sorted by deadline (not one timer per call), and `settle`
   uses a CAS so exactly one reply is produced (whoever arrives first wins)
 - **Reply delivery**: already on the client io thread (server reply / timeout / teardown) it is
   emitted inline; other threads (`call_cancel`, local ops) `asio::post` it — this is why
   "cancel/teardown replies precede `EVENT_STOPPED`" needs no extra synchronization
-- **`input.send` uses its FFI reqId as the wire `reqId`**, so the server's `reply`
+- **`input.send` uses its FFI requestId as the wire `requestId`**, so the server's `reply`
   (`data` carries `status` / `delivery` / `itemId` / `reason` / `detail`) is matched directly
   and no second map is needed
-- **HIL input descriptor**: `EVENT_INTERRUPT_REQ.argJson` is a serialized `InterruptHandleArg`
+- **HIL input descriptor**: `EVENT_INTERRUPT_REQUEST.argJson` is a serialized `InterruptHandleArg`
   (`{name,arg,resultId,ui}`); `ui` is the mandatory interrupt UI descriptor (schema in
   `agentxx/ui_desc/interrupt_ui.h`), rendering guide in 4.7
 - **Cross-CRT heap**: every `AgentxxString` out-parameter and every event payload comes from

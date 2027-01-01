@@ -2,7 +2,7 @@
 ///
 /// 事件种类对应 ffi_api.h 的 AgentxxFFIEventType; 各 payload 字段与服务端
 /// wire 协议一致 (agent/lib/include/agentxx/agent/io/wire_protocol.h):
-/// - result: {reqId, op, ok, result?|error:{code,name,message}}
+/// - result: {requestId, op, ok, result?|error:{code,name,message}}
 /// - delta: {"kind","seq","text","msgId","tool_name","tool_call_id",
 ///           "arguments","result","hasError","tipType",...}
 /// - delta_text_batch: {"msgId","kind","text"}  (合批窗口内的文本增量)
@@ -56,11 +56,11 @@ class CallError {
   String toString() => 'CallError($code $name${message.isEmpty ? '' : ': $message'})';
 }
 
-/// EVENT_RESULT: 一次 `call` 的应答 (每个受理的 reqId 恰好一条)
+/// EVENT_RESULT: 一次 `call` 的应答 (每个受理的 requestId 恰好一条)
 class ResultEvent extends AgentEvent {
   ResultEvent(super.raw);
 
-  int get reqId => (raw['reqId'] as num?)?.toInt() ?? 0;
+  int get requestId => (raw['requestId'] as num?)?.toInt() ?? 0;
   String get op => raw['op'] as String? ?? '';
   bool get ok => raw['ok'] as bool? ?? false;
 
@@ -127,7 +127,7 @@ class TurnEndEvent extends AgentEvent {
   int get durationMs => (raw['durationMs'] as num?)?.toInt() ?? 0;
 }
 
-/// EVENT_CONTEXT_STATS: 上下文统计
+/// EVENT_CONTEXT_STATISTICS: 上下文统计
 class ContextStatsEvent extends AgentEvent {
   ContextStatsEvent(super.raw);
 
@@ -284,7 +284,7 @@ class InterruptControl {
   bool get isChoice => control == 'buttons' || control == 'select';
 }
 
-/// EVENT_INTERRUPT_REQ: HIL 中断询问
+/// EVENT_INTERRUPT_REQUEST: HIL 中断询问
 class InterruptReqEvent extends AgentEvent {
   InterruptReqEvent(super.raw) {
     // argJson 为内嵌 JSON 字符串 (InterruptHandleArg): {name,arg,resultId,ui}
@@ -422,7 +422,7 @@ AgentEvent? parseAgentEvent(int typeValue, String payloadJson) {
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH =>
       DeltaTextBatchEvent(json),
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_TURN_END => TurnEndEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_CONTEXT_STATS =>
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_CONTEXT_STATISTICS =>
       ContextStatsEvent(json),
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_MODEL_INFO => ModelInfoEvent(json),
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_COMPONENTS => ComponentsEvent(json),
@@ -430,7 +430,7 @@ AgentEvent? parseAgentEvent(int typeValue, String payloadJson) {
       MessageQueueEvent(json),
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_PERMISSION_STATE =>
       PermissionStateEvent(json),
-    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_INTERRUPT_REQ => InterruptReqEvent(json),
+    bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_INTERRUPT_REQUEST => InterruptReqEvent(json),
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED =>
       InterruptExpiredEvent(json),
     bind.AgentxxFFIEventType.AGENTXX_FFI_EVENT_HOST_TOOL_CALL =>

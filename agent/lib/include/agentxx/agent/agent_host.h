@@ -229,16 +229,16 @@ public:
     /// - 目标空闲时进队列开轮; 目标正在跑或等待中断时以 next-step 待注入输入送达
     /// - 返回时目标已回到空闲或等待中断 (本轮跑完), 结果取最近一轮的回复或错误
     asio::awaitable<events::RespAgentRun> runAgentSession(
-        events::ReqAgentRun           req,
+        events::RequestAgentRun           req,
         std::shared_ptr<AgentContext> callerCtx
     );
 
     /// 取消 agent 会话正在跑的轮次 (只取消当前轮, 队列置暂停; 空闲时报告没有在运行)
-    events::RespAgentCancel cancelAgentSession(const events::ReqAgentCancel& req);
+    events::RespAgentCancel cancelAgentSession(const events::RequestAgentCancel& req);
 
     /// 查询 agent 会话 (状态 / 待处理中断 / 最近一轮结果; 不加载冷会话)
     events::RespAgentQuery queryAgentSession(
-        const events::ReqAgentQuery&  req,
+        const events::RequestAgentQuery&  req,
         std::shared_ptr<AgentContext> callerCtx
     );
 
@@ -329,7 +329,7 @@ public:
     /// - enableSummarization (可选): 子代理上下文压缩中间件开关;
     ///   缺省继承 config (父拷贝); 压缩发起的子代理必须显式 false
     asio::awaitable<events::RespSubagentBatch> spawnBatch(
-        const events::ReqSubagentBatch& req,
+        const events::RequestSubagentBatch& req,
         std::shared_ptr<AgentContext>   parentAgentCtx = nullptr
     );
 
@@ -481,7 +481,7 @@ private:
     /// - `error`: 失败原因
     /// - 参数按值接收: 协程挂起后调用方传的临时量已被销毁, 引用会悬空
     asio::awaitable<std::shared_ptr<CreatedAgentSession>> createAgentSessionFromRequest(
-        events::ReqAgentRun           req,
+        events::RequestAgentRun           req,
         std::string                   agentType,
         std::string                   requestedSessionId,
         std::shared_ptr<AgentContext> callerCtx,

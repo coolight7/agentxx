@@ -124,7 +124,7 @@ using pluginxx::PluginHostCore;
 using pluginxx::PluginPointDecl;
 
 // ==================== 网络能力表 (pluginxx/api/net.h) ====================
-// `PluginxxNetIface` 是 C ABI 结构体 (全局命名空间), 不在 pluginxx 命名空间内 ——
+// `PluginxxNetInterface` 是 C ABI 结构体 (全局命名空间), 不在 pluginxx 命名空间内 ——
 // 本头包含 net.h 后即可直接用名字, 不需要 using
 
 // ==================== 插件框架的生命周期公共实现 (pluginxx/host/lifecycle.h) ====================
@@ -133,7 +133,7 @@ using pluginxx::PluginLoadOptions;
 
 // ==================== 通用表入口加载 (pluginxx/host/tables_impl.h) ====================
 using pluginxx::GenericTableEntries;
-using pluginxx::queryGenericPluginIface;
+using pluginxx::queryGenericPluginInterface;
 
 // ==================== 表调用执行框架 (pluginxx/host/table_op.h) ====================
 using pluginxx::setTableOpError;

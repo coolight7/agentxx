@@ -270,7 +270,7 @@
   （权限在提交时按目标工具问一次, 只跑工具注册表里的工具）、`AsyncWorkManager` 新增
   `runToolWork`（参数补 `sessionId`/`tool_call_id`, 50 ms 轮询取消）、插件
   `AgentxxPluginAsyncWorkSpec` 尾部追加 `tool_name`/`tool_args_json`（基线停在
-  `offsetof`, 旧插件按 `ERR_ARG` 降级）。
+  `offsetof`, 旧插件按 `ERROR_ARG` 降级）。
 - 2026-11-06 (工具族合并): 模型侧后台任务合并成 `agentxx_async_start` / `_query` / `_await` /
   `_cancel`，事件工具只留 `emit`/`end`（`watch` 与定时器参数删除）；
   `agentxx_async_start` 的 `notify` 默认 `true`（结果经 `next-step` 主动插回会话）；
@@ -304,7 +304,7 @@
   主程序与插件源码里的原始字符串统一写成 `R"_(...)_"`（避免正文出现 `)"` 时提前结束）。
 - 2026-12-19 (协议 v6 / 主程序级连接): 端点拆成 `HostEndpoint`（一条连接，按
   `(agentId, sessionId)` 寻址）+ `AgentEndpoint` + `SessionRuntime`；所有请求应答统一为
-  `WireReply{reqId,ok,reason,error,data}`，删掉 `WireInputAck`/`WireAck`/`WireSessionList`/
+  `WireReply{requestId,ok,reason,error,data}`，删掉 `WireInputAck`/`WireAck`/`WireSessionList`/
   `WireSwitchSession` 等逐请求应答类型；会话关注改用 `session_focus`（带 `historyTail` /
   `afterViewSeq`）/ `session_unfocus`，模型列表按根走 `model_list`、模型信息按会话走
   `model_info`；连接阶段去掉 `unbound`；原服务端会话端点拆为 `HostEndpoint` /

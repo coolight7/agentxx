@@ -71,14 +71,14 @@
       "type": "reply",
       "fields": {
         "type": "string",
-        "reqId": "integer",
+        "requestId": "integer",
         "ok": "boolean",
         "reason": "string",
         "error": "string"
       },
       "sample": {
         "type": "reply",
-        "reqId": 7,
+        "requestId": 7,
         "ok": false,
         "reason": "model_not_found",
         "error": "model 'x' is not registered"
@@ -122,7 +122,7 @@
         "type": "string",
         "watch": "array<string>",
         "unwatch": "array<string>",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "broadcast_watch",
@@ -133,7 +133,7 @@
         "unwatch": [
           "plugin.agentxx_chatbot.bots"
         ],
-        "reqId": 9
+        "requestId": 9
       }
     },
     {
@@ -182,7 +182,7 @@
         "afterViewSeq": "integer",
         "historyTail": "integer",
         "language": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "session_focus",
@@ -192,7 +192,7 @@
         "afterViewSeq": 128,
         "historyTail": 100,
         "language": "zh-cn",
-        "reqId": 3
+        "requestId": 3
       }
     },
     {
@@ -203,13 +203,13 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "session_unfocus",
         "agentId": "root",
         "sessionId": "s1",
-        "reqId": 4
+        "requestId": 4
       }
     },
     {
@@ -224,7 +224,7 @@
         "limit": "integer",
         "keyword": "string",
         "kinds": "array<string>",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "list_sessions",
@@ -237,7 +237,7 @@
           "agent",
           "subagent"
         ],
-        "reqId": 5
+        "requestId": 5
       }
     },
     {
@@ -249,14 +249,14 @@
         "agentId": "string",
         "sessionId": "string",
         "title": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "rename_session",
         "agentId": "root",
         "sessionId": "s1",
         "title": "重构会话标题",
-        "reqId": 6
+        "requestId": 6
       }
     },
     {
@@ -285,7 +285,7 @@
         "videoInput": "boolean",
         "extraApiConfig": "object{k:integer}",
         "extraHeaders": "object{H:string}",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "model_add",
@@ -313,7 +313,7 @@
         "extraHeaders": {
           "H": "v"
         },
-        "reqId": 8
+        "requestId": 8
       }
     },
     {
@@ -325,14 +325,14 @@
         "agentId": "string",
         "sessionId": "string",
         "name": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "model_remove",
         "agentId": "root",
         "sessionId": "s1",
         "name": "gpt-x",
-        "reqId": 9
+        "requestId": 9
       }
     },
     {
@@ -343,13 +343,13 @@
         "type": "string",
         "agentId": "string",
         "fullAuth": "boolean",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "permission_set",
         "agentId": "root",
         "fullAuth": true,
-        "reqId": 10
+        "requestId": 10
       }
     },
     {
@@ -360,7 +360,7 @@
         "type": "string",
         "agentId": "string",
         "tools": "array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}>",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "host_tool_register",
@@ -381,7 +381,7 @@
             "maxConcurrent": 2
           }
         ],
-        "reqId": 11
+        "requestId": 11
       }
     },
     {
@@ -392,7 +392,7 @@
         "type": "string",
         "agentId": "string",
         "names": "array<string>",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "host_tool_unregister",
@@ -400,7 +400,7 @@
         "names": [
           "lumen_open_file"
         ],
-        "reqId": 12
+        "requestId": 12
       }
     },
     {
@@ -414,7 +414,7 @@
         "name": "string",
         "argsJson": "string",
         "timeoutSec": "integer",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "host_tool_call",
@@ -423,7 +423,7 @@
         "name": "lumen_open_file",
         "argsJson": "{\"path\":\"/tmp/a.txt\"}",
         "timeoutSec": 30,
-        "reqId": 7
+        "requestId": 7
       }
     },
     {
@@ -435,14 +435,14 @@
         "agentId": "string",
         "topic": "string",
         "data": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "plugin_data_up",
         "agentId": "root",
         "topic": "agentxx.client.host.client_interfaces",
         "data": "{\"interfaces\":[\"ui\"]}",
-        "reqId": 13
+        "requestId": 13
       }
     },
     {
@@ -452,12 +452,12 @@
       "fields": {
         "type": "string",
         "agentId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "get_append_component_info",
         "agentId": "root",
-        "reqId": 14
+        "requestId": 14
       }
     },
     {
@@ -531,7 +531,7 @@
         "model": "string",
         "delivery": "string",
         "attachments": "array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}>",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "user_input",
@@ -550,7 +550,7 @@
             "size_bytes": 1024
           }
         ],
-        "reqId": 77
+        "requestId": 77
       }
     },
     {
@@ -561,13 +561,13 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "cancel",
         "agentId": "root",
         "sessionId": "s1",
-        "reqId": 15
+        "requestId": 15
       }
     },
     {
@@ -579,14 +579,14 @@
         "agentId": "string",
         "sessionId": "string",
         "model": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "select_model",
         "agentId": "root",
         "sessionId": "s1",
         "model": "claude-y",
-        "reqId": 7
+        "requestId": 7
       }
     },
     {
@@ -628,7 +628,7 @@
         "interruptId": "integer",
         "result": "object{allow:string}",
         "canceled": "boolean",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "interrupt_response",
@@ -639,7 +639,7 @@
           "allow": "true"
         },
         "canceled": true,
-        "reqId": 16
+        "requestId": 16
       }
     },
     {
@@ -895,13 +895,13 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "compact_context",
         "agentId": "root",
         "sessionId": "s1",
-        "reqId": 17
+        "requestId": 17
       }
     },
     {
@@ -913,14 +913,14 @@
         "agentId": "string",
         "sessionId": "string",
         "tail": "integer",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "get_context",
         "agentId": "root",
         "sessionId": "s1",
         "tail": 20,
-        "reqId": 12
+        "requestId": 12
       }
     },
     {
@@ -931,13 +931,13 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "clear_message_queue",
         "agentId": "root",
         "sessionId": "s1",
-        "reqId": 18
+        "requestId": 18
       }
     },
     {
@@ -949,14 +949,14 @@
         "agentId": "string",
         "sessionId": "string",
         "itemId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "remove_queue_item",
         "agentId": "root",
         "sessionId": "s1",
         "itemId": "q-1",
-        "reqId": 19
+        "requestId": 19
       }
     },
     {
@@ -967,13 +967,13 @@
         "type": "string",
         "agentId": "string",
         "sessionId": "string",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "interrupt_and_run_next",
         "agentId": "root",
         "sessionId": "s1",
-        "reqId": 20
+        "requestId": 20
       }
     },
     {
@@ -986,7 +986,7 @@
         "sessionId": "string",
         "beforeIndex": "integer",
         "count": "integer",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "get_view_messages",
@@ -994,7 +994,7 @@
         "sessionId": "s1",
         "beforeIndex": 512,
         "count": 100,
-        "reqId": 21
+        "requestId": 21
       }
     },
     {
@@ -1007,7 +1007,7 @@
         "sessionId": "string",
         "path": "string",
         "allowedExtensions": "array<string>",
-        "reqId": "integer"
+        "requestId": "integer"
       },
       "sample": {
         "type": "list_dir",
@@ -1018,7 +1018,7 @@
           "png",
           "jpg"
         ],
-        "reqId": 7
+        "requestId": 7
       }
     }
   ]

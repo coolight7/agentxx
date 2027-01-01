@@ -42,7 +42,7 @@ public:
     /// 统一应答 (ok=true)
     void replyOk(
         const std::shared_ptr<AgentIOTransportBase>& transport,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         utilxx_base::Json                            data = {}
     );
 
@@ -50,7 +50,7 @@ public:
     /// - `data` 非空时随失败应答一起回 (如输入被拒时的结构化原因)
     void replyFail(
         const std::shared_ptr<AgentIOTransportBase>& transport,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         std::string_view                             reason,
         std::string                                  error = {},
         utilxx_base::Json                            data  = {}

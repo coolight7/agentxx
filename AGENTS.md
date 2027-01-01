@@ -150,8 +150,8 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - 同一动态库可被多个 agent 各建一个实例：禁止可变全局/函数级 static；实例状态只放实例
   堆块，回调经 `spec.user_data` 恢复；接口表查询结果存实例上下文。这三条是多实例的硬性规则。
 - agent 级注册只能在插件 `mount` 回调里做，包括工具、权限、功能埋点实现行、提示词、图、资源、
-  广播订阅；在 `create` 里做会返回 `AGENTXX_RESULT_ERR_NO_AGENT`。
-- 接口表只允许在表尾追加成员：基线不动、`VERSION` +1、读取用 `ifaceHas`；重排、改签名、
+  广播订阅；在 `create` 里做会返回 `AGENTXX_RESULT_ERROR_NO_AGENT`。
+- 接口表只允许在表尾追加成员：基线不动、`VERSION` +1、读取用 `interfaceHas`；重排、改签名、
   删成员要换 IID。每张表有四件套：IID / `struct_size` / `VERSION`+`MIN_VERSION` /
   `BASELINE_SIZE`，这四项与成员顺序由 `boundaries` 校验。
 - 工具权限由插件声明，接口表为 `agentxx_agent_permission`，域内名 `agentxx.agent.permission`，
@@ -185,7 +185,7 @@ agentxx.client.* 的 ui / session / wire / self / timer / keybind。增删接口
 - 事件中心负责记录、等待与投递；总线只做通知。插件面没有事件中心表，发值/收值走广播。
 - 后台任务结果默认自动投递给创建者会话，`notify` 默认开；有人 `agentxx_async_await`
   等着时只交给等待方，不重复投递。后台任务只有工具任务一种；运行超时到点按取消收尾。
-- 会话（根会话、派生会话与一次性子代理）都走同一份创建实现 `ReqAgentRun`；一次性子代理
+- 会话（根会话、派生会话与一次性子代理）都走同一份创建实现 `RequestAgentRun`；一次性子代理
   不写会话库、不登记、不进列表，也不能关注或注入外部输入。
 - 投递的展示消息是 `ViewMessage::Role::Event`，LLM 上下文里仍是 `user` 消息。
 
@@ -201,7 +201,7 @@ agentxx.client.* 的 ui / session / wire / self / timer / keybind。增删接口
 
 对外导出 33 个符号。每个能力 = 具名导出函数 + 同名 op，具名导出函数取结构体入参，两者走同一份
 实现：具名函数便于生成带参数校验的 SDK，`agentxx_ffi_call({op,args,timeoutMs})` 给
-脚本与动态调用用。每个受理的 `reqId` 恰好一条应答，事件 payload 归回调所有，
+脚本与动态调用用。每个受理的 `requestId` 恰好一条应答，事件 payload 归回调所有，
 由 `agentxx_ffi_free` 释放。新增能力时头文件声明、`ffi_symbols.map` 与同名 op 一起做；
 改 FFI 接口时同步改 [ffi.md](docs/zh-cn/design/ffi.md)、`agent/ffi/dart/ffigen.yaml` 与示例。
 

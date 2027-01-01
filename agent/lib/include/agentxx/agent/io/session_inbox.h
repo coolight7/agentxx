@@ -32,7 +32,7 @@ public:
     virtual void notifyQueueChanged() = 0;
 
     /// 写一条已受理输入记录
-    virtual void persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId) = 0;
+    virtual void persistInputAdmitted(const MessageQueueItem& item, uint64_t requestId) = 0;
 
     /// 写一条输入丢弃记录
     virtual void persistInputDropped(std::string_view id) = 0;
@@ -40,7 +40,7 @@ public:
     /// 回复一次输入受理结果
     virtual void replyUserInput(
         const std::shared_ptr<AgentIOTransportBase>& sender,
-        uint64_t                                     reqId,
+        uint64_t                                     requestId,
         std::string_view                             delivery,
         std::string_view                             status,
         std::string_view                             reason,
@@ -67,7 +67,7 @@ public:
     /// collect 窗口里待合并的一条输入
     struct CollectEntry {
         std::shared_ptr<AgentIOTransportBase> sender; ///< 发起这条输入连接 (应答只回它)
-        uint64_t                              reqId = 0;
+        uint64_t                              requestId = 0;
         std::string                           text;
         std::string                           model;
         std::vector<MediaAttachment>          attachments;

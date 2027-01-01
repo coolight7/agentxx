@@ -2,7 +2,7 @@
 ///
 /// 覆盖:
 /// - 每条消息: `WsAgentIOTransport::serialize` → `deserialize` 后回到同一变体成员,
-///   关键字段逐一比对 (含地址 agentId/sessionId、reqId、可选字段缺省、UTF-8 文本)
+///   关键字段逐一比对 (含地址 agentId/sessionId、requestId、可选字段缺省、UTF-8 文本)
 /// - 序列化幂等: 二次序列化得到同一 JSON (字段名/取值稳定)
 /// - 带数据的应答 (`WireReply.data` 的 `WireData*` 结构) 各自往返
 /// - 未知字段被忽略 (老客户端读新服务端消息不失败)、未知消息类型被拒绝
@@ -215,11 +215,11 @@ TestResult testWireRoundtrip() {
     {
         // 成功应答带数据
         WireReply ok;
-        ok.reqId = 52;
+        ok.requestId = 52;
         ok.ok    = true;
         ok.data  = utilxx_base::Json{{"model", "m2"}};
         auto back = roundTrip(ok);
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{52});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{52});
         XX_TEST_EXPECT_TRUE(back.ok);
         XX_TEST_EXPECT_EQ(back.data.value("model", std::string{}), std::string{"m2"});
         XX_TEST_EXPECT_TRUE(back.reason.empty());
@@ -227,19 +227,19 @@ TestResult testWireRoundtrip() {
 
         // 失败应答带机器可读原因
         WireReply fail;
-        fail.reqId  = 51;
+        fail.requestId  = 51;
         fail.ok     = false;
         fail.reason = std::string{WireReplyReason::ModelNotFound};
         fail.error  = "model 'x' is not registered";
         auto failBack = roundTrip(fail);
-        XX_TEST_EXPECT_EQ(failBack.reqId, uint64_t{51});
+        XX_TEST_EXPECT_EQ(failBack.requestId, uint64_t{51});
         XX_TEST_EXPECT_FALSE(failBack.ok);
         XX_TEST_EXPECT_EQ(failBack.reason, std::string{WireReplyReason::ModelNotFound});
         XX_TEST_EXPECT_EQ(failBack.error, std::string{"model 'x' is not registered"});
 
         // 失败但没写 reason: 序列化时补 internal (不会写出空串)
         const auto bare
-            = io::toJson(WireReply{.reqId = 53, .ok = false});
+            = io::toJson(WireReply{.requestId = 53, .ok = false});
         XX_TEST_EXPECT_EQ(
             bare.value("reason", std::string{}),
             std::string{WireReplyReason::Internal}
@@ -266,11 +266,11 @@ TestResult testWireRoundtrip() {
 
     {
         WireBroadcastWatch w;
-        w.reqId   = 9;
+        w.requestId   = 9;
         w.watch   = {"agentxx.ui.theme"};
         w.unwatch = {"agentxx.ui.old"};
         auto back = roundTrip(w);
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{9});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{9});
         XX_TEST_EXPECT_EQ(back.watch.size(), size_t{1});
         XX_TEST_EXPECT_EQ(back.unwatch.size(), size_t{1});
     }
@@ -296,7 +296,7 @@ TestResult testWireRoundtrip() {
         WireSessionFocus focus;
         focus.agentId      = "root";
         focus.sessionId    = "sess-中文-1";
-        focus.reqId        = 3;
+        focus.requestId        = 3;
         focus.lastSeq      = 42;
         focus.afterViewSeq = 128;
         focus.historyTail  = 0;
@@ -304,7 +304,7 @@ TestResult testWireRoundtrip() {
         auto back          = roundTrip(focus);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"sess-中文-1"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{3});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{3});
         XX_TEST_EXPECT_EQ(back.lastSeq, uint64_t{42});
         XX_TEST_EXPECT_EQ(back.afterViewSeq, uint64_t{128});
         XX_TEST_EXPECT_EQ(back.historyTail, int32_t{0});
@@ -316,10 +316,10 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(roundTrip(bare).historyTail, int32_t{-1});
     }
     {
-        auto back = roundTrip(WireSessionUnfocus{.agentId = "root", .sessionId = "s1", .reqId = 4});
+        auto back = roundTrip(WireSessionUnfocus{.agentId = "root", .sessionId = "s1", .requestId = 4});
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s1"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{4});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{4});
     }
 
     // ---------------- 应答 data: 关注 / 输入 / 模型 ----------------
@@ -394,7 +394,7 @@ TestResult testWireRoundtrip() {
         req.limit    = 20;
         req.keyword  = "重构 计划";
         req.kinds    = {"agent", "subagent"};
-        req.reqId    = 7;
+        req.requestId    = 7;
         auto back    = roundTrip(req);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.beforeMs, 1700000000000LL);
@@ -405,7 +405,7 @@ TestResult testWireRoundtrip() {
         if (back.kinds.size() == 2) {
             XX_TEST_EXPECT_EQ(back.kinds[1], std::string{"subagent"});
         }
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{7});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{7});
     }
     {
         WireDataSessionList list;
@@ -442,12 +442,12 @@ TestResult testWireRoundtrip() {
     }
     {
         auto rename = roundTrip(
-            WireRenameSession{.agentId = "root", .sessionId = "s11", .title = "新标题", .reqId = 8}
+            WireRenameSession{.agentId = "root", .sessionId = "s11", .title = "新标题", .requestId = 8}
         );
         XX_TEST_EXPECT_EQ(rename.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(rename.sessionId, std::string{"s11"});
         XX_TEST_EXPECT_EQ(rename.title, std::string{"新标题"});
-        XX_TEST_EXPECT_EQ(rename.reqId, uint64_t{8});
+        XX_TEST_EXPECT_EQ(rename.requestId, uint64_t{8});
     }
 
     // ---------------- 模型清单 / 当前模型 / 权限状态 ----------------
@@ -486,18 +486,18 @@ TestResult testWireRoundtrip() {
             .agentId   = "root",
             .sessionId = "s2",
             .model     = "claude-y",
-            .reqId     = 42,
+            .requestId     = 42,
         });
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s2"});
         XX_TEST_EXPECT_EQ(back.model, std::string{"claude-y"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{42});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{42});
     }
     {
-        auto on = roundTrip(WirePermissionSet{.agentId = "root", .fullAuth = true, .reqId = 11});
+        auto on = roundTrip(WirePermissionSet{.agentId = "root", .fullAuth = true, .requestId = 11});
         XX_TEST_EXPECT_TRUE(on.fullAuth);
         XX_TEST_EXPECT_EQ(on.agentId, std::string{"root"});
-        XX_TEST_EXPECT_EQ(on.reqId, uint64_t{11});
+        XX_TEST_EXPECT_EQ(on.requestId, uint64_t{11});
         auto off = roundTrip(WirePermissionSet{.agentId = "root", .fullAuth = false});
         XX_TEST_EXPECT_FALSE(off.fullAuth);
         auto st = roundTrip(WirePermissionState{.agentId = "root", .fullAuth = true});
@@ -533,7 +533,7 @@ TestResult testWireRoundtrip() {
         m.extraHeaders = utilxx_base::Json{
             {"H", "v"}
         };
-        m.reqId = 12;
+        m.requestId = 12;
         auto back = roundTrip(m);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s8"});
@@ -548,15 +548,15 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_TRUE(back.imageInput);
         XX_TEST_EXPECT_EQ(back.extraApiConfig.value("k", 0), 1);
         XX_TEST_EXPECT_EQ(back.extraHeaders.value("H", std::string{}), std::string{"v"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{12});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{12});
     }
     {
         auto back = roundTrip(
-            WireModelRemove{.agentId = "root", .sessionId = "s8", .name = "旧模型", .reqId = 13}
+            WireModelRemove{.agentId = "root", .sessionId = "s8", .name = "旧模型", .requestId = 13}
         );
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.name, std::string{"旧模型"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{13});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{13});
     }
 
     // ---------------- 客户端注册的 host tool ----------------
@@ -571,7 +571,7 @@ TestResult testWireRoundtrip() {
             .timeoutSec    = 30,
             .maxConcurrent = 4,
         });
-        reg.reqId = 14;
+        reg.requestId = 14;
         auto back = roundTrip(reg);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.tools.size(), size_t{1});
@@ -587,22 +587,22 @@ TestResult testWireRoundtrip() {
         auto back = roundTrip(WireHostToolUnregister{
             .agentId = "root",
             .names   = {"host_fs_read"},
-            .reqId   = 15,
+            .requestId   = 15,
         });
         XX_TEST_EXPECT_EQ(back.names.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{15});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{15});
     }
     {
-        // 服务端发起的 host tool 调用: 用 reqId 配对, 客户端回 reply
+        // 服务端发起的 host tool 调用: 用 requestId 配对, 客户端回 reply
         auto back = roundTrip(WireHostToolCall{
-            .reqId     = 77,
+            .requestId     = 77,
             .agentId   = "root",
             .sessionId = "s1",
             .name      = "host_fs_read",
             .argsJson  = R"({"path":"a.txt"})",
             .timeoutSec = 10,
         });
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{77});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{77});
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s1"});
         XX_TEST_EXPECT_EQ(back.name, std::string{"host_fs_read"});
@@ -656,19 +656,19 @@ TestResult testWireRoundtrip() {
             .agentId = "root",
             .topic   = "agentxx.client.host.client_interfaces",
             .data    = R"({"interfaces":["ui"]})",
-            .reqId   = 16,
+            .requestId   = 16,
         });
         XX_TEST_EXPECT_EQ(p.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(p.topic, std::string{"agentxx.client.host.client_interfaces"});
-        XX_TEST_EXPECT_EQ(p.reqId, uint64_t{16});
+        XX_TEST_EXPECT_EQ(p.requestId, uint64_t{16});
     }
 
     // ---------------- 组件信息 ----------------
 
     {
-        auto back = roundTrip(WireGetAppendComponentInfo{.agentId = "root", .reqId = 17});
+        auto back = roundTrip(WireGetAppendComponentInfo{.agentId = "root", .requestId = 17});
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{17});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{17});
     }
     {
         WireDataAppendComponents info;
@@ -710,14 +710,14 @@ TestResult testWireRoundtrip() {
         input.text      = "插话内容";
         input.model     = "gpt-x";
         input.delivery  = std::string{InputDelivery::NextStep};
-        input.reqId     = 77;
+        input.requestId     = 77;
         auto back       = roundTrip(input);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s5"});
         XX_TEST_EXPECT_EQ(back.text, std::string{"插话内容"});
         XX_TEST_EXPECT_EQ(back.model, std::string{"gpt-x"});
         XX_TEST_EXPECT_EQ(back.delivery, std::string{InputDelivery::NextStep});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{77});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{77});
 
         // 不带 delivery: 解析为空串, 规范化后按 next-turn 处理
         auto legacy = io::userInputFromJson(utilxx_base::Json{
@@ -727,16 +727,16 @@ TestResult testWireRoundtrip() {
             {"text",      "legacy"             },
         });
         XX_TEST_EXPECT_TRUE(legacy.delivery.empty());
-        XX_TEST_EXPECT_EQ(legacy.reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(legacy.requestId, uint64_t{0});
         XX_TEST_EXPECT_EQ(
             std::string{InputDelivery::normalize(legacy.delivery)},
             std::string{InputDelivery::NextTurn}
         );
     }
     {
-        auto back = roundTrip(WireCancel{.agentId = "root", .sessionId = "s5", .reqId = 18});
+        auto back = roundTrip(WireCancel{.agentId = "root", .sessionId = "s5", .requestId = 18});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s5"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{18});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{18});
     }
     {
         WireMessageQueueUpdate up;
@@ -765,24 +765,24 @@ TestResult testWireRoundtrip() {
         }
     }
     {
-        auto back = roundTrip(WireClearMessageQueue{.agentId = "root", .sessionId = "s5", .reqId = 19});
+        auto back = roundTrip(WireClearMessageQueue{.agentId = "root", .sessionId = "s5", .requestId = 19});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s5"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{19});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{19});
     }
     {
         auto back = roundTrip(WireRemoveQueueItem{
             .agentId   = "root",
             .sessionId = "s5",
             .itemId    = "q1",
-            .reqId     = 20,
+            .requestId     = 20,
         });
         XX_TEST_EXPECT_EQ(back.itemId, std::string{"q1"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{20});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{20});
     }
     {
-        auto back = roundTrip(WireInterruptAndRunNext{.agentId = "root", .sessionId = "s5", .reqId = 21});
+        auto back = roundTrip(WireInterruptAndRunNext{.agentId = "root", .sessionId = "s5", .requestId = 21});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s5"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{21});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{21});
     }
     {
         // 队列状态文本往返
@@ -833,13 +833,13 @@ TestResult testWireRoundtrip() {
         resp.result      = utilxx_base::Json{
             {"allow", "true"}
         };
-        resp.reqId = 22;
+        resp.requestId = 22;
         auto back  = roundTrip(resp);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s6"});
         XX_TEST_EXPECT_EQ(back.interruptId, int64_t{42});
         XX_TEST_EXPECT_EQ(back.result.value("allow", std::string{}), std::string{"true"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{22});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{22});
         XX_TEST_EXPECT_FALSE(back.canceled); // 缺省 false: 老对端不带该字段
     }
     {
@@ -849,7 +849,7 @@ TestResult testWireRoundtrip() {
         resp.sessionId   = "s6";
         resp.interruptId = 43;
         resp.result      = utilxx_base::Json::object();
-        resp.reqId       = 23;
+        resp.requestId       = 23;
         resp.canceled    = true;
         auto back        = roundTrip(resp);
         XX_TEST_EXPECT_EQ(back.interruptId, int64_t{43});
@@ -863,17 +863,17 @@ TestResult testWireRoundtrip() {
             .agentId   = "root",
             .sessionId = "s1",
             .tail      = 20,
-            .reqId     = 44,
+            .requestId     = 44,
         });
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s1"});
         XX_TEST_EXPECT_EQ(back.tail, uint32_t{20});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{44});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{44});
     }
     {
-        auto back = roundTrip(WireCompactContext{.agentId = "root", .sessionId = "s3", .reqId = 45});
+        auto back = roundTrip(WireCompactContext{.agentId = "root", .sessionId = "s3", .requestId = 45});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s3"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{45});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{45});
     }
     {
         WireDataContextMessages m;
@@ -903,13 +903,13 @@ TestResult testWireRoundtrip() {
         req.sessionId   = "s4";
         req.beforeIndex = 512;
         req.count       = 100;
-        req.reqId       = 46;
+        req.requestId       = 46;
         auto back       = roundTrip(req);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s4"});
         XX_TEST_EXPECT_EQ(back.beforeIndex, uint64_t{512});
         XX_TEST_EXPECT_EQ(back.count, uint32_t{100});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{46});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{46});
     }
     {
         WireDataViewMessages page;
@@ -940,13 +940,13 @@ TestResult testWireRoundtrip() {
         WireListDir req;
         req.agentId           = "root";
         req.sessionId         = "s4";
-        req.reqId             = 7;
+        req.requestId             = 7;
         req.path              = "D:/素材";
         req.allowedExtensions = {"png", "jpg"};
         auto back             = roundTrip(req);
         XX_TEST_EXPECT_EQ(back.agentId, std::string{"root"});
         XX_TEST_EXPECT_EQ(back.sessionId, std::string{"s4"});
-        XX_TEST_EXPECT_EQ(back.reqId, uint64_t{7});
+        XX_TEST_EXPECT_EQ(back.requestId, uint64_t{7});
         XX_TEST_EXPECT_EQ(back.path, std::string{"D:/素材"});
         XX_TEST_EXPECT_EQ(back.allowedExtensions.size(), size_t{2});
     }
@@ -1109,17 +1109,17 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(pong.value("t", int64_t{0}), 1700000000777LL);
     }
 
-    // ---------------- reqId 缺省: 0 不写字段 ----------------
+    // ---------------- requestId 缺省: 0 不写字段 ----------------
 
     {
         const auto plain = WsAgentIOTransport::serialize(WireMessage{
             WireGetContext{.agentId = "root", .sessionId = "s"}
         });
-        XX_TEST_EXPECT_FALSE(plain.find("reqId") != std::string::npos);
+        XX_TEST_EXPECT_FALSE(plain.find("requestId") != std::string::npos);
         auto plainBack = WsAgentIOTransport::deserialize(plain);
         XX_TEST_EXPECT_TRUE(plainBack.has_value());
         if (plainBack.has_value()) {
-            XX_TEST_EXPECT_EQ(std::get<WireGetContext>(*plainBack).reqId, uint64_t{0});
+            XX_TEST_EXPECT_EQ(std::get<WireGetContext>(*plainBack).requestId, uint64_t{0});
         }
     }
 

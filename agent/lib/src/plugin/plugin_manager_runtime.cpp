@@ -61,19 +61,19 @@ std::string sanitizeIdPart(std::string_view text) {
 /// 运行时错误码对应的可读文本 (日志与事件载荷用)
 const char* runtimeErrorText(int32_t code) {
     switch (code) {
-        case AGENTXX_RESULT_ERR_ARG:
+        case AGENTXX_RESULT_ERROR_ARG:
             return "参数非法";
-        case AGENTXX_RESULT_ERR_STATE:
+        case AGENTXX_RESULT_ERROR_STATE:
             return "状态错误";
-        case AGENTXX_RESULT_ERR_NOT_FOUND:
+        case AGENTXX_RESULT_ERROR_NOT_FOUND:
             return "对象不存在";
-        case AGENTXX_RESULT_ERR_LIMIT:
+        case AGENTXX_RESULT_ERROR_LIMIT:
             return "超出资源上限";
-        case AGENTXX_RESULT_ERR_CONFLICT:
+        case AGENTXX_RESULT_ERROR_CONFLICT:
             return "会话已被占用";
-        case AGENTXX_RESULT_ERR_UNSUPPORTED:
+        case AGENTXX_RESULT_ERROR_UNSUPPORTED:
             return "主程序未提供运行时能力";
-        case AGENTXX_RESULT_ERR_FAILED:
+        case AGENTXX_RESULT_ERROR_FAILED:
             return "执行失败";
         default:
             return "未知错误";
@@ -190,26 +190,26 @@ int32_t PluginManager::runtimeMountRoot(
 ) {
     if (inst == nullptr || spec == nullptr) {
         err = "mount_root: 参数为空";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     outRootId.clear();
     // 建根只能在进程级时机: 在插件 mount 回调里建根会变成"每个 agent 再建一个根",
     // 递归没有终点 —— 这是第一道防护
     if (mountingDepth_ > 0) {
         err = "mount_root: 不能在插件 mount 回调里调用 (请在 start 里建根)";
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto host = runtimeHost();
     if (!host) {
         err = "mount_root: 本进程没有 agent 容器 (插件管理器未挂到 AgentHost 上)";
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     if (host->rootCount() >= host->maxRoots()) {
         err = fmt::format(
             "mount_root: 根数已达上限 {} (AgentHost::Config::maxRoots)",
             host->maxRoots()
         );
-        return AGENTXX_RESULT_ERR_LIMIT;
+        return AGENTXX_RESULT_ERROR_LIMIT;
     }
 
     // ---- 根 id ----
@@ -238,13 +238,13 @@ int32_t PluginManager::runtimeMountRoot(
     }
     if (rootId.empty()) {
         err = "mount_root: 无法分配新的根 id";
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
 
     // 派生配置 (可能失败: JSON 非法 / 字段越界 / 模型不存在)
     auto cfg = deriveRootConfig(*spec, rootId, *inst, err);
     if (!cfg) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 创建者是否也挂到自己根上: 默认不挂 (切断递归的第二道防护)
     if (spec->include_creator == 0
@@ -276,12 +276,12 @@ int32_t PluginManager::runtimeMountRoot(
     auto agent = host->createAgent(cfg);
     if (!agent) {
         err = "mount_root: 容器未能创建 agent 实例";
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
     auto ctx = agent->getContext();
     if (!ctx) {
         err = "mount_root: 新建 agent 没有上下文";
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
     // 先认身份再 init: `init` 的 plugin_mount 步骤会拿 `ctx->agentId` 找/建挂载表项,
     // 空值会被当成内置根 `root` —— 那样创建者插件挂自己时会与内置根的挂载冲突
@@ -404,13 +404,13 @@ int32_t PluginManager::runtimeMountRoot(
 
 int32_t PluginManager::runtimeUnmountRoot(PluginInstance* inst, std::string_view rootId) {
     if (inst == nullptr || rootId.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 内置根与"别人的根"都按不存在处理
     auto* record = runtimeRootOf(inst, rootId);
     if (record == nullptr) {
         XX_LOGW("[runtime] unmount_root: root '{}' does not exist or does not belong to this instance", rootId);
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     auto host = runtimeHost();
     if (!host || !record->ready) {
@@ -459,21 +459,21 @@ int32_t PluginManager::runtimeOpenChannel(
 ) {
     if (inst == nullptr || spec == nullptr || outChannelId == nullptr) {
         err = "open_channel: 参数为空";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (spec->on_event == nullptr) {
         err = "open_channel: on_event 回调必填";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     const std::string rootId = svToStr(PluginxxStringView{spec->root_id.data, spec->root_id.size});
     auto*             root   = runtimeRootOf(inst, rootId);
     if (root == nullptr) {
         err = fmt::format("open_channel: root '{}' 不存在或不属于本实例", rootId);
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if (root->failed) {
         err = fmt::format("open_channel: root '{}' 已失败: {}", rootId, root->error);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     if (root->channels.size() + root->waitingChannels.size() >= kMaxChannelsPerRoot) {
         err = fmt::format(
@@ -481,7 +481,7 @@ int32_t PluginManager::runtimeOpenChannel(
             rootId,
             kMaxChannelsPerRoot
         );
-        return AGENTXX_RESULT_ERR_LIMIT;
+        return AGENTXX_RESULT_ERROR_LIMIT;
     }
 
     auto channel           = std::make_shared<RuntimeChannel>();
@@ -525,7 +525,7 @@ int32_t PluginManager::runtimeOpenChannel(
                 channel->sessionId,
                 root->sessionKey()
             );
-            return AGENTXX_RESULT_ERR_CONFLICT;
+            return AGENTXX_RESULT_ERROR_CONFLICT;
         }
     }
 
@@ -574,7 +574,7 @@ int32_t PluginManager::runtimeStartChannel(
     auto host = runtimeHost();
     if (!host || !root.agent) {
         err = "open_channel: 根不可用";
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     channel.waiting = false;
 
@@ -684,7 +684,7 @@ int32_t PluginManager::runtimeStartChannel(
     auto runtime = agent::LocalHostRuntime::create(root.agent, clientIO, std::move(cfg));
     if (!runtime) {
         err = "open_channel: 驱动壳创建失败 (参数不完整)";
-        return AGENTXX_RESULT_ERR_FAILED;
+        return AGENTXX_RESULT_ERROR_FAILED;
     }
     channel.runtime = runtime;
     // 初始模型 (空 = 用根配置的当前模型)
@@ -765,11 +765,11 @@ void PluginManager::runtimeCloseChannelNow(RuntimeChannel& channel, std::string_
 
 int32_t PluginManager::runtimeCloseChannel(PluginInstance* inst, int64_t channelId) {
     if (inst == nullptr || channelId <= 0) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, channelId);
     if (channel == nullptr) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     runtimeCloseChannelNow(*channel, "closed");
     return AGENTXX_RESULT_OK;
@@ -788,7 +788,7 @@ int32_t PluginManager::runtimeSendInput(
     // inst 为空 = 主程序内部投递 (触发器/定时器): 不做归属校验, 但仍要求通道存在
     if (channelId <= 0) {
         err = "send_input: channel_id 非法";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, channelId);
     if (channel == nullptr) {
@@ -797,17 +797,17 @@ int32_t PluginManager::runtimeSendInput(
             channelId,
             inst != nullptr ? "或不属于本实例" : ""
         );
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if (channel->closed || !channel->runtime) {
         err = fmt::format("send_input: 通道 {} 已关闭", channelId);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     // 与 FFI 同一份输入解析: text/attachments 至少一个非空, 条数与大小先拦一次
     auto parsed = agent::parseUserInputJson(inputJson);
     if (!parsed.has_value()) {
         err = parsed.error().message;
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto input = std::move(*parsed);
     if (!input.delivery.empty() && !agent::InputDelivery::known(input.delivery)) {
@@ -815,7 +815,7 @@ int32_t PluginManager::runtimeSendInput(
             "send_input: delivery 取值非法 '{}' (支持 next-turn/next-step/inject/collect)",
             input.delivery
         );
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     channel->runtime->sendInput(std::move(input));
     return AGENTXX_RESULT_OK;
@@ -823,14 +823,14 @@ int32_t PluginManager::runtimeSendInput(
 
 int32_t PluginManager::runtimeCancel(PluginInstance* inst, int64_t channelId) {
     if (inst == nullptr || channelId <= 0) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, channelId);
     if (channel == nullptr) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if (channel->closed || !channel->runtime) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     channel->runtime->cancel();
     return AGENTXX_RESULT_OK;
@@ -839,14 +839,14 @@ int32_t PluginManager::runtimeCancel(PluginInstance* inst, int64_t channelId) {
 int32_t
     PluginManager::runtimeSelectModel(PluginInstance* inst, int64_t channelId, std::string_view model) {
     if (inst == nullptr || channelId <= 0 || model.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, channelId);
     if (channel == nullptr) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if (channel->closed || !channel->runtime) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     channel->model = std::string{model};
     channel->runtime->selectModel(std::string{model});
@@ -862,16 +862,16 @@ int32_t PluginManager::runtimeRespondInterrupt(
 ) {
     if (inst == nullptr || channelId <= 0 || interruptId <= 0) {
         err = "respond_interrupt: 参数为空";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto* channel = runtimeChannelOf(inst, channelId);
     if (channel == nullptr) {
         err = fmt::format("respond_interrupt: 通道 {} 不存在或不属于本实例", channelId);
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if (channel->closed || !channel->clientIO) {
         err = fmt::format("respond_interrupt: 通道 {} 已关闭", channelId);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     // 应答形状与界面一致: {"values": {...}} (中断结果由值对象表达, 空对象 = 取消)
     utilxx_base::Json values = utilxx_base::Json::object();
@@ -880,12 +880,12 @@ int32_t PluginManager::runtimeRespondInterrupt(
             values = utilxx_base::Json::parse(std::string{valuesJson});
         } catch (const std::exception& e) {
             err = fmt::format("respond_interrupt: values_json 不是合法 JSON: {}", e.what());
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
         }
     }
     if (!values.is_object()) {
         err = "respond_interrupt: values_json 必须是对象 ({\"values\":{...}})";
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!values.contains("values")) {
         // 允许直接给值对象 (插件写 {"name":"answer"} 也能工作)
@@ -893,7 +893,7 @@ int32_t PluginManager::runtimeRespondInterrupt(
     }
     if (!channel->clientIO->submitInterrupt(interruptId, std::move(values))) {
         err = fmt::format("respond_interrupt: 中断 {} 已过期或已应答", interruptId);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     return AGENTXX_RESULT_OK;
 }
@@ -1126,25 +1126,25 @@ PluginManager::AsyncSubmitOutcome
     PluginManager::runtimeSubmitAsyncWork(PluginInstance* inst, agent::AsyncWorkSpec work) {
     AsyncSubmitOutcome out;
     if (inst == nullptr) {
-        out.code  = AGENTXX_RESULT_ERR_ARG;
+        out.code  = AGENTXX_RESULT_ERROR_ARG;
         out.error = "instance is null";
         return out;
     }
     auto host = runtimeHost();
     if (!host) {
-        out.code  = AGENTXX_RESULT_ERR_UNSUPPORTED;
+        out.code  = AGENTXX_RESULT_ERROR_UNSUPPORTED;
         out.error = "no agent host";
         return out;
     }
     auto primary = primaryAgent_.lock();
     auto ctx     = primary;
     if (!ctx || !ctx->agentConfig) {
-        out.code  = AGENTXX_RESULT_ERR_UNSUPPORTED;
+        out.code  = AGENTXX_RESULT_ERROR_UNSUPPORTED;
         out.error = "no agent attached";
         return out;
     }
     if (work.toolName.empty()) {
-        out.code  = AGENTXX_RESULT_ERR_ARG;
+        out.code  = AGENTXX_RESULT_ERROR_ARG;
         out.error = "submit_async_work needs `tool_name` (async work spec field)";
         return out;
     }
@@ -1185,7 +1185,7 @@ PluginManager::AsyncSubmitOutcome
     }
     auto res = host->asyncWork().submit(std::move(work), ctx);
     if (!res.accepted) {
-        out.code  = AGENTXX_RESULT_ERR_ARG;
+        out.code  = AGENTXX_RESULT_ERROR_ARG;
         out.error = res.error;
         return out;
     }
@@ -1202,22 +1202,22 @@ PluginManager::AsyncSubmitOutcome
 
 int32_t PluginManager::runtimeCancelAsyncWork(PluginInstance* inst, std::string_view asyncId) {
     if (inst == nullptr || asyncId.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto host = runtimeHost();
     if (!host) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     // 只能取消本实例提交的: 别人的任务不允许跨插件干预
     const auto entry = host->asyncWork().entryJson(asyncId);
     if (entry.is_object() && entry.size() == 0) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     if (entry.value("owner", std::string{}) != fmt::format("plugin:{}", inst->name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     return host->asyncWork().cancel(asyncId) ? AGENTXX_RESULT_OK
-                                          : AGENTXX_RESULT_ERR_STATE;
+                                          : AGENTXX_RESULT_ERROR_STATE;
 }
 
 std::string PluginManager::runtimeGetAsyncWork(PluginInstance* inst, std::string_view asyncId) {

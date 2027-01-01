@@ -86,12 +86,12 @@ static int32_t PLUGINXX_CALL xx_net_cancel(
     int64_t             request_id,
     PluginxxString*     out_json
 ) {
-    return agentxx::plugin::guardVtableCall(PLUGINXX_RESULT_ERR_INTERNAL, [&]() -> int32_t {
+    return agentxx::plugin::guardVtableCall(PLUGINXX_RESULT_ERROR_INTERNAL, [&]() -> int32_t {
         auto call = enterHost(host, /*allowClosing=*/true);
         auto mgr  = call.manager();
         auto inst = call.instance();
         if (!mgr || !inst || request_id <= 0) {
-            return PLUGINXX_RESULT_ERR_ARG;
+            return PLUGINXX_RESULT_ERROR_ARG;
         }
         std::string   result;
         const int32_t rc = mgr->netCancel(inst->name, request_id, &result);
@@ -102,15 +102,15 @@ static int32_t PLUGINXX_CALL xx_net_cancel(
     });
 }
 
-static const PluginxxNetIface g_ifaceNet = {
-    /* version */ PLUGINXX_IFACE_NET_VERSION,
-    /* struct_size */ sizeof(PluginxxNetIface),
+static const PluginxxNetInterface g_interfaceNet = {
+    /* version */ PLUGINXX_INTERFACE_NET_VERSION,
+    /* struct_size */ sizeof(PluginxxNetInterface),
     /* call */ xx_net_call,
     /* cancel */ xx_net_cancel,
 };
 
-const PluginxxNetIface* vtableNetIface() {
-    return &g_ifaceNet;
+const PluginxxNetInterface* vtableNetInterface() {
+    return &g_interfaceNet;
 }
 
 } // namespace plugin

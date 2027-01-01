@@ -23,7 +23,7 @@
 ///   (本头已包含, client 插件只需包含本头即可拿到通用 ABI 声明)
 /// - **本头只声明 client 业务表**: 客户端自有界面能力 (agentxx.client.ui: 命令 / toast /
 ///   工具装饰 / 动作回调 / overlay)、声明式界面 (agentxx.ui, 即共享库的
-///   `PluginxxUiIface`)、会话与输入 (agentxx.client.session)、跨端数据 (agentxx.client.wire)、
+///   `PluginxxUiInterface`)、会话与输入 (agentxx.client.session)、跨端数据 (agentxx.client.wire)、
 ///   自身元信息 (agentxx.client.self)、定时器 (agentxx.client.timer)、
 ///   全局快捷键 (agentxx.client.keybind); client 侧事件走广播频道
 ///   (见 `agentxx/plugin/api/agentxx_broadcast_ids.h`)
@@ -210,35 +210,35 @@ typedef struct AgentxxOverlaySpec {
 
 /// 声明式界面 (`agentxx.ui`): 声明项 / 内容 / 插件自建插槽 / 通知
 ///
-/// 这张表就是插件框架的 `PluginxxUiIface`，见 `pluginxx/api/ui.h`: 与 agentxx 以外
+/// 这张表就是插件框架的 `PluginxxUiInterface`，见 `pluginxx/api/ui.h`: 与 agentxx 以外
 /// 的应用同一份 C 结构，IID 也用同一个拼法 `PLUGINXX_APP_ID("ui")`。声明式界面的
 /// 成员一起从前面的 `agentxx.client.ui` 表里移出来了，那边从 v6 起只有命令、toast、
 /// 工具装饰、动作回调与 overlay。
-#define AGENTXX_IFACE_UI                PLUGINXX_IFACE_UI
-#define AGENTXX_IFACE_UI_VERSION        PLUGINXX_IFACE_UI_VERSION
-#define AGENTXX_IFACE_UI_MIN_VERSION    PLUGINXX_IFACE_UI_MIN_VERSION
-#define AGENTXX_IFACE_UI_BASELINE_SIZE  PLUGINXX_IFACE_UI_BASELINE_SIZE
+#define AGENTXX_INTERFACE_UI                PLUGINXX_INTERFACE_UI
+#define AGENTXX_INTERFACE_UI_VERSION        PLUGINXX_INTERFACE_UI_VERSION
+#define AGENTXX_INTERFACE_UI_MIN_VERSION    PLUGINXX_INTERFACE_UI_MIN_VERSION
+#define AGENTXX_INTERFACE_UI_BASELINE_SIZE  PLUGINXX_INTERFACE_UI_BASELINE_SIZE
 /// 声明式界面表的 C 类型，是共享库同名类型的别名，插件侧只需要用其中一个
-typedef PluginxxUiIface AgentxxUiIface;
+typedef PluginxxUiInterface AgentxxUiInterface;
 
 /* ==================== 接口表: 展示/命令/toast (agentxx.client.ui) ==================== */
 
-#define AGENTXX_IFACE_CLIENT_UI             AGENTXX_TABLE_ID("client_ui")
+#define AGENTXX_INTERFACE_CLIENT_UI             AGENTXX_TABLE_ID("client_ui")
 /* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回), 见文件头 */
 /* v3: 追加声明式界面 (声明项 / 内容 / 插件自建插槽), 与共享 UI 表同一形状 */
 /* v4: 删掉工具行回调 (register_tool_renderer / unregister_tool_renderer): 工具行只走
  *     `agentxx.client.tool` 上的声明项 + 内容, 不保留回调注册
  * v5: 删掉状态栏项 / 侧边栏面板 / Info 栏段落的九个成员 (register/update/unregister):
  *     三处都只走 `agentxx.client.status|panel|info` 上的声明项 + 内容
- * v6: 声明式界面的十一个成员移到共享表 `agentxx.ui` (`PluginxxUiIface`):
+ * v6: 声明式界面的十一个成员移到共享表 `agentxx.ui` (`PluginxxUiInterface`):
  *     本表只剩命令 / toast / 工具装饰 / 动作回调 / overlay */
-#define AGENTXX_IFACE_CLIENT_UI_VERSION     6 /* 追加成员 / 语义变化 -> +1 */
-#define AGENTXX_IFACE_CLIENT_UI_MIN_VERSION 6 /* 只在破坏性改动时 +1 (优先换 IID) */
+#define AGENTXX_INTERFACE_CLIENT_UI_VERSION     6 /* 追加成员 / 语义变化 -> +1 */
+#define AGENTXX_INTERFACE_CLIENT_UI_MIN_VERSION 6 /* 只在破坏性改动时 +1 (优先换 IID) */
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_IFACE_CLIENT_UI_BASELINE_SIZE sizeof(AgentxxClientUiIface)
+#define AGENTXX_INTERFACE_CLIENT_UI_BASELINE_SIZE sizeof(AgentxxClientUiInterface)
 
-typedef struct AgentxxClientUiIface {
-    int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_UI_VERSION
+typedef struct AgentxxClientUiInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_INTERFACE_CLIENT_UI_VERSION
     uint32_t struct_size;
 
     /* ---- 斜杠命令 ---- */
@@ -316,7 +316,7 @@ typedef struct AgentxxClientUiIface {
      * 不支持该子能力 (精简客户端), 插件据此降级 (能力名协商: `agentxx.client.action`
      * / `agentxx.client.overlay`)。
      * 以后新增能力优先走"新接口表或新能力名"; 确实要往本表加成员时只能追加在表尾,
-     * `_BASELINE_SIZE` 保持当前值并用 `pluginxx::ifaceHas` 判定 (见
+     * `_BASELINE_SIZE` 保持当前值并用 `pluginxx::interfaceHas` 判定 (见
      * docs/zh-cn/design/plugins.md §9 的追加策略)。
      */
     /// 绑定动作处理器 (插件执行线程约束):
@@ -361,21 +361,21 @@ typedef struct AgentxxClientUiIface {
     );
 
     /* 声明式界面，即声明项 / 内容 / 插件自建插槽，都在共享表 `agentxx.ui` 上:
-     * 成员与 `PluginxxUiIface` 一致，见 `pluginxx/api/ui.h`，插槽说明见那张表。 */
+     * 成员与 `PluginxxUiInterface` 一致，见 `pluginxx/api/ui.h`，插槽说明见那张表。 */
 
-} AgentxxClientUiIface;
+} AgentxxClientUiInterface;
 
 /* ==================== 接口表: 会话上下文与操作 (agentxx.client.session) ==================== */
 
-#define AGENTXX_IFACE_CLIENT_SESSION             AGENTXX_TABLE_ID("client_session")
+#define AGENTXX_INTERFACE_CLIENT_SESSION             AGENTXX_TABLE_ID("client_session")
 /* v2: 全部成员改成异步操作约定 (查询结果经完成回调 payload 交回) */
-#define AGENTXX_IFACE_CLIENT_SESSION_VERSION     2
-#define AGENTXX_IFACE_CLIENT_SESSION_MIN_VERSION 2
+#define AGENTXX_INTERFACE_CLIENT_SESSION_VERSION     2
+#define AGENTXX_INTERFACE_CLIENT_SESSION_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_IFACE_CLIENT_SESSION_BASELINE_SIZE sizeof(AgentxxClientSessionIface)
+#define AGENTXX_INTERFACE_CLIENT_SESSION_BASELINE_SIZE sizeof(AgentxxClientSessionInterface)
 
-typedef struct AgentxxClientSessionIface {
-    int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_SESSION_VERSION
+typedef struct AgentxxClientSessionInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_INTERFACE_CLIENT_SESSION_VERSION
     uint32_t struct_size;
 
     /// 当前 client 状态 JSON 快照 (经完成回调 payload 交回):
@@ -416,19 +416,19 @@ typedef struct AgentxxClientSessionIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxClientSessionIface;
+} AgentxxClientSessionInterface;
 
 /* ==================== 接口表: 跨端数据通道 (agentxx.client.wire) ==================== */
 
-#define AGENTXX_IFACE_CLIENT_WIRE             AGENTXX_TABLE_ID("client_wire")
+#define AGENTXX_INTERFACE_CLIENT_WIRE             AGENTXX_TABLE_ID("client_wire")
 /* v2: 全部成员改成异步操作约定 */
-#define AGENTXX_IFACE_CLIENT_WIRE_VERSION     2
-#define AGENTXX_IFACE_CLIENT_WIRE_MIN_VERSION 2
+#define AGENTXX_INTERFACE_CLIENT_WIRE_VERSION     2
+#define AGENTXX_INTERFACE_CLIENT_WIRE_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_IFACE_CLIENT_WIRE_BASELINE_SIZE sizeof(AgentxxClientWireIface)
+#define AGENTXX_INTERFACE_CLIENT_WIRE_BASELINE_SIZE sizeof(AgentxxClientWireInterface)
 
-typedef struct AgentxxClientWireIface {
-    int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_WIRE_VERSION
+typedef struct AgentxxClientWireInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_INTERFACE_CLIENT_WIRE_VERSION
     uint32_t struct_size;
 
     /// 发送事件到 agent 侧: 服务端原样发布到事件总线 topic (agent 侧插件可订阅;
@@ -445,19 +445,19 @@ typedef struct AgentxxClientWireIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxClientWireIface;
+} AgentxxClientWireInterface;
 
 /* ==================== 接口表: 自描述/配置 (agentxx.client.self) ==================== */
 
-#define AGENTXX_IFACE_CLIENT_SELF             AGENTXX_TABLE_ID("client_self")
+#define AGENTXX_INTERFACE_CLIENT_SELF             AGENTXX_TABLE_ID("client_self")
 /* v2: 全部成员改成异步操作约定 (查询结果经完成回调 payload 交回) */
-#define AGENTXX_IFACE_CLIENT_SELF_VERSION     2
-#define AGENTXX_IFACE_CLIENT_SELF_MIN_VERSION 2
+#define AGENTXX_INTERFACE_CLIENT_SELF_VERSION     2
+#define AGENTXX_INTERFACE_CLIENT_SELF_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_IFACE_CLIENT_SELF_BASELINE_SIZE sizeof(AgentxxClientSelfIface)
+#define AGENTXX_INTERFACE_CLIENT_SELF_BASELINE_SIZE sizeof(AgentxxClientSelfInterface)
 
-typedef struct AgentxxClientSelfIface {
-    int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_SELF_VERSION
+typedef struct AgentxxClientSelfInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_INTERFACE_CLIENT_SELF_VERSION
     uint32_t struct_size;
 
     /// 本插件信息 JSON {"name","version","description","path"}
@@ -501,16 +501,16 @@ typedef struct AgentxxClientSelfIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxClientSelfIface;
+} AgentxxClientSelfInterface;
 
 /* ==================== 接口表: 定时器 (agentxx.client.timer) ==================== */
 
-#define AGENTXX_IFACE_CLIENT_TIMER             AGENTXX_TABLE_ID("client_timer")
+#define AGENTXX_INTERFACE_CLIENT_TIMER             AGENTXX_TABLE_ID("client_timer")
 /* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回) */
-#define AGENTXX_IFACE_CLIENT_TIMER_VERSION     2
-#define AGENTXX_IFACE_CLIENT_TIMER_MIN_VERSION 2
+#define AGENTXX_INTERFACE_CLIENT_TIMER_VERSION     2
+#define AGENTXX_INTERFACE_CLIENT_TIMER_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_IFACE_CLIENT_TIMER_BASELINE_SIZE sizeof(AgentxxClientTimerIface)
+#define AGENTXX_INTERFACE_CLIENT_TIMER_BASELINE_SIZE sizeof(AgentxxClientTimerInterface)
 
 /// 定时器句柄 (主程序拥有; 取消或实例卸载后失效)
 typedef struct AgentxxTimer AgentxxTimer;
@@ -541,8 +541,8 @@ typedef struct AgentxxTimerSpec {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_TIMER_SPEC_BASELINE_SIZE sizeof(AgentxxTimerSpec)
 
-typedef struct AgentxxClientTimerIface {
-    int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_TIMER_VERSION
+typedef struct AgentxxClientTimerInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_INTERFACE_CLIENT_TIMER_VERSION
     uint32_t struct_size;
 
     /// 注册定时器 (插件执行线程; 句柄经完成回调 payload 交回 = 句柄编号的十进制文本)
@@ -574,16 +574,16 @@ typedef struct AgentxxClientTimerIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxClientTimerIface;
+} AgentxxClientTimerInterface;
 
 /* ==================== 接口表: 全局快捷键 (agentxx.client.keybind) ==================== */
 
-#define AGENTXX_IFACE_CLIENT_KEYBIND             AGENTXX_TABLE_ID("client_keybind")
+#define AGENTXX_INTERFACE_CLIENT_KEYBIND             AGENTXX_TABLE_ID("client_keybind")
 /* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回) */
-#define AGENTXX_IFACE_CLIENT_KEYBIND_VERSION     2
-#define AGENTXX_IFACE_CLIENT_KEYBIND_MIN_VERSION 2
+#define AGENTXX_INTERFACE_CLIENT_KEYBIND_VERSION     2
+#define AGENTXX_INTERFACE_CLIENT_KEYBIND_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_IFACE_CLIENT_KEYBIND_BASELINE_SIZE sizeof(AgentxxClientKeybindIface)
+#define AGENTXX_INTERFACE_CLIENT_KEYBIND_BASELINE_SIZE sizeof(AgentxxClientKeybindInterface)
 
 /// 快捷键句柄 (主程序拥有; 注销或实例卸载后失效)
 typedef struct AgentxxKeybind AgentxxKeybind;
@@ -612,8 +612,8 @@ typedef struct AgentxxKeybindSpec {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_KEYBIND_SPEC_BASELINE_SIZE sizeof(AgentxxKeybindSpec)
 
-typedef struct AgentxxClientKeybindIface {
-    int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_KEYBIND_VERSION
+typedef struct AgentxxClientKeybindInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_INTERFACE_CLIENT_KEYBIND_VERSION
     uint32_t struct_size;
 
     /// 注册全局快捷键 (插件执行线程; 句柄经完成回调 payload 交回 = 句柄编号的十进制文本)
@@ -644,7 +644,7 @@ typedef struct AgentxxClientKeybindIface {
         void*                    ud,
         PluginxxString*          error_out
     );
-} AgentxxClientKeybindIface;
+} AgentxxClientKeybindInterface;
 
 /* ==================== 插件入口符号 (dlsym) ==================== */
 
@@ -668,12 +668,12 @@ typedef struct AgentxxClientKeybindIface {
 }
 #endif
 
-/* C++ 侧: 本头各表的 IfaceMeta 特化 (最低版本 + 基线字节数), 供
- * `pluginxx::validateInterface` / `ifaceHas` 使用。必须放在表声明之后,
+/* C++ 侧: 本头各表的 InterfaceMeta 特化 (最低版本 + 基线字节数), 供
+ * `pluginxx::validateInterface` / `interfaceHas` 使用。必须放在表声明之后,
  * 且纯 C 编译单元不参与 (本块被 `__cplusplus` 排除)。 */
 #ifdef __cplusplus
 #include "agentxx/plugin/api/client_handle.h"
-#include "agentxx/plugin/api/plugin_iface_meta.h"
+#include "agentxx/plugin/api/plugin_interface_meta.h"
 #include "agentxx/plugin/api/plugin_spec.h"
 #endif
 

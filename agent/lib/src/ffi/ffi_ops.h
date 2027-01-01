@@ -20,8 +20,8 @@ class FfiClientAgentIO;
 
 /// 一次调用的执行上下文 (runtime 受理后填好交给 op 处理函数)
 struct CallContext {
-    /// 本次调用的 seq (wire 请求直接把它当 reqId 用)
-    uint64_t reqId = 0;
+    /// 本次调用的 seq (wire 请求直接把它当 requestId 用)
+    uint64_t requestId = 0;
     /// op 定义 (默认超时 / 失败码 / 名称)
     const struct FfiOpDef* def = nullptr;
     /// 当前根 id (会话地址的一半; 默认内置根)
@@ -44,7 +44,7 @@ struct CallContext {
 
 /// op 的完成方式 (决定应答从哪来)
 enum class FfiCompletion : uint8_t {
-    /// 等对应的 wire 应答 (`WireReply`, reqId 与本调用的 reqId 相同)
+    /// 等对应的 wire 应答 (`WireReply`, requestId 与本调用的 requestId 相同)
     TypedResponse = 0,
     /// 同上 (保留给"没有专属数据"的 op; 应答里的 data 就是结果)
     Ack,
@@ -60,7 +60,7 @@ struct FfiOpDef {
     FfiCompletion completion = FfiCompletion::Ack;
     /// 未给 `timeoutMs` 时的默认超时 (毫秒; 0 = 不限)
     int32_t defaultTimeoutMs = 10000;
-    /// 失败应答的默认错误码 (`AGENTXX_FFI_ERR_*`)
+    /// 失败应答的默认错误码 (`AGENTXX_FFI_ERROR_*`)
     int32_t failureCode = -10;
     /// 处理函数: 0 = 已发起 (结果经应答); 非 0 = 同步失败 (err 给原因, 无应答)
     int32_t (*run)(FfiAgentRuntime&, const utilxx_base::Json&, const CallContext&, std::string&)

@@ -1093,7 +1093,7 @@ void SessionRuntime::interruptAndRunNext() {
 // 输入记录持久化
 // ---------------------------------------------------------------------------
 
-void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId) {
+void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t requestId) {
     auto sess = session();
     // 首次输入就要写会话库: 写之前先把会话种类记进 meta, 列表索引与第一条记录同时到位
     ensureSessionKindMeta();
@@ -1101,7 +1101,7 @@ void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t
         sessionStore(),
         sess,
         item,
-        reqId,
+        requestId,
         sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0
     );
     // 受检会话模块不记“受理”这一步: 模型一次认领整个队列, 而产品是一条一条取的,
@@ -1245,11 +1245,11 @@ void SessionRuntime::failAllLocalReplies(std::string_view error) {
 
 void SessionRuntime::completeRequest(
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     ServiceResult                                result
 ) {
     if (!sender) {
-        completeLocalReply(reqId, std::move(result));
+        completeLocalReply(requestId, std::move(result));
         return;
     }
     auto ep   = agentEndpoint_.lock();
@@ -1258,11 +1258,11 @@ void SessionRuntime::completeRequest(
         return;
     }
     if (result.ok) {
-        host->replyOk(sender, reqId, std::move(result.data));
+        host->replyOk(sender, requestId, std::move(result.data));
     } else {
         host->replyFail(
             sender,
-            reqId,
+            requestId,
             result.reason,
             std::move(result.error),
             std::move(result.data)
@@ -1276,7 +1276,7 @@ void SessionRuntime::completeRequest(
 
 void SessionRuntime::replyUserInput(
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    uint64_t         reqId,
+    uint64_t         requestId,
     std::string_view delivery,
     std::string_view status,
     std::string_view reason,
@@ -1304,7 +1304,7 @@ void SessionRuntime::replyUserInput(
                                     std::move(j)
                                 )
                               : ServiceResult::success(std::move(j));
-    completeRequest(sender, reqId, std::move(result));
+    completeRequest(sender, requestId, std::move(result));
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,7 +1314,7 @@ void SessionRuntime::replyUserInput(
 void SessionRuntime::handleUserInput(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     WireUserInput                                input,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     const std::string_view delivery = InputDelivery::normalize(input.delivery);
     auto                   ep       = agentEndpoint_.lock();
@@ -1332,7 +1332,7 @@ void SessionRuntime::handleUserInput(
     }
 
     auto reject = [&](std::string_view reason, std::string detail) {
-        replyUserInput(sender, reqId, delivery, InputStatus::Rejected, reason, std::move(detail));
+        replyUserInput(sender, requestId, delivery, InputStatus::Rejected, reason, std::move(detail));
     };
 
     if (stopped_.load(std::memory_order_acquire)) {
@@ -1399,7 +1399,7 @@ void SessionRuntime::handleUserInput(
     if (delivery == InputDelivery::Collect && inbox_.collectEnabled()) {
         inbox_.addCollectEntry(SessionInbox::CollectEntry{
             .sender      = sender,
-            .reqId       = reqId,
+            .requestId       = requestId,
             .text        = std::move(input.text),
             .model       = std::move(input.model),
             .attachments = std::move(input.attachments),
@@ -1447,10 +1447,10 @@ void SessionRuntime::handleUserInput(
                 std::string{InputDelivery::NextTurn}
             );
             inboxItem.id = itemId;
-            persistInputAdmitted(inboxItem, reqId);
+            persistInputAdmitted(inboxItem, requestId);
             replyUserInput(
                 sender,
-                reqId,
+                requestId,
                 delivery,
                 turnActive ? InputStatus::Queued : InputStatus::Started,
                 {},
@@ -1472,7 +1472,7 @@ void SessionRuntime::handleUserInput(
             )
                                        .count());
         const auto pendingId = pending.id;
-        persistInputAdmitted(pending, reqId);
+        persistInputAdmitted(pending, requestId);
         sess->enqueuePendingInput(std::move(pending));
         XX_LOGI(
             "[session] input steered as {} (turn_active={}, session={})",
@@ -1482,7 +1482,7 @@ void SessionRuntime::handleUserInput(
         );
         replyUserInput(
             sender,
-            reqId,
+            requestId,
             delivery,
             turnActive ? InputStatus::Steered : InputStatus::Queued,
             {},
@@ -1508,11 +1508,11 @@ void SessionRuntime::handleUserInput(
     );
     if (!itemId.empty() && !inbox_.empty() && inbox_.items().back().id == itemId) {
         // 写库直接用刚入队的完整条目: 模型、附件与创建时间都跟队列项一致
-        persistInputAdmitted(inbox_.items().back(), reqId);
+        persistInputAdmitted(inbox_.items().back(), requestId);
     }
     replyUserInput(
         sender,
-        reqId,
+        requestId,
         delivery,
         startsNow ? InputStatus::Started : InputStatus::Queued,
         {},
@@ -1546,7 +1546,7 @@ asio::awaitable<ServiceResult> SessionRuntime::submitUserInput(
     input.model       = std::move(model);
     input.attachments = std::move(attachments);
     input.delivery    = std::move(delivery);
-    input.reqId       = ticket.id;
+    input.requestId       = ticket.id;
     // 走同一条输入处理路径, 受理结果经本地等待项交给调用方 (不经连接)
     handleUserInput(nullptr, std::move(input), ticket.id);
     co_return co_await waitLocalReply(ticket);
@@ -1696,18 +1696,18 @@ void SessionRuntime::cancelTurn() {
 
 void SessionRuntime::handleCancel(
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     cancelTurn();
-    completeRequest(sender, reqId, ServiceResult::success());
+    completeRequest(sender, requestId, ServiceResult::success());
 }
 
 void SessionRuntime::handleInterruptAndRunNext(
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     interruptAndRunNext();
-    completeRequest(sender, reqId, ServiceResult::success());
+    completeRequest(sender, requestId, ServiceResult::success());
 }
 
 ServiceResult SessionRuntime::selectModel(std::string_view requested) {
@@ -1738,9 +1738,9 @@ ServiceResult SessionRuntime::selectModel(std::string_view requested) {
 void SessionRuntime::handleSelectModel(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireSelectModel&                       req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
-    completeRequest(sender, reqId, selectModel(req.model));
+    completeRequest(sender, requestId, selectModel(req.model));
 }
 
 utilxx_base::Json SessionRuntime::contextMessages(uint32_t tail) {
@@ -1784,18 +1784,18 @@ utilxx_base::Json SessionRuntime::contextMessages(uint32_t tail) {
 void SessionRuntime::handleGetContext(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireGetContext&                        req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     completeRequest(
         sender,
-        reqId,
+        requestId,
         ServiceResult::success(io::replyDataContextMessagesToJson(
             WireDataContextMessages{.messages = contextMessages(req.tail)}
         ))
     );
 }
 
-void SessionRuntime::publishCompactRequest(uint64_t reqId) {
+void SessionRuntime::publishCompactRequest(uint64_t requestId) {
     auto agent = this->agent();
     auto bus   = (agent && agent->agentContext) ? agent->agentContext->bus : nullptr;
     if (!bus) {
@@ -1805,7 +1805,7 @@ void SessionRuntime::publishCompactRequest(uint64_t reqId) {
     auto self = shared_from_this();
     asio::co_spawn(
         bus->executor(),
-        [bus, sid, self, reqId]() -> asio::awaitable<void> {
+        [bus, sid, self, requestId]() -> asio::awaitable<void> {
             co_await agentxx::util::catchErrorAsync(
                 [bus, sid]() -> asio::awaitable<void> {
                     co_await bus->publish<events::EventCompactContext>(
@@ -1814,16 +1814,16 @@ void SessionRuntime::publishCompactRequest(uint64_t reqId) {
                     );
                     co_return;
                 },
-                [sid, self, reqId](std::string errmsg) -> asio::awaitable<void> {
+                [sid, self, requestId](std::string errmsg) -> asio::awaitable<void> {
                     XX_LOGW("[session] compact publish failed (session={}): {}", sid, errmsg);
-                    asio::post(self->ex_, [self, reqId, errmsg] {
-                        auto ack = self->interruptBroker_.takeCompactAck(reqId);
+                    asio::post(self->ex_, [self, requestId, errmsg] {
+                        auto ack = self->interruptBroker_.takeCompactAck(requestId);
                         if (!ack.has_value()) {
                             return; // 已被完成事件应答
                         }
                         self->completeRequest(
                             ack->sender,
-                            ack->reqId,
+                            ack->requestId,
                             ServiceResult::failure(
                                 WireReplyReason::Internal,
                                 fmt::format("compact publish failed: {}", errmsg)
@@ -1856,13 +1856,13 @@ asio::awaitable<ServiceResult> SessionRuntime::compactContext() {
 void SessionRuntime::handleCompactContext(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireCompactContext&                    /*req*/,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto agent = this->agent();
     if (!agent || !agent->agentContext || !agent->agentContext->bus) {
         completeRequest(
             sender,
-            reqId,
+            requestId,
             ServiceResult::failure(
                 WireReplyReason::InvalidState,
                 "agent is not ready for compaction"
@@ -1871,14 +1871,14 @@ void SessionRuntime::handleCompactContext(
         return;
     }
     // 应答只能等压缩真的结束 (订阅 SummarizationCompactDone): 按 FIFO 逐个应答
-    interruptBroker_.addCompactAck(reqId, sender);
-    publishCompactRequest(reqId);
+    interruptBroker_.addCompactAck(requestId, sender);
+    publishCompactRequest(requestId);
 }
 
 void SessionRuntime::handleGetViewMessages(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireGetViewMessages&                   req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     static constexpr uint32_t kDefaultHistoryPageSize = 100;
     auto ep   = agentEndpoint_.lock();
@@ -1889,7 +1889,7 @@ void SessionRuntime::handleGetViewMessages(
     WireDataViewMessages page;
     auto                sess = session();
     if (!sess) {
-        host->replyOk(sender, reqId, io::replyDataViewMessagesToJson(page));
+        host->replyOk(sender, requestId, io::replyDataViewMessagesToJson(page));
         return;
     }
     const uint64_t total = sess->viewMessageCount();
@@ -1905,7 +1905,7 @@ void SessionRuntime::handleGetViewMessages(
             page.messages.clear();
         }
     }
-    host->replyOk(sender, reqId, io::replyDataViewMessagesToJson(page));
+    host->replyOk(sender, requestId, io::replyDataViewMessagesToJson(page));
 }
 
 void SessionRuntime::clearMessageQueue() {
@@ -1914,10 +1914,10 @@ void SessionRuntime::clearMessageQueue() {
 
 void SessionRuntime::handleClearMessageQueue(
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     clearMessageQueue();
-    completeRequest(sender, reqId, ServiceResult::success());
+    completeRequest(sender, requestId, ServiceResult::success());
 }
 
 bool SessionRuntime::removeQueueItem(std::string_view itemId) {
@@ -1927,15 +1927,15 @@ bool SessionRuntime::removeQueueItem(std::string_view itemId) {
 void SessionRuntime::handleRemoveQueueItem(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireRemoveQueueItem&                   req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     if (removeQueueItem(req.itemId)) {
-        completeRequest(sender, reqId, ServiceResult::success());
+        completeRequest(sender, requestId, ServiceResult::success());
         return;
     }
     completeRequest(
         sender,
-        reqId,
+        requestId,
         ServiceResult::failure(
             WireReplyReason::ItemNotFound,
             fmt::format("queue item '{}' not found", req.itemId)
@@ -1946,7 +1946,7 @@ void SessionRuntime::handleRemoveQueueItem(
 void SessionRuntime::handleListDir(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireListDir&                           req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep   = agentEndpoint_.lock();
     auto host = ep ? ep->endpoint() : nullptr;
@@ -1957,7 +1957,7 @@ void SessionRuntime::handleListDir(
     auto self  = shared_from_this();
     asio::co_spawn(
         ex_,
-        [self, host, agent, req, reqId, sender]() -> asio::awaitable<void> {
+        [self, host, agent, req, requestId, sender]() -> asio::awaitable<void> {
             auto scanDir = [self, agent, req]() -> WireDataListDir {
                 WireDataListDir result;
                 std::string     targetDir = req.path;
@@ -2069,9 +2069,9 @@ void SessionRuntime::handleListDir(
                 }
             );
             if (ok) {
-                host->replyOk(sender, reqId, io::replyDataListDirToJson(data));
+                host->replyOk(sender, requestId, io::replyDataListDirToJson(data));
             } else {
-                host->replyFail(sender, reqId, WireReplyReason::Internal, errmsg);
+                host->replyFail(sender, requestId, WireReplyReason::Internal, errmsg);
             }
         },
         asio::detached
@@ -2360,13 +2360,13 @@ void SessionRuntime::subscribeSessionEvents() {
                               if (ok) {
                                   sp->completeRequest(
                                       pending->sender,
-                                      pending->reqId,
+                                      pending->requestId,
                                       ServiceResult::success()
                                   );
                               } else {
                                   sp->completeRequest(
                                       pending->sender,
-                                      pending->reqId,
+                                      pending->requestId,
                                       ServiceResult::failure(
                                           WireReplyReason::Internal,
                                           "context compaction did not complete"
@@ -2709,7 +2709,7 @@ void SessionRuntime::stopImpl() {
     for (const auto& ack : pendingAcks) {
         completeRequest(
             ack.sender,
-            ack.reqId,
+            ack.requestId,
             ServiceResult::failure(WireReplyReason::InvalidState, "session runtime stopped")
         );
     }
