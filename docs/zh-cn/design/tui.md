@@ -767,7 +767,8 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   漏掉一项就会总高度偏低 -> 吸附底部的偏移偏小 -> 底部最新内容被推出视口
 - 加载动画的帧循环由 `hasRunningToolOrThink()` 维持, 占位提示出现时它必然为真 ——
   该时刻既没有流式思考输出也没有未完成的工具消息, 漏掉占位判定会让点阵停在首帧
-  (该判定现名 `hasRunningMessage()`, 同时覆盖运行中的提示消息, 见 §2.16)
+  (该判定现名 `hasRunningMessage()`, 同时覆盖运行中的提示消息, 见 §2.16, 与正在接收
+  文本增量的已定稿思考行, 见 §2.19)
 - 清除: 首个正文/思考 token、工具消息 (`insert_message` 的工具行)、NodeEnd、TurnEnd
   到达时由 client 线程清除 (`TUIClientAgentIO::onDelta` 的 `clearGenPlaceholder`), 占位
   位置由真实内容接替 ——
@@ -960,6 +961,17 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   的 id 走正常 `appendViewMessage`, 并发一条 `insert_message` 让客户端把流式项合并成行。
 - 客户端副本 (`ViewReplica`) 的 token 追加按 id 定位: 直播槽 id 优先, 否则找已落定的同 id
   行 (换成新对象再追加, 渲染缓存以指针失效), 不新开流式项。
+- **正在接收文本的已定稿行 (`TUIRenderState::liveRowId`)**: 网络失败重试时
+  `message_tip` / `messages` 通道写入会先把流式段定稿成行, 重试的 token 就按 id 追加到
+  那一行。客户端在 `onDelta` 的 `text_token` / `thinking_token` 分支记下这一行 (目标不是
+  直播槽且副本里有这个 id), 界面把它当作运行中的条目: 头部用加载动画 (动画等级 >= High
+  是点阵)、不显示耗时 (本次输出还没完, 耗时定稿后才有最终值)、折叠预览取末行 (文本还在
+  往后长), 并计入 `hasRunningMessage` (点阵的帧循环才推进)。新流开始 (`stream_begin`)、
+  进入生成等待 (`gen_status`)、节点或轮次结束 (以及 `onTurnResult`) 清空。
+  - 为什么需要: 加载状态只绑在直播槽上, 流式段一定稿就消失。表现为网络错误提示行
+    出现后思考行的加载状态没了、文本却还在往上加 (直播槽是空的, 界面没有可转的条目)。
+  - 失败发生在首个 token 之前时本步骤还没有行, 重试输出走 `beginStream` 开新直播槽,
+    加载状态本来就正常 —— 所以只有"已产出思考后中断"的那种错误会看到这个现象。
 - `messages` 通道写入时的定稿对账 (`reconcileSegment`): 本步骤内该角色没有行就新建一行
   (非流式/网关缓冲的情形); 只有一条时对齐定稿文本/耗时/思考元数据到同一 id
   —— **只增不减**: 定稿文本完整包含行文本 (上游补发尾部) 才整条替换,
@@ -978,9 +990,10 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 - 实时观感: 思考行与正文行各一条, 中间段到达时文字长在各自的行上 (思考行在上)。
 - 已知差异: 若某一步骤的思考段出现在正文段**之后**才开始 (先正文后思考), 落行顺序是
   正文在前、思考在后, 而 LLM 上下文里思考在正文之前 —— 文字内容一致, 只是块顺序不同。
-- 相关测试: `agentxx_test tui_stream` (场景 17 交错 → 一条 Think + 一条 Assistant)、
-  `view_replica` (token 落到已定稿行的语义)、`event_bridge` (归组、定稿对账、
-  `test_eventbridge_interleaved_segments`)。
+- 相关测试: `agentxx_test tui_stream` (场景 17 交错 → 一条 Think + 一条 Assistant; 场景 21
+  重试后的 token 追加到已定稿行 → `liveRowId`), `tui_scroll` (场景 19e live 行的头部加载
+  动画与耗时隐藏), `view_replica` (token 落到已定稿行的语义)、`event_bridge` (归组、定稿对账、
+  `test_eventbridge_interleaved_segments`), `markdown_block` (软换行并回一行、空行才是新段)。
 
 ---
 
