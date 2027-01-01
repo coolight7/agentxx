@@ -2780,21 +2780,31 @@ TestResult testPluginRuntime() {
 
             // 1) 申请恒异步: 回调绝不在申请线程上内联执行 (有插件执行器时它在
             //    插件线程上跑, 可能比本线程走下一条断言还早)
+            //    时序要确定: 先让插件线程卡在一张检查驱动上, 之后申请的票就必定还没
+            //    轮到 (否则读 lease 之前它可能已经跑完并释放, 断言会看运气)
             PluginxxString  err{nullptr, 0};
+            DriveProbe      gate;
+            gate.caller                = std::this_thread::get_id();
+            PluginxxDriver* gateTicket = runtime->request_driver(host, gatedDriveFn, &gate, &err);
+            XX_TEST_EXPECT_TRUE(gateTicket != nullptr);
+            for (int i = 0; i < 5000 && !gate.entered.load(std::memory_order_acquire); ++i) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            XX_TEST_EXPECT_TRUE(gate.entered.load());
+
             PluginxxDriver* ticket = runtime->request_driver(host, driveFn, &probe, &err);
             XX_TEST_EXPECT_TRUE(ticket != nullptr);
             XX_TEST_EXPECT_FALSE(probe.onCaller.load());
-            // 还没轮到执行时必然持有实例 lease (卸载等待必然覆盖它);
-            // 插件线程已经跑完时这两项归零也是正常结果 (上一条注释已说明"可能更早").
-            // 只有"驱动请求还没被执行"时 lease 必然还在: 两次读数之间请求可能已经完成,
-            // 所以 activeDriverCount 只读一次, 不能拿它两次比对。
-            const auto activeTickets = f.provider->activeDriverCount();
-            if (probe.calls.load() == 0 && activeTickets > 0) {
-                XX_TEST_EXPECT_GE(f.provider->lifetime->leaseCount(), size_t{1});
-            }
+            // 插件线程还被检查驱动占着: 这张票没轮到执行, 它必然持有实例 lease
+            // (卸载等待必然覆盖它), 计数就是"检查驱动 + 这张票"两份
+            XX_TEST_EXPECT_EQ(probe.calls.load(), 0);
+            XX_TEST_EXPECT_EQ(f.provider->activeDriverCount(), size_t{2});
+            XX_TEST_EXPECT_EQ(f.provider->lifetime->leaseCount(), size_t{2});
 
-            // 2) 插件线程与 io 都推进后: 恰好执行一次
+            // 2) 再放行检查驱动, 插件线程与 io 都推进后: 恰好执行一次
+            gate.release.store(true, std::memory_order_release);
             f.drainAll();
+            XX_TEST_EXPECT_EQ(gate.calls.load(), 1);
             XX_TEST_EXPECT_EQ(probe.calls.load(), 1);
             XX_TEST_EXPECT_EQ(f.provider->activeDriverCount(), size_t{0});
             XX_TEST_EXPECT_EQ(f.provider->lifetime->leaseCount(), size_t{0});
