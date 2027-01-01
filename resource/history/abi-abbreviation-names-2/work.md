@@ -95,3 +95,32 @@
   agentxx 的子模块指针；本次构建时删掉了 `agent/build/linux-debug` 里这三个子模块的内层构建目录，
   让 CMake 重新编译。
 - 单独成词的 `iface`（1168 处）与局部短名 `ctx` / `req` 未改。
+
+## 第八步：合入上游后重放（rebase 冲突处理）
+
+- 上游合入 6 个提交（`48bf672d..bca05973`），两个改名提交往 `bca05973` 上重放时有 16 个文件
+  冲突（上游改了同一片区域，改名要重放的那几行对不上）。
+- 冲突文件一律先取上游内容，再用脚本按两轮规则重新改名（规则同第五步），不手工并改冲突块：
+  - 上游没动过的文件，最终内容与改名前提交（`c73a042d`）逐字节一致，0 处差异；
+  - 上游动过的文件 = 上游内容套一遍改名规则；`ffi_api.h` 错误码块与事件枚举、
+    `plugin_api.h` 通道事件枚举按新名字重新对齐到 40 / 42 / 53 列；
+  - `ecc1d9c2`（第一轮）只含 `EVT_*` 改名、`kEvt*` → `kEvent*`、`planning_client.cpp` 的过时注释
+    与删掉 `TODOS.md` 那行；`184944e2`（第二轮）只有第二轮改名、文件改名
+    `plugin_iface_meta.h` → `plugin_interface_meta.h`、三处对齐与子模块指针；
+  - `resource/history/` 下的记录不参与改名，从原提交复制过来。
+- 顺带纠正第一轮遗留的一处误合：`agentxx_chatbot.cpp` 的冲突当时按本地旧版落的，丢了上游
+  `5a0aee36`（后台任务改成会话通道）在该文件的改动；现在该文件是上游内容加改名。
+- 子树核对：`ecc1d9c2` / `184944e2` 与"上游内容 + 规则"逐文件比对，除上面列出的有意改动外无差异。
+
+## 第九步：重放后的验证
+
+- debug 构建通过。
+- 定向测试：`boundaries wire_schema wire_roundtrip ffi_c_api plugin_runtime plugin_bridge plugin_sdk plugins`
+  → passed=3938 failed=0 skipped=2。
+- 全量测试：passed=56129 failed=1 skipped=5。唯一失败是 `plugin_runtime` 第 2793 行
+  （`leaseCount >= 1`）：用例先读 `probe.calls` 与 `activeDriverCount`，再读 `leaseCount`，
+  中间插件线程可能已经跑完并释放 lease，是用例自身的时序竞争；单独跑该模块 3 次失败 1 次。
+  上两轮失败的 `input_delivery` 这次 152 条全过。
+- 进程退出时 LeakSanitizer 报泄漏（全量约 238 KB，`plugins` 模块单独 6~7 KB，每次字节数不同）：
+  来自用例里插件没等 stop 走完就销毁，框架按设计保留插件上下文与 DSO（日志里有
+  `keeping plugin context and DSO loaded`），不是改名引起的。
