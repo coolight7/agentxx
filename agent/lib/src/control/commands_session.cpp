@@ -9,6 +9,7 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/base/access_policy.h"
 #include "agentxx/base/media_attachment.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/identity.h"
@@ -343,17 +344,27 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInputQueueRunNext(CommandCal
 // ---------------------------------------------------------------------------
 
 asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionGetState(CommandCall& call) {
-    auto target = resolveSessionIfAny(call);
-    if (!target) {
+    auto endpoint = resolveAgentEndpoint(call);
+    if (!endpoint) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
     // 没有权限中间件的根按 `ask` 回
-    const bool        available = target->agentEndpoint->hasPermissionMiddleware();
+    const bool        available = endpoint->hasPermissionMiddleware();
     utilxx_base::Json data      = utilxx_base::Json::object();
     data["accessPolicy"] = available
-                               ? target->agentEndpoint->permissionStateSnapshot().accessPolicy
+                               ? endpoint->permissionStateSnapshot().accessPolicy
                                : std::string{"ask"};
     data["available"]    = available;
+    // 带 sessionId 时一并给出该会话自己的覆盖与有效策略
+    if (const auto sessionId = argString(call.args, "sessionId"); !sessionId.empty()) {
+        data["sessionId"] = sessionId;
+        auto own          = available ? endpoint->sessionAccessPolicy(sessionId) : std::nullopt;
+        data["sessionAccessPolicy"]
+            = own.has_value() ? std::string{agentxx::base::accessPolicyText(*own)}
+                              : std::string{"inherit"};
+        data["effectiveAccessPolicy"]
+            = std::string{agentxx::base::accessPolicyText(endpoint->effectiveAccessPolicy(sessionId))};
+    }
     co_return CommandOutcome::success(std::move(data));
 }
 

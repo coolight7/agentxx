@@ -2,8 +2,10 @@
 
 #include "agentxx/agent/io/service_result.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/base/access_policy.h"
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace agentxx {
@@ -42,6 +44,13 @@ public:
     /// - `sessionId` 为空: 改根默认; 非空: 改该会话的覆盖 (`accessPolicy` 为空或
     ///   `inherit` 时清掉覆盖)
     ServiceResult setAccessPolicy(const std::string& accessPolicy, const std::string& sessionId);
+
+    /// 会话自己的授权策略覆盖 (没有覆盖或没有权限中间件时返回 nullopt)
+    std::optional<agentxx::base::AccessPolicy>
+        sessionAccessPolicy(const std::string& sessionId) const;
+
+    /// 会话的有效授权策略 (没有权限中间件时按 `ask` 回)
+    agentxx::base::AccessPolicy effectiveAccessPolicy(const std::string& sessionId) const;
 
     /// 模型清单快照
     WireModelList modelListSnapshot() const;

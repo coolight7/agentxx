@@ -2559,6 +2559,10 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
         if (agentContext->sessions) {
             agentContext->sessions->remove(sessionId);
         }
+        // 会话移除: 权限组里的策略覆盖与创建者关系一并清掉
+        if (agentContext->permissionGroup) {
+            agentContext->permissionGroup->forgetSession(sessionId);
+        }
     }
 
     if (outcome.result.hasError) {

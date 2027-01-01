@@ -503,6 +503,28 @@ asio::awaitable<void> testPermissionInterruptAsync() {
     XX_TEST_EXPECT_TRUE(perm.ok);
     XX_TEST_EXPECT_TRUE(perm.data.value("available", false));
     XX_TEST_EXPECT_EQ(perm.data.value("accessPolicy", std::string{"x"}), std::string{"ask"});
+    XX_TEST_EXPECT_FALSE(perm.data.contains("sessionId"));
+
+    // 带 sessionId: 一并返回会话自己的覆盖 (无覆盖为 inherit) 与有效策略
+    auto sessionState
+        = co_await runControlCommand(fx, "permission.get_state", {{"sessionId", session}}, session);
+    XX_TEST_EXPECT_TRUE(sessionState.ok);
+    XX_TEST_EXPECT_EQ(
+        sessionState.data.value("sessionId", std::string{"x"}),
+        session
+    );
+    XX_TEST_EXPECT_EQ(
+        sessionState.data.value("accessPolicy", std::string{"x"}),
+        std::string{"ask"}
+    );
+    XX_TEST_EXPECT_EQ(
+        sessionState.data.value("sessionAccessPolicy", std::string{"x"}),
+        std::string{"inherit"}
+    );
+    XX_TEST_EXPECT_EQ(
+        sessionState.data.value("effectiveAccessPolicy", std::string{"x"}),
+        std::string{"ask"}
+    );
 
     // 切换为完全授权后再查状态
     auto setAllow = co_await runControlCommand(
@@ -520,6 +542,18 @@ asio::awaitable<void> testPermissionInterruptAsync() {
     XX_TEST_EXPECT_TRUE(afterSet.ok);
     XX_TEST_EXPECT_EQ(
         afterSet.data.value("accessPolicy", std::string{"x"}),
+        std::string{"allow"}
+    );
+    // 会话没写覆盖时最有效策略跟着根默认变
+    auto sessionAfterRootAllow
+        = co_await runControlCommand(fx, "permission.get_state", {{"sessionId", session}}, session);
+    XX_TEST_EXPECT_TRUE(sessionAfterRootAllow.ok);
+    XX_TEST_EXPECT_EQ(
+        sessionAfterRootAllow.data.value("sessionAccessPolicy", std::string{"x"}),
+        std::string{"inherit"}
+    );
+    XX_TEST_EXPECT_EQ(
+        sessionAfterRootAllow.data.value("effectiveAccessPolicy", std::string{"x"}),
         std::string{"allow"}
     );
 
@@ -551,6 +585,34 @@ asio::awaitable<void> testPermissionInterruptAsync() {
         setScoped.data.value("accessPolicy", std::string{"x"}),
         std::string{"ask"}
     );
+    auto scopedState
+        = co_await runControlCommand(fx, "permission.get_state", {{"sessionId", session}}, session);
+    XX_TEST_EXPECT_TRUE(scopedState.ok);
+    XX_TEST_EXPECT_EQ(scopedState.data.value("accessPolicy", std::string{"x"}), std::string{"ask"});
+    XX_TEST_EXPECT_EQ(
+        scopedState.data.value("sessionAccessPolicy", std::string{"x"}),
+        std::string{"deny"}
+    );
+    XX_TEST_EXPECT_EQ(
+        scopedState.data.value("effectiveAccessPolicy", std::string{"x"}),
+        std::string{"deny"}
+    );
+    // 其它会话看不到这条覆盖
+    auto otherState = co_await runControlCommand(
+        fx,
+        "permission.get_state",
+        {{"sessionId", "another-session"}},
+        session
+    );
+    XX_TEST_EXPECT_TRUE(otherState.ok);
+    XX_TEST_EXPECT_EQ(
+        otherState.data.value("sessionAccessPolicy", std::string{"x"}),
+        std::string{"inherit"}
+    );
+    XX_TEST_EXPECT_EQ(
+        otherState.data.value("effectiveAccessPolicy", std::string{"x"}),
+        std::string{"ask"}
+    );
     auto clearScoped = co_await runControlCommand(
         fx,
         "permission.set_access_policy",
@@ -558,6 +620,17 @@ asio::awaitable<void> testPermissionInterruptAsync() {
         session
     );
     XX_TEST_EXPECT_TRUE(clearScoped.ok);
+    auto afterClearScoped
+        = co_await runControlCommand(fx, "permission.get_state", {{"sessionId", session}}, session);
+    XX_TEST_EXPECT_TRUE(afterClearScoped.ok);
+    XX_TEST_EXPECT_EQ(
+        afterClearScoped.data.value("sessionAccessPolicy", std::string{"x"}),
+        std::string{"inherit"}
+    );
+    XX_TEST_EXPECT_EQ(
+        afterClearScoped.data.value("effectiveAccessPolicy", std::string{"x"}),
+        std::string{"ask"}
+    );
 
     auto interrupts = co_await runControlCommand(fx, "interrupt.list", {}, session);
     XX_TEST_EXPECT_TRUE(interrupts.ok);

@@ -37,6 +37,7 @@
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/event_host.h"
+#include "agentxx/middlewares/permission_group.h"
 #include "agentxx/middlewares/subagent_manager.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/tool_result.h"
@@ -883,6 +884,97 @@ asio::awaitable<void> test_agent_session_idle_sweep() {
                 const auto info = co_await queryData(tools.query, aId, "info");
                 XX_TEST_EXPECT_EQ(info.value("state", std::string{}), std::string{"not_found"});
                 XX_TEST_EXPECT_EQ(fx.host->sweepAgentSessions(), size_t{0});
+                finished = true;
+            }
+        ),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+    co_return;
+}
+
+/// 4b. 会话回收: 权限组里的策略覆盖与创建者关系一并清掉, 不留残留
+asio::awaitable<void> test_agent_session_permission_cleanup() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "answer";
+    g_da_sim_tool_calls           = Json::array();
+    g_da_sim_delay_ms             = 0;
+    g_da_sim_fail_count           = 0;
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<Json>{};
+
+    auto io = std::make_shared<asio::io_context>();
+    std::atomic<bool> finished{false};
+    asio::co_spawn(
+        *io,
+        keepAliveRun(
+            [&]() -> asio::awaitable<void> {
+                auto fx = co_await buildHost(
+                    io,
+                    baseUrl,
+                    nullptr,
+                    [](agentxx::agent::AgentHost::Config& hostCfg) {
+                        hostCfg.agentSessionIdleTimeout = std::chrono::milliseconds{60};
+                        hostCfg.maxAgentSessions        = 5;
+                    }
+                );
+                XX_TEST_EXPECT_TRUE(fx.host != nullptr && fx.manager != nullptr);
+                if (!fx.host || !fx.manager || !fx.ctx || !fx.ctx->permissionGroup) {
+                    finished = true;
+                    co_return;
+                }
+                auto group = fx.ctx->permissionGroup;
+                // 创建者会话的覆盖: 派生会话没有自己的覆盖时沿创建者继承
+                group->setSessionAccessPolicy(
+                    "parent-session",
+                    agentxx::base::AccessPolicy::Allow
+                );
+                auto tools = toolsOf(fx);
+                auto res   = co_await tools.run->execute_async(
+                    Json{
+                        {"agent_type", "agentxx.agent_task"},
+                        {"message", "one"},
+                        {"sessionId", "parent-session"},
+                        {"tool_call_id", "call_1"},
+                    }
+                );
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                const std::string aId = footerSessionId(res.text);
+                XX_TEST_EXPECT_FALSE(aId.empty());
+                if (!aId.empty()) {
+                    // 新会话没有自己的覆盖, 有效策略跟着创建者会话
+                    XX_TEST_EXPECT_FALSE(group->sessionAccessPolicy(aId).has_value());
+                    XX_TEST_EXPECT_TRUE(
+                        group->effectiveAccessPolicy(aId) == agentxx::base::AccessPolicy::Allow
+                    );
+                    // 写一个自己的覆盖
+                    group->setSessionAccessPolicy(aId, agentxx::base::AccessPolicy::Deny);
+                    XX_TEST_EXPECT_TRUE(
+                        group->effectiveAccessPolicy(aId) == agentxx::base::AccessPolicy::Deny
+                    );
+                }
+
+                // 等空闲回收 (会销毁派生 agent 节点并停掉会话运行时)
+                co_await asSleepMs(120);
+                (void)fx.host->sweepAgentSessions();
+                const bool gone = co_await asWaitUntil(
+                    [&] {
+                        return fx.host->agentSessionCount() == 0
+                               && fx.host->registry().size() == 1
+                               && fx.host->registry().contains("root");
+                    },
+                    5000
+                );
+                XX_TEST_EXPECT_TRUE(gone);
+                if (!aId.empty()) {
+                    // 覆盖与创建者关系都清掉: 既没有自己的覆盖, 也回不到创建者的 allow
+                    XX_TEST_EXPECT_FALSE(group->sessionAccessPolicy(aId).has_value());
+                    XX_TEST_EXPECT_TRUE(
+                        group->effectiveAccessPolicy(aId) == agentxx::base::AccessPolicy::Ask
+                    );
+                }
                 finished = true;
             }
         ),
@@ -2476,6 +2568,7 @@ asio::awaitable<TestResult> run_agent_session_tests() {
         co_await test_agent_session_next_step_while_running();
         co_await test_agent_session_cancel_pauses_queue();
         co_await test_agent_session_idle_sweep();
+        co_await test_agent_session_permission_cleanup();
         co_await test_agent_session_lru_and_running();
         co_await test_agent_session_parent_destroy_cascade();
         co_await test_agent_session_reload_from_store();

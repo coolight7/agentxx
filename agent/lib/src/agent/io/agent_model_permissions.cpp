@@ -98,6 +98,24 @@ ServiceResult
     }));
 }
 
+std::optional<agentxx::base::AccessPolicy>
+    AgentModelPermissions::sessionAccessPolicy(const std::string& sessionId) const {
+    auto* permission = permissionMiddleware();
+    if (permission == nullptr) {
+        return std::nullopt;
+    }
+    return permission->sessionAccessPolicy(sessionId);
+}
+
+agentxx::base::AccessPolicy
+    AgentModelPermissions::effectiveAccessPolicy(const std::string& sessionId) const {
+    auto* permission = permissionMiddleware();
+    if (permission == nullptr) {
+        return agentxx::base::AccessPolicy::Ask;
+    }
+    return permission->effectiveAccessPolicy(sessionId);
+}
+
 void AgentModelPermissions::publishPermissionState(const std::string& accessPolicy) {
     owner_.publishAgent(WirePermissionState{
         .agentId      = owner_.agentId(),

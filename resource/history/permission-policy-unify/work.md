@@ -124,7 +124,35 @@
 
 ## 第 5 步：运行时设置入口、会话清理与插件参数
 
-未开始。
+已完成。
+
+- 查询入口：`PermissionMiddlewareHandle::sessionAccessPolicy`；`AgentModelPermissions` 与
+  `AgentEndpoint` 加 `sessionAccessPolicy` / `effectiveAccessPolicy`（没有权限中间件时分别
+  返回 `nullopt` 与 `ask`）。
+- 控制命令 `permission.get_state`：加可选参数 `sessionId`，给出时返回 `sessionId`、
+  `sessionAccessPolicy`（无覆盖为 `inherit`）与 `effectiveAccessPolicy`；改为直接取根端点
+  （不再借会话运行时定位）。
+- FFI `permission.get_state`：带 `sessionId` 时经控制面 `permission.get_state` 命令计算
+  （`asio::co_spawn` 在 agent io 线程上跑，结果经 `completeLocal` 回传，命令失败用
+  `completeFailure` 报 `STATE`）；不带时保持读端点缓存的 `permission_state`。
+- 清理 `forgetSession` 补全：
+  - `SessionRuntime::stopImpl`（会话运行时停止时清）；
+  - `AgentHost::detachNodeForClose` 与 `AgentHost::destroyAgentAsync` 的节点会话循环；
+  - `BaseAgent::runInternalAsync` 的 `cleanupAfter` 分支与
+    `EvolutionTrainingAgent::removeTrainSession`；
+  - `createAgentSessionFromRequest` 的 init 失败与会话取不到两条提前返回路径。
+- 测试：
+  - `test_control_commands.cpp`：`permission.get_state` 带 `sessionId` 的 `inherit` / 覆盖 /
+    清覆盖 / 其它会话不受影响；
+  - `test_ffi_c_api.cpp`：FFI `permission.set_access_policy` + `permission.get_state` 带
+    `sessionId` 设置并清掉覆盖；
+  - `test_plugin_agent_runtime.cpp`：`run_agent_session` 的 `access_policy` 写会话覆盖、非法值报错；
+  - `test_session_admin.cpp`：线协议 `WireSetAccessPolicy` 的会话覆盖、`inherit` 清除、非法值拒绝；
+  - `test_agent_session.cpp`：新用例 `test_agent_session_permission_cleanup`，验证创建者会话
+    继承、会话覆盖写入、空闲回收后覆盖与创建者关系都清掉。
+- 验证：`agentxx_test --log-level warn control_commands control_info ffi_c_api
+  plugin_agent_runtime session_admin agent_session permission agent_host boundaries`
+  全部通过（总 2447 passed, 0 failed）。
 
 ## 第 6 步：文档、生成物与整体验证
 
@@ -132,6 +160,6 @@
 
 ## 遗留事项
 
-- 第 5 步（运行时设置入口与会话清理）、第 6 步（文档与整体验证）待做。
+- 第 6 步（文档与整体验证）待做。
 - 偏离计划：`access_policy.h` 放在 `agentxx/base/`（不在 `agentxx/agent/`），因为 `boundaries`
   规则 18 不允许 `event -> agent`。

@@ -463,12 +463,68 @@ int32_t opComponentsGet(
 }
 
 int32_t opPermissionGetState(
-    FfiAgentRuntime&         /*rt*/,
-    const utilxx_base::Json& /*args*/,
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
     const CallContext&       ctx,
-    std::string&             /*err*/
+    std::string&             err
 ) {
-    // 权限状态是服务端推送 (permission_state): 直接回端点里存着的最近一份
+    std::string sessionId;
+    if (!optionalString(args, "sessionId", sessionId, err)) {
+        return AGENTXX_FFI_ERROR_INVALID;
+    }
+    if (!sessionId.empty()) {
+        // 会话级状态要给出覆盖与有效策略: 交给控制面命令统一算
+        auto plane = rt.controlPlane();
+        if (!plane) {
+            err = "控制面不可用: 本运行时没有建控制面";
+            return AGENTXX_FFI_ERROR_STATE;
+        }
+        if (!plane->started()) {
+            err = "状态错误: 控制面还没启动 (等 EVENT_READY 之后再调)";
+            return AGENTXX_FFI_ERROR_STATE;
+        }
+        auto agent = rt.agent();
+        if (!agent || !agent->ioCtx) {
+            err = "控制面不可用: agent 还没有 io 线程";
+            return AGENTXX_FFI_ERROR_STATE;
+        }
+        auto complete = ctx.completeLocal;
+        auto failed   = ctx.completeFailure;
+        asio::co_spawn(
+            *agent->ioCtx,
+            [plane,
+             agentId = ctx.agentId,
+             sessionId = std::move(sessionId),
+             complete,
+             failed]() -> asio::awaitable<void> {
+                control::CommandCall call;
+                call.face              = control::CommandFace::Ffi;
+                call.fromLocal         = true;
+                call.source            = "ffi";
+                call.agentId           = agentId;
+                call.args              = utilxx_base::Json::object();
+                call.args["sessionId"] = sessionId;
+                auto outcome = co_await plane->runCommand("permission.get_state", std::move(call));
+                if (outcome.ok) {
+                    if (complete) {
+                        complete(std::move(outcome.data));
+                    }
+                    co_return;
+                }
+                if (failed) {
+                    failed(
+                        AGENTXX_FFI_ERROR_STATE,
+                        "state",
+                        outcome.message.empty() ? std::string{"permission.get_state failed"}
+                                                : outcome.message
+                    );
+                }
+            },
+            asio::detached
+        );
+        return 0;
+    }
+    // 根级状态是服务端推送 (permission_state): 直接回端点里存着的最近一份
     utilxx_base::Json result = utilxx_base::Json::object();
     const auto        state  = ctx.clientIO ? ctx.clientIO->accessPolicy() : std::nullopt;
     result["accessPolicy"]   = state.value_or(std::string{"ask"});
@@ -1209,7 +1265,8 @@ const std::vector<FfiOpDef>& opsDefinition() {
          AGENTXX_FFI_ERROR_REJECTED,
          &opComponentsGet},
         // ---- 权限 ----
-        // 权限状态是服务端推送的 (permission_state): 本地取最近一份
+        // 权限状态是服务端推送的 (permission_state): 本地取最近一份;
+        // 带 sessionId 时问控制面命令拿会话覆盖与有效策略
         {"permission.get_state",
          FfiCompletion::Local,
          0,

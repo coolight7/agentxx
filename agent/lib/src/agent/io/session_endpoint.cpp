@@ -10,6 +10,7 @@
 #include "agentxx/agent/session_db.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/interrupt_handle_arg.h"
+#include "agentxx/middlewares/permission_group.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/event/events.h"
 #include "agentxx/util/exception.h"
@@ -2674,6 +2675,10 @@ void SessionRuntime::stopImpl() {
     if (auto agent = this->agent(); agent && agent->agentContext) {
         if (auto host = agent->agentContext->host.lock(); host) {
             host->interrupts().invalidateSession(sessionId_);
+        }
+        // 会话运行时销毁: 它在权限组里的策略覆盖与创建者关系一并清掉
+        if (agent->agentContext->permissionGroup) {
+            agent->agentContext->permissionGroup->forgetSession(sessionId_);
         }
     }
     if (wakeChannel_) {

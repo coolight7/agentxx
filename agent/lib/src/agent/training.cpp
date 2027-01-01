@@ -1,5 +1,6 @@
 #include "agentxx/agent/training.h"
 
+#include "agentxx/middlewares/permission_group.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/store/value_store.h"
 #include "utilxx_base/log.h"
@@ -988,6 +989,10 @@ void EvolutionTrainingAgent::removeTrainSession(std::string_view sessionId) cons
             // 提示词段落的会话文本一并释放 (见 PromptSourceRegistry::dropSession)
             if (ctx->promptSources) {
                 ctx->promptSources->dropSession(sessionId);
+            }
+            // 权限组里的会话条目 (策略覆盖与创建者关系) 一并清掉
+            if (ctx->permissionGroup) {
+                ctx->permissionGroup->forgetSession(sessionId);
             }
             return true;
         },

@@ -426,6 +426,16 @@ WirePermissionState AgentEndpoint::permissionStateSnapshot() const {
     return modelPermissions_.permissionStateSnapshot();
 }
 
+std::optional<agentxx::base::AccessPolicy>
+    AgentEndpoint::sessionAccessPolicy(const std::string& sessionId) const {
+    return modelPermissions_.sessionAccessPolicy(sessionId);
+}
+
+agentxx::base::AccessPolicy
+    AgentEndpoint::effectiveAccessPolicy(const std::string& sessionId) const {
+    return modelPermissions_.effectiveAccessPolicy(sessionId);
+}
+
 void AgentEndpoint::subscribeAgentEvents() {
     if (busSubscribed_) {
         return;

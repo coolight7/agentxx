@@ -14,8 +14,10 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/base/access_policy.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/steady_timer.hpp"
@@ -458,6 +460,82 @@ asio::awaitable<void> test_rename_broadcast_to_other_clients() {
     removeTempRoot(fx->root);
 }
 
+/// 用例: 线协议设置 / 清掉会话授权策略覆盖; 根默认不变, 其它会话不受影响
+asio::awaitable<void> test_session_access_policy_override() {
+    auto fx      = co_await makeFixture(/*persist=*/false);
+    auto agentEp = fx->ep->endpoint()->findAgentEndpointForTest("root");
+    XX_TEST_EXPECT_TRUE(agentEp != nullptr);
+    if (!agentEp) {
+        removeTempRoot(fx->root);
+        co_return;
+    }
+    const std::string sid = "sess-access-override";
+    XX_TEST_EXPECT_TRUE(agentEp->hasPermissionMiddleware());
+    XX_TEST_EXPECT_FALSE(agentEp->sessionAccessPolicy(sid).has_value());
+    XX_TEST_EXPECT_TRUE(
+        agentEp->effectiveAccessPolicy(sid) == agentxx::base::AccessPolicy::Ask
+    );
+
+    // 设会话覆盖: 根默认不变, 只影响这个会话
+    auto setReply = co_await fx->call(agentxx::agent::WireSetAccessPolicy{
+        .agentId      = "root",
+        .sessionId    = sid,
+        .accessPolicy = "deny",
+    });
+    XX_TEST_EXPECT_HAS_VALUE(setReply);
+    if (setReply) {
+        XX_TEST_EXPECT_TRUE(setReply->ok);
+        auto perm = agentxx::agent::io::replyDataPermissionFromJson(setReply->data);
+        XX_TEST_EXPECT_EQ(perm.accessPolicy, std::string{"ask"});
+    }
+    auto own = agentEp->sessionAccessPolicy(sid);
+    XX_TEST_EXPECT_TRUE(own.has_value() && *own == agentxx::base::AccessPolicy::Deny);
+    XX_TEST_EXPECT_TRUE(
+        agentEp->effectiveAccessPolicy(sid) == agentxx::base::AccessPolicy::Deny
+    );
+    XX_TEST_EXPECT_EQ(
+        agentEp->permissionStateSnapshot().accessPolicy,
+        std::string{"ask"}
+    );
+    XX_TEST_EXPECT_FALSE(agentEp->sessionAccessPolicy("sess-other").has_value());
+    XX_TEST_EXPECT_TRUE(
+        agentEp->effectiveAccessPolicy("sess-other") == agentxx::base::AccessPolicy::Ask
+    );
+
+    // `inherit` 清掉覆盖, 回到继承
+    auto clearReply = co_await fx->call(agentxx::agent::WireSetAccessPolicy{
+        .agentId      = "root",
+        .sessionId    = sid,
+        .accessPolicy = "inherit",
+    });
+    XX_TEST_EXPECT_HAS_VALUE(clearReply);
+    if (clearReply) {
+        XX_TEST_EXPECT_TRUE(clearReply->ok);
+    }
+    XX_TEST_EXPECT_FALSE(agentEp->sessionAccessPolicy(sid).has_value());
+    XX_TEST_EXPECT_TRUE(
+        agentEp->effectiveAccessPolicy(sid) == agentxx::base::AccessPolicy::Ask
+    );
+
+    // 非法取值被拒, 状态不变
+    auto badReply = co_await fx->call(agentxx::agent::WireSetAccessPolicy{
+        .agentId      = "root",
+        .sessionId    = sid,
+        .accessPolicy = "whatever",
+    });
+    XX_TEST_EXPECT_HAS_VALUE(badReply);
+    if (badReply) {
+        XX_TEST_EXPECT_FALSE(badReply->ok);
+        XX_TEST_EXPECT_EQ(
+            badReply->reason,
+            std::string{agentxx::agent::WireReplyReason::InvalidArgs}
+        );
+    }
+    XX_TEST_EXPECT_FALSE(agentEp->sessionAccessPolicy(sid).has_value());
+
+    removeTempRoot(fx->root);
+}
+
 asio::awaitable<TestResult> run_session_admin_tests() {
     g_sa_passed = 0;
     g_sa_failed = 0;
@@ -467,6 +545,7 @@ asio::awaitable<TestResult> run_session_admin_tests() {
     co_await test_list_sessions_kinds();
     co_await test_rename_without_persistence();
     co_await test_rename_broadcast_to_other_clients();
+    co_await test_session_access_policy_override();
     co_return TestResult{g_sa_passed, g_sa_failed};
 }
 

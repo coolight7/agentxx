@@ -809,6 +809,13 @@ public:
     /// 权限状态快照
     WirePermissionState permissionStateSnapshot() const;
 
+    /// 会话自己的授权策略覆盖 (没有覆盖或没有权限中间件时返回 nullopt)
+    std::optional<agentxx::base::AccessPolicy>
+        sessionAccessPolicy(const std::string& sessionId) const;
+
+    /// 会话的有效授权策略 (没有权限中间件时按 `ask` 回)
+    agentxx::base::AccessPolicy effectiveAccessPolicy(const std::string& sessionId) const;
+
     /// 本根是否加载了权限中间件
     bool hasPermissionMiddleware() const;
 

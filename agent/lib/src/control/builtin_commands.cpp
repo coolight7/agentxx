@@ -333,9 +333,11 @@ void registerModelCommands(BuiltinRegistrar& reg) {
 void registerPermissionCommands(BuiltinRegistrar& reg) {
     reg.add(
         "permission.get_state",
-        "权限状态 (根默认授权策略)",
+        "权限状态 (根默认授权策略; 带 sessionId 时含该会话的覆盖与有效策略)",
         CommandSafety::RemoteSafe,
-        {},
+        params({
+            {"sessionId", "string", false, "查询这个会话的覆盖与有效策略"},
+    }),
         &ControlCommands::cmdPermissionGetState,
         kAllFaces
     );

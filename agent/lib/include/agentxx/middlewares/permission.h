@@ -160,6 +160,11 @@ public:
         std::optional<agentxx::base::AccessPolicy> policy
     );
 
+    /// 会话自己的授权策略覆盖 (没有覆盖返回 nullopt, 即继承创建者)
+    std::optional<agentxx::base::AccessPolicy> sessionAccessPolicy(std::string_view sessionId) const {
+        return group_->sessionAccessPolicy(sessionId);
+    }
+
     /// 会话的有效授权策略 (自己的覆盖 → 创建者会话 → … → 根默认)
     agentxx::base::AccessPolicy effectiveAccessPolicy(std::string_view sessionId) const {
         return group_->effectiveAccessPolicy(sessionId);

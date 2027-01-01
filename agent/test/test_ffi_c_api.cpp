@@ -877,6 +877,50 @@ void testLifecycleAndConversation() {
         );
     }
 
+    // 权限状态 (会话级): 带 sessionId 时返回会话覆盖与有效策略, 可设可清
+    {
+        const std::string sid = "sess-ffi-access";
+        auto setReply         = client.call(
+            "permission.set_access_policy",
+            utilxx_base::Json{{"accessPolicy", "deny"}, {"sessionId", sid}}
+        );
+        XX_TEST_EXPECT_TRUE(setReply.ok);
+        XX_TEST_EXPECT_EQ(
+            setReply.result.value("accessPolicy", std::string{"x"}),
+            std::string{"ask"}
+        );
+        auto reply = client.call("permission.get_state", utilxx_base::Json{{"sessionId", sid}});
+        XX_TEST_EXPECT_TRUE(reply.ok);
+        XX_TEST_EXPECT_EQ(reply.result.value("sessionId", std::string{"x"}), sid);
+        XX_TEST_EXPECT_EQ(
+            reply.result.value("accessPolicy", std::string{"x"}),
+            std::string{"ask"}
+        );
+        XX_TEST_EXPECT_EQ(
+            reply.result.value("sessionAccessPolicy", std::string{"x"}),
+            std::string{"deny"}
+        );
+        XX_TEST_EXPECT_EQ(
+            reply.result.value("effectiveAccessPolicy", std::string{"x"}),
+            std::string{"deny"}
+        );
+        auto clearReply = client.call(
+            "permission.set_access_policy",
+            utilxx_base::Json{{"accessPolicy", "inherit"}, {"sessionId", sid}}
+        );
+        XX_TEST_EXPECT_TRUE(clearReply.ok);
+        auto cleared = client.call("permission.get_state", utilxx_base::Json{{"sessionId", sid}});
+        XX_TEST_EXPECT_TRUE(cleared.ok);
+        XX_TEST_EXPECT_EQ(
+            cleared.result.value("sessionAccessPolicy", std::string{"x"}),
+            std::string{"inherit"}
+        );
+        XX_TEST_EXPECT_EQ(
+            cleared.result.value("effectiveAccessPolicy", std::string{"x"}),
+            std::string{"ask"}
+        );
+    }
+
     // 日志 drain (至少返回合法 JSON 数组)
     {
         auto logs = client.drainLogs();

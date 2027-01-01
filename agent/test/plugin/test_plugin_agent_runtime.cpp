@@ -29,6 +29,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
+#include "agentxx/middlewares/permission_group.h"
 #include "agentxx/plugin/api/plugin_interface_meta.h"
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/client_plugin_kit.h"
@@ -1990,6 +1991,41 @@ asio::awaitable<void> runBody(
                         std::string{"subagent"}
                     );
                 }
+            }
+
+            // 1b) access_policy 参数: 写会话覆盖; 非法值在创建时报错
+            if (auto group = sessionRootCtx->permissionGroup; group != nullptr) {
+                XX_TEST_EXPECT_FALSE(group->sessionAccessPolicy(subSessionId).has_value());
+                auto denyRes = co_await callRun(
+                    sessionScopeRaw,
+                    R"({"message":"policy deny","access_policy":"deny"})"
+                );
+                XX_TEST_EXPECT_TRUE(denyRes.accepted);
+                XX_TEST_EXPECT_TRUE(denyRes.ok);
+                std::string denyId;
+                if (denyRes.ok) {
+                    denyId = parseJson(denyRes.text).value("agentSessionId", std::string{});
+                }
+                XX_TEST_EXPECT_FALSE(denyId.empty());
+                if (!denyId.empty()) {
+                    auto own = group->sessionAccessPolicy(denyId);
+                    XX_TEST_EXPECT_TRUE(
+                        own.has_value() && *own == agentxx::base::AccessPolicy::Deny
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        group->effectiveAccessPolicy(denyId)
+                        == agentxx::base::AccessPolicy::Deny
+                    );
+                }
+                auto badRes = co_await callRun(
+                    sessionScopeRaw,
+                    R"({"message":"bad policy","access_policy":"whatever"})"
+                );
+                XX_TEST_EXPECT_TRUE(badRes.accepted);
+                XX_TEST_EXPECT_FALSE(badRes.ok);
+                XX_TEST_EXPECT_TRUE(
+                    badRes.error.find("access_policy") != std::string::npos
+                );
             }
 
             // 2) 参数校验: 未知字段 / 一次性预设 (accept_external_input=false)

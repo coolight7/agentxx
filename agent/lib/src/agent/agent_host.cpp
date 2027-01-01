@@ -635,9 +635,12 @@ std::vector<AgentHost::PendingClose> AgentHost::detachNodeForClose(std::string_v
         auto agent = node->agent;
         registry_.remove(agentId);
         if (agent && agent->agentContext && agent->agentContext->sessions) {
-            // 节点销毁: 它名下会话的待处理中断标为失效
+            // 节点销毁: 它名下会话的待处理中断标为失效, 权限组里的会话条目一并清掉
             for (const auto& item : agent->agentContext->sessions->all()) {
                 interrupts_->invalidateSession(item.first);
+                if (auto& group = agent->agentContext->permissionGroup; group) {
+                    group->forgetSession(item.first);
+                }
             }
         }
         if (agent) {
@@ -1324,6 +1327,10 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
     if (!initOk) {
         registry_.remove(agentId);
         sessionClaims_.releaseStoreRoot(agentId);
+        // 会话没有建成: 权限组里登记过的创建者关系一并清掉
+        if (subCtx->permissionGroup) {
+            subCtx->permissionGroup->forgetSession(agentSessionId);
+        }
         co_return nullptr;
     }
 
@@ -1361,6 +1368,9 @@ asio::awaitable<std::shared_ptr<AgentHost::CreatedAgentSession>>
         error = fmt::format("AgentHost: agent session `{}` is unavailable", agentSessionId);
         registry_.remove(agentId);
         sessionClaims_.releaseStoreRoot(agentId);
+        if (subCtx->permissionGroup) {
+            subCtx->permissionGroup->forgetSession(agentSessionId);
+        }
         co_return nullptr;
     }
     session->bindIoThread();
@@ -1842,10 +1852,13 @@ asio::awaitable<bool>
     }
     unregisterSubagentService(agentId);
     registry_.remove(agentId);
-    // 节点销毁: 它名下会话的待处理中断标为失效
+    // 节点销毁: 它名下会话的待处理中断标为失效, 权限组里的会话条目一并清掉
     if (node->agent && node->agent->agentContext && node->agent->agentContext->sessions) {
         for (const auto& item : node->agent->agentContext->sessions->all()) {
             interrupts_->invalidateSession(item.first);
+            if (auto& group = node->agent->agentContext->permissionGroup; group) {
+                group->forgetSession(item.first);
+            }
         }
     }
     node->agent.reset();
