@@ -2003,55 +2003,37 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 ---
 
-### 13.2 `agentxx_paddle_ocr`：本地 OCR (PP-OCRv6)
+### 13.2 `agentxx_paddle_ocr`：本地 OCR 前端
 
-- 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录、档位与阈值都由插件参数给，
-  参数按阶段分组（`ppocr` / `det` / `rec` / `layout` / `cls` / `doc_ori` / `unwarp` / `table`），
+- 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`（能力两端都登记，工具只在 agent 侧）；
+  工具参数 `image` / `keep_structure` / `markdown` / `with_boxes` 与旧版一样，
   参数表见 [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
-- **参数分组**：`ppocr.dir` 是模型根目录，`ppocr.size` 只在 `det.model` / `rec.model` 为空时
-  决定默认路径；其余每组都是可选阶段，组里给了 `model` 才启用。旧版平铺写法
-  （`model_dir` / `det_thresh` / `layout_model` …）已不生效，启动日志会逐条提示新位置。
-- **链接 ONNX Runtime**：当前用官方发布形态的动态库，构建链接导入库、运行期从主程序目录加载
-  `onnxruntime.dll`（构建会把它复制到 `exec/` 与插件目录）；静态链接分支保留，把静态库放到
-  `resource/libs/onnxruntime/static/<平台>-<架构>/` 就自动改链静态库（静态库需从源码编译，
-  且是 Release 运行时，插件也要用 Release 构建），移动端没有静态库时跳过编译。
-- **CPU 加速后端**：`runtime.ep` 选 `auto` / `cpu` / `dnnl` / `xnnpack`。oneDNN 与
-  XNNPACK 都编在 ONNX Runtime 里，插件用 `GetAvailableProviders` 判断有没有，选中的
-  不可用时按 `runtime.fallback` 回退 CPU；`auto` 在 x86 上优先 oneDNN、其它架构优先
-  XNNPACK。启动日志打出「写的值 → 实际值 + 可用列表」，结果 JSON 带 `backend`，
-  自检程序 `--providers` 可以直接查运行库带了哪些 EP。
-- **带执行提供器的运行库**：oneDNN 的提供器是单独的 `onnxruntime_providers_dnnl.dll`，
-  它再用 `dnnl.dll`，两者和 `onnxruntime.dll` 一样从可执行文件目录按名字加载，所以构建会把
-  `resource/libs/onnxruntime/` 下的所有 `*.dll` 一起复制过去。实测（Windows x64，
-  ONNX Runtime 1.32.0 自编）：`dnnl` 能跑检测模型、PP-OCRv6 的识别模型会失败，
-  `xnnpack` 在识别阶段崩在运行库内部，因此默认发布的仍是官方 CPU 运行库。
-- **平台**：`windows` / `linux` / `macos` / `android` / `ios` 共用同一份源码与配置，
-  模型档位与路径只由插件参数决定，不按系统区分；`ppocr.dir` 不设默认值，必须由使用方给。
-- **字典直接读模型文件**：识别模型目录里的 `inference.yml` 自带 `PostProcess.character_dict`，
-  插件用 yaml-cpp 解析这份文件取字符表，不需要先用脚本生成 `keys.txt`（有 `keys.txt` 时优先用它）。
-- **专用线程 + 队列**：插件启动时建一条工作线程，工具与能力都往它的队列里提交任务；模型在
-  第一次任务时加载并复用，同一时刻只跑一个任务。
-- **空闲释放**：`idle_release_ms` 控制模型内存的释放时机——`> 0` 空闲这么久后释放（默认
-  300000，即 5 分钟），`0` 表示队列空就释放，`< 0` 表示常驻。
-- **只读本地文件**：网络图片与 PDF 由调用方先转成本地图片，插件不再自己下载。
-- **模型档位**：`ppocr.size` 取 `tiny` / `small` / `medium`，分别对应 1.8+4.5 MB、9.9+21 MB、
-  62+77 MB 的检测与识别权重；单独特定路径仍可用 `det.model` / `rec.model` / `rec.keys` 覆盖。
-- **可选版面阶段**：配置 `layout.model` 后先跑 PP-DocLayout_plus-L（DETR，800×800），
-  按区域类型（标题/正文/表格/图片等）与阅读顺序拼 markdown；未配置时退化为按行高与行距
-  切段落，区域分数阈值用 `layout.threshold`（默认 0.5）。
-- **可选方向分类**：`doc_ori.model`（PP-LCNet_x1_0_doc_ori，224×224）在检测前判断整页倾角
-  0/90/180/270 并转正，结果里的 `docAngle` 是顺时针转正的角度；`cls.model`
-  （PP-LCNet_x0_25_textline_ori，160×80）在识别前逐行修正 0/180 倒置。两个模型都是“给了路径才启用”，
-  `cls.threshold` 默认 0.9，`doc_ori.threshold` 默认 0（总是按 top1 转正）。
-- **可选去扭曲**：`unwarp.model`（UVDoc）输入整图（BGR，0..1），输出同尺寸展平图，
-  后续检测与识别都在展平图上做；大图先按 `unwarp.max_side`（默认 1600）缩小再跑。
-- **可选表格结构**：`table.model`（SLANet_plus）对版面阶段认出的表格区域单独推理：
-  输入缩放到 488×488，输出逐位置的结构类别与单元格框，结构字典取模型同目录 `inference.yml`
-  的 `character_dict`（按 `merge_no_span_structure` 处理），单元格文字按行中心点填入后拼 HTML；
-  没有版面结果时把整张图当作一块表格。
-- 限制：公式尚未接入；版面阶段的表格没有模型时只输出区域内的文字行；
-  ONNX 识别权重按单样本导出，`rec.batch_size` 默认 1。
-
+- **推理在 `agentxx_ggml`**：本插件是薄前端，识别经能力 `plugin.agentxx_ggml.paddle_ocr`
+  交给 ggml 插件的 paddle-ocr 引擎（模型、阈值、队列都在那边，见 §24）。插件清单用
+  `optional_depends: [agentxx_ggml]` 声明这层关系：ggml 没装时插件照常加载，调用时返回
+  “无法调用能力”的明确错误。
+- **插件参数**只剩两项：`model`（传给 ggml 的 OCR 模型名，空 = 让 ggml 挑唯一一个 OCR 模型）
+  与 `task_timeout_ms`（单次调用的等待上限，默认 600000，0 = 不限，最大 24 小时）。
+  旧参数（`ppocr` / `det` / `rec` / `layout` / `cls` / `doc_ori` / `unwarp` / `table` /
+  `det_model` / `det_thresh` / `rec_model` / `layout_model` / `table_model` / `model_dir` /
+  `model_size` / `idle_release_ms`）已搬到 ggml 的 OCR 模型分段，启动日志逐条提示忽略。
+- **结果整理**：插件把 ggml 能力返回的 JSON（`lines` / `regions` / `table` / `docAngle` /
+  `elapsedMs`）读回成 `OcrOutcome` 再渲染正文：有版面区域时按区域拼（标题加 `#` / `##`、
+  表格区域拼 HTML、公式用 `$$` 包起来）；没有区域但有整页表格时输出表格 HTML
+  （关了 markdown 或没保留结构时退回按文字行渲染）；两者都没有时把文字行整理成段落。
+  表格 HTML 由 ggml 返回的结构 token 与单元格拼成，单元格文字是 ggml 按行中心点填好的。
+- **入参**（能力）：`image`（相对路径按 `work_dir` 展开，缺省按进程当前目录；文件不存在时
+  直接报错，不调 ggml）/ `keep_structure` / `markdown` / `with_boxes`（下划线与驼峰两种写法都认）
+  / `work_dir`。能力调用异步，等待期间每 50ms 看一次插件取消令牌。
+- **返回 JSON**：工具与能力都回 `ok` / `text` / `elapsedMs` / `docAngle`（非 0 时）/
+  `lines` / `regions`（有版面结果时）；`with_boxes = true` 时正文末尾追加 `[text boxes]`
+  与坐标 JSON。
+- **平台**：`windows` / `linux` / `macos` / `android` / `ios` 都编（本插件没有平台相关代码），
+  推理所在 ggml 插件的平台范围见 §24。
+- **只读本地文件**：网络图片与 PDF 由调用方先转成本地图片。
+- 限制：公式区域只按行输出并用 `$$` 包起来，不做公式识别。
+- 纯逻辑（段落整理、表格 HTML、配置解析、结果 JSON 解析）在 `agentxx_test paddle_ocr`；
+  推理的端到端自检在 ggml 插件的 `agentxx_ggml_selftest --ocr`（见 §24.4）。
 ---
 
 ### 13.3 `agentxx_mediaxx`：libmediaxx 媒体工具 (ffmpeg / 频谱 / 副歌 / 取色)
@@ -2118,7 +2100,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; mediaxx 目前仅 Windows (随插件分发的三个文件是 Windows 产物，缺文件时跳过); ggml 声明 Windows/Linux/macOS，移动端暂不支持
+- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台 (薄前端，没有平台相关代码); mediaxx 目前仅 Windows (随插件分发的三个文件是 Windows 产物，缺文件时跳过); ggml 声明五个平台，移动端 (Android / iOS) 默认不编 sd.cpp 与 audio.cpp 两个引擎 (`AGENTXX_GGML_SD` / `AGENTXX_GGML_AUDIO` 默认关)，只编 llama.cpp 与 paddle-ocr 引擎
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
 - **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)；插件自带的依赖 (如 ggml 的 `audiocpp.dll`) 放在同一目录即可。Windows 上主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件动态库 (`pluginxx` 的 `loader.cpp`)，依赖从插件所在目录开始找，不必再往主程序目录复制一份 (Linux / macOS 由 `$ORIGIN` / `@loader_path` 得到同样效果)
 
@@ -3376,15 +3358,16 @@ timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify；
 
 ---
 
-## 24. 本地三引擎推理插件 (`agentxx_ggml`)
+## 24. 本地推理插件 (`agentxx_ggml`)
 
-一个插件里提供本地文本、语音、图片、视频推理。三个上游工程都基于 ggml：
+一个插件里提供本地文本、语音、图片、视频与 OCR 推理。前三个上游工程基于 ggml，OCR 是插件自带的 ggml 引擎：
 
-| 上游 | 用途 | 链接方式 |
+| 上游 / 引擎 | 用途 | 链接方式 |
 |---|---|---|
-| llama.cpp | 文本生成 | 静态链接 |
+| llama.cpp | 文本生成（也是插件的 ggml 来源） | 静态链接 |
 | stable-diffusion.cpp | 图片 / 视频生成 | 上游自带补丁版 ggml（`ggml-ext.h` / `ggml-graph.h`），单独编成 `stable-diffusion` 动态库，插件经它的 C 接口（`stable-diffusion.h`）调用 |
 | audio.cpp | 语音识别、语音合成 | 上游自带改造过的 ggml，单独编成 `audiocpp` 动态库，插件经它的 C ABI (`audiocpp.h`) 调用 |
+| paddle-ocr（`engines/paddle_ocr/`） | OCR 的检测、识别、版面、方向、去扭曲、表格 | 插件自己的引擎，用 llama.cpp 的 ggml 解释 GGUF 里的图程序 |
 
 ### 24.1 为什么 audio.cpp 与 sd.cpp 单独成库
 
@@ -3406,6 +3389,11 @@ stable-diffusion.cpp 同理：它的补丁版 ggml 加了 `ggml-ext.h`（注册�
 
 ### 24.2 构建要点
 
+- 两个外部引擎各有开关：`AGENTXX_GGML_SD`（默认桌面开）与 `AGENTXX_GGML_AUDIO`（默认桌面开）。
+  移动端（Android / iOS）默认都关，只编 llama.cpp 与 paddle-ocr 引擎；代码里用
+  `AGENTXX_GGML_WITH_SD` / `AGENTXX_GGML_WITH_AUDIO` 宏决定是否创建引擎、注册对应工具（
+  `image_generate` / `video_generate` / `audio_transcribe` / `audio_speak`）。关掉的引擎
+  在状态输出里记 `disabled`；自检程序需要两边都开时才创建目标。
 - `GGML_MAX_NAME=160` 插件在 `add_subdirectory(llama.cpp)` 之前统一加（sd.cpp 的要求
   也是至少 160；两边现在分开编译，值保持一致）。
 - sd.cpp 的构建目录放在外层构建根下（`{build}/ggml-sd`，`AGENTXX_GGML_SD_BUILD_DIR`
@@ -3415,8 +3403,10 @@ stable-diffusion.cpp 同理：它的补丁版 ggml 加了 `ggml-ext.h`（注册�
 - sd.cpp 的 WebP / WebM 媒体格式看 `thirdparty/libwebp`、`thirdparty/libwebm` 两个子模块：
   初始化了就开（`SD_WEBP=ON` / `SD_WEBM=ON`），没有就只编 AVI。子模块拉取：在
   `third_party/stable-diffusion.cpp` 里 `git submodule update --init ggml thirdparty/libwebp thirdparty/libwebm`。
-- 插件默认关闭（`AGENTXX_ENABLE_PLUGIN_GGML=OFF`），三个工程一起编译很慢；子模块未
-  初始化时插件自身也跳过，不影响普通构建。
+- 插件默认关闭（`AGENTXX_ENABLE_PLUGIN_GGML=OFF`），三个工程一起编译很慢；`llama.cpp`
+  子模块未初始化时插件自身跳过，不影响普通构建。`stable-diffusion.cpp` 或 `audio.cpp`
+  子模块缺失时，对应的 `AGENTXX_GGML_SD` / `AGENTXX_GGML_AUDIO` 在配置阶段关掉（移动端
+  本来就默认关），所以只编 llama.cpp 与 OCR 时只需拉 `llama.cpp` 一个子模块。
 - llama.cpp（含 ggml）静态链接进插件。外层构建为 libagentxx 打开了 `BUILD_SHARED_LIBS`，
   插件在自己的目录范围内把它关掉，否则还会额外产出 `llama.dll` 与 `ggml*.dll`，加载插件时
   必须能找到它们。sd.cpp 与 audio.cpp 是外部工程，各自产出单份动态库。
@@ -3439,14 +3429,18 @@ stable-diffusion.cpp 同理：它的补丁版 ggml 加了 `ggml-ext.h`（注册�
   `keep_resident` 的模型不参与。图片 / 视频模型的 `llm-model` / `llm-vision-model` 引用
   （另一个模型条目的名字）在 `acquire` 里持锁解成模型文件路径，找不到时报“不是已配置的
   模型名”；被引用模型的文件大小也计入 `估计占用`（sd.cpp 用自己的加载器再读一遍）。
-- `TaskQueue`：一个工作线程串行执行重任务，默认同一时刻只跑一个模型推理；队列满、
-  等待超时、插件停止都会给调用方明确结果。文本生成通过 llama 的 abort 回调响应取消，
-  图片 / 视频生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口。
+- `TaskQueue`：默认一个工作线程串行执行重任务，同一时刻只跑一个模型推理；`queue.workers` 配置多线程，
+  或用能力 `plugin.agentxx_ggml.queue_workers`（`{"workers": n}` / `{"add": n}`）在运行时增减。
+  同一模型的多个任务在 `ResidentModel::useMutex` 上排队、不同模型才能同时跑；队列满、等待超时、
+  插件停止都会给调用方明确结果。文本生成通过 llama 的 abort 回调响应取消，
+  图片 / 视频生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口，OCR 引擎在主机算子里看取消标记。
 - 工具：`ggml_status`、`llm_generate`、`image_generate`、`video_generate`、
-  `audio_transcribe`、`audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
-- 模型种类：`text` / `image` / `video` / `asr` / `tts`。stable-diffusion-cpp 不写 `kind`
+  `audio_transcribe`、`audio_speak`；能力：`plugin.agentxx_ggml.paddle_ocr`（供 `agentxx_paddle_ocr`
+  调 OCR）与 `plugin.agentxx_ggml.queue_workers`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
+- 模型种类：`text` / `image` / `video` / `asr` / `tts` / `ocr`。stable-diffusion-cpp 不写 `kind`
   时看 `args.task`（`vid_gen` / `t2v` / `i2v` / `t2av` / `ref2va` / `fl2va` …）与是否带
-  `video_frames` / `fps` / `audio_vae_path`，带了就是视频，否则是图片。
+  `video_frames` / `fps` / `audio_vae_path`，带了就是视频，否则是图片；`paddle-ocr` 引擎
+  的模型种类固定是 `ocr`。
 - 视频生成：调 `sd_generate_video`，结果帧与音频交给 `sd_ctx_get_dgl_ctx()` 借到的 DGL
   上下文，用 `video::save` 写文件（容器看输出扩展名，AVI 默认 MJPEG）；音频按画面时长裁剪。
 - sd.cpp 的文本编码器不写死：`args.llm_path` / `llm-model` 指向哪个文件就用哪个（上游支持
@@ -3454,11 +3448,12 @@ stable-diffusion.cpp 同理：它的补丁版 ggml 加了 `ggml-ext.h`（注册�
   但 `family = minimax_h3` 在 sd.cpp 里固定按 `LLMArch::QWEN3_VL` 加载，并要求 hidden 5120
   且 50/64 层（或 4B/8B + connector/ClipProj）：Qwen3.5-9B 是 `qwen35` 架构（hidden 4096、
   32 层、含线性注意力层），既不是 Qwen3-VL 也没有匹配的投影，不能当 MiniMax-H3 的文本编码器。
-- 模型配置：每条模型只有 `name` / `engine` / `path` 必填，其余参数放在 `args` 里，
+- 模型配置：每条模型只有 `name` / `engine` / `path` 必填（`paddle-ocr` 例外：各阶段的模型写在
+  自己的分段里，见 §24.6），其余参数放在 `args` 里，
   键名与上游命令行一致（llama.cpp 的 `ctx-size` / `n-gpu-layers`，sd.cpp 的
   `steps` / `cfg-scale`，audio.cpp 的 `family` / `session-option`）。引擎名只认全写：
-  `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`，简写与旧参数名都已删除，写了会报
-  配置错误；`args` 里认不出的键，llama 与 audio 会给配置警告（sd 的键原样交给上游）。
+  `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp` / `paddle-ocr`，简写与旧参数名都已删除，写了会报
+  配置错误；`args` 里认不出的键，llama、audio 与 paddle-ocr 会给配置警告（sd 的键原样交给上游）。
 - llama 的默认上下文长度是 32768（`ctx-size`）；显存/内存紧张时在 `args` 里调小。
 - 模型 `args` 按用途交给上游：sd.cpp 的选项表键在加载时作上下文选项、生成时作默认值；
   audio.cpp 的 `session-option` 与带点键作为会话选项（键原样保留，值转字符串）。
@@ -3479,7 +3474,9 @@ cmake --build <build> --target agentxx_ggml_selftest
 ```
 
 `--status` 打印三个上游版本、可见设备与内存；`--llm` / `--image` / `--video` / `--asr` /
-`--tts` 分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。`--video` 收插件参数
+`--tts` 分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。`--ocr <args.json|file> <image> [out.json]`
+走与插件能力同一条路（模型池 + 队列 + `TavCapabilities::runOcr`），打印能力返回的 JSON；
+`--ocr-graph <model.gguf> <inputs.txt> <out-prefix>` 直接跑一个阶段的图程序（阶段级数值对比用）。`--video` 收插件参数
 同样的配置（与 `--config` 同一份），跑第一条 `kind: video` 的模型，没有 `kind: video`
 时用 `GGML_SELFTEST_MODEL` 指定模型名；`GGML_SELFTEST_WIDTH` / `HEIGHT` / `FPS` / `FRAMES` /
 `STEPS` 可以临时改几个生成参数。`--panel` 打印侧边栏用的快照 JSON（只看配置与内存
@@ -3495,7 +3492,7 @@ cmake --build <build> --target agentxx_ggml_selftest
 - 下面每个配置的模型一个折叠分组（`Collapse`，`id` = `ggml:<名字>`），标题是
   `名字 · 状态 · 估算占用`；**默认全部折叠**，点标题展开。展开体是键值对：文件位置、
   引擎与类型、各引擎自己的参数（上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 /
-  声音）、估算占用、常驻与空闲释放、已加载与最近使用、上次错误；
+  声音、OCR 各阶段模型文件与阈值）、估算占用、常驻与空闲释放、已加载与最近使用、上次错误；
 - 模型正在推理或正在加载时把 `Collapse.loading` 置真，客户端把行首的 `+` / `-` 换成
   加载动画，状态写「运行中」。
 
@@ -3528,5 +3525,48 @@ cmake --build <build> --target agentxx_ggml_selftest
 `tav_panel_source.cpp` 只在 agent 侧用，`tav_client.cpp` 是 client 入口。面板流程与
 刷新请求在 `client_plugins` 模块的 13c 分组里测（插件未构建时跳过），快照内容用
 自检程序的 `--panel` 确认。
+
+### 24.6 OCR 引擎（paddle-ocr）
+
+- **模型文件**：每个阶段一个 `.gguf`，由 `agent/plugins/agentxx_ggml/tools/convert_paddle_ocr_to_gguf.py`
+  从 PaddleOCR 的 ONNX 模型转换（开发期工具，需要 Python 与 `onnx` / `numpy`，运行期不用 Python）。
+  GGUF 里存权重（F32）、图程序 JSON（`agentxx.paddle_ocr.program`）与元数据：
+  `arch` / `version`、rec 的 `chars`、layout 的 `labels`、table 的 `table.dict`。
+- **配置**（ggml 插件的 `models` 列表，一条 OCR 模型一个条目，阶段各自成段）：
+
+  ```yaml
+  models:
+    - name: ocr
+      engine: paddle-ocr
+      det: { model: det_small.gguf, limit_side_len: 960, thresh: 0.2, box_thresh: 0.45, unclip_ratio: 1.4 }
+      rec: { model: rec_small.gguf, max_width: 3200, batch_size: 1 }
+      layout: { model: layout.gguf, threshold: 0.5 }     # 可选
+      cls: { model: textline_ori.gguf, threshold: 0.9 }    # 可选
+      doc_ori: { model: doc_ori.gguf, threshold: 0.0 }     # 可选
+      unwarp: { model: unwarp.gguf, max_side: 1600 }       # 可选
+      table: { model: table.gguf }                         # 可选
+  ```
+
+  `det` 与 `rec` 必填（每段要写 `model`），其余阶段给了 `model` 才启用；顶层 `path` 对
+  paddle-ocr 无效（写了会告警并被忽略）；认不出的键告警。各阶段路径按插件数据目录补全。
+- **引擎**（`engines/paddle_ocr/`）：`ocr_program` 解析图程序，`ocr_graph` 的 `GraphModel`
+  把程序节点建成 ggml 图并按需分段执行（`grid_sample` / `topk` / `gather_nd` / `where` /
+  `pad reflect` / 浮点转整等放主机算，分段时先把前面的图算完拷回主机）；`ocr_ppocr`
+  （检测 DBNet 后处理 + 裁剪 + 方向分类 + 批量识别 + CTC 解码）、`ocr_layout_model`、
+  `ocr_orient_model`、`ocr_unwarp_model`、`ocr_table_model`（SLANet_plus，转换器把 `Loop`
+  体换成自定义算子 `slanet_decoder`）各自封装一次推理；`ocr_pipeline` 按“整页方向 →
+  去扭曲 → 版面 → 检测识别 → 区域归入 → 表格”依次执行，返回 `OcrResult`。
+- **能力 `plugin.agentxx_ggml.paddle_ocr`**：入参 `{"image": "本地路径"}` 或
+  `{"imageBase64": "..."}`，可选 `model`（配了多个 OCR 模型时必须给）；提交到 `TaskQueue`
+  执行并等结果，返回 `{"ok": true, "lines": [...], "regions": [...], "docAngle": n,
+  "elapsedMs": n, "table": {...}}`（`table` 在有整页或区域表格时出现），失败时是
+  `{"ok": false, "error": "..."}`。`agentxx_paddle_ocr` 把它渲染成文字与 markdown（§13.2）。
+- **模型池与设备**：`EngineKind::PaddleOcr` 的占用按各阶段文件大小相加；设备用
+  `devices.prefer`（`auto` / 空 = 优先 GPU，`cpu` 手选 CPU，也可写 `vulkan0` / `vulkan1`
+  这类设备名前缀）；线程数用模型条目的 `args.threads`（paddle-ocr 在 `args` 里只认这一个键），
+  没写时用 `devices.threads`。同一模型的多次识别在 `useMutex` 上串行。
+- **已验证的精度**：与 ONNX Runtime 对比，CPU 上各阶段误差在 1e-6 相对量级（layout 输出
+  max_abs 1.6e-3、标签全部一致）；Vulkan 后端的浮点误差更大（layout 分数接近的类会换位），
+  CPU 与 GPU 在样例图上的识别文本一致。
 
 详细配置示例与字段说明见插件目录的 [README](/agent/plugins/agentxx_ggml/README.md)。

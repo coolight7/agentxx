@@ -1,6 +1,6 @@
 # agentxx_ggml
 
-本地文本、语音、图片、视频推理插件。三个上游工程：
+本地文本、语音、图片、视频与文字识别推理插件。三个上游工程，另有一个插件自己的 OCR 引擎：
 
 | 工程 | 用途 | 链接方式 |
 |---|---|---|
@@ -18,6 +18,11 @@
 > 它会拒绝加载 INT8 convrot / W4 量化模型与 F8 GGUF，F8 safetensors 只能按 F16 加载
 > （显存翻倍），也不注册那些扩展算子。插件因此默认用 sd.cpp 自带的 ggml。
 
+> paddle-ocr 是插件自己的引擎（`engines/paddle_ocr/`），没有上游工程：它用 llama.cpp 的
+> ggml 解释 GGUF 里存的图程序，跑 PaddleOCR 的检测、识别、版面、方向、去扭曲与表格模型。
+> 模型文件由 `tools/convert_paddle_ocr_to_gguf.py` 在开发期从 ONNX 转出来，运行期不需要
+> Python、ONNX Runtime 或 yaml-cpp。详见「OCR 引擎」一节。
+
 ## 构建
 
 子模块与插件默认都不参与普通构建：
@@ -31,7 +36,13 @@ git submodule update --init --recursive agent/plugins/agentxx_ggml/third_party/l
 cd agent/plugins/agentxx_ggml/third_party/stable-diffusion.cpp
     git submodule update --init ggml thirdparty/libwebp thirdparty/libwebm
 cd -
+```
 
+只编 llama.cpp 与 OCR（例如移动端）时只拉 `llama.cpp` 一个子模块即可：
+`stable-diffusion.cpp` 或 `audio.cpp` 子模块缺失时，对应的 `AGENTXX_GGML_SD` /
+`AGENTXX_GGML_AUDIO` 在配置阶段自动关掉，插件照常编出来。
+
+```bash
 # Windows
 cmake -DAGENTXX_ENABLE_PLUGIN_GGML=ON ... -B agent/build/windows-debug -S agent
 pwsh -NoProfile -File agent/script/build_plugins.ps1 agentxx_ggml
@@ -43,7 +54,11 @@ agent/script/build_plugins.sh agentxx_ggml
 
 可选项：
 
-- `-DAGENTXX_GGML_AUDIO=OFF`：不编 audio.cpp，只保留文本与图片。
+- `-DAGENTXX_GGML_SD=OFF`：不编 stable-diffusion.cpp，不注册 `image_generate` / `video_generate`。
+- `-DAGENTXX_GGML_AUDIO=OFF`：不编 audio.cpp，不注册 `audio_transcribe` / `audio_speak`。
+- Android / iOS 上 `AGENTXX_GGML_SD` 与 `AGENTXX_GGML_AUDIO` 默认关（桌面默认开），只编
+  llama.cpp 与 paddle-ocr 引擎；关掉的引擎在 `ggml_status` 与启动日志里记 `disabled`。
+  自检程序 `agentxx_ggml_selftest` 在两边都开时才创建目标。
 - `-DAGENTXX_GGML_AUDIO_MODELS`：编译 audio.cpp 的哪些模型族。默认 `all`，即把 audio.cpp
   的全部族都编进来，对应 `AUDIOCPP_MODEL_SET=full`，约 6 分钟、`audiocpp.dll` 约 160 MB；
   换成逗号列表，例如 `pocket_tts,sense_asr,qwen3_tts`，则只编这几个，取值变成 `custom`，库小、编得快。
@@ -70,8 +85,9 @@ agent/script/build_plugins.sh agentxx_ggml
 
 ## 配置
 
-插件参数写在 yaml `plugin.list[].args`。每条模型只有 `name` / `engine` / `path` 必填，
-其余参数放在 `args` 里，键名与各上游项目的命令行参数一致：
+插件参数写在 yaml `plugin.list[].args`。每条模型只有 `name` / `engine` / `path` 必填
+（`paddle-ocr` 例外：不写 `path`，各阶段的模型写在分段里，见「OCR 引擎」），其余参数放在
+`args` 里，键名与各上游项目的命令行参数一致：
 
 ```yaml
 plugin:
@@ -112,6 +128,15 @@ plugin:
               family: pocket_tts
               task: tts
               voice-id: alba         # --voice-id
+          - name: ocr
+            engine: paddle-ocr
+            det: { model: D:/models/paddleocr/det_small.gguf }
+            rec: { model: D:/models/paddleocr/rec_small.gguf, batch_size: 8 }
+            layout: { model: D:/models/paddleocr/layout.gguf }        # 以下阶段都可选
+            cls: { model: D:/models/paddleocr/textline_ori.gguf }
+            doc_ori: { model: D:/models/paddleocr/doc_ori.gguf }
+            unwarp: { model: D:/models/paddleocr/unwarp.gguf }
+            table: { model: D:/models/paddleocr/table.gguf }
         memory:
           ram_budget_ratio: 0.6
           reserve_mb: 2048
@@ -120,10 +145,11 @@ plugin:
         queue:
           max_pending: 4
           default_timeout_ms: 600000
+          workers: 1           # 工作线程数；1 = 重任务串行，>1 时不同模型可以同时跑
         devices:
           backend: vulkan     # 默认后端: cpu / vulkan / metal / best
           device: 1            # 同后端的设备序号（Vulkan 下 0/1 是两块卡，用 --list-devices 看过再填）
-          prefer: auto         # 只影响 llama / sd 选设备
+          prefer: auto         # 只影响 llama / sd / paddle-ocr 选设备
           threads: 0
           # 面板「更换」弹窗里能选哪些设备。自动探测列的是插件自己那份 ggml 的设备；
           # audio-cpp 用的 audiocpp 没有“列设备”的 C 接口，靠它的日志认设备，
@@ -139,9 +165,9 @@ plugin:
 | 字段 | 说明 |
 |---|---|
 | `name` | 唯一名，工具用 `model` 指定 |
-| `engine` | `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp` |
-| `path` | 模型文件；audio.cpp 也可以给目录。相对路径按插件数据目录解析 |
-| `kind` | `text` / `image` / `asr` / `tts`；留空按 engine 与 task 推断 |
+| `engine` | `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp` / `paddle-ocr` |
+| `path` | 模型文件；audio.cpp 也可以给目录。相对路径按插件数据目录解析。`paddle-ocr` 不写它，各阶段的模型写在 `det` / `rec` 等分段里 |
+| `kind` | `text` / `image` / `video` / `asr` / `tts` / `ocr`；留空按 engine 与 task 推断 |
 | `keep_resident` | 常驻，不参与换出 |
 | `idle_release_ms` | 空闲多久释放，负数用全局值 |
 | `estimated_mb` | 占用估算，留空按文件大小推算 |
@@ -168,9 +194,11 @@ plugin:
   上游的会话选项、请求选项与加载选项，带点的键，如 `sense_asr.vad_model_path`，也直接
   算作会话选项。只在请求上生效的键必须写进 `request-option`：有的模型族，如 cosyvoice3
   的 `template_name`、`reference_text`，从不读会话选项，写错位置时它只会按默认值跑。
+- **paddle-ocr**：`args` 里只认 `threads`（推理线程数），各阶段的模型与选项写在模型条目的
+  分段里，见「OCR 引擎」；`args` 里写别的键会告警。
 
-参数优先级：工具参数 > 模型 `args` > `devices` 里的默认值；写错键名时三个引擎都会给出配置警告，
-并出现在状态工具的 `config_warnings` 里。stable-diffusion-cpp 不含连字符的其余键按选项表原样交给
+参数优先级：工具参数 > 模型 `args` > `devices` 里的默认值；写错键名时 llama-cpp、audio-cpp
+与 paddle-ocr 都会给出配置警告，并出现在状态工具的 `config_warnings` 里。stable-diffusion-cpp 不含连字符的其余键按选项表原样交给
 上游，如 `sample.scheduler`、`params_backend`，不在参数表里的连字符键按写错处理。
 
 `devices.backend` / `devices.device` 是所有 audio-cpp 模型的默认后端与设备序号；单个
@@ -199,9 +227,12 @@ plugin:
 | `audio_transcribe` | WAV 转文字；参数 `language`、`vad_path` |
 | `audio_speak` | 文字转 WAV；参数 `language`、`voice_id`、`voice_ref` |
 
-模型种类的字段是 `kind`，取值 `text` / `image` / `video` / `asr` / `tts`。stable-diffusion-cpp 的条目
+模型种类的字段是 `kind`，取值 `text` / `image` / `video` / `asr` / `tts` / `ocr`。stable-diffusion-cpp 的条目
 不写 `kind` 时看 `args.task`，例如 `vid_gen`，或是否带 `video_frames` / `fps` /
-`audio_vae_path`：带了就是视频，否则是图片。
+`audio_vae_path`：带了就是视频，否则是图片；`paddle-ocr` 的条目一律是 `ocr`。
+
+OCR 在这里不出工具：面向用户的 `paddle_ocr` 工具在 `agentxx_paddle_ocr` 插件里，它经能力
+`plugin.agentxx_ggml.paddle_ocr` 调本插件推理，再渲染文字、markdown 与表格。
 
 视频输出容器的选择跟随 `output_path` 的扩展名：`.avi` 写 MJPEG 与 PCM，`.webm`、`.webp`、
 `.mp4` 需要 FFmpeg。视频文件由 sd.cpp 的 DGL `video::save` 写出，音频按画面时长裁剪。
@@ -291,6 +322,86 @@ models:
 不指定 `model` 时，该种类必须只有一个候选，否则工具会列出候选名要求显式指定。
 读写的本地路径参数会声明读/写权限，由主程序权限中间件决定是否询问。
 
+## 能力
+
+本插件对外提供两条能力，名字都带 `plugin.agentxx_ggml.` 前缀：
+
+- `paddle_ocr`：入参是一个 JSON 对象，`{"image": "本地图片路径"}` 或 `{"imageBase64": "..."}`，
+  可选 `model` 指定 OCR 模型名（配了多个 OCR 模型时必须给）。提交到 `TaskQueue` 执行并等结果，
+  返回 JSON：`ok`、`elapsedMs`、`lines`（每行 `text` / `score` / `box`）、`regions`（每区域
+  `kind` / `score` / `box` / `order` / `lines`，表格区域另带 `table`）、`table`（整页表格，
+  有才出现）与 `docAngle`（非 0 才出现）；失败时是 `{"ok": false, "error": "..."}`，
+  调用方取消时是 `{"ok": false, "error": "canceled"}`。`table` 里的 `tokens` 是识别出的
+  文本序列，`cells` 是每格的 `box` / `colspan` / `rowspan` / `text`，需要表格的 HTML 由
+  前端（`agentxx_paddle_ocr` 的 `table_codec`）按 `tokens` 生成。
+- `queue_workers`：`{"workers": n}` 把工作线程数设为 n，或 `{"add": n}` 在当前值上增减
+  （最小 1、最大 64），返回 `{"ok": true, "workers": n}`。与配置里的 `queue.workers` 是
+  同一个值，改的是本次运行的值，不写回配置文件。
+
+两条能力在 agent 与 client 两端都登记；`paddle_ocr` 的阻塞等待经 `offloadAsync` 交给主程序
+工作池，调用以协程等待，不占主程序 io 线程。
+
+## OCR 引擎
+
+每条 OCR 模型一个 `.gguf` 文件一个阶段。模型从 PaddleOCR 的 ONNX 模型转换：
+
+```bash
+# 依赖 Python 3 与 numpy / onnx，只在转换时需要
+python tools/convert_paddle_ocr_to_gguf.py --kind det  --model det/inference.onnx  --out det.gguf
+python tools/convert_paddle_ocr_to_gguf.py --kind rec  --model rec/inference.onnx  \
+    --yaml rec/inference.yml --out rec.gguf
+python tools/convert_paddle_ocr_to_gguf.py --kind table --model table/inference.onnx \
+    --yaml table/inference.yml --out table.gguf
+```
+
+`--kind` 取 `det` / `rec` / `cls` / `doc_ori` / `unwarp` / `layout` / `table`；`rec` 必须给
+字符表（`--chars 文件` 每行一个字符，或 `--yaml` 用 PaddleOCR 的推理 yml，`table` 只认
+`--yaml`）。转换把小算子折叠进图程序，卷积与 MatMul 权重保持 F32，所以产物比原 ONNX 略大。
+
+配置写在模型条目的分段里，`det` 与 `rec` 必填（各自写 `model`），其余阶段给了 `model`
+才启用；顶层 `path` 对 `paddle-ocr` 无效（写了会告警并忽略），认不出的键也告警。各阶段
+路径按插件数据目录补全。可写的选项与默认值：
+
+| 阶段 | 选项 | 默认 | 说明 |
+|---|---|---|---|
+| `det` | `limit_side_len` | 960 | 检测前把长边缩到这个长度以内（32~8192） |
+| | `thresh` | 0.2 | 概率图二值化阈值 |
+| | `box_thresh` | 0.45 | 文本框平均概率阈值 |
+| | `unclip_ratio` | 1.4 | 文本框外扩比例 |
+| `rec` | `max_width` | 3200 | 识别输入宽度上限（32~8192） |
+| | `batch_size` | 1 | 一次识别多少行（1~32） |
+| `layout` | `threshold` | 0.5 | 区域分数阈值 |
+| `cls` | `threshold` | 0.9 | 文本行方向置信度下限 |
+| `doc_ori` | `threshold` | 0.0 | 整页方向置信度下限，0 = 有角度就采用 |
+| `unwarp` | `max_side` | 1600 | 去扭曲前把长边缩到这个值以内（320~4096） |
+| `table` | 无 | | |
+
+设备与线程：`devices.prefer` 选 OCR 用的设备（空 / `auto` = 优先 GPU，也可写 `cpu`、
+`vulkan0` 这类设备名前缀或名字）；线程数用模型条目的 `args.threads`，没写时用
+`devices.threads`。同一模型的多次识别在模型自己的锁上排队。
+
+引擎文件在 `engines/paddle_ocr/`：`ocr_program` 解析图程序，`ocr_graph` 把程序建成 ggml 图并
+分段执行，`ocr_ppocr` 做检测后处理与 CTC 解码，`ocr_layout_model`、`ocr_orient_model`、
+`ocr_unwarp_model`、`ocr_table_model` 各封一个模型，`ocr_pipeline` 按“整页方向 → 去扭曲 →
+版面 → 检测识别 → 区域归入 → 表格”的顺序依次执行。
+
+与 ONNX Runtime 的对比结果（开发期用 `--ocr-graph` 逐阶段比对）：CPU 上各阶段误差在 1e-6
+相对量级，layout 输出 `max_abs` 1.6e-3、标签一致；Vulkan 后端浮点误差更大，layout 分数
+接近的类会换位，但样例图上的识别文字 CPU 与 GPU 一致。
+
+自检：
+
+```bash
+agentxx_ggml_selftest --ocr <args.json|file> sample.png [out.json]   # 走能力同一条路
+agentxx_ggml_selftest --ocr-graph <model.gguf> <inputs.txt> <out-prefix>
+```
+
+`--ocr` 用给到的插件参数建模型池与队列，跑一次 OCR 并打印（或写进 `out.json`）能力返回的
+JSON，入参格式同能力。`--ocr-graph` 直接跑一个阶段的模型：输入描述文件每行是
+`名字 f|i 维度1,维度2,... 二进制文件路径`（`f` 为 float32、`i` 为 int64），结果写到
+`<out-prefix>.<输出名>.f32|.i64` 与同名 `.shape`，是阶段级数值对比用的（设备可用参数或
+环境变量 `GGML_OCR_DEVICE` 指定）。
+
 ## 侧边栏「本地推理」栏
 
 同一个动态库同时实现 client 端入口，在侧边栏注册一个标题为「本地推理」的 tab：
@@ -323,12 +434,15 @@ agentxx_ggml_selftest --panel-items <args.json|file>   # 面板组件树
 
 ## 线程与取消
 
-推理在插件自己的一个工作线程上串行执行；工具协程只提交任务并等待。默认同一时刻只跑
-一个重任务，避免本地 CPU/GPU 被多个模型争抢。
+推理在插件自己的工作线程上执行，工具协程只提交任务并等待。默认 `queue.workers: 1`，
+即同一时刻只跑一个重任务，避免本地 CPU/GPU 被多个模型争抢；把 `queue.workers` 设成
+大于 1（或运行时经能力 `queue_workers` 调大）后可以有多个工作线程，但同一模型的多个
+任务仍在模型自己的锁上串行，只有不同模型的推理能同时跑。
 
 - 文本生成：llama.cpp 的 abort 回调会检查取消标记，可以中途停止。
 - 图片 / 视频生成：取消时调用 stable-diffusion.cpp 的 `sd_cancel_generation`。
 - 语音：audio.cpp 的 C ABI 没有取消接口，只会在开始前检查取消标记。
+- OCR：图程序分段执行与主机算子会检查取消标记，可在下个检查点停下。
 
 任务超时后工具会返回错误并把取消标记置位，工作线程在下一个检查点退出。
 
