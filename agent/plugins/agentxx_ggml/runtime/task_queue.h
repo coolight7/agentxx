@@ -1,8 +1,9 @@
-/// 任务队列：重任务串行执行，按模型取用，超时可取消。
+/// 任务队列：重任务排队执行，按模型取用，超时可取消。
 ///
-/// 为什么只有一个工作线程：本地设备的 CPU/GPU 有限，两个大模型同时推理会互相
-/// 抢线程与显存，整体耗时反而更长。需要并行时由上层多开插件实例，而不是让一个
-/// 实例内部并发。
+/// 默认只有一条工作线程：本机的 CPU/GPU 有限，两个大模型同时推理会互相抢线程与
+/// 显存，整体耗时反而更长。需要并行时用 `queue.workers` 或在运行时 `setWorkers`
+/// 增减线程；同一模型的多个任务会自动排队（`ResidentModel::useMutex`），不同模型
+/// 的任务才会同时执行。
 #pragma once
 
 #include "engine.h"
@@ -18,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace agentxx_ggml {
 
@@ -32,9 +34,11 @@ struct JobOutcome {
 /// 队列运行态（`state()` 返回的普通数据）
 struct QueueState {
     bool        running    = false;
-    int32_t     pending    = 0;
+    int32_t     workers    = 0;  ///< 工作线程数
+    int32_t     busy       = 0;  ///< 正在执行的任务数
+    int32_t     pending    = 0;  ///< 排队等待的任务数
     int32_t     maxPending = 0;
-    std::string current; ///< 正在执行的任务名（空 = 空闲）
+    std::string current; ///< 正在执行的任务名（多个用 ", " 连接；空 = 空闲）
     int64_t     completed = 0;
     int64_t     failed    = 0;
     std::string lastError;
@@ -61,6 +65,14 @@ public:
     void start();
     void stop();
 
+    /// 改工作线程数（1..kMaxWorkers）；运行中也可调用
+    ///
+    /// 减少时多出来的线程做完手上的任务就退出，函数等它们退出后返回。
+    void setWorkers(int32_t count);
+
+    /// 当前工作线程数
+    int32_t workers() const;
+
     /// 提交任务；队列满或已停止时写 `error` 并返回空凭据（`future` 无效）
     JobTicket submit(std::string label, std::string model, JobFn fn, std::string& error);
 
@@ -69,7 +81,7 @@ public:
 
     /// 登记状态变更回调（队列内容 / 正在跑的任务 / 模型加载与换出都会触发）
     ///
-    /// 回调在队列工作线程或提交任务的线程上执行，必须很快返回且不要抛异常；
+    /// 回调在工作线程或提交任务的线程上执行，必须很快返回且不要抛异常；
     /// 侧边栏面板用它合并成一次快照推送。只在 [start] 前设置。
     void setChangeHook(std::function<void()> hook);
 
@@ -80,6 +92,9 @@ public:
     QueueState state() const;
 
 private:
+    /// 工作线程的上限：再多也只是抢同一批 CPU 核
+    static constexpr int32_t kMaxWorkers = 64;
+
     struct Job {
         std::string                                  label;
         std::string                                  model;
@@ -89,7 +104,15 @@ private:
         int64_t                                      submittedAtMs = 0;
     };
 
-    void runLoop();
+    struct Worker {
+        std::thread                        thread;
+        std::shared_ptr<std::atomic<bool>> exit; ///< 置位后该线程做完了就退出
+    };
+
+    /// 新建一个工作线程（调用方已持锁）
+    void spawnWorkerLocked();
+
+    void runLoop(std::shared_ptr<std::atomic<bool>> exit);
 
     /// 通知一次状态变更（回调抛异常不向外传播，否则会杀死工作线程）
     void notifyChange();
@@ -101,11 +124,11 @@ private:
     mutable std::mutex        mutex_;
     std::condition_variable   cv_;
     std::deque<Job>           queue_;
-    std::thread               worker_;
+    std::vector<Worker>       workers_;
+    std::vector<std::string>  runningLabels_; ///< 正在执行的任务名
     bool                      running_ = false;
     /// 停止插件时置位，正在执行的任务据此尽快退出
     std::shared_ptr<std::atomic<bool>> stopping_ = std::make_shared<std::atomic<bool>>(false);
-    std::string               current_;
     int64_t                   completed_ = 0;
     int64_t                   failed_    = 0;
     std::string               lastError_;

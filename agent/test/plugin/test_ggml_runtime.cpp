@@ -82,6 +82,11 @@ using agentxx_ggml::ModelLoadMode;
 using agentxx_ggml::ModelPool;
 using agentxx_ggml::ModelSpec;
 using agentxx_ggml::ModelState;
+using agentxx_ggml::OcrModel;
+using agentxx_ggml::OcrRequest;
+using agentxx_ggml::OcrResult;
+using agentxx_ggml::ocrStages;
+using agentxx_ggml::PaddleOcrSpec;
 using agentxx_ggml::PanelHardware;
 using agentxx_ggml::PanelSnapshot;
 using agentxx_ggml::parsePanelSnapshot;
@@ -90,6 +95,8 @@ using agentxx_ggml::mergeTavConfig;
 using agentxx_ggml::panelItemsOf;
 using agentxx_ggml::panelSnapshotJson;
 using agentxx_ggml::QueuePolicy;
+using agentxx_ggml::QueueState;
+using agentxx_ggml::resolveOcrStagePaths;
 using agentxx_ggml::TaskQueue;
 using agentxx_ggml::TavConfig;
 using agentxx_ggml::TavConfigParse;
@@ -106,6 +113,7 @@ struct FakeEngines {
     bool                    gateRelease = false;
     std::atomic<int>        activeLoads{0};
     std::atomic<int>        maxActiveLoads{0};
+    std::vector<std::string> ocrDetModels; ///< 每次 loadOcr 看到的 det 模型路径 (已补全)
 
     struct StubLlm : LlmModel {
         bool generate(
@@ -124,6 +132,17 @@ struct FakeEngines {
             const agentxx_ggml::CancelCheck&,
             std::string&
         ) override {
+            return true;
+        }
+    };
+    struct StubOcr : OcrModel {
+        bool recognize(
+            const OcrRequest&,
+            OcrResult&          result,
+            const agentxx_ggml::CancelCheck&,
+            std::string&
+        ) override {
+            result.ok = true;
             return true;
         }
     };
@@ -153,6 +172,11 @@ struct FakeEngines {
             enterLoad(spec);
             activeLoads.fetch_sub(1);
             return std::make_unique<StubImage>();
+        };
+        set.loadOcr = [this](const ModelSpec& spec, std::string&) -> std::unique_ptr<OcrModel> {
+            std::lock_guard<std::mutex> lock(mutex);
+            ocrDetModels.push_back(spec.ocr.det.model);
+            return std::make_unique<StubOcr>();
         };
         return set;
     }
@@ -368,7 +392,136 @@ void testEstimateModelBytes() {
     spec.estimatedBytes = 5LL * 1024 * 1024;
     XX_TEST_EXPECT_EQ(estimateModelBytes(spec, dir.string()), int64_t{5 * 1024 * 1024});
 
+    // OCR 模型: 各阶段的模型文件大小相加, 缺文件的阶段不计
+    {
+        const fs::path ocrDir = dir / "ocr";
+        fs::create_directories(ocrDir, ec);
+        auto write = [&](const char* name, size_t size) {
+            std::ofstream out(ocrDir / name, std::ios::binary);
+            out.write(std::string(size, 'x').data(), static_cast<std::streamsize>(size));
+        };
+        write("det.gguf", 1024);
+        write("rec.gguf", 2048);
+        ModelSpec ocr;
+        ocr.name             = "ocr";
+        ocr.engine           = EngineKind::PaddleOcr;
+        ocr.kind             = ModelKind::Ocr;
+        ocr.ocr.det.model    = "det.gguf";
+        ocr.ocr.rec.model    = "rec.gguf";
+        ocr.ocr.layout.model = "missing.gguf";
+        XX_TEST_EXPECT_EQ(estimateModelBytes(ocr, ocrDir.string()), int64_t{3072});
+    }
+
     fs::remove_all(dir, ec);
+}
+
+void testOcrConfig() {
+    const TavConfigParse parsed = parseTavConfig(R"({
+        "models": [
+            {"name": "ocr", "engine": "paddle-ocr", "kind": "ocr", "keep_resident": true,
+             "det": {"model": "det.gguf", "limit_side_len": 736, "thresh": 0.3,
+                     "box_thresh": 0.5, "unclip_ratio": 1.6},
+             "rec": {"model": "rec.gguf", "max_width": 1600, "batch_size": 4},
+             "layout": {"model": "layout.gguf", "threshold": 0.42},
+             "cls": {"model": "cls.gguf", "threshold": 0.8},
+             "doc_ori": {"model": "doc_ori.gguf", "threshold": 0.3},
+             "unwarp": {"model": "unwarp.gguf", "max_side": 1200},
+             "table": {"model": "table.gguf"}},
+            {"name": "ocr-plain", "engine": "paddle-ocr", "path": "ignored-dir",
+             "args": {"threads": 6, "bogus": 1},
+             "det": {"model": "d.gguf"}, "rec": {"model": "r.gguf"}, "mystery": 1},
+            {"name": "ocr-incomplete", "engine": "paddle-ocr", "det": {"model": "d.gguf"}}
+        ],
+        "queue": {"workers": 3, "max_parallel": 2}
+    })");
+    XX_TEST_EXPECT_EQ(parsed.config.models.size(), size_t{2});
+    if (parsed.config.models.size() >= 2) {
+        const ModelSpec& ocr = parsed.config.models[0];
+        XX_TEST_EXPECT_TRUE(ocr.engine == EngineKind::PaddleOcr);
+        XX_TEST_EXPECT_TRUE(ocr.kind == ModelKind::Ocr);
+        XX_TEST_EXPECT_TRUE(ocr.keepResident);
+        XX_TEST_EXPECT_EQ(ocr.ocr.det.model, std::string{"det.gguf"});
+        XX_TEST_EXPECT_EQ(ocr.ocr.detLimitSideLen, 736);
+        XX_TEST_EXPECT_TRUE(ocr.ocr.detThresh > 0.29f && ocr.ocr.detThresh < 0.31f);
+        XX_TEST_EXPECT_TRUE(ocr.ocr.detBoxThresh > 0.49f && ocr.ocr.detBoxThresh < 0.51f);
+        XX_TEST_EXPECT_TRUE(ocr.ocr.detUnclipRatio > 1.59f && ocr.ocr.detUnclipRatio < 1.61f);
+        XX_TEST_EXPECT_EQ(ocr.ocr.rec.model, std::string{"rec.gguf"});
+        XX_TEST_EXPECT_EQ(ocr.ocr.recMaxWidth, 1600);
+        XX_TEST_EXPECT_EQ(ocr.ocr.recBatchSize, 4);
+        XX_TEST_EXPECT_EQ(ocr.ocr.layout.model, std::string{"layout.gguf"});
+        XX_TEST_EXPECT_TRUE(ocr.ocr.layoutThreshold > 0.41f && ocr.ocr.layoutThreshold < 0.43f);
+        XX_TEST_EXPECT_EQ(ocr.ocr.cls.model, std::string{"cls.gguf"});
+        XX_TEST_EXPECT_TRUE(ocr.ocr.clsThreshold > 0.79f && ocr.ocr.clsThreshold < 0.81f);
+        XX_TEST_EXPECT_EQ(ocr.ocr.docOri.model, std::string{"doc_ori.gguf"});
+        XX_TEST_EXPECT_TRUE(ocr.ocr.docOriThreshold > 0.29f && ocr.ocr.docOriThreshold < 0.31f);
+        XX_TEST_EXPECT_EQ(ocr.ocr.unwarp.model, std::string{"unwarp.gguf"});
+        XX_TEST_EXPECT_EQ(ocr.ocr.unwarpMaxSide, 1200);
+        XX_TEST_EXPECT_EQ(ocr.ocr.table.model, std::string{"table.gguf"});
+
+        // 只写 det / rec: 其余阶段关闭, 选项用默认值, 顶层 path 被忽略
+        const ModelSpec& plain = parsed.config.models[1];
+        XX_TEST_EXPECT_TRUE(plain.path.empty());
+        XX_TEST_EXPECT_TRUE(plain.kind == ModelKind::Ocr);
+        XX_TEST_EXPECT_EQ(plain.ocr.det.model, std::string{"d.gguf"});
+        XX_TEST_EXPECT_TRUE(plain.ocr.layout.model.empty());
+        XX_TEST_EXPECT_EQ(plain.threads, 6);
+        XX_TEST_EXPECT_EQ(plain.ocr.detLimitSideLen, 960);
+        XX_TEST_EXPECT_EQ(plain.ocr.recMaxWidth, 3200);
+        XX_TEST_EXPECT_EQ(plain.ocr.recBatchSize, 1);
+        XX_TEST_EXPECT_TRUE(plain.ocr.layoutThreshold > 0.49f && plain.ocr.layoutThreshold < 0.51f);
+        XX_TEST_EXPECT_EQ(plain.ocr.unwarpMaxSide, 1600);
+    }
+    bool sawPath = false;
+    bool sawUnknown = false;
+    bool sawBogusArg = false;
+    bool sawMissing = false;
+    bool sawOldWorkers = false;
+    for (const auto& warning : parsed.errors) {
+        if (warning.find("ignores the top-level path") != std::string::npos) {
+            sawPath = true;
+        }
+        if (warning.find("mystery") != std::string::npos) {
+            sawUnknown = true;
+        }
+        if (warning.find("args.bogus") != std::string::npos) {
+            sawBogusArg = true;
+        }
+        if (warning.find("needs det.model and rec.model") != std::string::npos) {
+            sawMissing = true;
+        }
+        if (warning.find("max_parallel") != std::string::npos) {
+            sawOldWorkers = true;
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawPath);
+    XX_TEST_EXPECT_TRUE(sawUnknown);
+    XX_TEST_EXPECT_TRUE(sawBogusArg);
+    XX_TEST_EXPECT_TRUE(sawMissing);
+    XX_TEST_EXPECT_TRUE(sawOldWorkers);
+    XX_TEST_EXPECT_EQ(parsed.config.queue.workers, 3);
+
+    // 阶段表固定顺序; 相对路径按 baseDir 补全, 绝对路径不动, 空阶段保持空
+    namespace fs = std::filesystem;
+    PaddleOcrSpec spec;
+    spec.det.model    = "det.gguf";
+    spec.rec.model    = "sub/rec.gguf";
+    spec.table.model  = (fs::temp_directory_path() / "table.gguf").string();
+    const auto stages = ocrStages(spec);
+    XX_TEST_EXPECT_EQ(stages.size(), size_t{7});
+    if (!stages.empty()) {
+        XX_TEST_EXPECT_EQ(std::string{stages.front().first}, std::string{"det"});
+        XX_TEST_EXPECT_EQ(std::string{stages.back().first}, std::string{"table"});
+    }
+    const std::string absoluteTable = spec.table.model;
+    resolveOcrStagePaths(spec, "base/dir");
+    XX_TEST_EXPECT_TRUE(
+        fs::path(spec.det.model) == (fs::path("base/dir") / "det.gguf").lexically_normal()
+    );
+    XX_TEST_EXPECT_TRUE(
+        fs::path(spec.rec.model) == (fs::path("base/dir") / "sub/rec.gguf").lexically_normal()
+    );
+    XX_TEST_EXPECT_EQ(spec.table.model, absoluteTable);
+    XX_TEST_EXPECT_TRUE(spec.layout.model.empty());
 }
 
 void testModelPoolAcquireAndReplace() {
@@ -603,6 +756,121 @@ void testPanelSnapshotRoundTrip() {
     XX_TEST_EXPECT_TRUE(!panelItemsOf(parsed, false).empty());
 }
 
+void testOcrModelPool() {
+    FakeEngines fake;
+    TavConfig   config;
+    config.memory.ramBudgetBytes = 4LL * 1024 * 1024 * 1024;
+    config.memory.reserveBytes   = 1;
+    ModelSpec spec;
+    spec.name          = "ocr";
+    spec.engine        = EngineKind::PaddleOcr;
+    spec.kind          = ModelKind::Ocr;
+    spec.ocr.det.model = "det.gguf";
+    spec.ocr.rec.model = "rec.gguf";
+    config.models.push_back(spec);
+    ModelPool   pool(config, fake.make(), "base/dir");
+    std::string error;
+
+    // 加载时各阶段路径已按 baseDir 补全, 任务拿到的模型能直接调
+    auto* model = pool.acquire("ocr", error);
+    XX_TEST_EXPECT_TRUE(model != nullptr);
+    if (model == nullptr) {
+        return;
+    }
+    XX_TEST_EXPECT_TRUE(model->ocr != nullptr);
+    if (model->ocr != nullptr) {
+        OcrRequest  request;
+        OcrResult   result;
+        std::string recognizeError;
+        request.imagePath = "sample.png";
+        XX_TEST_EXPECT_TRUE(
+            model->ocr->recognize(request, result, [] { return false; }, recognizeError)
+        );
+        XX_TEST_EXPECT_TRUE(result.ok);
+    }
+    pool.release(model);
+    pool.unloadAll();
+
+    namespace fs = std::filesystem;
+    XX_TEST_EXPECT_EQ(fake.ocrDetModels.size(), size_t{1});
+    if (!fake.ocrDetModels.empty()) {
+        XX_TEST_EXPECT_TRUE(
+            fs::path(fake.ocrDetModels[0]) == (fs::path("base/dir") / "det.gguf").lexically_normal()
+        );
+    }
+}
+
+void testTaskQueueWorkers() {
+    FakeEngines fake;
+    TavConfig   config;
+    config.memory.ramBudgetBytes = 4LL * 1024 * 1024 * 1024;
+    config.memory.reserveBytes   = 1;
+    config.models.push_back(makeLlmSpec("m1"));
+    config.models.push_back(makeLlmSpec("m2"));
+    ModelPool pool(config, fake.make(), "");
+    QueuePolicy policy;
+    policy.workers = 1;
+    TaskQueue queue(pool, policy, agentxx_ggml::LogFn{});
+
+    // 没启动时改线程数只记下数字, start 时按它建线程
+    queue.setWorkers(2);
+    XX_TEST_EXPECT_EQ(queue.workers(), 0);
+    queue.start();
+    XX_TEST_EXPECT_EQ(queue.workers(), 2);
+    XX_TEST_EXPECT_EQ(queue.state().workers, 2);
+
+    // 两个不同模型的任务同时跑起来 (同一模型的任务会排队)
+    std::mutex              mutex;
+    std::condition_variable cv;
+    int                     active    = 0;
+    int                     maxActive = 0;
+    std::atomic<bool>       release{false};
+    auto fn = [&](agentxx_ggml::ResidentModel&, const agentxx_ggml::CancelCheck&, JobOutcome& out) {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++active;
+        maxActive = std::max(maxActive, active);
+        cv.notify_all();
+        cv.wait(lock, [&] { return release.load(std::memory_order_acquire); });
+        --active;
+        out.ok = true;
+    };
+    std::string     error;
+    const JobTicket first  = queue.submit("first", "m1", fn, error);
+    const JobTicket second = queue.submit("second", "m2", fn, error);
+    XX_TEST_EXPECT_TRUE(first.future.valid());
+    XX_TEST_EXPECT_TRUE(second.future.valid());
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        XX_TEST_EXPECT_TRUE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return active == 2; }));
+    }
+    const QueueState runningState = queue.state();
+    XX_TEST_EXPECT_EQ(runningState.busy, 2);
+    XX_TEST_EXPECT_TRUE(runningState.current.find("first") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(runningState.current.find("second") != std::string::npos);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release.store(true, std::memory_order_release);
+    }
+    cv.notify_all();
+    XX_TEST_EXPECT_TRUE(first.future.get().ok);
+    XX_TEST_EXPECT_TRUE(second.future.get().ok);
+    XX_TEST_EXPECT_EQ(maxActive, 2);
+
+    // 运行中增减线程; 状态 JSON 带线程数与正在执行的任务数
+    queue.setWorkers(4);
+    XX_TEST_EXPECT_EQ(queue.workers(), 4);
+    XX_TEST_EXPECT_EQ(queue.state().workers, 4);
+    queue.setWorkers(1);
+    XX_TEST_EXPECT_EQ(queue.workers(), 1);
+    XX_TEST_EXPECT_EQ(queue.state().workers, 1);
+    const std::string json = queue.statusJson();
+    XX_TEST_EXPECT_TRUE(json.find("\"workers\"") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(json.find("\"busy\"") != std::string::npos);
+
+    queue.stop();
+    XX_TEST_EXPECT_EQ(queue.workers(), 0);
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_ggml_runtime_tests() {
@@ -612,9 +880,12 @@ asio::awaitable<TestResult> run_ggml_runtime_tests() {
     testConfigParse();
     testArgTables();
     testEstimateModelBytes();
+    testOcrConfig();
     testModelPoolAcquireAndReplace();
     testModelPoolConcurrentAcquire();
+    testOcrModelPool();
     testTaskQueueWaitRemovesPending();
+    testTaskQueueWorkers();
     testPanelSnapshotRoundTrip();
 
     co_return TestResult{g_ggml_passed, g_ggml_failed};

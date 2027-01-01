@@ -351,6 +351,7 @@ set(AGENTXX_PADDLE_OCR_LOGIC_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr/table_codec.cpp"
 )
 set(AGENTXX_GGML_LOGIC_SOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_capability.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_config.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_panel.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/agentxx_ggml/tav_panel_source.cpp"

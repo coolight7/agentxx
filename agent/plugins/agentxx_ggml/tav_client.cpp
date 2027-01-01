@@ -25,6 +25,13 @@
 
 #include "pluginxx/ui/build.h"
 
+#include "engines/paddle_ocr/ocr_pipeline.h"
+#include "runtime/ggml_env.h"
+#include "runtime/model_pool.h"
+#include "runtime/task_queue.h"
+#include "tav_capability.h"
+#include "tav_capability_register.h"
+#include "tav_config.h"
 #include "tav_panel.h"
 
 #include "utilxx_base/json.h"
@@ -51,6 +58,14 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
     bool hasSnapshot = false;
     /// 上一次交给主程序的面板内容（内容没变就不重复提交）
     std::string renderedJson;
+
+    /// 客户端侧的 OCR 推理：插件参数里配了 ocr 模型才建（薄前端 agentxx_paddle_ocr
+    /// 的 client 入口会调 `plugin.agentxx_ggml.paddle_ocr`，它落在这里）
+    std::unique_ptr<agentxx_ggml::GgmlEnv>           ocrEnv;
+    std::unique_ptr<agentxx_ggml::ModelPool>         ocrPool;
+    std::unique_ptr<agentxx_ggml::TaskQueue>         ocrQueue;
+    std::shared_ptr<agentxx_ggml::TavConfig>         ocrConfig;
+    std::shared_ptr<agentxx_ggml::TavCapabilities>   capabilities;
 
     /// 重画面板（内容没变时跳过）
     ///
@@ -257,10 +272,79 @@ void PLUGINXX_CALL onConnState(const PluginxxStringView* payload, void* ud) {
     }
 }
 
+/// 客户端侧的 OCR 推理：按插件参数建模型池与队列，并登记 `paddle_ocr` / `queue_workers`
+///
+/// 只有参数里配了 `ocr` 模型时才建；没配时不登记能力（调用的结果是能力不存在）。
+asio::awaitable<void> tavClientOcrSetupAsync(TavClientCtx& ctx) {
+    std::string rawArgs = co_await ctx.argsJsonAsync();
+    if (rawArgs.empty()) {
+        co_return;
+    }
+    agentxx_ggml::TavConfigParse parsed = agentxx_ggml::parseTavConfig(rawArgs);
+    for (const auto& warning : parsed.errors) {
+        ctx.log.warn(std::string{"["} + kLogTag + "] " + warning);
+    }
+    bool hasOcr = false;
+    for (const auto& model : parsed.config.models) {
+        if (model.kind == agentxx_ggml::ModelKind::Ocr) {
+            hasOcr = true;
+            break;
+        }
+    }
+    if (!hasOcr) {
+        co_return;
+    }
+
+    const uint32_t hardwareThreads = std::thread::hardware_concurrency();
+    int32_t        threads         = parsed.config.devices.threads;
+    if (threads <= 0) {
+        threads = static_cast<int32_t>(
+            std::max<uint32_t>(1, std::min<uint32_t>(hardwareThreads, 32))
+        );
+    }
+    const std::string prefer = parsed.config.devices.prefer;
+    const std::string device = (prefer.empty() || prefer == "auto") ? std::string{} : prefer;
+
+    ctx.ocrEnv = std::make_unique<agentxx_ggml::GgmlEnv>();
+    agentxx_ggml::LogFn log = [&ctx](std::string_view text) {
+        ctx.log.info(std::string{"["} + kLogTag + "] " + std::string{text});
+    };
+    ctx.ocrEnv->ensureInitialized(log);
+
+    agentxx_ggml::EngineSet engines;
+    engines.loadOcr = [threads, device](
+                          const agentxx_ggml::ModelSpec& spec,
+                          std::string&                   error
+                      ) {
+        const int modelThreads = spec.threads > 0 ? spec.threads : threads;
+        return agentxx_ggml::ocr::loadPaddleOcrModel(spec, device, modelThreads, error);
+    };
+    const std::string dataDir = co_await ctx.dataDirAsync();
+    ctx.ocrConfig              = std::make_shared<agentxx_ggml::TavConfig>(parsed.config);
+    ctx.ocrPool = std::make_unique<agentxx_ggml::ModelPool>(parsed.config, std::move(engines), dataDir);
+    ctx.ocrQueue = std::make_unique<agentxx_ggml::TaskQueue>(
+        *ctx.ocrPool,
+        parsed.config.queue,
+        [&ctx](std::string_view text) {
+            ctx.log.warn(std::string{"["} + kLogTag + "] " + std::string{text});
+        }
+    );
+    ctx.ocrQueue->start();
+    ctx.capabilities = std::make_shared<agentxx_ggml::TavCapabilities>(
+        *ctx.ocrPool,
+        *ctx.ocrQueue,
+        [&ctx]() -> std::shared_ptr<agentxx_ggml::TavConfig> { return ctx.ocrConfig; }
+    );
+    co_await agentxx_ggml::registerTavCapabilitiesAsync(ctx, ctx.capabilities);
+}
+
 /// 注册面板并订阅快照频道（协程形态）
 ///
 /// 没有界面能力（CLI / 精简主程序）时直接返回：面板注册失败不影响 agent 侧功能。
 asio::awaitable<void> tavClientSetupAsync(TavClientCtx& ctx) {
+    // OCR 能力与界面无关：先建模型池与能力，再管面板
+    co_await tavClientOcrSetupAsync(ctx);
+
     const PluginxxHost* host = ctx.host;
     const auto          ui   = ctx.iface.clientUi;
     if (!ui) {
@@ -398,7 +482,18 @@ void tavClientStart(
     });
 }
 
-void tavClientStop(TavClientCtx&, const PluginxxOperatorNotify* notify, PluginxxString*) {
+void tavClientStop(TavClientCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
+    // 先停客户端侧的 OCR 模型池与队列（队列可能正在跑一次推理），再释放模型
+    if (ctx.ocrQueue) {
+        ctx.ocrQueue->stop();
+        ctx.ocrQueue.reset();
+    }
+    if (ctx.ocrPool) {
+        ctx.ocrPool->unloadAll();
+        ctx.ocrPool.reset();
+    }
+    ctx.ocrEnv.reset();
+    ctx.capabilities.reset();
     // 面板注册与事件订阅由主程序在本事务之后统一撤销；本插件没有自管线程/定时器
     if (notify && notify->done) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);

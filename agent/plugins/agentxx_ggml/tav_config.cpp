@@ -21,6 +21,8 @@ std::string_view engineName(EngineKind kind) noexcept {
             return "stable-diffusion-cpp";
         case EngineKind::AudioCpp:
             return "audio-cpp";
+        case EngineKind::PaddleOcr:
+            return "paddle-ocr";
     }
     return "llama-cpp";
 }
@@ -38,6 +40,10 @@ bool parseEngineName(std::string_view text, EngineKind& out) noexcept {
         out = EngineKind::AudioCpp;
         return true;
     }
+    if (text == "paddle-ocr") {
+        out = EngineKind::PaddleOcr;
+        return true;
+    }
     return false;
 }
 
@@ -53,6 +59,8 @@ std::string_view modelKindName(ModelKind kind) noexcept {
             return "asr";
         case ModelKind::Tts:
             return "tts";
+        case ModelKind::Ocr:
+            return "ocr";
     }
     return "text";
 }
@@ -76,6 +84,10 @@ bool parseModelKind(std::string_view text, ModelKind& out) noexcept {
     }
     if (text == "tts" || text == "speak" || text == "voice") {
         out = ModelKind::Tts;
+        return true;
+    }
+    if (text == "ocr") {
+        out = ModelKind::Ocr;
         return true;
     }
     return false;
@@ -668,6 +680,16 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
                 }
                 warnArg(warnings, model.name, key, "is not an audio.cpp parameter");
                 break;
+            case EngineKind::PaddleOcr:
+                // OCR 模型在 args 里只认 threads，其余选项都写在各阶段分段里
+                if (key == "threads") {
+                    if (!setIntValue(value, model.threads)) {
+                        warnArg(warnings, model.name, key, "should be an integer");
+                    }
+                    break;
+                }
+                warnArg(warnings, model.name, key, "is not a paddle-ocr parameter (stages are det / rec / ...)");
+                break;
         }
     }
 }
@@ -687,6 +709,8 @@ void applyEngineDefaults(ModelSpec& model) {
             break;
         case EngineKind::LlamaCpp:
             break;
+        case EngineKind::PaddleOcr:
+            break;
     }
 }
 
@@ -705,10 +729,110 @@ ModelKind inferKind(const ModelSpec& model) {
             return ModelKind::Image;
         case EngineKind::AudioCpp:
             return isTtsTask(model.task) ? ModelKind::Tts : ModelKind::Asr;
+        case EngineKind::PaddleOcr:
+            return ModelKind::Ocr;
         case EngineKind::LlamaCpp:
         default:
             return ModelKind::Text;
     }
+}
+
+/// 读 paddle-ocr 的分段配置：det / rec / layout / cls / doc_ori / unwarp / table
+///
+/// 每段是 `{model: 文件路径, ...}`，选项名按阶段区分；det 与 rec 必须给 model。
+/// 未知的顶层键与段内键都给提示。
+bool parseOcrSpec(
+    const Json&               item,
+    ModelSpec&                model,
+    std::vector<std::string>& warnings,
+    std::string&              error
+) {
+    const std::string& name = model.name;
+    const auto         readStage = [&](std::string_view key, OcrStageConfig& stage) -> const Json* {
+        if (!item.contains(key)) {
+            return nullptr;
+        }
+        const Json& section = item[std::string{key}];
+        if (!section.is_object()) {
+            warnings.push_back("model '" + name + "': " + std::string{key} + " should be an object");
+            return nullptr;
+        }
+        stage.model = strOf(section, "model");
+        return &section;
+    };
+    const auto checkKeys = [&](const Json& section, std::string_view key,
+                               std::initializer_list<std::string_view> known) {
+        for (const auto& [rawKey, value] : section.items()) {
+            const std::string text{rawKey};
+            bool              ok = text == "model";
+            for (const auto allowed : known) {
+                if (text == allowed) {
+                    ok = true;
+                }
+            }
+            if (!ok) {
+                warnings.push_back("model '" + name + "': " + std::string{key} + "." + text
+                                   + " is not a paddle-ocr parameter");
+            }
+        }
+    };
+
+    if (const Json* section = readStage("det", model.ocr.det); section != nullptr) {
+        checkKeys(*section, "det", {"limit_side_len", "thresh", "box_thresh", "unclip_ratio"});
+        model.ocr.detLimitSideLen = static_cast<int32_t>(std::clamp<int64_t>(
+            intOf(*section, "limit_side_len", model.ocr.detLimitSideLen), 32, 8192));
+        model.ocr.detThresh = static_cast<float>(numOf(*section, "thresh", model.ocr.detThresh));
+        model.ocr.detBoxThresh =
+            static_cast<float>(numOf(*section, "box_thresh", model.ocr.detBoxThresh));
+        model.ocr.detUnclipRatio =
+            static_cast<float>(numOf(*section, "unclip_ratio", model.ocr.detUnclipRatio));
+    }
+    if (const Json* section = readStage("rec", model.ocr.rec); section != nullptr) {
+        checkKeys(*section, "rec", {"max_width", "batch_size"});
+        model.ocr.recMaxWidth = static_cast<int32_t>(
+            std::clamp<int64_t>(intOf(*section, "max_width", model.ocr.recMaxWidth), 32, 8192));
+        model.ocr.recBatchSize = static_cast<int32_t>(
+            std::clamp<int64_t>(intOf(*section, "batch_size", model.ocr.recBatchSize), 1, 32));
+    }
+    if (const Json* section = readStage("layout", model.ocr.layout); section != nullptr) {
+        checkKeys(*section, "layout", {"threshold"});
+        model.ocr.layoutThreshold =
+            static_cast<float>(numOf(*section, "threshold", model.ocr.layoutThreshold));
+    }
+    if (const Json* section = readStage("cls", model.ocr.cls); section != nullptr) {
+        checkKeys(*section, "cls", {"threshold"});
+        model.ocr.clsThreshold =
+            static_cast<float>(numOf(*section, "threshold", model.ocr.clsThreshold));
+    }
+    if (const Json* section = readStage("doc_ori", model.ocr.docOri); section != nullptr) {
+        checkKeys(*section, "doc_ori", {"threshold"});
+        model.ocr.docOriThreshold =
+            static_cast<float>(numOf(*section, "threshold", model.ocr.docOriThreshold));
+    }
+    if (const Json* section = readStage("unwarp", model.ocr.unwarp); section != nullptr) {
+        checkKeys(*section, "unwarp", {"max_side"});
+        model.ocr.unwarpMaxSide = static_cast<int32_t>(
+            std::clamp<int64_t>(intOf(*section, "max_side", model.ocr.unwarpMaxSide), 320, 4096));
+    }
+    if (const Json* section = readStage("table", model.ocr.table); section != nullptr) {
+        checkKeys(*section, "table", {});
+    }
+    if (model.ocr.det.model.empty() || model.ocr.rec.model.empty()) {
+        error = "paddle-ocr model '" + name + "' needs det.model and rec.model";
+        return false;
+    }
+    // 顶层只认上面那些键与模型池字段，其余提示
+    for (const auto& [rawKey, value] : item.items()) {
+        const std::string text{rawKey};
+        if (text == "name" || text == "engine" || text == "kind" || text == "keep_resident" ||
+            text == "idle_release_ms" || text == "estimated_mb" || text == "path" ||
+            text == "args" || text == "det" || text == "rec" || text == "layout" ||
+            text == "cls" || text == "doc_ori" || text == "unwarp" || text == "table") {
+            continue;
+        }
+        warnings.push_back("model '" + name + "': " + text + " is not a paddle-ocr parameter");
+    }
+    return true;
 }
 
 /// 解析单条模型配置；失败时写 `error` 并返回 false
@@ -727,20 +851,31 @@ bool parseModel(
         error = "model entry has no name";
         return false;
     }
-    model.path = strOf(item, "path");
-    if (model.path.empty()) {
-        error = "model '" + model.name + "' has no path";
-        return false;
-    }
 
     const std::string engineText = strOf(item, "engine");
     if (engineText.empty()) {
-        error = "model '" + model.name + "' has no engine (llama-cpp / stable-diffusion-cpp / audio-cpp)";
+        error = "model '" + model.name
+                + "' has no engine (llama-cpp / stable-diffusion-cpp / audio-cpp / paddle-ocr)";
         return false;
     }
     if (!parseEngineName(engineText, model.engine)) {
         error = "model '" + model.name + "' has unknown engine '" + engineText
-                + "' (use llama-cpp / stable-diffusion-cpp / audio-cpp)";
+                + "' (use llama-cpp / stable-diffusion-cpp / audio-cpp / paddle-ocr)";
+        return false;
+    }
+
+    model.path = strOf(item, "path");
+    if (model.engine == EngineKind::PaddleOcr) {
+        if (!model.path.empty()) {
+            warnings.push_back("model '" + model.name
+                               + "': paddle-ocr ignores the top-level path, each stage has its own model");
+            model.path.clear();
+        }
+        if (!parseOcrSpec(item, model, warnings, error)) {
+            return false;
+        }
+    } else if (model.path.empty()) {
+        error = "model '" + model.name + "' has no path";
         return false;
     }
 
@@ -814,7 +949,7 @@ void applyMemory(const Json& object, MemoryPolicy& memory, std::vector<std::stri
     memory.allowOverBudget = boolOf(object, "allow_over_budget", memory.allowOverBudget);
 }
 
-void applyQueue(const Json& object, QueuePolicy& queue) {
+void applyQueue(const Json& object, QueuePolicy& queue, std::vector<std::string>& errors) {
     if (!object.is_object()) {
         return;
     }
@@ -825,6 +960,14 @@ void applyQueue(const Json& object, QueuePolicy& queue) {
     const int64_t timeoutMs = intOf(object, "default_timeout_ms", 0);
     if (timeoutMs > 0) {
         queue.defaultTimeoutMs = timeoutMs;
+    }
+    // 工作线程数：1 = 重任务串行；同时只有同一模型的多个任务会互相排队
+    const int64_t workers = intOf(object, "workers", 0);
+    if (workers > 0) {
+        queue.workers = static_cast<int32_t>(std::clamp<int64_t>(workers, 1, 64));
+    }
+    if (object.contains("max_parallel")) {
+        errors.push_back("queue.max_parallel was replaced by queue.workers and is ignored");
     }
 }
 
@@ -957,7 +1100,7 @@ TavConfigParse parseTavConfig(std::string_view json) {
     }
     applyDevices(root.contains("devices") ? root["devices"] : Json{}, parsed.config.devices);
     applyMemory(root.contains("memory") ? root["memory"] : Json{}, parsed.config.memory, parsed.errors);
-    applyQueue(root.contains("queue") ? root["queue"] : Json{}, parsed.config.queue);
+    applyQueue(root.contains("queue") ? root["queue"] : Json{}, parsed.config.queue, parsed.errors);
     parseModels(root, parsed.config.models, parsed.errors);
     return parsed;
 }
@@ -974,7 +1117,7 @@ TavConfigParse mergeTavConfig(const TavConfig& base, std::string_view overrideJs
     }
     applyDevices(root.contains("devices") ? root["devices"] : Json{}, parsed.config.devices);
     applyMemory(root.contains("memory") ? root["memory"] : Json{}, parsed.config.memory, parsed.errors);
-    applyQueue(root.contains("queue") ? root["queue"] : Json{}, parsed.config.queue);
+    applyQueue(root.contains("queue") ? root["queue"] : Json{}, parsed.config.queue, parsed.errors);
 
     if (root.contains("models")) {
         const Json& list = root["models"];
@@ -992,6 +1135,19 @@ int64_t estimateModelBytes(const ModelSpec& spec, std::string_view baseDir) {
         return spec.estimatedBytes;
     }
     namespace fs = std::filesystem;
+    if (spec.engine == EngineKind::PaddleOcr) {
+        // 一个 OCR 模型由多个阶段文件组成：每个启用的阶段都算进去
+        int64_t total = 0;
+        for (const auto& [key, stage] : ocrStages(spec.ocr)) {
+            if (stage->model.empty()) {
+                continue;
+            }
+            ModelSpec file;
+            file.path = stage->model;
+            total += estimateModelBytes(file, baseDir);
+        }
+        return total;
+    }
     std::error_code ec;
     const fs::path  path = pathFromUtf8(resolveModelPath(spec, baseDir));
     if (!fs::exists(path, ec)) {
@@ -1033,6 +1189,31 @@ std::string resolveModelPath(const ModelSpec& spec, std::string_view baseDir) {
         return spec.path;
     }
     return pathToUtf8((pathFromUtf8(baseDir) / path).lexically_normal());
+}
+
+std::vector<std::pair<std::string_view, const OcrStageConfig*>> ocrStages(const PaddleOcrSpec& spec) {
+    return {
+        {"det", &spec.det},
+        {"rec", &spec.rec},
+        {"layout", &spec.layout},
+        {"cls", &spec.cls},
+        {"doc_ori", &spec.docOri},
+        {"unwarp", &spec.unwarp},
+        {"table", &spec.table},
+    };
+}
+
+void resolveOcrStagePaths(PaddleOcrSpec& spec, std::string_view baseDir) {
+    OcrStageConfig* stages[] = {&spec.det,  &spec.rec,   &spec.layout, &spec.cls,
+                                &spec.docOri, &spec.unwarp, &spec.table};
+    for (OcrStageConfig* stage : stages) {
+        if (stage->model.empty()) {
+            continue;
+        }
+        ModelSpec file;
+        file.path    = stage->model;
+        stage->model = resolveModelPath(file, baseDir);
+    }
 }
 
 } // namespace agentxx_ggml

@@ -37,6 +37,10 @@ struct ResidentModel {
     std::unique_ptr<ImageModel> image;
     std::unique_ptr<VideoModel> video;
     std::unique_ptr<AudioModel> audio;
+    std::unique_ptr<OcrModel>   ocr;
+
+    /// 同一个模型的多个任务靠它排队：任务执行期间锁住，结束时放开
+    std::mutex useMutex;
 
     int64_t bytes      = 0; ///< 估算占用
     int64_t loadedAtMs = 0;

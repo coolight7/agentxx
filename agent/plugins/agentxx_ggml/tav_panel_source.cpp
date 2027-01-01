@@ -278,6 +278,25 @@ void appendAudioDetails(std::vector<PanelDetail>& out, const ModelSpec& spec) {
     }
 }
 
+/// paddle-ocr 的参数行：每个启用的阶段一行，再列两级阈值
+void appendOcrDetails(std::vector<PanelDetail>& out, const ModelSpec& spec) {
+    for (const auto& [key, stage] : ocrStages(spec.ocr)) {
+        if (stage->model.empty()) {
+            continue;
+        }
+        addDetail(out, std::string{key} + " 模型", fileNameOf(stage->model));
+    }
+    char text[96];
+    std::snprintf(text, sizeof(text), "%.2f / %.2f / %.2f", static_cast<double>(spec.ocr.detThresh),
+                  static_cast<double>(spec.ocr.detBoxThresh),
+                  static_cast<double>(spec.ocr.detUnclipRatio));
+    addDetail(out, "检测阈值", text);
+    std::snprintf(text, sizeof(text), "%.2f / %.2f / %.2f", static_cast<double>(spec.ocr.layoutThreshold),
+                  static_cast<double>(spec.ocr.clsThreshold),
+                  static_cast<double>(spec.ocr.docOriThreshold));
+    addDetail(out, "版面与方向阈值", text);
+}
+
 std::string stateOf(const ModelState& state) {
     if (state.resident) {
         return "resident";
@@ -368,10 +387,17 @@ PanelSnapshot buildPanelSnapshot(
         }
 
         // 展开后的参数：先文件位置与引擎，再各引擎自己的参数，最后是池里的运行信息
-        addDetail(model.details, "模型文件", fileNameOf(spec.path));
-        addDetail(model.details, "目录", parentOf(spec.path));
-        addDetail(model.details, "引擎", model.engine);
-        addDetail(model.details, "类型", model.kind);
+        if (spec.engine == EngineKind::PaddleOcr) {
+            // OCR 模型的路径按阶段分段，没有共同的模型文件
+            addDetail(model.details, "引擎", model.engine);
+            addDetail(model.details, "类型", model.kind);
+            appendOcrDetails(model.details, spec);
+        } else {
+            addDetail(model.details, "模型文件", fileNameOf(spec.path));
+            addDetail(model.details, "目录", parentOf(spec.path));
+            addDetail(model.details, "引擎", model.engine);
+            addDetail(model.details, "类型", model.kind);
+        }
 
         switch (spec.engine) {
             case EngineKind::LlamaCpp:
@@ -382,6 +408,8 @@ PanelSnapshot buildPanelSnapshot(
                 break;
             case EngineKind::AudioCpp:
                 appendAudioDetails(model.details, spec);
+                break;
+            case EngineKind::PaddleOcr:
                 break;
         }
 

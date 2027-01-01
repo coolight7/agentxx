@@ -11,11 +11,14 @@
 
 #include "engines/audio_engine.h"
 #include "engines/llama_engine.h"
+#include "engines/paddle_ocr/ocr_pipeline.h"
 #include "engines/sd_engine.h"
 #include "runtime/ggml_env.h"
 #include "runtime/model_pool.h"
 #include "runtime/path_util.h"
 #include "runtime/task_queue.h"
+#include "tav_capability.h"
+#include "tav_capability_register.h"
 #include "tav_config.h"
 #include "tav_panel.h"
 #include "tav_panel_source.h"
@@ -61,12 +64,18 @@ struct TavPluginCtx : public PluginBase {
 
     std::unique_ptr<GgmlEnv>     env;
     std::unique_ptr<LlamaEngine> llama;
+#if AGENTXX_GGML_WITH_SD
     std::unique_ptr<SdEngine>    sd;
+#endif
+#if AGENTXX_GGML_WITH_AUDIO
     std::unique_ptr<AudioEngine> audio;
+    bool audioReady = false;
+#endif
     std::unique_ptr<ModelPool>   pool;
     std::unique_ptr<TaskQueue>   queue;
-
-    bool audioReady = false;
+    /// 能力 `paddle_ocr` 查模型用的当前配置（挂载覆盖模型表时换新）
+    std::shared_ptr<TavConfig>       liveConfig;
+    std::shared_ptr<TavCapabilities> capabilities;
 
     /* ---------- 侧边栏「本地推理」栏 ---------- */
 
@@ -277,6 +286,7 @@ void publishPanelSnapshot(TavPluginCtx& ctx) {
             }
         }
     }
+#if AGENTXX_GGML_WITH_AUDIO
     if (ctx.audio) {
         for (const auto& device : ctx.audio->devices()) {
             const bool known = std::any_of(
@@ -295,6 +305,7 @@ void publishPanelSnapshot(TavPluginCtx& ctx) {
             }
         }
     }
+#endif
     // 名字最后再取：同一个后端与序号可能来自 ggml，也可能来自 audiocpp
     if (!hardware.backend.empty()) {
         for (const auto& option : hardware.options) {
@@ -424,10 +435,12 @@ void PLUGINXX_CALL onDeviceControlEvent(const PluginxxStringView* payload, void*
 
         if (model.empty()) {
             // 插件级默认值：所有没写死 backend / device 的模型都跟着变
+#if AGENTXX_GGML_WITH_AUDIO
             if (ctx->audio) {
                 // 先换默认值，再卸空闲实例：中间若刚好要加载，也会用到新设备
                 ctx->audio->setDefaultDevice(backend, device);
             }
+#endif
             size_t affected = 0;
             {
                 std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -567,12 +580,14 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     }
     const std::string prefer  = parsed.config.devices.prefer;
     const std::string backend = (prefer.empty() || prefer == "auto") ? std::string{} : prefer;
+#if AGENTXX_GGML_WITH_AUDIO
     // audio-cpp 的后端：devices.backend 优先，其次 devices.prefer；都空/auto 用 best
     std::string audioBackend = parsed.config.devices.backend;
     if (audioBackend.empty()) {
         audioBackend = (prefer.empty() || prefer == "auto") ? "best" : prefer;
     }
     const int32_t audioDevice = parsed.config.devices.device;
+#endif
 
     {
         std::lock_guard<std::mutex> lock(ctx.mutex);
@@ -587,7 +602,10 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     ctx.env->ensureInitialized(log);
 
     ctx.llama = std::make_unique<LlamaEngine>(threads, log);
-    ctx.sd    = std::make_unique<SdEngine>(threads, backend, log);
+#if AGENTXX_GGML_WITH_SD
+    ctx.sd = std::make_unique<SdEngine>(threads, backend, log);
+#endif
+#if AGENTXX_GGML_WITH_AUDIO
     ctx.audio = std::make_unique<AudioEngine>(audioBackend, audioDevice, threads, log);
     std::string audioError;
     if (!ctx.audio->initialize(audioError)) {
@@ -599,22 +617,33 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     } else {
         ctx.audioReady = true;
     }
+#endif
 
     EngineSet engines;
     engines.loadLlm = [&ctx](const ModelSpec& spec, std::string& error) {
         return ctx.llama->load(spec, error);
     };
+#if AGENTXX_GGML_WITH_SD
     engines.loadImage = [&ctx](const ModelSpec& spec, std::string& error) {
         return ctx.sd->load(spec, error);
     };
     engines.loadVideo = [&ctx](const ModelSpec& spec, std::string& error) {
         return ctx.sd->loadVideo(spec, error);
     };
+#endif
+#if AGENTXX_GGML_WITH_AUDIO
     if (ctx.audio) {
         engines.loadAudio = [&ctx](const ModelSpec& spec, std::string& error) {
             return ctx.audio->load(spec, error);
         };
     }
+#endif
+    // OCR：设备用 devices.prefer（auto / 空 = 优先 GPU），线程数优先用模型条目自己的
+    const std::string ocrDevice = (prefer.empty() || prefer == "auto") ? std::string{} : prefer;
+    engines.loadOcr = [threads, ocrDevice](const ModelSpec& spec, std::string& error) {
+        const int modelThreads = spec.threads > 0 ? spec.threads : threads;
+        return ocr::loadPaddleOcrModel(spec, ocrDevice, modelThreads, error);
+    };
 
     const TavConfig& config = parsed.config;
     ctx.pool = std::make_unique<ModelPool>(config, std::move(engines), ctx.dataDir);
@@ -631,6 +660,21 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     ctx.queue->setChangeHook([&ctx] { markPanelDirty(ctx); });
     ctx.queue->start();
 
+    // 能力：paddle_ocr（薄前端 agentxx_paddle_ocr 经它调推理）与 queue_workers
+    {
+        std::lock_guard<std::mutex> lock(ctx.mutex);
+        ctx.liveConfig = std::make_shared<TavConfig>(parsed.config);
+    }
+    ctx.capabilities = std::make_shared<TavCapabilities>(
+        *ctx.pool,
+        *ctx.queue,
+        [&ctx]() -> std::shared_ptr<TavConfig> {
+            std::lock_guard<std::mutex> lock(ctx.mutex);
+            return ctx.liveConfig;
+        }
+    );
+    co_await registerTavCapabilitiesAsync(ctx, ctx.capabilities);
+
     std::string summary = "started: models=";
     summary += std::to_string(config.models.size());
     summary += ", budget=";
@@ -645,12 +689,20 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     summary += ", threads=" + std::to_string(threads);
     summary += ", devices=" + ctx.env->summary();
     summary += ", llama=" + LlamaEngine::version();
+#if AGENTXX_GGML_WITH_SD
     summary += ", sd=" + SdEngine::version();
+#else
+    summary += ", sd=disabled";
+#endif
+#if AGENTXX_GGML_WITH_AUDIO
     if (ctx.audio) {
         summary += ", audio=" + AudioEngine::version();
     } else {
         summary += ", audio=unavailable";
     }
+#else
+    summary += ", audio=disabled";
+#endif
     ctx.log.info(std::string{kPluginName} + ": " + summary);
     if (config.models.empty()) {
         ctx.log.warn(
@@ -689,8 +741,16 @@ asio::awaitable<void> mountSetupAsync(
                 utilxx_base::Json root = utilxx_base::Json::object();
                 root["plugin"] = std::string{kPluginName};
                 root["llama_version"] = LlamaEngine::version();
-                root["sd_version"]    = SdEngine::version();
+#if AGENTXX_GGML_WITH_SD
+                root["sd_version"] = SdEngine::version();
+#else
+                root["sd_version"] = "disabled";
+#endif
+#if AGENTXX_GGML_WITH_AUDIO
                 root["audio_version"] = c.audio ? AudioEngine::version() : "unavailable";
+#else
+                root["audio_version"] = "disabled";
+#endif
                 root["devices"]       = c.env ? c.env->summary() : "not initialized";
                 if (c.pool) {
                     root["models"] = utilxx_base::Json::parse(c.pool->statusJson());
@@ -799,6 +859,7 @@ asio::awaitable<void> mountSetupAsync(
         );
     }
 
+#if AGENTXX_GGML_WITH_SD
     // ---- 图片生成 ----
     {
         auto schema = (co_await schemaOfAsync(ctx, kToolImage))
@@ -986,6 +1047,9 @@ asio::awaitable<void> mountSetupAsync(
         co_await registerWritePathPermissionAsync(ctx, agentRef, kToolVideo, "output_path");
     }
 
+#endif
+
+#if AGENTXX_GGML_WITH_AUDIO
     // ---- 语音识别 ----
     {
         auto schema = (co_await schemaOfAsync(ctx, kToolAsr))
@@ -1133,6 +1197,7 @@ asio::awaitable<void> mountSetupAsync(
         co_await registerWritePathPermissionAsync(ctx, agentRef, kToolTts, "output_path");
         co_await registerReadPathPermissionAsync(ctx, agentRef, kToolTts, "voice_ref");
     }
+#endif
 
     co_return;
 }
@@ -1210,6 +1275,8 @@ void* mountEntry(
                     *existing = model;
                 }
             }
+            // 能力 paddle_ocr 也跟着这份配置走
+            ctx.liveConfig = config;
         }
         markPanelDirty(ctx);
     }
@@ -1254,8 +1321,12 @@ void stopEntry(TavPluginCtx& ctx, const PluginxxOperatorNotify* notify, Pluginxx
         ctx.pool->unloadAll();
         ctx.pool.reset();
     }
-    ctx.audio.reset();
+#if AGENTXX_GGML_WITH_SD
     ctx.sd.reset();
+#endif
+#if AGENTXX_GGML_WITH_AUDIO
+    ctx.audio.reset();
+#endif
     ctx.llama.reset();
     ctx.env.reset();
     if (notify) {
@@ -1265,14 +1336,37 @@ void stopEntry(TavPluginCtx& ctx, const PluginxxOperatorNotify* notify, Pluginxx
 
 } // namespace
 
+/// 插件描述：按编进来的引擎写工具名（移动端只编 llama.cpp 与 OCR）
+#if AGENTXX_GGML_WITH_SD && AGENTXX_GGML_WITH_AUDIO
+constexpr std::string_view kPluginDescription =
+    "Local text / audio / image / video inference: llama.cpp (text), audio.cpp (ASR/TTS), "
+    "stable-diffusion.cpp (images and video), paddle-ocr (OCR), one shared model pool and task queue "
+    "(tools ggml_status, llm_generate, image_generate, video_generate, audio_transcribe, audio_speak; "
+    "capabilities paddle_ocr, queue_workers); client side adds a sidebar panel listing each model's state";
+#elif AGENTXX_GGML_WITH_SD
+constexpr std::string_view kPluginDescription =
+    "Local text and image inference: llama.cpp (text), stable-diffusion.cpp (images and video), "
+    "paddle-ocr (OCR), one shared model pool and task queue "
+    "(tools ggml_status, llm_generate, image_generate, video_generate; "
+    "capabilities paddle_ocr, queue_workers); client side adds a sidebar panel listing each model's state";
+#elif AGENTXX_GGML_WITH_AUDIO
+constexpr std::string_view kPluginDescription =
+    "Local text and speech inference: llama.cpp (text), audio.cpp (ASR/TTS), paddle-ocr (OCR), "
+    "one shared model pool and task queue "
+    "(tools ggml_status, llm_generate, audio_transcribe, audio_speak; "
+    "capabilities paddle_ocr, queue_workers); client side adds a sidebar panel listing each model's state";
+#else
+constexpr std::string_view kPluginDescription =
+    "Local text and OCR inference: llama.cpp (text), paddle-ocr (OCR), "
+    "one shared model pool and task queue (tools ggml_status, llm_generate; "
+    "capabilities paddle_ocr, queue_workers); client side adds a sidebar panel listing each model's state";
+#endif
+
 AGENTXX_AGENT_PLUGIN_EXPORT(
     TavPluginCtx,
     "agentxx_ggml",
     "0.3.0",
-    "Local text / audio / image / video inference: llama.cpp (text), audio.cpp (ASR/TTS), "
-    "stable-diffusion.cpp (images and video), one shared model pool and task queue "
-    "(tools ggml_status, llm_generate, image_generate, video_generate, audio_transcribe, audio_speak); "
-    "client side adds a sidebar panel listing each model's state",
+    kPluginDescription,
     startEntry,
     stopEntry,
     mountEntry,

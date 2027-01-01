@@ -1,4 +1,4 @@
-# agentxx_ggml —— 本地文本 / 音频 / 图像 / 视频推理插件
+# agentxx_ggml —— 本地文本 / 音频 / 图像 / 视频 / 文字识别推理插件
 #
 # 三个上游项目：
 #   - llama.cpp              文本生成，静态链接进插件，是插件里唯一一份 llama 的 ggml
@@ -19,9 +19,22 @@ if (_AGENTXX_ADD_AS_BUILTIN)
 endif ()
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/plugin_platform_support.cmake")
-agentxx_plugin_platform_gate(${PLUGIN_NAME} _AGENTXX_PLATFORM_OK windows linux macos)
+agentxx_plugin_platform_gate(${PLUGIN_NAME} _AGENTXX_PLATFORM_OK windows linux macos android ios)
 if (NOT _AGENTXX_PLATFORM_OK)
   return()
+endif ()
+
+# 移动端 (Android / iOS) 只编 llama.cpp (带 ggml、gguf) 与 OCR 引擎:
+# sd.cpp / audio.cpp 两个外部工程默认不在移动端构建, 需要时在命令行显式打开
+if (XX_IS_ANDROID_D OR XX_IS_IOS_D)
+  set(_GGML_MOBILE ON)
+else ()
+  set(_GGML_MOBILE OFF)
+endif ()
+if (_GGML_MOBILE)
+  set(_GGML_DESKTOP_ENGINES_DEFAULT OFF)
+else ()
+  set(_GGML_DESKTOP_ENGINES_DEFAULT ON)
 endif ()
 
 # ===== 子模块检查 =====
@@ -29,20 +42,29 @@ set(_GGML_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(_GGML_LLAMA_DIR "${_GGML_DIR}/third_party/llama.cpp")
 set(_GGML_SD_DIR "${_GGML_DIR}/third_party/stable-diffusion.cpp")
 set(_GGML_AUDIO_DIR "${_GGML_DIR}/third_party/audio.cpp")
-foreach (_dir IN ITEMS "${_GGML_LLAMA_DIR}" "${_GGML_SD_DIR}" "${_GGML_AUDIO_DIR}")
-  if (NOT EXISTS "${_dir}/CMakeLists.txt")
-    message(STATUS "[${PLUGIN_NAME}] submodule sources not found under ${_dir}; plugin skipped. "
-                   "Run: git submodule update --init --recursive")
-    return()
-  endif ()
-endforeach ()
+# llama.cpp 提供 ggml / gguf，任何平台都要
+if (NOT EXISTS "${_GGML_LLAMA_DIR}/CMakeLists.txt")
+  message(STATUS "[${PLUGIN_NAME}] submodule sources not found under ${_GGML_LLAMA_DIR}; plugin skipped. "
+                 "Run: git submodule update --init --recursive")
+  return()
+endif ()
 
 # ===== 构建选项 =====
-option(AGENTXX_GGML_AUDIO "Build audio.cpp and enable speech tools" ON)
+option(AGENTXX_GGML_AUDIO "Build audio.cpp and enable speech tools" ${_GGML_DESKTOP_ENGINES_DEFAULT})
+option(AGENTXX_GGML_SD "Build stable-diffusion.cpp and enable image / video tools" ${_GGML_DESKTOP_ENGINES_DEFAULT})
 option(AGENTXX_GGML_VULKAN "Build ggml with the Vulkan backend (needs a Vulkan SDK)" ON)
 option(AGENTXX_GGML_METAL "Build ggml with the Metal backend" OFF)
 option(AGENTXX_GGML_OPENMP "Build ggml CPU code with OpenMP" OFF)
 option(AGENTXX_GGML_NATIVE_CPU "Build ggml CPU kernels with native ISA flags" OFF)
+# 两个外部工程只在对应子模块存在时才编（移动端默认关，也不要求先拉这两个子模块）
+if (AGENTXX_GGML_SD AND NOT EXISTS "${_GGML_SD_DIR}/CMakeLists.txt")
+  message(STATUS "[${PLUGIN_NAME}] stable-diffusion.cpp submodule missing under ${_GGML_SD_DIR}; AGENTXX_GGML_SD turned off")
+  set(AGENTXX_GGML_SD OFF)
+endif ()
+if (AGENTXX_GGML_AUDIO AND NOT EXISTS "${_GGML_AUDIO_DIR}/CMakeLists.txt")
+  message(STATUS "[${PLUGIN_NAME}] audio.cpp submodule missing under ${_GGML_AUDIO_DIR}; AGENTXX_GGML_AUDIO turned off")
+  set(AGENTXX_GGML_AUDIO OFF)
+endif ()
 # audio.cpp 的模型族在编译期挑，运行时换不了：配置里 args.family 写了没编进来的名字，
 # 加载模型时只会报 unsupported family。
 #   all      = 编译 audio.cpp 的全部模型族，AUDIOCPP_MODEL_SET=full，体积与编译时间都大；
@@ -105,6 +127,10 @@ add_subdirectory("${_GGML_LLAMA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp" EX
 # 用 llama.cpp 的 ggml，即 SD_USE_UPSTREAM_GGML=ON，会被上游拒绝加载 INT8 convrot 权重与
 # F8 GGUF，也不注册这些算子，模型支持就不全；两套 ggml 的符号也不能放进同一个动态库。
 # 因此和 audio.cpp 一样在自己的构建目录里单独配置，产出 stable-diffusion 动态库。
+# 关掉 AGENTXX_GGML_SD 时不构建它，也不注册图片 / 视频工具（移动端默认关闭）。
+set(_GGML_SD_LINK "")
+set(_GGML_SD_RUNTIME "")
+if (AGENTXX_GGML_SD)
 set(AGENTXX_GGML_SD_BUILD_DIR
     "${_GGML_BUILD_ROOT}/ggml-sd"
     CACHE PATH "stable-diffusion.cpp (sdapi) build directory")
@@ -176,6 +202,7 @@ ExternalProject_Add(${PLUGIN_NAME}_sdcpp
   BUILD_ALWAYS OFF
   EXCLUDE_FROM_ALL OFF
 )
+endif ()
 
 # ===== audio.cpp，独立动态库 =====
 # 它自带的 ggml 有额外类型与图切分接口，与 llama.cpp 的 ggml 不能共用符号空间，
@@ -189,6 +216,7 @@ set(AGENTXX_GGML_AUDIO_BUILD_DIR
 set(_GGML_AUDIO_BUILD "${AGENTXX_GGML_AUDIO_BUILD_DIR}")
 set(_GGML_AUDIO_LINK "")
 set(_GGML_AUDIO_RUNTIME "")
+include(ExternalProject)
 if (AGENTXX_GGML_AUDIO)
   if (CMAKE_CONFIGURATION_TYPES)
     set(_GGML_AUDIO_CONFIG_DIR "/$<CONFIG>")
@@ -246,15 +274,53 @@ endif ()
 # ===== 插件目标 =====
 # 纯逻辑源文件 (tav_config / tav_panel / tav_panel_source / model_pool / task_queue)
 # 在 plugins/CMakeLists.txt 里编成 agentxx_ggml_logic; 这里只列引擎与运行时实现.
+set(_GGML_OCR_SOURCES
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_program.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_graph.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_hostops.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_image.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_table_codec.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_orient_model.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_unwarp_model.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_layout_model.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_table_model.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_ppocr.cpp
+  ${_GGML_DIR}/engines/paddle_ocr/ocr_pipeline.cpp
+)
+
+# sd / audio 两个引擎只在对应外部工程打开时编进去（移动端默认关闭）
+set(_GGML_ENGINE_SOURCES
+  ${_GGML_DIR}/engines/llama_engine.cpp
+  ${_GGML_OCR_SOURCES}
+)
+if (AGENTXX_GGML_SD)
+  list(APPEND _GGML_ENGINE_SOURCES ${_GGML_DIR}/engines/sd_engine.cpp)
+endif ()
+if (AGENTXX_GGML_AUDIO)
+  list(APPEND _GGML_ENGINE_SOURCES ${_GGML_DIR}/engines/audio_engine.cpp)
+endif ()
+
+# 代码里用这两个宏判断哪些引擎编进来了
+function(agentxx_ggml_engine_definitions target)
+  if (AGENTXX_GGML_SD)
+    target_compile_definitions(${target} PRIVATE AGENTXX_GGML_WITH_SD=1)
+  else ()
+    target_compile_definitions(${target} PRIVATE AGENTXX_GGML_WITH_SD=0)
+  endif ()
+  if (AGENTXX_GGML_AUDIO)
+    target_compile_definitions(${target} PRIVATE AGENTXX_GGML_WITH_AUDIO=1)
+  else ()
+    target_compile_definitions(${target} PRIVATE AGENTXX_GGML_WITH_AUDIO=0)
+  endif ()
+endfunction()
+
 set(_GGML_SOURCES
   ${_GGML_DIR}/agentxx_ggml.cpp
   ${_GGML_DIR}/tav_client.cpp
   ${_GGML_DIR}/runtime/ggml_env.cpp
   ${_GGML_DIR}/runtime/ggml_log.cpp
   ${_GGML_DIR}/runtime/stb_write_impl.cpp
-  ${_GGML_DIR}/engines/llama_engine.cpp
-  ${_GGML_DIR}/engines/sd_engine.cpp
-  ${_GGML_DIR}/engines/audio_engine.cpp
+  ${_GGML_ENGINE_SOURCES}
 )
 
 add_library(${PLUGIN_NAME} SHARED ${_GGML_SOURCES})
@@ -276,10 +342,13 @@ endif ()
 target_link_libraries(${PLUGIN_NAME} PRIVATE
   agentxx_ggml_logic
   llama
-  "${_GGML_SD_LINK}"
   cxx_utilxx_base_static
 )
-add_dependencies(${PLUGIN_NAME} ${PLUGIN_NAME}_sdcpp)
+if (AGENTXX_GGML_SD)
+  target_link_libraries(${PLUGIN_NAME} PRIVATE "${_GGML_SD_LINK}")
+  add_dependencies(${PLUGIN_NAME} ${PLUGIN_NAME}_sdcpp)
+endif ()
+agentxx_ggml_engine_definitions(${PLUGIN_NAME})
 
 if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_LINK)
   target_link_libraries(${PLUGIN_NAME} PRIVATE "${_GGML_AUDIO_LINK}")
@@ -305,14 +374,14 @@ endforeach()
 # ===== 自检程序 =====
 # 不进默认构建：它只调用引擎适配器，用来在没有主程序的情况下确认链接与推理流程。
 #   cmake --build <build> --target agentxx_ggml_selftest
+# 它把图片 / 视频 / 语音 / OCR 都走一遍，因此需要 sd.cpp 与 audio.cpp 两个引擎都在（桌面默认）。
+if (AGENTXX_GGML_SD AND AGENTXX_GGML_AUDIO)
 add_executable(${PLUGIN_NAME}_selftest EXCLUDE_FROM_ALL
   ${_GGML_DIR}/selftest.cpp
   ${_GGML_DIR}/runtime/ggml_env.cpp
   ${_GGML_DIR}/runtime/ggml_log.cpp
   ${_GGML_DIR}/runtime/stb_write_impl.cpp
-  ${_GGML_DIR}/engines/llama_engine.cpp
-  ${_GGML_DIR}/engines/sd_engine.cpp
-  ${_GGML_DIR}/engines/audio_engine.cpp
+  ${_GGML_ENGINE_SOURCES}
 )
 target_include_directories(${PLUGIN_NAME}_selftest PRIVATE
   "${_GGML_DIR}"
@@ -335,6 +404,7 @@ target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE
   cxx_pluginxx_ui_static
 )
 add_dependencies(${PLUGIN_NAME}_selftest ${PLUGIN_NAME}_sdcpp)
+agentxx_ggml_engine_definitions(${PLUGIN_NAME}_selftest)
 if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_LINK)
   target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE "${_GGML_AUDIO_LINK}")
   add_dependencies(${PLUGIN_NAME}_selftest ${PLUGIN_NAME}_audiocpp)
@@ -358,6 +428,9 @@ foreach (_config DEBUG RELEASE MINSIZEREL RELWITHDEBINFO)
     RUNTIME_OUTPUT_DIRECTORY_${_config} "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
   )
 endforeach()
+else ()
+  message(STATUS "[${PLUGIN_NAME}] selftest 需要 AGENTXX_GGML_SD 与 AGENTXX_GGML_AUDIO，未创建自检目标")
+endif ()
 
 # plugin.yaml 与 audio 运行库放到插件目录旁边
 add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
@@ -382,8 +455,10 @@ if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_RUNTIME)
     COMMENT "Copy audio.cpp bundled VAD models next to ${PLUGIN_NAME}")
 endif ()
 # sd.cpp 自己那份 ggml 放在它的动态库里，和 audiocpp 一样跟着插件目录走
-add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${_GGML_SD_RUNTIME}"
-    "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
-  COMMENT "Copy stable-diffusion runtime next to ${PLUGIN_NAME}")
+if (AGENTXX_GGML_SD)
+  add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_GGML_SD_RUNTIME}"
+      "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
+    COMMENT "Copy stable-diffusion runtime next to ${PLUGIN_NAME}")
+endif ()

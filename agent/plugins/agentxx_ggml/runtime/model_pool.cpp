@@ -135,6 +135,16 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(
                 return nullptr;
             }
             break;
+        case EngineKind::PaddleOcr:
+            if (!engines_.loadOcr) {
+                error = "paddle-ocr engine is not available";
+                return nullptr;
+            }
+            model->ocr = engines_.loadOcr(resolved, error);
+            if (!model->ocr) {
+                return nullptr;
+            }
+            break;
         default:
             error = "unknown engine for model '" + spec.name + "'";
             return nullptr;
@@ -364,6 +374,9 @@ ResidentModel* ModelPool::acquire(std::string_view name, std::string& error) {
         // 这一步要查其它条目，所以就在持锁时做
         ModelSpec resolved = entry->spec;
         resolved.path      = resolveModelPath(entry->spec, baseDir_);
+        if (resolved.engine == EngineKind::PaddleOcr) {
+            resolveOcrStagePaths(resolved.ocr, baseDir_);
+        }
         if (!resolveReferencesLocked(*entry, resolved, error)) {
             entry->error = error;
             return nullptr;

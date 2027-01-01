@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace agentxx_ggml {
@@ -24,12 +25,13 @@ enum class EngineKind {
     LlamaCpp,           ///< llama.cpp：文本生成
     StableDiffusionCpp, ///< stable-diffusion.cpp：图片、视频
     AudioCpp,           ///< audio.cpp：语音识别、语音合成
+    PaddleOcr,          ///< paddle-ocr：OCR 的检测、识别、版面等阶段
 };
 
-/// 引擎名的稳定写法（配置与状态输出共用）：llama-cpp / stable-diffusion-cpp / audio-cpp
+/// 引擎名的稳定写法（配置与状态输出共用）：llama-cpp / stable-diffusion-cpp / audio-cpp / paddle-ocr
 std::string_view engineName(EngineKind kind) noexcept;
 
-/// 解析引擎名；只接受 llama-cpp / stable-diffusion-cpp / audio-cpp
+/// 解析引擎名；只接受配置里出现过的几个名字
 bool parseEngineName(std::string_view text, EngineKind& out) noexcept;
 
 /// 模型种类：决定工具把它当成哪一类任务
@@ -39,6 +41,7 @@ enum class ModelKind {
     Video, ///< 视频生成
     Asr,   ///< 语音转文字
     Tts,   ///< 文字转语音
+    Ocr,   ///< 图片文字识别
 };
 
 std::string_view modelKindName(ModelKind kind) noexcept;
@@ -54,10 +57,40 @@ enum class ModelLoadMode {
     None,      ///< --no-mmap
 };
 
+/// paddle-ocr 的一个阶段：模型文件，空表示这一段不启用
+struct OcrStageConfig {
+    std::string model;
+};
+
+/// paddle-ocr 的分段配置
+///
+/// 每个阶段在自己的小段里写 `model` 与选项，例如
+/// `det: {model: det.gguf, limit_side_len: 960}`；没有 `path` 这个总路径。
+struct PaddleOcrSpec {
+    OcrStageConfig det;    ///< 文本检测（必填）
+    OcrStageConfig rec;    ///< 文本识别（必填）
+    OcrStageConfig layout; ///< 版面检测
+    OcrStageConfig cls;    ///< 文本行方向（0 / 180 度）
+    OcrStageConfig docOri; ///< 整页方向（0 / 90 / 180 / 270 度），配置键 doc_ori
+    OcrStageConfig unwarp; ///< 文档去扭曲
+    OcrStageConfig table;  ///< 表格结构
+
+    int32_t detLimitSideLen = 960;  ///< 检测前把长边缩到这个长度以内
+    float   detThresh       = 0.2f; ///< 检测概率图二值化阈值
+    float   detBoxThresh    = 0.45f; ///< 文本框平均概率阈值
+    float   detUnclipRatio  = 1.4f; ///< 文本框外扩比例
+    int32_t recMaxWidth     = 3200; ///< 识别输入宽度上限
+    int32_t recBatchSize    = 1;    ///< 一次识别多少行
+    float   layoutThreshold = 0.5f; ///< 区域分数阈值
+    float   clsThreshold    = 0.9f; ///< 文本行方向置信度下限
+    float   docOriThreshold = 0.0f; ///< 整页方向置信度下限
+    int32_t unwarpMaxSide   = 1600; ///< 去扭曲前把长边缩到这个值以内
+};
+
 /// 一条模型配置
 ///
-/// `engine` / `path` 必填，其余参数都放在配置的 `args` 里，键名与上游命令行一致；
-/// 结构体里的字段就是解析结果。
+/// `engine` / `path` 必填（paddle-ocr 例外：各阶段的模型路径写在分段里），
+/// 其余参数都放在配置的 `args` 里，键名与上游命令行一致；结构体里的字段就是解析结果。
 struct ModelSpec {
     std::string name; ///< 唯一名，工具用 `model` 参数指定
     EngineKind  engine{EngineKind::LlamaCpp};
@@ -99,6 +132,9 @@ struct ModelSpec {
     std::string voiceId;          ///< --voice-id；内置声音名
     std::string voiceRef;         ///< --voice-ref；参考音频
 
+    // ---- paddle-ocr（各阶段的模型文件与阈值）----
+    PaddleOcrSpec ocr;
+
     // ---- 模型池 ----
     bool    keepResident   = false; ///< 常驻，不参与换出
     int64_t idleReleaseMs  = -1;    ///< 空闲多久释放；负数 = 用全局值
@@ -133,7 +169,7 @@ struct MemoryPolicy {
 struct QueuePolicy {
     int32_t maxPending       = 4;      ///< 等待中的任务上限
     int64_t defaultTimeoutMs = 600000; ///< 工具等待结果的默认上限
-    int32_t maxParallel      = 1;      ///< 同时执行的重任务数，第一阶段固定为 1
+    int32_t workers          = 1;      ///< 同时执行任务的工作线程数；1 = 重任务串行
 };
 
 /// 配置里能写的一个“后端 + 设备”组合
@@ -201,5 +237,11 @@ int64_t estimateModelBytes(const ModelSpec& spec, std::string_view baseDir = {})
 
 /// 把模型路径按 `baseDir` 补全（相对路径才处理）
 std::string resolveModelPath(const ModelSpec& spec, std::string_view baseDir);
+
+/// paddle-ocr 的各个阶段：配置键名与对应的模型段（顺序固定）
+std::vector<std::pair<std::string_view, const OcrStageConfig*>> ocrStages(const PaddleOcrSpec& spec);
+
+/// 把各阶段的模型路径按 `baseDir` 补全（相对路径才处理）
+void resolveOcrStagePaths(PaddleOcrSpec& spec, std::string_view baseDir);
 
 } // namespace agentxx_ggml

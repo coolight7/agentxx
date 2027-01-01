@@ -2,6 +2,7 @@
 
 #include "utilxx_base/json.h"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -17,10 +18,25 @@ int64_t nowMs() {
 } // namespace
 
 TaskQueue::TaskQueue(ModelPool& pool, QueuePolicy policy, LogFn log)
-    : pool_(pool), policy_(policy), log_(std::move(log)) {}
+    : pool_(pool), policy_(policy), log_(std::move(log)) {
+    if (policy_.workers < 1) {
+        policy_.workers = 1;
+    }
+    if (policy_.workers > kMaxWorkers) {
+        policy_.workers = kMaxWorkers;
+    }
+}
 
 TaskQueue::~TaskQueue() {
     stop();
+}
+
+void TaskQueue::spawnWorkerLocked() {
+    auto exit = std::make_shared<std::atomic<bool>>(false);
+    Worker worker;
+    worker.exit   = exit;
+    worker.thread = std::thread([this, exit] { runLoop(exit); });
+    workers_.push_back(std::move(worker));
 }
 
 void TaskQueue::start() {
@@ -30,23 +46,31 @@ void TaskQueue::start() {
     }
     stopping_->store(false);
     running_ = true;
-    worker_  = std::thread([this] { runLoop(); });
+    const int32_t count = std::max<int32_t>(1, std::min<int32_t>(policy_.workers, kMaxWorkers));
+    while (static_cast<int32_t>(workers_.size()) < count) {
+        spawnWorkerLocked();
+    }
 }
 
 void TaskQueue::stop() {
+    std::vector<Worker> workers;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_) {
+        if (!running_ && workers_.empty()) {
             return;
         }
         running_ = false;
         if (stopping_) {
             stopping_->store(true);
         }
+        workers = std::move(workers_);
+        workers_.clear();
     }
     cv_.notify_all();
-    if (worker_.joinable()) {
-        worker_.join();
+    for (auto& worker : workers) {
+        if (worker.thread.joinable()) {
+            worker.thread.join();
+        }
     }
 
     // 还在排队的任务要给出终态，否则调用方会一直等
@@ -54,7 +78,7 @@ void TaskQueue::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         leftover.swap(queue_);
-        current_.clear();
+        runningLabels_.clear();
     }
     for (auto& job : leftover) {
         JobOutcome outcome;
@@ -65,6 +89,44 @@ void TaskQueue::stop() {
         } catch (...) {
         }
     }
+}
+
+void TaskQueue::setWorkers(int32_t count) {
+    count = std::max<int32_t>(1, std::min<int32_t>(count, kMaxWorkers));
+    std::vector<Worker> retired;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        policy_.workers = count;
+        if (!running_) {
+            // 还没有启动：记下数字，start 时按它建线程
+            return;
+        }
+        const int32_t live = static_cast<int32_t>(workers_.size());
+        if (count > live) {
+            for (int32_t i = live; i < count; ++i) {
+                spawnWorkerLocked();
+            }
+        } else if (count < live) {
+            // 多出来的线程：通知它们退出，线程对象先取出来，锁外再 join
+            for (int32_t i = count; i < live; ++i) {
+                workers_[static_cast<size_t>(i)].exit->store(true);
+                retired.push_back(std::move(workers_[static_cast<size_t>(i)]));
+            }
+            workers_.resize(static_cast<size_t>(count));
+        }
+    }
+    cv_.notify_all();
+    for (auto& worker : retired) {
+        if (worker.thread.joinable()) {
+            worker.thread.join();
+        }
+    }
+    notifyChange();
+}
+
+int32_t TaskQueue::workers() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<int32_t>(workers_.size());
 }
 
 void TaskQueue::setChangeHook(std::function<void()> hook) {
@@ -110,7 +172,7 @@ JobTicket TaskQueue::submit(std::string label, std::string model, JobFn fn, std:
         job.submittedAtMs = nowMs();
         queue_.push_back(std::move(job));
     }
-    cv_.notify_one();
+    cv_.notify_all();
     // 排队条数变了（面板据此刷新）
     notifyChange();
     return ticket;
@@ -160,18 +222,18 @@ JobOutcome TaskQueue::wait(const JobTicket& ticket, int64_t timeoutMs) {
     return outcome;
 }
 
-void TaskQueue::runLoop() {
+void TaskQueue::runLoop(std::shared_ptr<std::atomic<bool>> exit) {
     for (;;) {
         Job job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait_for(lock, std::chrono::milliseconds(500), [this] {
-                return !queue_.empty() || !running_;
+            cv_.wait_for(lock, std::chrono::milliseconds(500), [this, &exit] {
+                return !queue_.empty() || !running_ || exit->load();
             });
+            if (!running_ || exit->load()) {
+                return;
+            }
             if (queue_.empty()) {
-                if (!running_) {
-                    return;
-                }
                 // 空闲时顺便释放超时未用的模型（真的释放了才通知面板）
                 lock.unlock();
                 if (pool_.releaseIdle(nowMs())) {
@@ -181,9 +243,9 @@ void TaskQueue::runLoop() {
             }
             job = std::move(queue_.front());
             queue_.pop_front();
-            current_ = job.label;
+            runningLabels_.push_back(job.label);
         }
-        // 队列少了一条、当前任务变了
+        // 队列少了一条、正在执行的任务变了
         notifyChange();
 
         JobOutcome outcome;
@@ -201,14 +263,18 @@ void TaskQueue::runLoop() {
             if (model == nullptr) {
                 outcome.error = acquireError;
             } else {
-                try {
-                    job.fn(*model, cancel, outcome);
-                } catch (const std::exception& e) {
-                    outcome.ok    = false;
-                    outcome.error = std::string{"job failed: "} + e.what();
-                } catch (...) {
-                    outcome.ok    = false;
-                    outcome.error = "job failed: unknown error";
+                {
+                    // 同一模型的多个任务在这里排队；不同模型的任务可以同时跑
+                    std::lock_guard<std::mutex> useLock(model->useMutex);
+                    try {
+                        job.fn(*model, cancel, outcome);
+                    } catch (const std::exception& e) {
+                        outcome.ok    = false;
+                        outcome.error = std::string{"job failed: "} + e.what();
+                    } catch (...) {
+                        outcome.ok    = false;
+                        outcome.error = "job failed: unknown error";
+                    }
                 }
                 pool_.release(model);
             }
@@ -224,7 +290,10 @@ void TaskQueue::runLoop() {
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            current_.clear();
+            const auto it = std::find(runningLabels_.begin(), runningLabels_.end(), job.label);
+            if (it != runningLabels_.end()) {
+                runningLabels_.erase(it);
+            }
             if (outcome.ok) {
                 completed_++;
             } else {
@@ -239,7 +308,7 @@ void TaskQueue::runLoop() {
         } catch (...) {
         }
         pool_.releaseIdle(nowMs());
-        // 当前任务清空、计数与最近错误已更新
+        // 正在执行的任务清空、计数与最近错误已更新
         notifyChange();
     }
 }
@@ -248,6 +317,8 @@ std::string TaskQueue::statusJson() const {
     const QueueState current = state();
     utilxx_base::Json root   = utilxx_base::Json::object();
     root["running"]     = current.running;
+    root["workers"]     = static_cast<int64_t>(current.workers);
+    root["busy"]        = static_cast<int64_t>(current.busy);
     root["pending"]     = static_cast<int64_t>(current.pending);
     root["max_pending"] = static_cast<int64_t>(current.maxPending);
     root["current"]     = current.current;
@@ -263,12 +334,19 @@ QueueState TaskQueue::state() const {
     std::lock_guard<std::mutex> lock(mutex_);
     QueueState                  state;
     state.running     = running_;
+    state.workers     = static_cast<int32_t>(workers_.size());
+    state.busy        = static_cast<int32_t>(runningLabels_.size());
     state.pending     = static_cast<int32_t>(queue_.size());
     state.maxPending  = policy_.maxPending;
-    state.current     = current_;
     state.completed   = completed_;
     state.failed      = failed_;
     state.lastError   = lastError_;
+    for (const auto& label : runningLabels_) {
+        if (!state.current.empty()) {
+            state.current += ", ";
+        }
+        state.current += label;
+    }
     return state;
 }
 

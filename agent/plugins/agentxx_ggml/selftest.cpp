@@ -9,6 +9,8 @@
 ///   agentxx_ggml_selftest --image <model.safetensors> <output.png> [prompt]
 ///   agentxx_ggml_selftest --asr <model-dir> <audio.wav>
 ///   agentxx_ggml_selftest --tts <model-dir> <output.wav> <text>
+///   agentxx_ggml_selftest --ocr-graph <model.gguf> <inputs.txt> <out-prefix>
+///   agentxx_ggml_selftest --ocr <args.json|file> <image> [out.json]
 ///
 /// 可选环境变量：
 ///   GGML_SELFTEST_FAMILY   audio.cpp 模型族（默认 sense_asr / pocket_tts）
@@ -19,16 +21,21 @@
 ///   GGML_SELFTEST_VAD      ASR 用的 VAD 权重文件（默认用插件目录的内置 silero_vad）
 #include "engines/audio_engine.h"
 #include "engines/llama_engine.h"
+#include "engines/paddle_ocr/ocr_graph.h"
+#include "engines/paddle_ocr/ocr_pipeline.h"
 #include "engines/sd_engine.h"
 #include "runtime/ggml_env.h"
 #include "runtime/model_pool.h"
 #include "runtime/path_util.h"
 #include "runtime/task_queue.h"
+#include "tav_capability.h"
 #include "tav_config.h"
 #include "tav_panel.h"
 #include "tav_panel_source.h"
 
 #include "pluginxx/ui/parse.h"
+
+#include "utilxx_base/json.h"
 
 #include <chrono>
 #include <cstdio>
@@ -37,6 +44,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -473,6 +481,157 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
     return 0;
 }
 
+/// 直接跑一次图模型：输入描述文件每行`名字 f|i 维度1,维度2,... 二进制文件路径`
+/// [device] 为空时用环境变量 GGML_OCR_DEVICE，再没有就 auto
+int runOcrGraph(const std::string& modelPath, const std::string& specPath, const std::string& outPrefix,
+                const std::string& device, int threads) {
+    ocr::GraphModel model;
+    std::string     error;
+    std::string     wantDevice = device;
+    if (wantDevice.empty()) {
+        if (const char* env = std::getenv("GGML_OCR_DEVICE"); env != nullptr) {
+            wantDevice = env;
+        }
+    }
+    if (!model.load(modelPath, wantDevice, threads, error)) {
+        std::printf("load failed: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("loaded %s arch=%s device=%s ops=%zu\n", modelPath.c_str(),
+                model.arch().c_str(), model.deviceName().c_str(), model.program().ops.size());
+
+    std::ifstream spec(pathFromUtf8(specPath));
+    if (!spec) {
+        std::printf("cannot open %s\n", specPath.c_str());
+        return 1;
+    }
+    std::vector<ocr::GraphInput> inputs;
+    std::string line;
+    while (std::getline(spec, line)) {
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+        std::string name, kind, dims, path;
+        std::istringstream iss(line);
+        if (!(iss >> name >> kind >> dims >> path)) {
+            std::printf("bad input line: %s\n", line.c_str());
+            return 1;
+        }
+        ocr::GraphInput input;
+        input.name = name;
+        size_t pos = 0;
+        while (pos <= dims.size()) {
+            const size_t comma = dims.find(',', pos);
+            const std::string token = comma == std::string::npos ? dims.substr(pos) : dims.substr(pos, comma - pos);
+            if (!token.empty()) {
+                input.shape.push_back(std::stoll(token));
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            pos = comma + 1;
+        }
+        std::ifstream data(pathFromUtf8(path), std::ios::binary);
+        if (!data) {
+            std::printf("cannot open %s\n", path.c_str());
+            return 1;
+        }
+        if (kind == "f") {
+            data.seekg(0, std::ios::end);
+            const size_t bytes = static_cast<size_t>(data.tellg());
+            data.seekg(0, std::ios::beg);
+            input.floats.resize(bytes / sizeof(float));
+            data.read(reinterpret_cast<char*>(input.floats.data()), static_cast<std::streamsize>(bytes));
+        } else {
+            data.seekg(0, std::ios::end);
+            const size_t bytes = static_cast<size_t>(data.tellg());
+            data.seekg(0, std::ios::beg);
+            input.ints.resize(bytes / sizeof(int64_t));
+            data.read(reinterpret_cast<char*>(input.ints.data()), static_cast<std::streamsize>(bytes));
+        }
+        inputs.push_back(std::move(input));
+    }
+
+    std::vector<ocr::GraphOutput> outputs;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!model.run(inputs, outputs, error)) {
+        std::printf("run failed: %s\n", error.c_str());
+        return 1;
+    }
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("run ok in %lld ms, %zu outputs\n", static_cast<long long>(ms), outputs.size());
+    for (const auto& out : outputs) {
+        std::string shapeText;
+        for (size_t i = 0; i < out.shape.size(); ++i) {
+            if (i > 0) {
+                shapeText += ',';
+            }
+            shapeText += std::to_string(out.shape[i]);
+        }
+        std::printf("output %s shape=[%s] %s\n", out.name.c_str(), shapeText.c_str(),
+                    out.isFloat ? "float" : "int");
+        const std::string suffix = out.isFloat ? ".f32" : ".i64";
+        std::ofstream file(pathFromUtf8(outPrefix + "." + out.name + suffix), std::ios::binary);
+        if (out.isFloat) {
+            file.write(reinterpret_cast<const char*>(out.floats.data()),
+                       static_cast<std::streamsize>(out.floats.size() * sizeof(float)));
+        } else {
+            file.write(reinterpret_cast<const char*>(out.ints.data()),
+                       static_cast<std::streamsize>(out.ints.size() * sizeof(int64_t)));
+        }
+        std::ofstream shapeFile(pathFromUtf8(outPrefix + "." + out.name + ".shape"));
+        shapeFile << shapeText << "\n";
+    }
+    return 0;
+}
+
+/// 跑一次完整的 OCR 流水线：配置里要有 paddle-ocr 模型（可只含 det / rec）
+///
+/// 走的是插件能力同一条路（模型池 + 队列 + TavCapabilities::runOcr），
+/// 打印能力返回的 JSON；给了 [out.json] 时再写一份到文件。
+int runOcr(const std::string& configArg, const std::string& image, const std::string& outPath) {
+    std::string text;
+    if (!readConfigText(configArg, text)) {
+        return 1;
+    }
+    const TavConfigParse parsed = parseTavConfig(text);
+    for (const auto& warning : parsed.errors) {
+        std::printf("warning: %s\n", warning.c_str());
+    }
+    if (parsed.config.byKind(ModelKind::Ocr).empty()) {
+        std::printf("no paddle-ocr model in the config\n");
+        return 1;
+    }
+
+    const int32_t threads = parsed.config.devices.threads > 0 ? parsed.config.devices.threads
+                                                              : defaultThreads();
+    const std::string prefer = parsed.config.devices.prefer;
+    const std::string device = (prefer.empty() || prefer == "auto") ? std::string{} : prefer;
+
+    EngineSet engines;
+    engines.loadOcr = [device, threads](const ModelSpec& spec, std::string& error) {
+        const int modelThreads = spec.threads > 0 ? spec.threads : threads;
+        return ocr::loadPaddleOcrModel(spec, device, modelThreads, error);
+    };
+
+    ModelPool pool(parsed.config, std::move(engines), "");
+    TaskQueue queue(pool, parsed.config.queue, consoleLog());
+    queue.start();
+
+    auto            config = std::make_shared<TavConfig>(parsed.config);
+    TavCapabilities capabilities(pool, queue, [config] { return config; });
+    utilxx_base::Json argsJson = utilxx_base::Json::object();
+    argsJson["image"]         = image;
+    const std::string result = capabilities.runOcr(argsJson.dump(), [] { return false; });
+    std::printf("%s\n", result.c_str());
+    if (!outPath.empty()) {
+        std::ofstream out(pathFromUtf8(outPath), std::ios::binary);
+        out << result;
+    }
+    queue.stop();
+    return result.find("\"ok\":true") != std::string::npos ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -484,7 +643,9 @@ int main(int argc, char** argv) {
                     "--image <model> <out.png> [prompt] | "
                     "--video <args.json|file> <out.avi> [prompt] | "
                     "--asr <model-dir> <audio.wav> | "
-                    "--tts <model-dir> <out.wav> <text>\n",
+                    "--tts <model-dir> <out.wav> <text> | "
+                    "--ocr-graph <model.gguf> <inputs.txt> <out-prefix> | "
+                    "--ocr <args.json|file> <image> [out.json]\n",
                     argv[0]);
         return 2;
     }
@@ -522,6 +683,13 @@ int main(int argc, char** argv) {
     }
     if (command == "--tts" && argc >= 5) {
         return runAudio(true, argv[2], argv[3], argv[4]);
+    }
+    if (command == "--ocr-graph" && argc >= 5) {
+        return runOcrGraph(argv[2], argv[3], argv[4], argc >= 6 ? argv[5] : "",
+                           argc >= 7 ? std::atoi(argv[6]) : 0);
+    }
+    if (command == "--ocr" && argc >= 4) {
+        return runOcr(argv[2], argv[3], argc >= 5 ? argv[4] : "");
     }
     std::printf("unknown command or missing arguments\n");
     return 2;
