@@ -56,6 +56,14 @@
           "取值型: 按内容识别附件的类型与 MIME (入参 `{agentId, path_or_url, declared}`),",
           "实现行回答 `{type, mime_type, format?, width?, height?, duration_ms?}`"
         ]
+      },
+      {
+        "name": "Interrupt",
+        "id": "agentxx.agent.interrupt",
+        "doc": [
+          "取值型: 权限与中断询问的处理链 (入参 `{sessionId, agentName, toolName?, category?, target?, argumentsJson?, interruptNode?, interruptValue?, handleName?, interruptArgsJson?, resultId?}`),",
+          "实现行回答 `{decision:\"allow\"|\"deny\", reason?}`; 空串或 `null` = 没意见"
+        ]
       }
     ]
   },

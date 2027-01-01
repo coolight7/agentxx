@@ -11,6 +11,7 @@
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/agent/view_history.h"
 #include "agentxx/verify/session_module.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/feature/points_media.h"
 #include "agentxx/plugin/session_cancel_snapshot.h"
 #include "asio/awaitable.hpp"
@@ -963,6 +964,14 @@ public:
     /// - 由 BaseAgent::init 声明 (早于插件加载, 插件登记实现行时点已存在);
     /// - 指针为空表示没有功能埋点, 调用方按扩展名判断后原样发送
     agentxx::feature::MediaPoints mediaPoints;
+
+    /// 权限与中断询问的处理链 (`agentxx.agent.interrupt`)
+    /// - 由 BaseAgent::init 声明 (早于权限中间件与插件加载); 权限组在根的注册表上
+    ///   用它求值, 所以同一根下派生会话的询问也能被根上挂载的插件实现行处理
+    /// - 指针为空表示没有声明这个点, 询问直接交给界面
+    agentxx::feature::ProvidePoint<
+        agentxx::feature::InterruptRequest,
+        agentxx::feature::InterruptValue>* interruptPoint = nullptr;
 
     /// agent 类型模板注册表 (`agentxx_agent_run` 的 `agent_type` 取值; 每个 agent 一份)
     /// - 构造即有一份并登记内置 `agentxx.agent_task`; 插件经 `agentxx.agent.agent_type`

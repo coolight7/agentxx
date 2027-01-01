@@ -3,6 +3,7 @@
 #include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include "agentxx/event/event_bus.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/middlewares/permission_group.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -344,8 +345,22 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                 // HIL: 等待用户应答 (由会话总线上的中断应答者处理, 待处理中断表负责
                 // 展示提示与列表推送)
                 // - 先看会话的有效授权策略: allow 按已处理 (空结果) 继续, deny 按取消
-                //   处理, 两种都不发总线请求; 只有 ask 才走处理链与界面
-                const auto policyAnswer = middleware::accessPolicyAnswer(ctx, sessionId);
+                //   处理; 策略为 ask 时再问功能埋点处理链 (`agentxx.agent.interrupt`);
+                //   两种自动应答都不发总线请求, 没人决定才交给界面
+                auto policyAnswer = middleware::accessPolicyAnswer(ctx, sessionId);
+                if (!policyAnswer.has_value()) {
+                    feature::InterruptRequest chainReq;
+                    chainReq.sessionId
+                        = std::string{sessionId};
+                    chainReq.agentName
+                        = ctx->agentConfig ? ctx->agentConfig->agentName : std::string{};
+                    chainReq.interruptNode    = interruptNode;
+                    chainReq.interruptValue   = interruptValue;
+                    chainReq.handleName       = interruptArg.name;
+                    chainReq.interruptArgsJson = interruptArg.toJson().dump();
+                    chainReq.resultId         = interruptArg.resultId;
+                    policyAnswer = co_await middleware::askInterruptChain(ctx, chainReq);
+                }
                 if (session && (session->bus || policyAnswer.has_value())) {
                     // 受检会话模块 (verify::SessionModule, 对应 Lean 模型 M1Session):
                     // 一个中断询问占当前代次的一个位置。应答要带请求编号与代次;

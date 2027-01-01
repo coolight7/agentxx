@@ -12,7 +12,7 @@
 - [x] 第 1 步：授权策略类型、权限组共享状态与会话继承
 - [x] 第 2 步：对外状态与切换入口改成授权策略
 - [x] 第 3 步：替换旧中断策略与询问入口
-- [ ] 第 4 步：中断处理链（功能埋点）
+- [x] 第 4 步：中断处理链（功能埋点）
 - [ ] 第 5 步：运行时设置入口、会话清理与插件参数
 - [ ] 第 6 步：文档、生成物与整体验证
 
@@ -92,7 +92,35 @@
 
 ## 第 4 步：中断处理链（功能埋点）
 
-未开始。
+已完成。
+
+- `agent/schema/ids.def.json` 加取值点 `agentxx.agent.interrupt`（`Interrupt`），用
+  `dart run agent/tool/gen_ids.dart` 重生成 `agentxx_point_ids.h`（`kValuePoints` 多一项）。
+- 新 `agent/lib/include/agentxx/feature/points_interrupt.h` 与
+  `agent/lib/src/feature/points_interrupt.cpp`：`InterruptRequest`（公共字段 + 权限字段 +
+  中断字段，序列化只写非空字段）、`InterruptValue{decision, reason}`、两个 `Codec` 特化、
+  `registerInterruptPoint`（`pluginFace = true`、`CacheMode::None`、`implTimeoutMs = 0`）；
+  `points.h` 加 `kInterrupt` 常量的说明。
+- `AgentContext::interruptPoint` 记录点指针；`BaseAgent::init` 新增初始化步骤
+  `interrupt_point`（`after = feature_registry`，早于中间件与插件加载）。
+- `permission_group.h/.cpp` 加 `askInterruptChain(ctx, req)`：在根注册表上 `ask`，回答
+  `allow` / `deny` 映射为 `true` / `false`；没有实现、解码失败、未知取值都返回 `nullopt`。
+- 权限询问（`permission.cpp::requestPermission`）与中断询问（`agent_runner.cpp`）在策略为
+  `ask` 时先走这条处理链，有人决定就直接作答（不写规则表、不发总线）；没人决定才交给界面。
+- `example_feature` 插件加一条 `agentxx.agent.interrupt` 实现行：只对探测用的会话 id 或工具
+  调用 id（`example_interrupt.allow` / `.deny` / `.null`）作答，其它请求回空串。
+- 测试：
+  - `test_feature_points.cpp` 新增 `test_interrupt_point_declared`（点声明、字段编解码、
+    `NoImpl`）与 `test_interrupt_point_order_and_timeout`（本地实现先于核心实现、本地实现
+    没意见/超时继续、解码失败标记为失败）。
+  - `test_plugin_feature.cpp` 新增 `test_interrupt_point_row`（插件实现行 allow / deny /
+    空串 / null 与回落核心实现；夹具补上 `setPluginImplProbe`）。
+  - `test_permission.cpp` 新增 `askInterruptChain` 与 `requestPermission` 走处理链的用例。
+  - `test_agent_host.cpp` 新增 `test_host_interrupt_chain_permission`（核心实现自动允许/拒绝
+    权限询问，不传界面应答，不写规则表）与 `test_host_interrupt_chain_hil`（核心实现与
+    `example_feature` 插件实现行自动允许/拒绝中断询问，界面待处理中断表没有收到询问）。
+- 验证：`boundaries`(26) `feature_points`(212) `plugin_feature`(65) `permission`(103)
+  `agent_host`(412) `state_machine`(7770) 等模块通过；`example_feature` 插件已重新编译。
 
 ## 第 5 步：运行时设置入口、会话清理与插件参数
 
@@ -104,6 +132,6 @@
 
 ## 遗留事项
 
-- 第 4 步（中断处理链功能埋点）、第 5 步（运行时设置入口与会话清理）、第 6 步（文档与整体验证）待做。
+- 第 5 步（运行时设置入口与会话清理）、第 6 步（文档与整体验证）待做。
 - 偏离计划：`access_policy.h` 放在 `agentxx/base/`（不在 `agentxx/agent/`），因为 `boundaries`
   规则 18 不允许 `event -> agent`。

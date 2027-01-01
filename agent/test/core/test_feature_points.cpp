@@ -17,6 +17,7 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/feature/points.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/summarization.h"
 #include "asio/post.hpp"
@@ -1336,6 +1337,201 @@ asio::awaitable<void> test_plugin_layer_value_owner() {
     co_return;
 }
 
+// ==================== 中断询问处理链 (`agentxx.agent.interrupt`) ====================
+
+/// 新点声明、编解码与没有实现时的结果
+asio::awaitable<void> test_interrupt_point_declared() {
+    Registry registry;
+    auto*    point = registerInterruptPoint(registry);
+    XX_TEST_EXPECT_TRUE(point != nullptr);
+    if (point == nullptr) {
+        co_return;
+    }
+    XX_TEST_EXPECT_EQ(point->id(), std::string{agentxx::feature::points::kInterrupt});
+    XX_TEST_EXPECT_TRUE(registry.find(agentxx::feature::points::kInterrupt) == point);
+    // 选项: 不对外调用、对插件开放、不缓存、点级不限时
+    XX_TEST_EXPECT_FALSE(point->callable());
+    XX_TEST_EXPECT_TRUE(point->options().pluginFace);
+    XX_TEST_EXPECT_TRUE(point->options().cache == agentxx::feature::CacheMode::None);
+    XX_TEST_EXPECT_EQ(point->options().implTimeoutMs, int32_t{0});
+
+    // 请求编解码: 只写非空字段, 公共字段总在
+    agentxx::feature::InterruptRequest permissionReq;
+    permissionReq.sessionId     = "sess-p";
+    permissionReq.agentName     = "root";
+    permissionReq.toolName      = "agentxx_filesystem_write";
+    permissionReq.category      = "filesystem_write";
+    permissionReq.target        = "/tmp/a.txt";
+    permissionReq.argumentsJson = R"({"path":"/tmp/a.txt"})";
+    const auto permissionJson
+        = utilxx_base::Json::parse(agentxx::feature::Codec<agentxx::feature::InterruptRequest>::toJson(
+            permissionReq
+        ));
+    XX_TEST_EXPECT_EQ(permissionJson.value<std::string>("sessionId", ""), std::string{"sess-p"});
+    XX_TEST_EXPECT_EQ(permissionJson.value<std::string>("agentName", ""), std::string{"root"});
+    XX_TEST_EXPECT_EQ(
+        permissionJson.value<std::string>("toolName", ""),
+        std::string{"agentxx_filesystem_write"}
+    );
+    XX_TEST_EXPECT_FALSE(permissionJson.contains("interruptNode"));
+    const auto permissionBack
+        = agentxx::feature::Codec<agentxx::feature::InterruptRequest>::fromJson(
+            permissionJson.dump()
+        );
+    XX_TEST_EXPECT_TRUE(permissionBack.has_value());
+    if (permissionBack.has_value()) {
+        XX_TEST_EXPECT_EQ(permissionBack->sessionId, std::string{"sess-p"});
+        XX_TEST_EXPECT_EQ(permissionBack->target, std::string{"/tmp/a.txt"});
+        XX_TEST_EXPECT_TRUE(permissionBack->interruptNode.empty());
+    }
+
+    agentxx::feature::InterruptRequest interruptReq;
+    interruptReq.sessionId         = "sess-i";
+    interruptReq.agentName         = "root";
+    interruptReq.interruptNode     = "toolcall";
+    interruptReq.interruptValue    = "repeat";
+    interruptReq.handleName        = "repeat_toolcall";
+    interruptReq.interruptArgsJson = R"({"tool_name":"agentxx_share_store"})";
+    interruptReq.resultId          = "call_1";
+    const auto interruptJson
+        = utilxx_base::Json::parse(agentxx::feature::Codec<agentxx::feature::InterruptRequest>::toJson(
+            interruptReq
+        ));
+    XX_TEST_EXPECT_EQ(
+        interruptJson.value<std::string>("handleName", ""),
+        std::string{"repeat_toolcall"}
+    );
+    XX_TEST_EXPECT_FALSE(interruptJson.contains("toolName"));
+    const auto interruptBack
+        = agentxx::feature::Codec<agentxx::feature::InterruptRequest>::fromJson(
+            interruptJson.dump()
+        );
+    XX_TEST_EXPECT_TRUE(interruptBack.has_value());
+    if (interruptBack.has_value()) {
+        XX_TEST_EXPECT_EQ(interruptBack->resultId, std::string{"call_1"});
+        XX_TEST_EXPECT_TRUE(interruptBack->toolName.empty());
+    }
+
+    // 回答编解码: `decision` 必须是字符串
+    const auto valueJson = agentxx::feature::Codec<agentxx::feature::InterruptValue>::toJson(
+        agentxx::feature::InterruptValue{"allow", "ok"}
+    );
+    const auto valueBack
+        = agentxx::feature::Codec<agentxx::feature::InterruptValue>::fromJson(valueJson);
+    XX_TEST_EXPECT_TRUE(valueBack.has_value());
+    if (valueBack.has_value()) {
+        XX_TEST_EXPECT_EQ(valueBack->decision, std::string{"allow"});
+        XX_TEST_EXPECT_EQ(valueBack->reason, std::string{"ok"});
+    }
+    XX_TEST_EXPECT_FALSE(
+        agentxx::feature::Codec<agentxx::feature::InterruptValue>::fromJson(R"({"reason":"x"})")
+            .has_value()
+    );
+    XX_TEST_EXPECT_FALSE(
+        agentxx::feature::Codec<agentxx::feature::InterruptValue>::fromJson(
+            R"({"decision":123})"
+        )
+            .has_value()
+    );
+
+    // 没有实现: NoImpl, 不产出值
+    auto r = co_await point->ask(permissionReq);
+    XX_TEST_EXPECT_EQ(static_cast<int>(r.error), static_cast<int>(CallError::NoImpl));
+    XX_TEST_EXPECT_FALSE(r.value.has_value());
+    co_return;
+}
+
+/// 本地点实现排在核心实现之前; 本地点实现没意见或超时都继续问核心实现
+asio::awaitable<void> test_interrupt_point_order_and_timeout() {
+    Registry registry;
+    auto*    point = registerInterruptPoint(registry);
+    XX_TEST_EXPECT_TRUE(point != nullptr);
+    if (point == nullptr) {
+        co_return;
+    }
+    point->addCoreImpl(
+        "core:test:interrupt",
+        0,
+        [](const agentxx::feature::InterruptRequest&,
+           const agentxx::feature::ImplContext&)
+            -> asio::awaitable<std::optional<agentxx::feature::InterruptValue>> {
+            co_return agentxx::feature::InterruptValue{"allow", "core"};
+        }
+    );
+
+    // 本地点实现给出 deny: 盖过核心实现
+    registry.addImpl(
+        agentxx::feature::points::kInterrupt,
+        jsonImpl("plugin:local-deny", 0, [](std::string) {
+            return std::string{R"({"value":{"decision":"deny","reason":"local"}})"};
+        })
+    );
+    agentxx::feature::InterruptRequest req;
+    req.sessionId = "sess-order";
+    req.agentName = "root";
+    req.toolName  = "probe";
+    auto deny     = co_await point->ask(req);
+    XX_TEST_EXPECT_TRUE(deny.ok());
+    XX_TEST_EXPECT_EQ(deny.by, std::string{"plugin:local-deny"});
+    if (deny.value.has_value()) {
+        XX_TEST_EXPECT_EQ(deny.value->decision, std::string{"deny"});
+        XX_TEST_EXPECT_EQ(deny.value->reason, std::string{"local"});
+    }
+
+    // 本地点实现没意见: 继续问核心实现
+    registry.removeImpl(agentxx::feature::points::kInterrupt, "plugin:local-deny");
+    registry.addImpl(
+        agentxx::feature::points::kInterrupt,
+        plainImpl(
+            "plugin:local-silent",
+            0,
+            [](std::string) -> asio::awaitable<std::optional<std::string>> {
+                co_return std::nullopt;
+            }
+        )
+    );
+    auto coreAnswer = co_await point->ask(req);
+    XX_TEST_EXPECT_TRUE(coreAnswer.ok());
+    XX_TEST_EXPECT_EQ(coreAnswer.by, std::string{"core:test:interrupt"});
+    if (coreAnswer.value.has_value()) {
+        XX_TEST_EXPECT_EQ(coreAnswer.value->decision, std::string{"allow"});
+        XX_TEST_EXPECT_EQ(coreAnswer.value->reason, std::string{"core"});
+    }
+
+    // 本地点实现超时: 按没意见继续, 由核心实现给值
+    registry.removeImpl(agentxx::feature::points::kInterrupt, "plugin:local-silent");
+    auto slowSpec = plainImpl(
+        "plugin:local-slow",
+        0,
+        [](std::string) -> asio::awaitable<std::optional<std::string>> {
+            co_await sleepMs(5000);
+            co_return std::string{R"({"value":{"decision":"deny"}})"};
+        }
+    );
+    slowSpec.defaultTimeoutMs = 30;
+    registry.addImpl(agentxx::feature::points::kInterrupt, std::move(slowSpec));
+    auto timeoutAnswer = co_await point->ask(req);
+    XX_TEST_EXPECT_TRUE(timeoutAnswer.ok());
+    XX_TEST_EXPECT_EQ(timeoutAnswer.by, std::string{"core:test:interrupt"});
+    if (timeoutAnswer.value.has_value()) {
+        XX_TEST_EXPECT_EQ(timeoutAnswer.value->decision, std::string{"allow"});
+    }
+
+    // 本地点实现回答无法解码的值: 取值结果标为失败 (由调用方按没意见处理)
+    registry.removeImpl(agentxx::feature::points::kInterrupt, "plugin:local-slow");
+    registry.addImpl(
+        agentxx::feature::points::kInterrupt,
+        jsonImpl("plugin:local-bad", 0, [](std::string) {
+            return std::string{R"({"value":{"decision":123}})"};
+        })
+    );
+    auto badAnswer = co_await point->ask(req);
+    XX_TEST_EXPECT_EQ(static_cast<int>(badAnswer.error), static_cast<int>(CallError::Failed));
+    XX_TEST_EXPECT_FALSE(badAnswer.value.has_value());
+    XX_TEST_EXPECT_EQ(badAnswer.by, std::string{"plugin:local-bad"});
+    co_return;
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_feature_points_tests() {
@@ -1361,6 +1557,8 @@ asio::awaitable<TestResult> run_feature_points_tests() {
         co_await test_count_tokens_identity_fields();
         co_await test_plugin_layer_disable_owner();
         co_await test_plugin_layer_value_owner();
+        co_await test_interrupt_point_declared();
+        co_await test_interrupt_point_order_and_timeout();
     } catch (const std::exception& e) {
         TEST_FAIL << "feature_points suite exception: " << e.what() << std::endl;
         g_fp_failed++;

@@ -269,7 +269,45 @@ static asio::awaitable<void>
         }
     }
 
-    // 4. 只想"知道某个点发生了"就不必登记实现: 订阅同名广播频道即可
+    // 4. 给主程序的中断处理链 (`agentxx.agent.interrupt`) 登记实现行
+    //    - 只对探针请求作答 (会话 id 或工具调用 id 是 `example_interrupt.allow` /
+    //      `.deny` / `.null`), 其它请求返回空串表示没意见, 请求继续交给下一个实现
+    //    - 回答 `{"value":{"decision":"allow"|"deny","reason":"..."}}`; 空串与
+    //      `null` 都按没意见处理
+    {
+        auto r = co_await providePointAsync(
+            ctx,
+            ref,
+            agentxx::plugin::points::Interrupt,
+            [](FeatureCtx&, std::string_view call) {
+                const auto in      = utilxx_base::Json::parse(call);
+                const auto request
+                    = in.value<utilxx_base::Json>("request", utilxx_base::Json::object());
+                auto probe = request.value<std::string>("resultId", "");
+                if (probe.empty()) {
+                    probe = request.value<std::string>("sessionId", "");
+                }
+                if (probe == "example_interrupt.allow") {
+                    return pointAnswer(R"({"decision":"allow","reason":"example_feature"})");
+                }
+                if (probe == "example_interrupt.deny") {
+                    return pointAnswer(R"({"decision":"deny","reason":"example_feature"})");
+                }
+                if (probe == "example_interrupt.null") {
+                    return std::string{"null"};
+                }
+                return std::string{};
+            }
+        );
+        if (!r.ok()) {
+            ctx.log.info(
+                "example_feature: host point interrupt not declared yet: "
+                + (r.accepted() ? std::string(r.text()) : r.startError)
+            );
+        }
+    }
+
+    // 5. 只想"知道某个点发生了"就不必登记实现: 订阅同名广播频道即可
     //    (通知型功能埋点 `agentxx.agent.notify.*` 由主程序声明, 插件只订阅)
     //    - 一个插件可能同时挂在多个 agent 上: 载荷里带 `agentId`, 订阅侧自己过滤
     //    - 订阅跟着实例走: 禁用/卸载时由主程序自动退订

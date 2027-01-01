@@ -13,6 +13,7 @@
 #include "agentxx/agent/io/view_replica.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/events.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/ui_desc/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/permission.h"
@@ -3153,6 +3154,293 @@ asio::awaitable<void> test_host_subagent_access_policy_hil() {
     co_return;
 }
 
+/// 中断处理链 (核心实现): 权限询问按处理链自动允许 / 拒绝, 不需要界面应答
+/// - 自动允许: 没有界面应答也通过, 不写规则表
+/// - 自动拒绝: 工具结果按权限拒绝, 文件不创建
+asio::awaitable<void> test_host_interrupt_chain_permission() {
+    const std::string pluginDir = findPluginDirForHost("agentxx_filesystem");
+    if (pluginDir.empty()) {
+        TEST_INFO << "agentxx_filesystem plugin not found, skip" << std::endl;
+        co_return;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto      base
+        = fs::temp_directory_path(ec) / "agentxx_interrupt_chain_permission";
+    fs::remove_all(base, ec);
+    const auto wd      = base / "wd";
+    const auto outside = base / "outside";
+    fs::create_directories(wd, ec);
+    fs::create_directories(outside, ec);
+
+    auto writeArgs = [](const std::string& path, const std::string& content) {
+        utilxx_base::Json a = utilxx_base::Json::object();
+        a["path"]           = path;
+        a["content"]        = content;
+        a["overwrite"]      = true;
+        return a;
+    };
+    const std::string allowFile = (outside / "chain_allow.txt").string();
+    const std::string denyFile  = (outside / "chain_deny.txt").string();
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+    g_da_sim_response_script      = std::vector<utilxx_base::Json>{
+        hostScriptCalls(
+            "P_ALLOW_PRE",
+            {{"call_pa", "agentxx_filesystem_write", writeArgs(allowFile, "A")}}
+        ),
+        hostScriptText("P_ALLOW_FINAL"),
+        hostScriptCalls(
+            "P_DENY_PRE",
+            {{"call_pd", "agentxx_filesystem_write", writeArgs(denyFile, "D")}}
+        ),
+        hostScriptText("P_DENY_FINAL"),
+    };
+
+    auto io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto host = agentxx::agent::AgentHost::create(hostCfg);
+
+    std::atomic<bool> finished{false};
+    bool              allowHasError = true;
+    bool              denyHasError  = true;
+    size_t            rulesBefore   = 0;
+    size_t            rulesAfter    = 0;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Ask;
+            cfg->workDir                      = wd.string();
+            cfg->toolcallRepeatCheckThreshold = 0;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto  ctx  = agent->getContext();
+            auto* perm = hostPermissionHandle(ctx);
+            rulesBefore = perm != nullptr ? perm->group().ruleHistory().size() : 0;
+
+            // 核心实现: 按会话 id 自动作答
+            if (ctx->interruptPoint != nullptr) {
+                ctx->interruptPoint->addCoreImpl(
+                    "core:test:chain",
+                    0,
+                    [](const agentxx::feature::InterruptRequest& req,
+                       const agentxx::feature::ImplContext&)
+                        -> asio::awaitable<std::optional<agentxx::feature::InterruptValue>> {
+                        if (req.sessionId == "chain_perm_allow") {
+                            co_return agentxx::feature::InterruptValue{"allow", "test"};
+                        }
+                        if (req.sessionId == "chain_perm_deny") {
+                            co_return agentxx::feature::InterruptValue{"deny", "test"};
+                        }
+                        co_return std::nullopt;
+                    }
+                );
+            }
+
+            // 两次轮次都不传界面 IO: 权限询问只能由处理链应答
+            auto t1         = co_await agent->runTurnAsync("chain_perm_allow", "write allow", nullptr);
+            allowHasError   = t1.hasError;
+            rulesAfter      = perm != nullptr ? perm->group().ruleHistory().size() : 0;
+            auto t2         = co_await agent->runTurnAsync("chain_perm_deny", "write deny", nullptr);
+            denyHasError    = t2.hasError;
+            co_await shutdownHostAgent(host, agent);
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(allowHasError);
+    XX_TEST_EXPECT_TRUE(fs::exists(allowFile, ec));
+    XX_TEST_EXPECT_EQ(hostReadFile(allowFile), std::string{"A"});
+    // 自动允许不写规则表 (没有记住的选择)
+    XX_TEST_EXPECT_EQ(rulesAfter, rulesBefore);
+
+    XX_TEST_EXPECT_FALSE(denyHasError);
+    XX_TEST_EXPECT_FALSE(fs::exists(denyFile, ec));
+    // 两次轮次各两次模型请求: 工具调用 + 收尾
+    XX_TEST_EXPECT_EQ(g_da_sim_requests.size(), size_t{4});
+
+    fs::remove_all(base, ec);
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 中断处理链 (处理普通中断询问): 核心实现与根上挂载的插件实现行
+/// - 核心实现按会话 id 自动允许 (已处理、空结果恢复) 与拒绝 (取消)
+/// - 插件实现行 (example_feature) 按会话 id 给 allow / deny, 处理子代理会话的询问
+/// - 自动应答都不发到界面 (待处理中断表没有收到任何询问)
+asio::awaitable<void> test_host_interrupt_chain_hil() {
+    const std::string pluginDir = findPluginDirForHost("example_feature");
+    if (pluginDir.empty()) {
+        TEST_INFO << "example_feature plugin not found, skip" << std::endl;
+        co_return;
+    }
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    utilxx_base::Json storeArgs = utilxx_base::Json::object();
+    storeArgs["opt"]            = "new";
+    storeArgs["text"]           = "hello";
+    g_da_sim_response_script    = std::vector<utilxx_base::Json>{
+        hostScriptCalls("INT_ALLOW_PRE", {{"call_ia", "agentxx_share_store", storeArgs}}),
+        hostScriptText("INT_ALLOW_FINAL"),
+        // 拒绝那次在中断处取消, 不会再请求下一条回复
+        hostScriptCalls("INT_DENY_PRE", {{"call_id", "agentxx_share_store", storeArgs}}),
+        hostScriptCalls(
+            "INT_PLUGIN_ALLOW_PRE",
+            {{"example_interrupt.allow", "agentxx_share_store", storeArgs}}
+        ),
+        hostScriptText("INT_PLUGIN_ALLOW_FINAL"),
+        hostScriptCalls(
+            "INT_PLUGIN_DENY_PRE",
+            {{"example_interrupt.deny", "agentxx_share_store", storeArgs}}
+        ),
+    };
+
+    auto io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto host             = agentxx::agent::AgentHost::create(hostCfg);
+    auto pendingResponder = std::make_shared<HostPendingResponder>(host, false);
+    pendingResponder->start(io);
+
+    std::atomic<bool> finished{false};
+    bool              coreAllowHasError    = true;
+    bool              coreAllowCanceled    = true;
+    std::string       coreAllowContent;
+    bool              coreDenyHasError     = true;
+    bool              coreDenyCanceled     = false;
+    std::string       coreDenyContent;
+    bool              pluginAllowHasError  = true;
+    bool              pluginAllowCanceled  = true;
+    std::string       pluginAllowContent;
+    bool              pluginDenyHasError   = true;
+    bool              pluginDenyCanceled   = false;
+    std::string       pluginDenyContent;
+    int               interruptCalls       = -1;
+    int               permissionCalls      = -1;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Pass;
+            // example_feature 的 countTokens 实现行固定返回一个很大的值; 关掉上下文压缩,
+            // 这样压缩流程发起的模型中断不会混进本用例的 HIL 询问
+            cfg->enableSummarization          = false;
+            cfg->toolcallRepeatCheckThreshold = 1;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto ctx = agent->getContext();
+
+            // 核心实现: 按工具调用 id 作答 (插件行没意见时落到这里)
+            if (ctx->interruptPoint != nullptr) {
+                ctx->interruptPoint->addCoreImpl(
+                    "core:test:hil",
+                    0,
+                    [](const agentxx::feature::InterruptRequest& req,
+                       const agentxx::feature::ImplContext&)
+                        -> asio::awaitable<std::optional<agentxx::feature::InterruptValue>> {
+                        if (req.resultId == "call_ia") {
+                            co_return agentxx::feature::InterruptValue{"allow", "test"};
+                        }
+                        if (req.resultId == "call_id") {
+                            co_return agentxx::feature::InterruptValue{"deny", "test"};
+                        }
+                        co_return std::nullopt;
+                    }
+                );
+            }
+
+            auto runSubagent = [&](std::string message)
+                -> asio::awaitable<agentxx::events::RespAgentRun> {
+                agentxx::events::RequestAgentRun req;
+                req.agentType       = "agentxx.agent_task";
+                req.message         = std::move(message);
+                req.callerSessionId = "parent-session";
+                co_return co_await host->runAgentSession(std::move(req), ctx);
+            };
+
+            auto r1             = co_await runSubagent("save core allow");
+            coreAllowHasError   = r1.hasError;
+            coreAllowCanceled   = r1.canceled;
+            coreAllowContent    = r1.content;
+            auto r2             = co_await runSubagent("save core deny");
+            coreDenyHasError    = r2.hasError;
+            coreDenyCanceled    = r2.canceled;
+            coreDenyContent     = r2.content;
+            auto r3             = co_await runSubagent("save plugin allow");
+            pluginAllowHasError = r3.hasError;
+            pluginAllowCanceled = r3.canceled;
+            pluginAllowContent  = r3.content;
+            auto r4             = co_await runSubagent("save plugin deny");
+            pluginDenyHasError  = r4.hasError;
+            pluginDenyCanceled  = r4.canceled;
+            pluginDenyContent   = r4.content;
+
+            interruptCalls  = pendingResponder->interruptCalls();
+            permissionCalls = pendingResponder->permissionCalls();
+            co_await shutdownHostAgent(host, agent);
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(coreAllowHasError);
+    XX_TEST_EXPECT_FALSE(coreAllowCanceled);
+    XX_TEST_EXPECT_TRUE(coreAllowContent.find("INT_ALLOW_PRE") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(coreAllowContent.find("INT_ALLOW_FINAL") != std::string::npos);
+
+    XX_TEST_EXPECT_FALSE(coreDenyHasError);
+    XX_TEST_EXPECT_TRUE(coreDenyCanceled);
+    XX_TEST_EXPECT_TRUE(coreDenyContent.find("INT_ALLOW_FINAL") == std::string::npos);
+
+    XX_TEST_EXPECT_FALSE(pluginAllowHasError);
+    XX_TEST_EXPECT_FALSE(pluginAllowCanceled);
+    XX_TEST_EXPECT_TRUE(
+        pluginAllowContent.find("INT_PLUGIN_ALLOW_PRE") != std::string::npos
+    );
+    XX_TEST_EXPECT_TRUE(
+        pluginAllowContent.find("INT_PLUGIN_ALLOW_FINAL") != std::string::npos
+    );
+
+    XX_TEST_EXPECT_FALSE(pluginDenyHasError);
+    XX_TEST_EXPECT_TRUE(pluginDenyCanceled);
+    XX_TEST_EXPECT_TRUE(
+        pluginDenyContent.find("INT_PLUGIN_ALLOW_FINAL") == std::string::npos
+    );
+
+    // 四次询问全由处理链自动作答, 没有发到界面
+    XX_TEST_EXPECT_EQ(interruptCalls, 0);
+    XX_TEST_EXPECT_EQ(permissionCalls, 0);
+    // 模型请求次数: 2 + 1 + 2 + 1
+    XX_TEST_EXPECT_EQ(g_da_sim_requests.size(), size_t{6});
+
+    pendingResponder->stop();
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
 /// 模型直接调用 `asynchronous_only` 工具 (`agentxx_agent_run`): 返回失败结果, 不执行
 /// - 失败文本说明只能经 `agentxx_async_run` 启动
 /// - 不创建 agent 会话, 不再发起模型请求 (只有父会话自己的两次)
@@ -3823,6 +4111,8 @@ asio::awaitable<TestResult> run_agent_host_tests() {
         co_await test_host_subagent_hil_bubble();
         co_await test_host_subagent_access_policy();
         co_await test_host_subagent_access_policy_hil();
+        co_await test_host_interrupt_chain_permission();
+        co_await test_host_interrupt_chain_hil();
         co_await test_host_agent_run_direct_call_rejected();
         co_await test_subagent_summarization_switch();
         co_await test_host_spawn_nested_delegation();

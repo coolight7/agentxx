@@ -4,6 +4,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/middlewares/permission_types.h"
 #include "agentxx/verify/policy_module.h"
+#include "asio/awaitable.hpp"
 #include "utilxx/router.h"
 #include <map>
 #include <memory>
@@ -18,6 +19,9 @@ class AgentContext;
 }
 namespace events {
 class EventBus;
+}
+namespace feature {
+struct InterruptRequest;
 }
 } // namespace agentxx
 
@@ -217,6 +221,17 @@ private:
 std::optional<bool> accessPolicyAnswer(
     const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
     std::string_view                                     sessionId
+);
+
+/// 把一次询问交给功能埋点处理链 (`agentxx.agent.interrupt`) 求值
+/// - 在根的注册表上求值: 根上挂载的插件实现行能看到同一根下派生会话的询问
+///   (请求里带会话 id); 根已销毁或没声明这个点时返回 nullopt
+/// - 只在会话有效授权策略为 ask 时由调用方调用
+/// - 回答 `allow` / `deny` 时返回 true / false
+/// - 没有实现给出可用决定 (没有实现 / 解码失败 / 未知取值) 时返回 nullopt
+asio::awaitable<std::optional<bool>> askInterruptChain(
+    const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
+    const feature::InterruptRequest&                     req
 );
 
 } // namespace middleware

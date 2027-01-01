@@ -21,6 +21,7 @@ using agentxx::test::findPluginDir;
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/feature/points.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/api/agentxx_point_ids.h"
@@ -78,6 +79,7 @@ asio::awaitable<Fixture> makeFixture() {
     f.ctx->features = std::make_shared<agentxx::feature::Registry>();
     agentxx::feature::ContextPointOptions pointOptions;
     f.points = agentxx::feature::registerContextPoints(*f.ctx->features, pointOptions);
+    f.ctx->interruptPoint = agentxx::feature::registerInterruptPoint(*f.ctx->features);
 
     // 插件层入口: 与 BaseAgent 的 `feature_registry` 步骤同一接线
     std::weak_ptr<agentxx::agent::AgentContext> weakCtx = f.ctx;
@@ -95,6 +97,15 @@ asio::awaitable<Fixture> makeFixture() {
             co_return agentxx::feature::PluginEmitAnswer{std::move(value), std::move(by)};
         }
     );
+    // 插件层实现行查询: 与 BaseAgent 同一接线 (没有实现行时不必序列化请求)
+    f.ctx->features->setPluginImplProbe([weakCtx](std::string_view pointId) -> bool {
+        auto ctx = weakCtx.lock();
+        if (nullptr == ctx || nullptr == ctx->pluginManager) {
+            return false;
+        }
+        auto capabilities = ctx->pluginManager->capabilities();
+        return capabilities != nullptr && capabilities->has(pointId);
+    });
 
     f.mgr                = std::make_shared<agentxx::plugin::PluginManager>(f.ctx);
     f.ctx->pluginManager = f.mgr;
@@ -337,6 +348,69 @@ asio::awaitable<void> test_no_impl_rows() {
     co_return;
 }
 
+/// 插件实现行回答中断询问: 首行非空生效, 空串 / null 落到核心实现
+asio::awaitable<void> test_interrupt_point_row() {
+    auto f = co_await makeFixture();
+    auto* point = f.ctx->interruptPoint;
+    XX_TEST_EXPECT_TRUE(point != nullptr);
+    if (point == nullptr) {
+        co_return;
+    }
+    // 核心实现: 插件行没意见时由它给值, 用来分辨链走到了哪一层
+    point->addCoreImpl(
+        "core:test:interrupt",
+        0,
+        [](const agentxx::feature::InterruptRequest&,
+           const agentxx::feature::ImplContext&)
+            -> asio::awaitable<std::optional<agentxx::feature::InterruptValue>> {
+            co_return agentxx::feature::InterruptValue{"allow", "core"};
+        }
+    );
+
+    auto inst = co_await f.mgr->loadPluginAsync(findPluginDir("example_feature"));
+    XX_TEST_EXPECT_TRUE(inst != nullptr);
+    if (!inst) {
+        co_return;
+    }
+
+    auto askOne = [&](std::string sessionId)
+        -> asio::awaitable<agentxx::feature::AskResult<agentxx::feature::InterruptValue>> {
+        agentxx::feature::InterruptRequest req;
+        req.sessionId = std::move(sessionId);
+        req.agentName = "root";
+        req.toolName  = "probe_tool";
+        co_return co_await point->ask(req);
+    };
+
+    // 插件行给出 allow / deny: 插件层先给值, 不再问核心实现
+    auto allow = co_await askOne("example_interrupt.allow");
+    XX_TEST_EXPECT_TRUE(allow.ok());
+    XX_TEST_EXPECT_EQ(allow.by, std::string{"plugin:example_feature"});
+    if (allow.value.has_value()) {
+        XX_TEST_EXPECT_EQ(allow.value->decision, std::string{"allow"});
+        XX_TEST_EXPECT_EQ(allow.value->reason, std::string{"example_feature"});
+    }
+    auto deny = co_await askOne("example_interrupt.deny");
+    XX_TEST_EXPECT_TRUE(deny.ok());
+    XX_TEST_EXPECT_EQ(deny.by, std::string{"plugin:example_feature"});
+    if (deny.value.has_value()) {
+        XX_TEST_EXPECT_EQ(deny.value->decision, std::string{"deny"});
+    }
+
+    // 空串 / null / 未知会话: 插件行没意见, 落到核心实现
+    for (const char* sessionId : {"example_interrupt.empty", "example_interrupt.null", "other-session"}) {
+        auto fallback = co_await askOne(sessionId);
+        XX_TEST_EXPECT_TRUE(fallback.ok());
+        XX_TEST_EXPECT_EQ(fallback.by, std::string{"core:test:interrupt"});
+        if (fallback.value.has_value()) {
+            XX_TEST_EXPECT_EQ(fallback.value->decision, std::string{"allow"});
+        }
+    }
+
+    XX_TEST_EXPECT_TRUE(co_await f.mgr->unloadAsync("example_feature", std::chrono::seconds{5}));
+    co_return;
+}
+
 } // namespace
 
 // ===========================================================================
@@ -350,6 +424,7 @@ asio::awaitable<TestResult> run_plugin_feature_tests() {
     co_await test_impl_row_lifecycle();
     co_await test_plugin_own_points();
     co_await test_no_impl_rows();
+    co_await test_interrupt_point_row();
 
     result.passed = g_pf_passed;
     result.failed = g_pf_failed;

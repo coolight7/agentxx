@@ -11,6 +11,9 @@
 #include "agentxx-test/core/test_permission.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/feature/points.h"
+#include "agentxx/feature/points_interrupt.h"
+#include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/permission.h"
 #include "asio/io_context.hpp"
@@ -472,6 +475,93 @@ asio::awaitable<TestResult> run_permission_tests() {
 
         g.setSessionAccessPolicy("sess-auto-allow", std::nullopt);
         g.setSessionAccessPolicy("sess-auto-deny", std::nullopt);
+    }
+
+    // ---------------- 中断处理链 (agentxx.agent.interrupt) ----------------
+
+    {
+        auto& g = perm->group();
+        // 上下文还没声明处理链点: 交回界面 (nullopt)
+        feature::InterruptRequest chainReq;
+        chainReq.sessionId = "sess-chain";
+        chainReq.agentName = "root";
+        chainReq.toolName  = "chain_tool";
+        XX_TEST_EXPECT_FALSE((co_await askInterruptChain(ctx, chainReq)).has_value());
+
+        // 建注册表与点: 核心实现按会话 id 给不同回答
+        ctx->features       = std::make_shared<feature::Registry>();
+        ctx->interruptPoint = feature::registerInterruptPoint(*ctx->features);
+        ctx->interruptPoint->addCoreImpl(
+            "core:test:chain",
+            0,
+            [](const feature::InterruptRequest& req,
+               const feature::ImplContext&)
+                -> asio::awaitable<std::optional<feature::InterruptValue>> {
+                if (req.sessionId == "sess-chain-allow") {
+                    co_return feature::InterruptValue{"allow", "test"};
+                }
+                if (req.sessionId == "sess-chain-deny") {
+                    co_return feature::InterruptValue{"deny", "test"};
+                }
+                if (req.sessionId == "sess-chain-unknown") {
+                    co_return feature::InterruptValue{"maybe", "test"};
+                }
+                co_return std::nullopt;
+            }
+        );
+
+        chainReq.sessionId = "sess-chain-allow";
+        XX_TEST_EXPECT_TRUE(
+            (co_await askInterruptChain(ctx, chainReq)) == std::optional<bool>{true}
+        );
+        chainReq.sessionId = "sess-chain-deny";
+        XX_TEST_EXPECT_TRUE(
+            (co_await askInterruptChain(ctx, chainReq)) == std::optional<bool>{false}
+        );
+        // 未知取值 / 没有实现: 都交回界面
+        chainReq.sessionId = "sess-chain-unknown";
+        XX_TEST_EXPECT_FALSE((co_await askInterruptChain(ctx, chainReq)).has_value());
+        chainReq.sessionId = "sess-chain-none";
+        XX_TEST_EXPECT_FALSE((co_await askInterruptChain(ctx, chainReq)).has_value());
+
+        // 回答无法解码: 同样交回界面
+        feature::ImplSpec badSpec;
+        badSpec.owner = "plugin:bad-chain";
+        badSpec.fn    = [](std::string) -> asio::awaitable<std::optional<std::string>> {
+            co_return std::string{R"({"value":{"decision":123}})"};
+        };
+        ctx->features->addImpl(feature::points::kInterrupt, std::move(badSpec));
+        chainReq.sessionId = "sess-chain-allow";
+        XX_TEST_EXPECT_FALSE((co_await askInterruptChain(ctx, chainReq)).has_value());
+        ctx->features->removeImpl(feature::points::kInterrupt, "plugin:bad-chain");
+
+        // 权限询问: 策略 ask 时由处理链作答, 不到总线, 不写规则表
+        g.setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["sessionId"]      = "sess-chain-allow";
+        PermissionAskInfo ask;
+        const size_t      rulesBefore = g.ruleHistory().size();
+        XX_TEST_EXPECT_TRUE(
+            co_await perm->requestPermission("chain_tool", args, readScope, "/tmp/x", "read", &ask)
+        );
+        XX_TEST_EXPECT_TRUE(ask.asked);
+        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::AllowedOnce);
+        XX_TEST_EXPECT_EQ(g.ruleHistory().size(), rulesBefore);
+
+        args["sessionId"] = "sess-chain-deny";
+        ask               = PermissionAskInfo{};
+        XX_TEST_EXPECT_FALSE(
+            co_await perm->requestPermission("chain_tool", args, readScope, "/tmp/x", "read", &ask)
+        );
+        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::Rejected);
+
+        // 链上没人决定: 回到界面 (没有会话总线 → 记不可用并拒绝)
+        args["sessionId"] = "sess-chain-none";
+        ask               = PermissionAskInfo{};
+        XX_TEST_EXPECT_FALSE(
+            co_await perm->requestPermission("chain_tool", args, readScope, "/tmp/x", "read", &ask)
+        );
+        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::Unavailable);
     }
 
     co_return TestResult{g_perm_passed, g_perm_failed};

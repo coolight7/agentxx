@@ -505,6 +505,24 @@ asio::awaitable<void> BaseAgent::init() {
     });
 
     steps.push_back(InitStep{
+        .name  = "interrupt_point",
+        .after = "feature_registry",
+        .run   = [&]() -> asio::awaitable<void> {
+            // 权限与中断询问的处理链 (agentxx.agent.interrupt): 晚于功能埋点注册表,
+            // 早于中间件创建与插件加载 (权限组与插件实现行都依赖它已声明)
+            if (agentContext->features) {
+                agentContext->interruptPoint
+                    = agentxx::feature::registerInterruptPoint(*agentContext->features);
+            }
+            co_return;
+        },
+        .rollback =
+            [this]() {
+                agentContext->interruptPoint = nullptr;
+            },
+    });
+
+    steps.push_back(InitStep{
         .name  = "middleware_context",
         .after = "feature_registry",
         .run   = [&]() -> asio::awaitable<void> {

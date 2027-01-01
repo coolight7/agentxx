@@ -8,7 +8,8 @@
 /// - `agentxx.agent.context.countTokens`: 文本 Token 估算 (可调; 带按身份的值缓存);
 /// - `agentxx.agent.context.summarize`:   上下文压缩 (本轮不可调);
 /// - `agentxx.agent.tool.summarizeOutput`: 工具输出摘要 (第二批, 见设计文档 §8.3);
-/// - `agentxx.agent.media.prepare` / `.media.detect`: 附件格式准备与识别 (见 points_media.h)。
+/// - `agentxx.agent.media.prepare` / `.media.detect`: 附件格式准备与识别 (见 points_media.h);
+/// - `agentxx.agent.interrupt`: 权限与中断询问的处理链 (见 points_interrupt.h)。
 ///
 /// 命名约定与总线主题 / 事件中心事件名同一套: 核心点落在 `agentxx.agent.*`,
 /// 插件的点在 `plugin.<插件名>.*` (由插件自己写全名, 框架不补前缀)。点 id 同时是
@@ -55,6 +56,11 @@ inline constexpr std::string_view kMediaPrepare = "agentxx.agent.media.prepare";
 /// 按内容识别附件的类型与 MIME (provide)
 /// - 请求 / 结果见 `points_media.h` 的 `MediaDetectRequest` / `MediaDetectValue`
 inline constexpr std::string_view kMediaDetect = "agentxx.agent.media.detect";
+
+/// 权限与中断询问的处理链 (provide)
+/// - 请求 / 结果见 `points_interrupt.h` 的 `InterruptRequest` / `InterruptValue`:
+///   `allow` / `deny`; 空串、`null` 或解码失败按没意见继续下一个实现
+inline constexpr std::string_view kInterrupt = "agentxx.agent.interrupt";
 
 /// 核心实现归属 (清单里的 `by` / `owner` 取值)
 inline constexpr std::string_view kOwnerCountTokens = "core:context:tokenEstimate";

@@ -70,6 +70,10 @@ inline constexpr std::string_view MediaPrepare = "agentxx.agent.media.prepare";
 /// 实现行回答 `{type, mime_type, format?, width?, height?, duration_ms?}`
 inline constexpr std::string_view MediaDetect = "agentxx.agent.media.detect";
 
+/// 取值型: 权限与中断询问的处理链 (入参 `{sessionId, agentName, toolName?, category?, target?, argumentsJson?, interruptNode?, interruptValue?, handleName?, interruptArgsJson?, resultId?}`),
+/// 实现行回答 `{decision:"allow"|"deny", reason?}`; 空串或 `null` = 没意见
+inline constexpr std::string_view Interrupt = "agentxx.agent.interrupt";
+
 /// 全部通知型功能埋点 (声明表与测试按它清点)
 inline constexpr std::string_view kNotifyPoints[] = {
     TurnStart,
@@ -88,6 +92,7 @@ inline constexpr std::string_view kValuePoints[] = {
     ToolSummarizeOutput,
     MediaPrepare,
     MediaDetect,
+    Interrupt,
 };
 
 } // namespace points

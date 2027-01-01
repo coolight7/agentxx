@@ -3,6 +3,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/verify/runtime.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -576,6 +577,28 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
         noteAsk(*decided ? verify::AskOutcome::AllowedOnce : verify::AskOutcome::Rejected);
         co_return *decided;
     }
+    // 策略为 ask: 先问功能埋点处理链 (`agentxx.agent.interrupt`), 没人决定再发总线
+    const std::string agentName
+        = ctxPtr->agentConfig ? ctxPtr->agentConfig->agentName : std::string{};
+    // 分类文本: 工具声明的优先级高于按作用域生成的默认值
+    const std::string categoryText
+        = std::string{category.empty() ? defaultCategory(index) : category};
+    const std::string argumentsJson = args.dump();
+    {
+        feature::InterruptRequest chainReq;
+        chainReq.sessionId     = sessionId;
+        chainReq.agentName     = agentName;
+        chainReq.toolName      = std::string{toolName};
+        chainReq.category      = categoryText;
+        chainReq.target        = target;
+        chainReq.argumentsJson = argumentsJson;
+        if (auto chainAnswer = co_await askInterruptChain(ctxPtr, chainReq);
+            chainAnswer.has_value()) {
+            noteAsk(*chainAnswer ? verify::AskOutcome::AllowedOnce
+                                 : verify::AskOutcome::Rejected);
+            co_return *chainAnswer;
+        }
+    }
     auto session   = ctxPtr->sessions->get(sessionId);
     auto bus       = session ? session->bus : nullptr;
     if (!bus) {
@@ -588,13 +611,12 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     auto resp = co_await bus->request<events::RequestPermission, events::RespPermission>(
         events::Topic::Permission,
         events::RequestPermission{
-            .agentName = ctxPtr->agentConfig ? ctxPtr->agentConfig->agentName : std::string{},
+            .agentName = agentName,
             .sessionId = std::move(sessionId),
             .toolName  = std::string{toolName},
-            // 分类文本: 工具声明的优先级高于按作用域生成的默认值
-            .category      = std::string{category.empty() ? defaultCategory(index) : category},
+            .category      = categoryText,
             .target        = target,
-            .argumentsJson = args.dump(),
+            .argumentsJson = argumentsJson,
         },
         std::chrono::milliseconds{0} // 0 = 不限制
     );

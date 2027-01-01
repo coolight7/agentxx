@@ -3,6 +3,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
+#include "agentxx/feature/points_interrupt.h"
 #include "agentxx/verify/runtime.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -149,6 +150,41 @@ std::optional<bool> accessPolicyAnswer(
             return std::nullopt;
     }
     return std::nullopt;
+}
+
+asio::awaitable<std::optional<bool>> askInterruptChain(
+    const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
+    const feature::InterruptRequest&                     req
+) {
+    if (!ctx || !ctx->permissionGroup) {
+        co_return std::nullopt;
+    }
+    // 处理链挂在根的注册表上: 根挂载的插件实现行能看到同一根下所有会话的询问
+    auto owner = ctx->permissionGroup->ownerContext();
+    if (!owner || !owner->features || owner->interruptPoint == nullptr) {
+        co_return std::nullopt;
+    }
+    auto answer = co_await owner->interruptPoint->ask(
+        req,
+        feature::AskOptions{.sessionId = req.sessionId}
+    );
+    if (!answer.ok() || !answer.value.has_value()) {
+        // 没有实现给出值 / 解码失败: 交给下一个环节 (界面询问)
+        co_return std::nullopt;
+    }
+    const auto& decision = answer.value->decision;
+    if (decision == "allow") {
+        co_return true;
+    }
+    if (decision == "deny") {
+        co_return false;
+    }
+    XX_LOGW(
+        "interrupt chain: implementation `{}` returned unknown decision `{}`, continuing with the interface",
+        answer.by,
+        decision
+    );
+    co_return std::nullopt;
 }
 
 void PermissionGroupState::noteSessionCreator(
