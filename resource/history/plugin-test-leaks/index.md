@@ -28,5 +28,7 @@
   - `HttpServer` 阻塞式 `start()` 结束时拆 worker 的 io_context；
   - 测试用例收尾：`plugins` 第 40 节改异步关闭、第 42 节先撤订阅，
     `control_commands` 的超时用例补一次迟到的回答。
-- 全量：`passed=56133 failed=3 skipped=5`；3 条失败是 `input_delivery` 的既有抖动
-  （未改动的基线同样复现），与本次改动无关。
+- 全量：第一次回归 `passed=56133 failed=3 skipped=5`（3 条失败是 `input_delivery` 的既有抖动，
+  未改动的基线同样复现）；续修后 `passed=56139 failed=0 skipped=4`，无 ASan 输出。
+- 续修：`input_delivery` 的 `test_oversized_injected_input_offload` 等第一个请求发到模拟器
+  再发注入（受理应答比 modelcall 早，注入会跟着第一个请求走掉）；连跑 13 次通过。

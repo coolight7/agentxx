@@ -97,4 +97,6 @@ client 侧网络表（`agent/lib/src/plugin/client/client_plugin_manager.cpp` �
 - `cxx_utilxx` 的 `HttpServer`：阻塞式 `start()` 结束时拆掉 worker 的 io_context（停止后的队列里
   还留着抱着 `shared_ptr<HttpServer>` 的协程帧）；
 - `cxx_utilxx_base` 的 `LogDispatcher`：改放静态存储、空表不占内存（插件 DSO 卸载后的堆对象）；
-- `control_commands`：等待超时用例的插件回调凭据没人释放，补一次迟到的回答。
+- `control_commands`：等待超时用例的插件回调凭据没人释放，补一次迟到的回答；
+- `input_delivery` 的注入落点用例：等第一个请求发到模拟器后再发注入（受理应答比 modelcall 早，
+  不等的话注入会跟着第一个请求一起走，第二个请求里就没有 inject 了）。

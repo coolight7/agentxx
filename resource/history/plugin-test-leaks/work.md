@@ -13,6 +13,7 @@
 - [x] 第十步：`LogDispatcher` 放静态存储、空表不占内存
 - [x] 第十一步：`control_commands` 的等待超时用例补一次迟到的回答
 - [x] 第十二步：构建 + 按模块复量泄漏，全量回归
+- [x] 第十三步：`input_delivery` 注入用例的时序竞争
 
 ## 第一步：`plugin_runtime` 第 2793 行的时序竞争
 
@@ -122,11 +123,24 @@
     `control_commands`：全部退出码 0，无泄漏报告。
 - 全量（`agentxx_test --log-level warn`）：`Total: passed=56133 failed=3 skipped=5`，
   输出里没有 `AddressSanitizer` / `LeakSanitizer` 字样；3 条失败全在 `input_delivery`
-  （`test_oversized_injected_input_offload`，见遗留事项）。
+  （`test_oversized_injected_input_offload`，见第十三步）。
+
+## 第十三步：`input_delivery` 注入用例的时序竞争
+
+- `agent/test/core/test_input_delivery.cpp` 的 `test_oversized_injected_input_offload`：
+  发完 "first turn" 并收到受理应答后，再等一次 `g_da_sim_request_count >= 1`
+  （第一个请求真的发到模拟器）才发 next-step 与 inject。
+- 原因：受理应答比第一次 modelcall 早；若不等，两条注入会落在第一次 modelcall 的边界之前，
+  跟着第一个请求一起走。用例断言的是“注入跟着下一个请求走”—— 第二个请求（工具调用后的那个）
+  里就没有 inject 了。调试日志实测：失败时
+  `steer -> callLLM enter -> drain steps=1 injects=1 -> sim 请求带 inject`，
+  下一个请求不带；修复后是
+  `callLLM enter -> steer -> sim 请求不带 -> callLLM enter -> drain steps=1 injects=1 -> sim 请求带 inject`。
+- 模拟器对每个响应有 250ms 延迟，等到第一个请求发出后再发注入，到第二个边界时间充裕。
+- 验证：`agentxx_test --log-level warn input_delivery` 连跑 8 + 5 次全过（passed=153）；
+  全量 `agentxx_test --log-level warn`：`Total: passed=56139 failed=0 skipped=4`，无 ASan 输出。
 
 ## 遗留事项
-- `input_delivery` 的 `test_oversized_injected_input_offload` 在全量或单独跑（`--log-level warn`）
-  会失败 3 条（line 1345 / 1350 / 1366：inject 没落到第二次请求上）。暂存本次改动后重建基线
-  同样复现（passed=149 failed=3，三次都一样），属于既有的时序抖动（`--log-level info` 时能通过），
-  与本次改动无关。
+- `test_next_step_injection` 有同类的“注入早于第一次边界”可能，但它的断言
+  （Steered + 上下文里有注入内容）两种时序都能过，不动。
 - `cxx_utilxx` / `cxx_utilxx_base` 两个子模块的改动已各自提交，主仓库的 gitlink 一并更新。
