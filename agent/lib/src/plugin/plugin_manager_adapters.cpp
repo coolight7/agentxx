@@ -97,10 +97,6 @@ PluginTool::PluginTool(
     ),
     name_{spec.name.data ? spec.name.data : "", spec.name.size},
     description_{spec.description.data ? spec.description.data : "", spec.description.size},
-    parametersJson_{
-        spec.parameters_json.data ? spec.parameters_json.data : "",
-        spec.parameters_json.size
-    },
     parameters_(utilxx_base::Json::object()),
     instance_(std::move(instance)),
     agentId_(std::move(agentId)),
@@ -110,12 +106,14 @@ PluginTool::PluginTool(
     spec_.name = agentxx::plugin::PluginStringView::from(name_.data(), name_.size());
     spec_.description
         = agentxx::plugin::PluginStringView::from(description_.data(), description_.size());
-    spec_.parameters_json
-        = agentxx::plugin::PluginStringView::from(parametersJson_.data(), parametersJson_.size());
+    // parameters_json 只在注册调用期间有效 (注册侧的自持拷贝在调用结束后释放), 本对象
+    // 只保留解析后的 parameters_: 视图清空, 不留指向插件侧字符串的指针
+    const auto parametersJson = agentxx::plugin::PluginStringView::str(spec.parameters_json);
+    spec_.parameters_json     = {};
 
-    if (!parametersJson_.empty()) {
+    if (!parametersJson.empty()) {
         try {
-            auto params = utilxx_base::Json::parse(parametersJson_);
+            auto params = utilxx_base::Json::parse(parametersJson);
             if (params.is_object()) {
                 parameters_ = std::move(params);
             }
