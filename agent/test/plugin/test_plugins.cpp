@@ -4462,7 +4462,9 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_EQ(sctx->pluginMount->getPromptJson(), promptBefore);
         XX_TEST_EXPECT_FALSE(sctx->pluginManager->hasCapability("dso.rollback.cap") != 0);
         XX_TEST_EXPECT_TRUE(applier->ownedBy("test_start_fail_plugin").skillDirs.empty());
-        sctx->pluginManager->shutdownAll();
+        // 收尾用异步路径: 同步 shutdownAll 不等待 stop 事务, 实例会被按"保留上下文与
+        // 动态库"留着, 进程退出时 ASan 会把那块算成泄漏
+        XX_TEST_EXPECT_TRUE(co_await sctx->pluginManager->shutdownAsync(std::chrono::seconds{15}));
 #else
         // 独立构建未接线测试插件: 记一条跳过
         TEST_SKIP << "[plugins] section 40: AGENTXX_TEST_START_FAIL_PLUGIN_PATH not defined, skipped"
@@ -4647,6 +4649,9 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_EQ(hits.load(), 1);
         XX_TEST_EXPECT_FALSE(probe.cancelRegistry.isCanceled(sid));
 
+        // 收尾: 先撤订阅 (与卸载路径一致)。订阅句柄持有注册表、注册表里的回调又持有句柄,
+        // 不撤的话两边互相留着, 进程退出时 ASan 会算成泄漏
+        roundCtx->pluginManager->detachAll(probeInst.get());
         roundCtx->pluginManager->shutdownAll();
     } catch (const std::exception& e) {
         ++g_plugin_failed;

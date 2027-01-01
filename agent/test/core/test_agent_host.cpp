@@ -147,6 +147,22 @@ asio::awaitable<bool> hostWaitUntil(std::function<bool()> cond, int64_t timeoutM
     co_return cond();
 }
 
+/// 用例收尾: 关掉 agent, 再把插件实例的 stop/destroy 走完
+///
+/// 插件的 stop/destroy 是异步的 owner 路径 (派发在插件线程上): 不等它走完就析构,
+/// 框架按设计保留插件上下文与 DSO (日志 `keeping plugin context and DSO loaded`),
+/// 进程退出时 ASan 会把它们算成泄漏。加载过插件的用例都要在 io 还转着时 await 完这两步。
+asio::awaitable<void>
+    shutdownHostAgent(const std::shared_ptr<agentxx::agent::AgentHost>&  host,
+                      const std::shared_ptr<agentxx::agent::BaseAgent>& agent) {
+    if (agent) {
+        (void)co_await agent->shutdownAsync(std::chrono::seconds{5});
+    }
+    if (auto mgr = host ? host->pluginHost() : nullptr) {
+        (void)co_await mgr->shutdownAsync(std::chrono::seconds{15});
+    }
+}
+
 } // namespace
 
 /// 验证: AgentRegistry 基本操作 (insert/get/remove/childrenOf)
@@ -1826,6 +1842,7 @@ asio::awaitable<void> test_host_spawn_inherit_env() {
 
             co_await spawnOne(agentxx::agent::SubagentInherit::full(), "inherit");
             co_await spawnOne(agentxx::agent::SubagentInherit::none(), "plain");
+            co_await shutdownHostAgent(host, agent);
             finished = true;
         }),
         asio::detached
@@ -2175,6 +2192,7 @@ asio::awaitable<void> test_host_subagent_permission_bubble() {
                                 req,
                                 std::chrono::seconds(30)
                             );
+            co_await shutdownHostAgent(host, agent);
             finished = true;
         }),
         asio::detached
@@ -2290,6 +2308,7 @@ asio::awaitable<void> test_host_subagent_foreground_permission_result() {
             subContent = asyncId.empty()
                              ? std::string{}
                              : host->asyncWork().entryJson(asyncId).value("result", std::string{});
+            co_await shutdownHostAgent(host, agent);
             finished   = true;
         }),
         asio::detached
@@ -2483,6 +2502,7 @@ asio::awaitable<void> test_host_subagent_inherit_permission_and_workdir() {
             auto r3     = co_await runSubagent("isolation");
             run3Error   = r3.hasError;
             run3Content = r3.content;
+            co_await shutdownHostAgent(host, agent);
             finished    = true;
         }),
         asio::detached
@@ -2592,6 +2612,7 @@ asio::awaitable<void> test_host_subagent_async_task_view_not_leaked() {
             auto resp           = co_await host->runAgentSession(std::move(req), agent->getContext());
             turnHasError        = resp.hasError;
             subContent          = resp.content;
+            co_await shutdownHostAgent(host, agent);
             finished            = true;
         }),
         asio::detached

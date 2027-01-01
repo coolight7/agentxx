@@ -826,6 +826,10 @@ struct FakePluginCommandState {
     bool        answer = true;
     std::string reply  = "echo-reply";
     int32_t     status = PLUGINXX_OPERATOR_OK;
+    /// `answer = false` (不回) 时记下回调: 用例在超时后补一次迟到的回答,
+    /// 把主程序交给插件的回调凭据还回去 (不还的话那块内存没人释放)
+    AgentxxPluginCommandCallback delayedCb = nullptr;
+    void*                        delayedUd = nullptr;
 };
 
 PluginxxOperatorHandle* PLUGINXX_CALL fakePluginCommandExecute(
@@ -846,6 +850,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakePluginCommandExecute(
         const PluginxxStringView view{state->reply.data(),
                                       static_cast<uint64_t>(state->reply.size())};
         cb(cb_ud, state->status, &view);
+    } else {
+        state->delayedCb = cb;
+        state->delayedUd = cb_ud;
     }
     return AGENTXX_PLUGIN_COMMAND_SYNC_HANDLE;
 }
@@ -1160,6 +1167,12 @@ asio::awaitable<void> testPluginCommandPort() {
     XX_TEST_EXPECT_TRUE(waitMs < 5000);
     // 让内外两层的超时收尾跑完 (两边超时时间相同, 外层返回时内层可能还在收尾)
     co_await fx->endpoint->sleepFor(std::chrono::milliseconds{120});
+    // 迟到的回答: 等待方已经超时离开, 回调只把自己 (回调凭据) 释放掉
+    if (waitState.delayedCb != nullptr) {
+        const PluginxxStringView lateView{"late", 4};
+        waitState.delayedCb(waitState.delayedUd, PLUGINXX_OPERATOR_OK, &lateView);
+        waitState.delayedCb = nullptr;
+    }
 
     // 4b) 插件声明的参数表读出 default / enum / minimum / maximum, 调用入口按它校验
     constexpr std::string_view kChoicesSchema = R"({

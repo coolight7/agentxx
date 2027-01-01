@@ -371,41 +371,45 @@ JSValue JsEngine::registerGraphNodeRow(
                 engine->graphNodes_.push_back(node);
             }
             // 脚本卸载 / 顶层异常回滚: 撤销这个类型 (主程序通常已按挂载记录撤销, 幂等)
-            JsGraphNodeType* rawNode = node.get();
-            JsPluginCtx*     rawCtx  = pctx;
-            pctx->rollbackActions.push_back([graph, rawNode, rawCtx, token, typeName]() {
-                rawNode->dead.store(true);
-                rawNode->fnToken.store(0);
-                if (rawCtx->ctx != nullptr) {
-                    auto it = rawCtx->capCallbacks.find(token);
-                    if (it != rawCtx->capCallbacks.end()) {
-                        JS_FreeValue(rawCtx->ctx, it->second);
-                        rawCtx->capCallbacks.erase(it);
+            // host 在登记时就捕获: 回滚发生在 pctx->host 被置空之后 (见 destroyInstanceOnJsThread),
+            // 那时再读它拿到的是空指针, 注销请求会被拒, 主程序回的错误串也释放不了
+            JsGraphNodeType*    rawNode = node.get();
+            JsPluginCtx*        rawCtx  = pctx;
+            const PluginxxHost* unregHost = pctx->host;
+            pctx->rollbackActions.push_back(
+                [graph, rawNode, rawCtx, unregHost, token, typeName]() {
+                    rawNode->dead.store(true);
+                    rawNode->fnToken.store(0);
+                    if (rawCtx->ctx != nullptr) {
+                        auto it = rawCtx->capCallbacks.find(token);
+                        if (it != rawCtx->capCallbacks.end()) {
+                            JS_FreeValue(rawCtx->ctx, it->second);
+                            rawCtx->capCallbacks.erase(it);
+                        }
                     }
-                }
-                if (graph->unregister_node_type == nullptr) {
-                    return;
-                }
-                const PluginxxHost* hostForUnreg = rawCtx->host;
-                submitTableOpNoWait(
-                    hostForUnreg,
-                    [graph, hostForUnreg, rawCtx, typeSvText = std::string(typeName)](
-                        PluginxxOperatorCallback cb,
-                        void*                     ud,
-                        PluginxxString*           err
-                    ) {
-                        auto typeSv = agentxx::plugin::PluginStringView::from(typeSvText.data(), typeSvText.size());
-                        return graph->unregister_node_type(
-                            hostForUnreg,
-                            rawCtx->scope(),
-                            &typeSv,
-                            cb,
-                            ud,
-                            err
-                        );
+                    if (graph->unregister_node_type == nullptr || unregHost == nullptr) {
+                        return;
                     }
-                );
-            });
+                    submitTableOpNoWait(
+                        unregHost,
+                        [graph, unregHost, rawCtx, typeSvText = std::string(typeName)](
+                            PluginxxOperatorCallback cb,
+                            void*                     ud,
+                            PluginxxString*           err
+                        ) {
+                            auto typeSv = agentxx::plugin::PluginStringView::from(typeSvText.data(), typeSvText.size());
+                            return graph->unregister_node_type(
+                                unregHost,
+                                rawCtx->scope(),
+                                &typeSv,
+                                cb,
+                                ud,
+                                err
+                            );
+                        }
+                    );
+                }
+            );
             return JS_TRUE;
         }
     );
@@ -611,39 +615,45 @@ JSValue JsEngine::provideCapabilityRow(
                 engine->capImpls_.push_back(impl);
             }
             // 脚本卸载 / 顶层异常回滚: 撤销这一行 (主程序通常已按挂载记录撤销, 幂等)
-            JsCapImpl*   rawImpl = impl.get();
-            JsPluginCtx* rawCtx  = pctx;
-            pctx->rollbackActions.push_back([caps, rawImpl, rawCtx, token, id, ownerTag]() {
-                rawImpl->dead.store(true);
-                rawImpl->fnToken.store(0);
-                if (rawCtx->ctx != nullptr) {
-                    auto it = rawCtx->capCallbacks.find(token);
-                    if (it != rawCtx->capCallbacks.end()) {
-                        JS_FreeValue(rawCtx->ctx, it->second);
-                        rawCtx->capCallbacks.erase(it);
+            // host 在登记时就捕获 (同节点类型的回滚: 回滚时 pctx->host 已经被置空)
+            JsCapImpl*          rawImpl   = impl.get();
+            JsPluginCtx*        rawCtx    = pctx;
+            const PluginxxHost* unregHost = pctx->host;
+            pctx->rollbackActions.push_back(
+                [caps, rawImpl, rawCtx, unregHost, token, id, ownerTag]() {
+                    rawImpl->dead.store(true);
+                    rawImpl->fnToken.store(0);
+                    if (rawCtx->ctx != nullptr) {
+                        auto it = rawCtx->capCallbacks.find(token);
+                        if (it != rawCtx->capCallbacks.end()) {
+                            JS_FreeValue(rawCtx->ctx, it->second);
+                            rawCtx->capCallbacks.erase(it);
+                        }
                     }
+                    if (caps->unregister_capability == nullptr || unregHost == nullptr) {
+                        return;
+                    }
+                    submitTableOpNoWait(
+                        unregHost,
+                        [caps, unregHost, idSv2Text = std::string(id), tagSv2Text = std::string(ownerTag)](
+                            PluginxxOperatorCallback cb,
+                            void*                     ud,
+                            PluginxxString*           err
+                        ) {
+                            auto idSv2 = agentxx::plugin::PluginStringView::from(idSv2Text.data(), idSv2Text.size());
+                            auto tagSv2 = agentxx::plugin::PluginStringView::from(tagSv2Text.data(), tagSv2Text.size());
+                            return caps->unregister_capability(
+                                unregHost,
+                                &idSv2,
+                                &tagSv2,
+                                cb,
+                                ud,
+                                err
+                            );
+                        }
+                    );
                 }
-                const PluginxxHost* hostForUnreg = rawCtx->host;
-                submitTableOpNoWait(
-                    hostForUnreg,
-                    [caps, hostForUnreg, idSv2Text = std::string(id), tagSv2Text = std::string(ownerTag)](
-                        PluginxxOperatorCallback cb,
-                        void*                     ud,
-                        PluginxxString*           err
-                    ) {
-                        auto idSv2 = agentxx::plugin::PluginStringView::from(idSv2Text.data(), idSv2Text.size());
-                        auto tagSv2 = agentxx::plugin::PluginStringView::from(tagSv2Text.data(), tagSv2Text.size());
-                        return caps->unregister_capability(
-                            hostForUnreg,
-                            &idSv2,
-                            &tagSv2,
-                            cb,
-                            ud,
-                            err
-                        );
-                    }
-                );
-            });
+            );
             return JS_TRUE;
         }
     );

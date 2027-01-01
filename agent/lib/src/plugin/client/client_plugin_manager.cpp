@@ -2916,6 +2916,8 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_cnet_call(
 
         std::string   accepted;
         int64_t       requestId = 0;
+        // 回调数据由完成回调释放; 未受理时回调不会来, 由下面的失败分支自己删
+        auto* cbData = new std::shared_ptr<pluginxx::OpCore>(core);
         const int32_t rc        = mgr->netCallAsync(
             inst->name,
             opStr,
@@ -2927,13 +2929,14 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_cnet_call(
                 );
                 pluginxx::OpCore::onDoneCore(keep->get(), status, payload);
             },
-            new std::shared_ptr<pluginxx::OpCore>(core),
+            cbData,
             &accepted,
             &requestId,
             std::weak_ptr<ClientPluginInstance>(inst->sharedSelf<ClientPluginInstance>())
         );
         if (rc != PLUGINXX_RESULT_OK) {
-            // 未受理: 回滚登记, 不回调
+            // 未受理: 回滚登记, 不回调 (回调数据跟着删掉)
+            delete cbData;
             core->reject();
             const char* name = pluginxx::result::nameOf(rc);
             XX_LOGW(
