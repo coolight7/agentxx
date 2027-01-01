@@ -9,13 +9,12 @@
 #include "bench_resource_ctx.h"
 
 #include "bench_mem_logical.h"
+#include "bench_resource.h"
 #include "bench_resource_util.h"
 
 #include "agentxx/agent/io/wire_messages.h"
 
 #include "fmt/format.h"
-#include "utilxx_base/env.h"
-#include "utilxx_base/log.h"
 
 #include <atomic>
 #include <chrono>

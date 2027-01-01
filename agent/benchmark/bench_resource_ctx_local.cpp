@@ -9,6 +9,7 @@
 #include "bench_resource_ctx.h"
 
 #include "bench_mem_logical.h"
+#include "bench_resource.h"
 #include "bench_resource_util.h"
 
 #include "agentxx/agent/agent_host.h"
