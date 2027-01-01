@@ -11,7 +11,7 @@ JSValue JsEngine::netBridgeCall(
     int                     magic,
     int                     argc,
     JSValueConst*           argv,
-    const PluginxxNetIface* net
+    const PluginxxNetInterface* net
 ) {
     auto*               engine = pctx ? pctx->engine : nullptr;
     const PluginxxHost* host   = pctx ? pctx->host : nullptr;
@@ -221,7 +221,7 @@ JSValue JsEngine::netBridgeCall(
                 JS_ToInt64(ctx, &requestId, argv[0]);
             }
             if (!net || !net->cancel || requestId <= 0) {
-                return netOutcomeToValue(ctx, PLUGINXX_RESULT_ERR_ARG, std::string{});
+                return netOutcomeToValue(ctx, PLUGINXX_RESULT_ERROR_ARG, std::string{});
             }
             PluginxxString out{nullptr, 0};
             const int32_t  code = net->cancel(host, requestId, &out);

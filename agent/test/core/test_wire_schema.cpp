@@ -189,7 +189,7 @@ std::vector<WireSample> wireSamples() {
     // 3) 统一应答 (每个请求恰好一条; 带数据的把数据放 data)
     {
         WireReply m;
-        m.reqId = 7;
+        m.requestId = 7;
         m.ok    = false;
         m.reason = std::string{agentxx::agent::WireReplyReason::ModelNotFound};
         m.error  = "model 'x' is not registered";
@@ -207,7 +207,7 @@ std::vector<WireSample> wireSamples() {
     // 6) 进程级广播订阅 (请求)
     {
         WireBroadcastWatch m;
-        m.reqId   = 9;
+        m.requestId   = 9;
         m.watch   = {"plugin.agentxx_codegraph.status", "agentxx.agent.host.server_plugins"};
         m.unwatch = {"plugin.agentxx_chatbot.bots"};
         out.push_back({"broadcast_watch", WireMessage{std::move(m)}});
@@ -235,7 +235,7 @@ std::vector<WireSample> wireSamples() {
         WireSessionFocus m;
         m.agentId      = "root";
         m.sessionId    = "s1";
-        m.reqId        = 3;
+        m.requestId        = 3;
         m.lastSeq      = 42;
         m.afterViewSeq = 128;
         m.historyTail  = 100;
@@ -244,7 +244,7 @@ std::vector<WireSample> wireSamples() {
     }
     // 10) 取消关注会话 (请求)
     out.push_back(
-        {"session_unfocus", WireMessage{WireSessionUnfocus{.agentId = "root", .sessionId = "s1", .reqId = 4}}}
+        {"session_unfocus", WireMessage{WireSessionUnfocus{.agentId = "root", .sessionId = "s1", .requestId = 4}}}
     );
     // 11) 请求会话列表 (agent 级)
     {
@@ -255,7 +255,7 @@ std::vector<WireSample> wireSamples() {
         m.limit    = 20;
         m.keyword  = "重构 计划";
         m.kinds    = {"agent", "subagent"};
-        m.reqId    = 5;
+        m.requestId    = 5;
         out.push_back({"list_sessions", WireMessage{std::move(m)}});
     }
     // 12) 会话重命名 (请求; 回 reply.data = {title})
@@ -264,7 +264,7 @@ std::vector<WireSample> wireSamples() {
         m.agentId   = "root";
         m.sessionId = "s1";
         m.title     = "重构会话标题";
-        m.reqId     = 6;
+        m.requestId     = 6;
         out.push_back({"rename_session", WireMessage{std::move(m)}});
     }
     // 13) 新增模型配置 (请求; 回 reply.data = {name})
@@ -294,7 +294,7 @@ std::vector<WireSample> wireSamples() {
         m.extraHeaders = utilxx_base::Json{
             {"H", "v"}
         };
-        m.reqId = 8;
+        m.requestId = 8;
         out.push_back({"model_add", WireMessage{std::move(m)}});
     }
     // 14) 删除模型配置 (请求; 回 reply.data = {name})
@@ -303,12 +303,12 @@ std::vector<WireSample> wireSamples() {
         m.agentId   = "root";
         m.sessionId = "s1";
         m.name      = "gpt-x";
-        m.reqId     = 9;
+        m.requestId     = 9;
         out.push_back({"model_remove", WireMessage{std::move(m)}});
     }
     // 15) 设置完全授权 (请求; 回 reply.data = {fullAuth}, 随后推 permission_state)
     out.push_back(
-        {"permission_set", WireMessage{WirePermissionSet{.agentId = "root", .fullAuth = true, .reqId = 10}}}
+        {"permission_set", WireMessage{WirePermissionSet{.agentId = "root", .fullAuth = true, .requestId = 10}}}
     );
     // 16) 客户端注册主程序工具 (请求; 回 reply.data = {registered[], failed[]})
     {
@@ -326,7 +326,7 @@ std::vector<WireSample> wireSamples() {
                 .maxConcurrent = 2,
             }
         );
-        m.reqId = 11;
+        m.requestId = 11;
         out.push_back({"host_tool_register", WireMessage{std::move(m)}});
     }
     // 17) 客户端注销主程序工具 (请求; 回 reply.data = {removed[]})
@@ -334,13 +334,13 @@ std::vector<WireSample> wireSamples() {
         WireHostToolUnregister m;
         m.agentId = "root";
         m.names   = {"lumen_open_file"};
-        m.reqId   = 12;
+        m.requestId   = 12;
         out.push_back({"host_tool_unregister", WireMessage{std::move(m)}});
     }
-    // 18) 服务端请求客户端执行主程序工具 (reqId 由服务端分配; 客户端回 reply)
+    // 18) 服务端请求客户端执行主程序工具 (requestId 由服务端分配; 客户端回 reply)
     {
         WireHostToolCall m;
-        m.reqId      = 7;
+        m.requestId      = 7;
         m.agentId    = "root";
         m.sessionId  = "s1";
         m.name       = "lumen_open_file";
@@ -354,12 +354,12 @@ std::vector<WireSample> wireSamples() {
         m.agentId = "root";
         m.topic   = "agentxx.client.host.client_interfaces";
         m.data    = R"({"interfaces":["ui"]})";
-        m.reqId   = 13;
+        m.requestId   = 13;
         out.push_back({"plugin_data_up", WireMessage{std::move(m)}});
     }
     // 20) 请求会话启动信息 (请求; 回 reply.data = {notifications[]})
     out.push_back(
-        {"get_append_component_info", WireMessage{WireGetAppendComponentInfo{.agentId = "root", .reqId = 14}}}
+        {"get_append_component_info", WireMessage{WireGetAppendComponentInfo{.agentId = "root", .requestId = 14}}}
     );
     // 21) 模型清单 (推送; 关注该根第一个会话时发一次, 模型增删后广播)
     {
@@ -392,7 +392,7 @@ std::vector<WireSample> wireSamples() {
         m.text      = "你好";
         m.model     = "gpt-x";
         m.delivery  = std::string{agentxx::agent::InputDelivery::NextStep};
-        m.reqId     = 77;
+        m.requestId     = 77;
         m.attachments.push_back(agentxx::agent::MediaAttachment{
             .type        = agentxx::agent::MediaType::Image,
             .displayName = "photo.png",
@@ -404,7 +404,7 @@ std::vector<WireSample> wireSamples() {
         out.push_back({"user_input", WireMessage{std::move(m)}});
     }
     // 25) 取消当前轮次 (请求)
-    out.push_back({"cancel", WireMessage{WireCancel{.agentId = "root", .sessionId = "s1", .reqId = 15}}});
+    out.push_back({"cancel", WireMessage{WireCancel{.agentId = "root", .sessionId = "s1", .requestId = 15}}});
     // 26) 切换模型 (请求; 回 reply.data = {model}, 变更后推 model_info)
     out.push_back({
         "select_model",
@@ -412,7 +412,7 @@ std::vector<WireSample> wireSamples() {
             .agentId   = "root",
             .sessionId = "s1",
             .model     = "claude-y",
-            .reqId     = 7,
+            .requestId     = 7,
         }}
     });
     // 27) 待处理中断全量列表 (推送; 源会话的中断都在这一份里)
@@ -442,7 +442,7 @@ std::vector<WireSample> wireSamples() {
         m.result      = utilxx_base::Json{
             {"allow", "true"}
         };
-        m.reqId    = 16;
+        m.requestId    = 16;
         m.canceled = true;
         out.push_back({"interrupt_response", WireMessage{std::move(m)}});
     }
@@ -582,23 +582,23 @@ std::vector<WireSample> wireSamples() {
     }
     // 38) 请求压缩上下文 (请求; 压缩完成后回空 data 的 reply)
     out.push_back(
-        {"compact_context", WireMessage{WireCompactContext{.agentId = "root", .sessionId = "s1", .reqId = 17}}}
+        {"compact_context", WireMessage{WireCompactContext{.agentId = "root", .sessionId = "s1", .requestId = 17}}}
     );
     // 39) 请求上下文 (请求; 回 reply.data = {messages})
     out.push_back(
-        {"get_context", WireMessage{WireGetContext{.agentId = "root", .sessionId = "s1", .tail = 20, .reqId = 12}}}
+        {"get_context", WireMessage{WireGetContext{.agentId = "root", .sessionId = "s1", .tail = 20, .requestId = 12}}}
     );
     // 40) 清空队列 (请求)
     out.push_back(
-        {"clear_message_queue", WireMessage{WireClearMessageQueue{.agentId = "root", .sessionId = "s1", .reqId = 18}}}
+        {"clear_message_queue", WireMessage{WireClearMessageQueue{.agentId = "root", .sessionId = "s1", .requestId = 18}}}
     );
     // 41) 删除队列条目 (请求)
     out.push_back(
-        {"remove_queue_item", WireMessage{WireRemoveQueueItem{.agentId = "root", .sessionId = "s1", .itemId = "q-1", .reqId = 19}}}
+        {"remove_queue_item", WireMessage{WireRemoveQueueItem{.agentId = "root", .sessionId = "s1", .itemId = "q-1", .requestId = 19}}}
     );
     // 42) 打断并执行队首 (请求)
     out.push_back(
-        {"interrupt_and_run_next", WireMessage{WireInterruptAndRunNext{.agentId = "root", .sessionId = "s1", .reqId = 20}}}
+        {"interrupt_and_run_next", WireMessage{WireInterruptAndRunNext{.agentId = "root", .sessionId = "s1", .requestId = 20}}}
     );
     // 43) 请求历史分页 (请求; 回 reply.data = {startIndex, totalCount, messages[]})
     {
@@ -607,7 +607,7 @@ std::vector<WireSample> wireSamples() {
         m.sessionId   = "s1";
         m.beforeIndex = 512;
         m.count       = 100;
-        m.reqId       = 21;
+        m.requestId       = 21;
         out.push_back({"get_view_messages", WireMessage{std::move(m)}});
     }
     // 44) 目录列举请求 (回 reply.data = {currentDir, parentDir, entries[]})
@@ -615,7 +615,7 @@ std::vector<WireSample> wireSamples() {
         WireListDir m;
         m.agentId           = "root";
         m.sessionId         = "s1";
-        m.reqId             = 7;
+        m.requestId             = 7;
         m.path              = "D:/素材";
         m.allowedExtensions = {"png", "jpg"};
         out.push_back({"list_dir", WireMessage{std::move(m)}});
@@ -703,8 +703,8 @@ std::string buildSchemaDoc(const std::vector<WireSample>& samples) {
     out += "- 文本增量的目标行就是 `msgId` 对应的那条: 通常是尾部流式项 (`stream_begin` 下发的 id);\n";
     out += "  同一模型步骤里思考/正文交错时, 目标是该角色**已落定**的行 (客户端按 id 追加到那一行,\n";
     out += "  不新开流式项), 见 [tui.md](tui.md) §2.19。\n";
-    out += "- 请求必带 `reqId` 且必回一条 `reply` (同一个连接可以同时有多条未完成请求, 按\n";
-    out += "  `reqId` 配对); 推送不带 `reqId`。\n";
+    out += "- 请求必带 `requestId` 且必回一条 `reply` (同一个连接可以同时有多条未完成请求, 按\n";
+    out += "  `requestId` 配对); 推送不带 `requestId`。\n";
     out += "- 地址: 会话级消息带 `agentId` + `sessionId`, agent 级带 `agentId`, 连接级不带地址。\n";
     out += "- `error.code` 取值见 `WireErrorCode`: not_handshaken / unknown_type / bad_frame /\n";
     out += "  internal (连接级错误); 请求失败走 `reply` 的 `reason` (取值见 `WireReplyReason`)。\n";

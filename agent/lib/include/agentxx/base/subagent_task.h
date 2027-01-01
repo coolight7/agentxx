@@ -12,10 +12,10 @@ namespace base {
 ///
 /// - 委派请求: `events::SubagentBatchItem` 直接是它的别名
 /// - 后台任务提交参数 (`AsyncWorkSpec`) 不再继承它: 后台任务只把一次工具调用放到后台
-/// - 与统一会话创建请求 `events::ReqAgentRun` 的字段同名同义 (`agentType` /
+/// - 与统一会话创建请求 `events::RequestAgentRun` 的字段同名同义 (`agentType` /
 ///   `sameContextSessionId` / `systemPrompt` / `messages` ...)
 struct SubagentTask {
-    /// 目标 agent 模板名 (= ReqAgentRun::agentType)
+    /// 目标 agent 模板名 (= RequestAgentRun::agentType)
     std::string agentType;
 
     /// 系统提示词 (空 = 用子代理默认)
@@ -30,7 +30,7 @@ struct SubagentTask {
 
     /// 同上下文模式: 子代理运行在指定会话 (可选; 空 = 独立子代理会话)
     /// - 指定时与父会话共用模型与消息前缀 (三者共同保证命中 provider 缓存)
-    /// - 与 `ReqAgentRun::sameContextSessionId` 同名同义
+    /// - 与 `RequestAgentRun::sameContextSessionId` 同名同义
     std::string sameContextSessionId;
 
     /// 工具策略 (可选 json 数组; 缺省 = 子代理默认全部工具):

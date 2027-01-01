@@ -4,10 +4,10 @@
 /// - **本头**: 两端共用 —— 插件框架通用名字的引入 (`pluginxx::kit`)、广播便捷入口
 ///   (`<应用名>.broadcasts`)、网络便捷入口 (`<应用名>.net`)、生命周期入口的公共
 ///   实现 (`createCtxEntry` / `destroyCtxEntry`) 与 `agentxx::ui` 描述层别名;
-/// - **`agent_plugin_kit.h`**: agent 侧 —— `AgentIfaces`、`PluginBase`、工具注册与
+/// - **`agent_plugin_kit.h`**: agent 侧 —— `AgentInterfaces`、`PluginBase`、工具注册与
 ///   模式构建、图节点、工具权限、功能埋点、会话运行时与后台任务便捷调用、
 ///   `AGENTXX_AGENT_PLUGIN_*_EXPORT` 导出宏;
-/// - **`client_plugin_kit.h`**: client 侧 —— `ClientIfaces`、`ClientPluginBase`、
+/// - **`client_plugin_kit.h`**: client 侧 —— `ClientInterfaces`、`ClientPluginBase`、
 ///   client 表调用、界面 / 定时器 / 快捷键便捷方法、`AGENTXX_CLIENT_PLUGIN_*_EXPORT`
 ///   导出宏。
 ///
@@ -109,8 +109,8 @@ using pluginxx::CancelRegistry;
 using pluginxx::capabilityAsync;
 using pluginxx::ctxGuardLogger;
 using pluginxx::finishLater;
-using pluginxx::ifaceHas;
-using pluginxx::ifaceHasVersion;
+using pluginxx::interfaceHas;
+using pluginxx::interfaceHasVersion;
 using pluginxx::Json;
 using pluginxx::jsonEscape;
 using pluginxx::JsonView;
@@ -119,7 +119,7 @@ using pluginxx::logCreateFailure;
 using pluginxx::Logger;
 using pluginxx::OpCtl;
 using pluginxx::PluginBaseT;
-using pluginxx::PluginIfaceCore;
+using pluginxx::PluginInterfaceCore;
 using pluginxx::pluginLog;
 using pluginxx::pluginStrdup;
 using pluginxx::PluginString;
@@ -263,7 +263,7 @@ inline asio::awaitable<OffloadAsyncResult<WorkFn>>
 template<typename IdView>
 inline bool declarePluginBroadcastNoWait(
     const PluginxxHost*            host,
-    const PluginxxBroadcastsIface* broadcasts,
+    const PluginxxBroadcastsInterface* broadcasts,
     const IdView&                  idView,
     bool                           anyonePublish = false,
     bool                           cacheLatest   = true
@@ -291,7 +291,7 @@ inline bool declarePluginBroadcastNoWait(
 template<typename IdView, typename PayloadView>
 inline bool publishPluginBroadcastNoWait(
     const PluginxxHost*            host,
-    const PluginxxBroadcastsIface* broadcasts,
+    const PluginxxBroadcastsInterface* broadcasts,
     const IdView&                  idView,
     const PayloadView&             payloadView,
     bool                           anyonePublish = false
@@ -319,7 +319,7 @@ inline bool publishPluginBroadcastNoWait(
 template<typename IdView>
 inline bool subscribePluginBroadcastNoWait(
     const PluginxxHost*            host,
-    const PluginxxBroadcastsIface* broadcasts,
+    const PluginxxBroadcastsInterface* broadcasts,
     const PluginxxScopeRef*        scope,
     const IdView&                  idView,
     void(PLUGINXX_CALL* handler)(const PluginxxStringView*, void*),
@@ -342,7 +342,7 @@ inline bool subscribePluginBroadcastNoWait(
 /// 撤销一条广播订阅 (**提交即返回**; 幂等)
 inline bool unsubscribePluginBroadcastNoWait(
     const PluginxxHost*            host,
-    const PluginxxBroadcastsIface* broadcasts,
+    const PluginxxBroadcastsInterface* broadcasts,
     PluginxxSubscription*          sub
 ) {
     if (!host || !broadcasts || !broadcasts->unsubscribe_broadcast || sub == nullptr) {
@@ -415,7 +415,7 @@ inline asio::awaitable<pluginxx::TableOpResult> subscribePluginBroadcastExAsync(
 /// 内部零拷贝转成 `string_view`。
 inline bool publishPluginBroadcastNoWait(
     const PluginxxHost*            host,
-    const PluginxxBroadcastsIface* broadcasts,
+    const PluginxxBroadcastsInterface* broadcasts,
     const PluginxxStringView&      id,
     const PluginxxStringView&      payload,
     bool                           anyonePublish = false
@@ -451,7 +451,7 @@ inline bool publishPluginBroadcastNoWait(
 
 /// 一次网络调用的结果
 struct NetResult {
-    int32_t     code = PLUGINXX_RESULT_ERR_STATE; ///< 表入口结果码 (`PLUGINXX_RESULT_*` 通用段)
+    int32_t     code = PLUGINXX_RESULT_ERROR_STATE; ///< 表入口结果码 (`PLUGINXX_RESULT_*` 通用段)
     std::string json;                             ///< 结果 JSON (受理失败时可能为空)
 
     /// 操作执行完毕 (业务结论还要看 [ok])

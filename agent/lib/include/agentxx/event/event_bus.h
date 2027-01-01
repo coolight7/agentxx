@@ -197,10 +197,10 @@ template<typename _REQ_TYPE, typename _RESP_TYPE>
 class RequestResponseStream : public EventStreamInterface {
 public:
 
-    using ReqType  = _REQ_TYPE;
+    using RequestType  = _REQ_TYPE;
     using RespType = _RESP_TYPE;
     using ServerHandler
-        = std::function<asio::awaitable<RespType>(const ReqType& req, size_t correlationId)>;
+        = std::function<asio::awaitable<RespType>(const RequestType& req, size_t correlationId)>;
 
 private:
 
@@ -242,7 +242,7 @@ public:
     /// - 同一 io_context 单线程运行, servers_ 无需加锁
     /// - return (resp/error)
     asio::awaitable<std::expected<RespType, std::string>>
-        request(ReqType req, std::chrono::milliseconds timeout = std::chrono::milliseconds{0}) {
+        request(RequestType req, std::chrono::milliseconds timeout = std::chrono::milliseconds{0}) {
         if (servers_.empty()) {
             co_return std::unexpected{
                 fmt::format("RequestResponseStream `{}` request: no server registered", name)

@@ -107,9 +107,9 @@ extern "C" {
 
 /// 需要 agent 引用的接口上, 引用缺失/无效/指向已卸载的挂载/序号不匹配
 ///
-/// - 注册类接口返回 `AGENTXX_RESULT_ERR_NO_AGENT`, 且**不产生任何副作用**;
+/// - 注册类接口返回 `AGENTXX_RESULT_ERROR_NO_AGENT`, 且**不产生任何副作用**;
 /// - 典型成因: 在 `start` 里注册 (那时还没有任何挂载), 或保存了上一轮挂载的旧引用。
-/// - 返回码表见 `agentxx_result.h` (`AGENTXX_RESULT_OK` / `AGENTXX_RESULT_ERR_*`)。
+/// - 返回码表见 `agentxx_result.h` (`AGENTXX_RESULT_OK` / `AGENTXX_RESULT_ERROR_*`)。
 
 #pragma pack(push, 8)
 
@@ -317,7 +317,7 @@ typedef struct AgentxxPluginToolSpec {
 
 /* ==================== 接口表: 工具 (agentxx.agent.tools) ==================== */
 
-#define AGENTXX_PLUGIN_IFACE_AGENT_TOOLS             AGENTXX_TABLE_ID("agent_tools")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS             AGENTXX_TABLE_ID("agent_tools")
 /// v2: 全部成员增加 `agent` 参数; 删除 `op_cancel` (统一用 `pluginxx.cancel` 的取消)
 /// v3: 工具结果的成败由最终通知的状态位表达 (`PLUGINXX_OPERATOR_OK`/`FAILED`/`CANCELED`),
 ///     结果文本只给模型读 —— 插件不要再把 `[Error: ...]` 之类前缀写进 payload,
@@ -329,14 +329,14 @@ typedef struct AgentxxPluginToolSpec {
 /// v5: `register_tool` / `unregister_tool` 改成异步操作约定 (见 plugin_api.h 文件头);
 ///     `call_tool_async` 更名为 `call_tool` (异步已是默认, 名字不再带后缀);
 ///     基线与最低版本重置
-#define AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION     5
-#define AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_MIN_VERSION 5
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION     5
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_MIN_VERSION 5
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_BASELINE_SIZE sizeof(AgentxxPluginToolsIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_BASELINE_SIZE sizeof(AgentxxPluginToolsInterface)
 
-typedef struct AgentxxPluginToolsIface {
-    int32_t  version;     ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION
-    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginToolsIface) 或更大的已知表长
+typedef struct AgentxxPluginToolsInterface {
+    int32_t  version;     ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION
+    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginToolsInterface) 或更大的已知表长
 
     /// 注册工具 (**异步**)
     /// - `agent` 必须非空 (引用无效时不受理);
@@ -344,7 +344,7 @@ typedef struct AgentxxPluginToolsIface {
     /// - 完成时工具已生效, 处于同一事件循环里的后续查询能查到它。
     ///
     /// `status` = `PLUGINXX_OPERATOR_OK` 表示成功; 失败时 `payload` 给原因
-    /// (重名 `ERR_CONFLICT` / 参数非法 `ERR_ARG` / 没有挂载 `ERR_NO_AGENT` 的名字)
+    /// (重名 `ERROR_CONFLICT` / 参数非法 `ERROR_ARG` / 没有挂载 `ERROR_NO_AGENT` 的名字)
     PluginxxOperatorHandle*(PLUGINXX_CALL* register_tool)(
         const PluginxxHost*          host,
         const PluginxxScopeRef*      agent,
@@ -377,7 +377,7 @@ typedef struct AgentxxPluginToolsIface {
         void*                      ud,
         PluginxxString*            error_out
     );
-} AgentxxPluginToolsIface;
+} AgentxxPluginToolsInterface;
 
 /* ==================== 接口表: 命令 (agentxx.agent.control) ==================== */
 
@@ -387,11 +387,11 @@ typedef struct AgentxxPluginToolsIface {
 ///
 /// 注册进去的命令与内置命令同表、同参数检查、同安全级别、同答复信封;
 /// 只允许根 agent 在 `mount` 回调里注册 (与工具、权限、提示词一致)。
-#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL             AGENTXX_TABLE_ID("agent_control")
-#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_VERSION     1
-#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_MIN_VERSION 1
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL             AGENTXX_TABLE_ID("agent_control")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL_VERSION     1
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL_MIN_VERSION 1
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_BASELINE_SIZE sizeof(AgentxxPluginControlIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL_BASELINE_SIZE sizeof(AgentxxPluginControlInterface)
 
 /// 安全级别: 默认本机与远程都能调 (远程要令牌范围够)
 #define AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE 0
@@ -491,14 +491,14 @@ typedef struct AgentxxPluginCommandRequest {
 } AgentxxPluginCommandRequest;
 
 /// 命令表 (agentxx.agent.control)
-typedef struct AgentxxPluginControlIface {
-    int32_t  version;     ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_VERSION
-    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginControlIface)
+typedef struct AgentxxPluginControlInterface {
+    int32_t  version;     ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL_VERSION
+    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginControlInterface)
 
     /// 注册一条命令 (**异步**)
     /// - 完成时命令已生效, 随后 `call_command` 能查到它;
     /// - 短名只允许小写字母、数字、`_` 与 `.`, 不能带 `plugin.` 前缀;
-    /// - 不能覆盖内置命令; 同一 agent 里短名重复回 `ERR_CONFLICT`;
+    /// - 不能覆盖内置命令; 同一 agent 里短名重复回 `ERROR_CONFLICT`;
     PluginxxOperatorHandle*(PLUGINXX_CALL* register_command)(
         const PluginxxHost*             host,
         const PluginxxScopeRef*         agent,
@@ -509,7 +509,7 @@ typedef struct AgentxxPluginControlIface {
     );
 
     /// 注销本挂载注册的命令 (**异步**; 按全名或短名)
-    /// - 只能注销自己注册的: 别家的命令回 `ERR_NOT_OWNER`
+    /// - 只能注销自己注册的: 别家的命令回 `ERROR_NOT_OWNER`
     PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_command)(
         const PluginxxHost*       host,
         const PluginxxScopeRef*   agent,
@@ -531,18 +531,18 @@ typedef struct AgentxxPluginControlIface {
         void*                              ud,
         PluginxxString*                    error_out
     );
-} AgentxxPluginControlIface;
+} AgentxxPluginControlInterface;
 
 /* ==================== 接口表: 工具权限声明 (agentxx.agent.permission) ==================== */
 
-#define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION             AGENTXX_TABLE_ID("agent_permission")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION             AGENTXX_TABLE_ID("agent_permission")
 /// v2: 全部成员增加 `agent` 参数 (权限中间件与工作区都是 per-agent)
 /// v3: 全部成员改成异步操作约定 (`check_paths` 的判定数组经 `payload` 以 JSON 数组交回);
 ///     基线与最低版本重置
-#define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION     3
-#define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_MIN_VERSION 3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION     3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_BASELINE_SIZE sizeof(AgentxxPluginPermissionIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_BASELINE_SIZE sizeof(AgentxxPluginPermissionInterface)
 
 /// 权限作用域 (读/写各自一套规则表, 互不影响)
 #define AGENTXX_PLUGIN_PERMISSION_SCOPE_READ  1
@@ -598,9 +598,9 @@ typedef struct AgentxxPluginPermissionPathQuery {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_PLUGIN_PERMISSION_PATH_QUERY_BASELINE_SIZE sizeof(AgentxxPluginPermissionPathQuery)
 
-typedef struct AgentxxPluginPermissionIface {
-    int32_t version;      ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION
-    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginPermissionIface) 或更大的已知表长
+typedef struct AgentxxPluginPermissionInterface {
+    int32_t version;      ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION
+    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginPermissionInterface) 或更大的已知表长
 
     /// 声明工具权限限制 (**异步**; 工具注册后调用, 同工具重复声明为覆盖)
     /// - 未声明的工具不参与权限判定 (直接放行); 声明后由主程序按权限规则
@@ -643,7 +643,7 @@ typedef struct AgentxxPluginPermissionIface {
         void*                                   ud,
         PluginxxString*                         error_out
     );
-} AgentxxPluginPermissionIface;
+} AgentxxPluginPermissionInterface;
 
 /* ==================== 接口表: 会话访问 (agentxx.agent.session) ==================== */
 
@@ -652,7 +652,7 @@ typedef struct AgentxxPluginPermissionIface {
 /// v5 (`agent_session`) 与其后的重建版本都已取代: 共享存储两个成员先增加了作用域与
 /// 命名空间参数 (`agent_session2`), 随后随"存储只属于会话"删掉了 `scope` 参数
 /// (`agent_session3`); 改签名按规则必须换 IID。
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION             AGENTXX_TABLE_ID("agent_session3")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION             AGENTXX_TABLE_ID("agent_session3")
 /// v2: 全部成员增加 `agent` 参数 (会话属于某个 agent)
 /// v3: 表尾追加会话工作目录与"是否已取消"查询 (原在插件框架通用表里的业务成员);
 ///     基线随本代重置为完整布局
@@ -670,15 +670,15 @@ typedef struct AgentxxPluginPermissionIface {
 ///     `offsetof(第一个追加成员)`
 /// v8: 表尾追加会话控制 7 项 (`list_sessions` / `focus_session` / `unfocus_session` /
 ///     `submit_input` / `cancel_session` / `query_session` / `run_agent_session`);
-///     读取这些成员须用 `ifaceHas`
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     3
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_MIN_VERSION 1
+///     读取这些成员须用 `interfaceHas`
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_VERSION     3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_MIN_VERSION 1
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_BASELINE_SIZE \
-    offsetof(AgentxxPluginSessionIface, get_session_temp_dir)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_BASELINE_SIZE \
+    offsetof(AgentxxPluginSessionInterface, get_session_temp_dir)
 
-typedef struct AgentxxPluginSessionIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION
+typedef struct AgentxxPluginSessionInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_VERSION
     uint32_t struct_size;
 
     /// 读取共享存储条目 (**异步**)
@@ -892,7 +892,7 @@ typedef struct AgentxxPluginSessionIface {
     /* ---- (v8) 会话控制: 列表 / 关注 / 输入 / 取消 / 查询 / 运行 ----
      *
      * 七项都追加在表尾: 旧主程序按 `struct_size` 不覆盖这些成员, 插件读取前须用
-     * `ifaceHas<&AgentxxPluginSessionIface::成员>(iface)` 判定。
+     * `interfaceHas<&AgentxxPluginSessionInterface::成员>(iface)` 判定。
      * 全部成员是异步操作约定: 受理即返回句柄, 结果经完成回调交回一个 payload;
      * 执行期失败时 `status = PLUGINXX_OPERATOR_FAILED`, payload 是可读原因。
      * `agent` 指向插件所挂的挂载: 会话属于该挂载所在的根。
@@ -990,7 +990,7 @@ typedef struct AgentxxPluginSessionIface {
 
     /// 建立并运行一个 agent 会话 (**异步**; 等这一轮跑完后交回结果 JSON):
     /// {"agentSessionId":"...","content":"...","canceled":false,"interrupted":false}
-    /// - `params_json` 字段与 `events::ReqAgentRun` 一一对应 (全部可空):
+    /// - `params_json` 字段与 `events::RequestAgentRun` 一一对应 (全部可空):
     ///   agent_session_id / agent_type / message / attachments / session_kind /
     ///   enable_session_store / accept_external_input / messages / same_context_session_id /
     ///   inherit / model / system_prompt / tools_json / enable_summarization /
@@ -1013,20 +1013,20 @@ typedef struct AgentxxPluginSessionIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginSessionIface;
+} AgentxxPluginSessionInterface;
 
 /* ==================== 接口表: 主模型配置 (agentxx.agent.model) ==================== */
 
-#define AGENTXX_PLUGIN_IFACE_AGENT_MODEL             AGENTXX_TABLE_ID("agent_model")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL             AGENTXX_TABLE_ID("agent_model")
 /// v2: `get_config` 增加 `agent` 参数
 /// v3: `get_config` 改成异步操作约定
-#define AGENTXX_PLUGIN_IFACE_AGENT_MODEL_VERSION     3
-#define AGENTXX_PLUGIN_IFACE_AGENT_MODEL_MIN_VERSION 3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL_VERSION     3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_MODEL_BASELINE_SIZE sizeof(AgentxxPluginModelIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL_BASELINE_SIZE sizeof(AgentxxPluginModelInterface)
 
-typedef struct AgentxxPluginModelIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_MODEL_VERSION
+typedef struct AgentxxPluginModelInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL_VERSION
     uint32_t struct_size;
     /// 该 agent 的主模型及关联配置 JSON (**异步**; 未加载时 `payload` 为空串)
     PluginxxOperatorHandle*(PLUGINXX_CALL* get_config)(
@@ -1036,22 +1036,22 @@ typedef struct AgentxxPluginModelIface {
         void*                    ud,
         PluginxxString*          error_out
     );
-} AgentxxPluginModelIface;
+} AgentxxPluginModelInterface;
 
 /* ==================== 接口表: 主程序提示词读写 (agentxx.agent.prompt) ==================== */
 
-#define AGENTXX_PLUGIN_IFACE_AGENT_PROMPT             AGENTXX_TABLE_ID("agent_prompt")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT             AGENTXX_TABLE_ID("agent_prompt")
 /// v2: 全部成员增加 `agent` 参数 (提示词按 agent 贡献/合成)
 /// v3: 表尾追加工具提示词查询 (原在插件框架通用表里的业务成员);
 ///     基线随本代重置为完整布局
 /// v4: 全部成员改成异步操作约定
-#define AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_VERSION     4
-#define AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_MIN_VERSION 4
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT_VERSION     4
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT_MIN_VERSION 4
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_BASELINE_SIZE sizeof(AgentxxPluginPromptIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT_BASELINE_SIZE sizeof(AgentxxPluginPromptInterface)
 
-typedef struct AgentxxPluginPromptIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_VERSION
+typedef struct AgentxxPluginPromptInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT_VERSION
     uint32_t struct_size;
 
     /// 读当前完整提示词 JSON (**异步**; `payload` = 提示词 JSON 文本)
@@ -1081,21 +1081,21 @@ typedef struct AgentxxPluginPromptIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginPromptIface;
+} AgentxxPluginPromptInterface;
 
 /* ==================== 接口表: 会话资源贡献 (agentxx.agent.resources) ==================== */
 
-#define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES             AGENTXX_TABLE_ID("agent_resources")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES             AGENTXX_TABLE_ID("agent_resources")
 /// v2: 全部成员增加 `agent` 参数 (资源按挂载应用, 每个 agent 各一份)
 /// v3: 全部成员改成异步操作约定 (登记类完成时已生效, `get_own_resources` 的清单经
 ///     `payload` 交回)
-#define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_VERSION     3
-#define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_MIN_VERSION 3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES_VERSION     3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_BASELINE_SIZE sizeof(AgentxxPluginResourcesIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES_BASELINE_SIZE sizeof(AgentxxPluginResourcesInterface)
 
-typedef struct AgentxxPluginResourcesIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_VERSION
+typedef struct AgentxxPluginResourcesInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES_VERSION
     uint32_t struct_size;
 
     /// 登记技能目录 (**异步**; 完成时已生效: 主程序已完成目录扫描与索引)
@@ -1157,7 +1157,7 @@ typedef struct AgentxxPluginResourcesIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginResourcesIface;
+} AgentxxPluginResourcesInterface;
 
 /* ==================== 接口表: 执行图 (agentxx.agent.graph) ==================== */
 
@@ -1207,16 +1207,16 @@ typedef struct AgentxxPluginGraphNodeTypeSpec {
 /// - get/set graph JSON 用于插件查看/修改主程序执行图 (默认名 "agentxx.default");
 ///   修改后的 JSON 在主程序构建 engine 前生效 (插件须保证图合法性, 非法时主程序
 ///   回退默认图并记日志)
-#define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH             AGENTXX_TABLE_ID("agent_graph")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH             AGENTXX_TABLE_ID("agent_graph")
 /// v2: 全部成员增加 `agent` 参数 (图注册表与图定义都是 per-agent)
 /// v3: 全部成员改成异步操作约定 (注册类完成时已生效, 读取类结果经 `payload` 交回)
-#define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_VERSION     3
-#define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_MIN_VERSION 3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH_VERSION     3
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_BASELINE_SIZE sizeof(AgentxxPluginGraphIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH_BASELINE_SIZE sizeof(AgentxxPluginGraphInterface)
 
-typedef struct AgentxxPluginGraphIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_VERSION
+typedef struct AgentxxPluginGraphInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH_VERSION
     uint32_t struct_size;
 
     /// 注册节点类型 (**异步**; 类型名冲突时完成回调给失败)
@@ -1264,7 +1264,7 @@ typedef struct AgentxxPluginGraphIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginGraphIface;
+} AgentxxPluginGraphInterface;
 
 
 /* ==================== 接口表: 挂载查询 (agentxx.agent.mount) ==================== */
@@ -1273,15 +1273,15 @@ typedef struct AgentxxPluginGraphIface {
 ///
 /// 插件自己就拿着 agent 引用 (挂载时下发), 不需要问主程序"我在谁身上";
 /// 本表的用途是诊断与自查 (例如启动日志、测试断言)。
-#define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT             AGENTXX_TABLE_ID("agent_mount")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT             AGENTXX_TABLE_ID("agent_mount")
 /// v2: 两个成员改成异步操作约定 (摘要在完成回调的 `payload` 里)
-#define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_VERSION     2
-#define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_MIN_VERSION 2
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT_VERSION     2
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_BASELINE_SIZE sizeof(AgentxxPluginMountIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT_BASELINE_SIZE sizeof(AgentxxPluginMountInterface)
 
-typedef struct AgentxxPluginMountIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_VERSION
+typedef struct AgentxxPluginMountInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT_VERSION
     uint32_t struct_size;
 
     /// 全部挂载的摘要 (**异步**; `payload` 为 JSON 数组)
@@ -1300,7 +1300,7 @@ typedef struct AgentxxPluginMountIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginMountIface;
+} AgentxxPluginMountInterface;
 
 /* ==================== 接口表: 会话运行时 (agentxx.agent.runtime) ==================== */
 
@@ -1318,50 +1318,50 @@ typedef struct AgentxxPluginMountIface {
 /// 边界: 本表用句柄寻址 (`root_id` / `channel_id`), 因此**不带** agent 引用参数 ——
 /// 它是容器级接口, 不是"当前 agent"接口。`root_id` 与该根的 `agentId` 是同一个值,
 /// 需要 agent 级操作 (查挂了哪些插件等) 时直接当 agentId 用。
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME             AGENTXX_TABLE_ID("agent_runtime2")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME             AGENTXX_TABLE_ID("agent_runtime2")
 /// v2: 表尾追加 4 个后台任务入口 (submit/cancel/get/list_async_work)
 /// v3: 21 个成员全部改成异步操作约定 (受理即返回, 结果经 cb 交回; 基线重置为整表长度)
 /// v4: `submit_async_work` 的参数结构 `AgentxxPluginAsyncWorkSpec` 只保留工具任务字段
 ///     (删 `kind` 与子代理字段): 参数布局破坏性改动, 按规则换 IID; 版本与基线重置
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION     4
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_MIN_VERSION 4
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_VERSION     4
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_MIN_VERSION 4
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE sizeof(AgentxxPluginRuntimeIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_BASELINE_SIZE sizeof(AgentxxPluginRuntimeInterface)
 
 /* ---- 返回码 ---- */
 /*
- * 全部入口共用 `agentxx_result.h` 的码表 (`AGENTXX_RESULT_OK` / `AGENTXX_RESULT_ERR_*`):
- * - `ERR_ARG`: 配置派生失败 / 字段越界 / `struct_size` 低于基线
- * - `ERR_STATE`: 未就绪 / 关闭中 / 在 `mount` 里调只能 `start` 用的入口
- * - `ERR_NOT_FOUND`: root / channel / trigger / timer / 任务 id 不存在
- * - `ERR_LIMIT`: 超预算 (根数 / 通道数 / 触发器数 / 定时器数)
- * - `ERR_CONFLICT`: (存储根, sessionId) 已被占用
- * - `ERR_UNSUPPORTED`: 主程序未提供运行时能力
- * - `ERR_FAILED`: 执行失败 (init 失败等)
+ * 全部入口共用 `agentxx_result.h` 的码表 (`AGENTXX_RESULT_OK` / `AGENTXX_RESULT_ERROR_*`):
+ * - `ERROR_ARG`: 配置派生失败 / 字段越界 / `struct_size` 低于基线
+ * - `ERROR_STATE`: 未就绪 / 关闭中 / 在 `mount` 里调只能 `start` 用的入口
+ * - `ERROR_NOT_FOUND`: root / channel / trigger / timer / 任务 id 不存在
+ * - `ERROR_LIMIT`: 超预算 (根数 / 通道数 / 触发器数 / 定时器数)
+ * - `ERROR_CONFLICT`: (存储根, sessionId) 已被占用
+ * - `ERROR_UNSUPPORTED`: 主程序未提供运行时能力
+ * - `ERROR_FAILED`: 执行失败 (init 失败等)
  * 句柄类入口 (`open_channel` / `register_trigger` / `register_timer`) 返回 id, 失败给 `-1`。
  */
 
 /// 通道事件类型 (回调的 `kind` 取值)
 ///
-/// 顺序是有意义的: 新增类型只能追加在 `AGENTXX_PLUGIN_CHANNEL_EVT_COUNT` 之前。
+/// 顺序是有意义的: 新增类型只能追加在 `AGENTXX_PLUGIN_CHANNEL_EVENT_COUNT` 之前。
 typedef enum AgentxxPluginChannelEventKind {
-    AGENTXX_PLUGIN_CHANNEL_EVT_READY = 0, ///< 通道可用 (payload 带 rootId/sessionId/model)
-    AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START, ///< 一轮开始 (text = 用户输入回显)
-    AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT, ///< 正文增量 (text)
-    AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_THINKING, ///< 思考增量 (text)
-    AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_START,     ///< 工具开始
-    AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_END,       ///< 工具结束
-    AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS,     ///< 生成阶段 (waiting/tool_call/done)
-    AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END,       ///< 一轮结束 (text = 最终回答)
-    AGENTXX_PLUGIN_CHANNEL_EVT_CONTEXT_STATS,  ///< 上下文统计与累计用量
-    AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK,      ///< 输入受理应答
-    AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE,    ///< 队列状态
-    AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT,      ///< 需要人工答复 (interrupt_id + payload)
-    AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, ///< 询问已过期
-    AGENTXX_PLUGIN_CHANNEL_EVT_TIP,               ///< 提示 (错误/警告文本)
-    AGENTXX_PLUGIN_CHANNEL_EVT_ERROR,             ///< 运行时错误 (payload.code/message)
-    AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED,            ///< 通道已关闭 (回调的最后一条)
-    AGENTXX_PLUGIN_CHANNEL_EVT_COUNT
+    AGENTXX_PLUGIN_CHANNEL_EVENT_READY = 0,          ///< 通道可用 (payload 带 rootId/sessionId/model)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START,         ///< 一轮开始 (text = 用户输入回显)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT,         ///< 正文增量 (text)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_THINKING,     ///< 思考增量 (text)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_START,         ///< 工具开始
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END,           ///< 工具结束
+    AGENTXX_PLUGIN_CHANNEL_EVENT_GENERATION_STATUS,  ///< 生成阶段 (waiting/tool_call/done)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END,           ///< 一轮结束 (text = 最终回答)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATISTICS, ///< 上下文统计与累计用量
+    AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK,          ///< 输入受理应答
+    AGENTXX_PLUGIN_CHANNEL_EVENT_QUEUE_STATE,        ///< 队列状态
+    AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT,          ///< 需要人工答复 (interrupt_id + payload)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT_EXPIRED,  ///< 询问已过期
+    AGENTXX_PLUGIN_CHANNEL_EVENT_TIP,                ///< 提示 (错误/警告文本)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR,              ///< 运行时错误 (payload.code/message)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED,             ///< 通道已关闭 (回调的最后一条)
+    AGENTXX_PLUGIN_CHANNEL_EVENT_COUNT
 } AgentxxPluginChannelEventKind;
 
 /// 一条通道事件
@@ -1384,7 +1384,7 @@ typedef struct AgentxxPluginChannelEvent {
 /// 通道事件回调 (**在该根所属 io 线程上调用, 必须快速返回**)
 /// - 不得在此同步阻塞 (等待网络/人工答复): 整个进程的会话都在这条线程上
 /// - 事件只在回调期间有效
-/// - 通道关闭时最后一条必为 `AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED`
+/// - 通道关闭时最后一条必为 `AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED`
 /// - `user_data` 为 [AgentxxPluginChannelSpec::user_data]
 typedef void(PLUGINXX_CALL* AgentxxPluginChannelEventFn)(
     void*                            user_data,
@@ -1488,10 +1488,10 @@ typedef struct AgentxxPluginTimerSpec {
 /// - `QUEUED`: 已受理排队 (`payload_json` 带 `queueAhead`)
 /// - `STARTED`: 从队列起跑
 /// - `FINISHED` / `CANCELED`: 终态 (取消优先: 取消时即使带错误也按 CANCELED 上报)
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_QUEUED   0
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_STARTED  1
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED 2
-#define AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED 3
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_QUEUED   0
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_STARTED  1
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED 2
+#define AGENTXX_PLUGIN_ASYNC_WORK_EVENT_CANCELED 3
 
 /// 任务事件回调 (**在容器 io 线程调用, 必须快速返回**)
 /// - 不得在此同步阻塞 (等待网络/人工答复): 整个进程的会话都在这条线程上
@@ -1529,7 +1529,7 @@ typedef struct AgentxxPluginAsyncWorkSpec {
     void*                          user_data;
     /// 要后台执行的工具名 (在**插件自己挂的那个根/会话**的工具表里查; 必填)
     PluginxxStringView tool_name;
-    /// 工具参数 JSON 对象原文 (空 = `{}`); 不是对象时按 `ERR_ARG` 拒
+    /// 工具参数 JSON 对象原文 (空 = `{}`); 不是对象时按 `ERROR_ARG` 拒
     PluginxxStringView tool_args_json;
     /// 起跑延时 (毫秒; <= 0 = 不延时): 到点之前任务一直是 `queued`, 不占名额
     /// - 提交后没有改延时的成员: 要改就 `cancel_async_work` 后重新提交
@@ -1542,8 +1542,8 @@ typedef struct AgentxxPluginAsyncWorkSpec {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_PLUGIN_ASYNC_WORK_SPEC_BASELINE_SIZE sizeof(AgentxxPluginAsyncWorkSpec)
 
-typedef struct AgentxxPluginRuntimeIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION
+typedef struct AgentxxPluginRuntimeInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME_VERSION
     uint32_t struct_size;
 
     /* ---- 根 agent ---- */
@@ -1758,7 +1758,7 @@ typedef struct AgentxxPluginRuntimeIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginRuntimeIface;
+} AgentxxPluginRuntimeInterface;
 
 /* ==================== 接口表: agent 类型模板 (agentxx.agent.agent_type) ==================== */
 
@@ -1770,11 +1770,11 @@ typedef struct AgentxxPluginRuntimeIface {
 ///
 /// 登记项属于收到 `agent` 引用的那个挂载: 只在该 agent 上可见, 拆挂载 / 禁用 /
 /// 卸载时自动撤销。
-#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE             AGENTXX_TABLE_ID("agent_type")
-#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE_VERSION     1
-#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE_MIN_VERSION 1
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE             AGENTXX_TABLE_ID("agent_type")
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE_VERSION     1
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE_MIN_VERSION 1
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_TYPE_BASELINE_SIZE sizeof(AgentxxPluginAgentTypeIface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE_BASELINE_SIZE sizeof(AgentxxPluginAgentTypeInterface)
 
 /// agent 类型模板登记规格
 typedef struct AgentxxPluginAgentTypeSpec {
@@ -1789,13 +1789,13 @@ typedef struct AgentxxPluginAgentTypeSpec {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_PLUGIN_AGENT_TYPE_SPEC_BASELINE_SIZE sizeof(AgentxxPluginAgentTypeSpec)
 
-typedef struct AgentxxPluginAgentTypeIface {
-    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_TYPE_VERSION
+typedef struct AgentxxPluginAgentTypeInterface {
+    int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE_VERSION
     uint32_t struct_size;
 
     /// 登记 agent 类型模板 (**异步**; 完成时已生效)
-    /// - 名字不是 `plugin.<插件名>.<名字>` → 完成回调给 `ERR_ARG`
-    /// - 同名已存在 (含本插件重复登记) → 完成回调给 `ERR_CONFLICT`
+    /// - 名字不是 `plugin.<插件名>.<名字>` → 完成回调给 `ERROR_ARG`
+    /// - 同名已存在 (含本插件重复登记) → 完成回调给 `ERROR_CONFLICT`
     PluginxxOperatorHandle*(PLUGINXX_CALL* register_agent_type)(
         const PluginxxHost*               host,
         const PluginxxScopeRef*           agent,
@@ -1805,7 +1805,7 @@ typedef struct AgentxxPluginAgentTypeIface {
         PluginxxString*                   error_out
     );
     /// 注销 agent 类型模板 (**异步**; 只能注销自己登记的)
-    /// - 不是本实例登记的 → 完成回调给 `ERR_NOT_OWNER`
+    /// - 不是本实例登记的 → 完成回调给 `ERROR_NOT_OWNER`
     PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_agent_type)(
         const PluginxxHost*       host,
         const PluginxxScopeRef*   agent,
@@ -1814,7 +1814,7 @@ typedef struct AgentxxPluginAgentTypeIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-} AgentxxPluginAgentTypeIface;
+} AgentxxPluginAgentTypeInterface;
 
 #pragma pack(pop)
 
@@ -1822,11 +1822,11 @@ typedef struct AgentxxPluginAgentTypeIface {
 }
 #endif
 
-/* C++ 侧: 本头各表的 IfaceMeta 特化 (最低版本 + 基线字节数), 供
- * `pluginxx::validateInterface` / `ifaceHas` 使用。必须放在表声明之后,
+/* C++ 侧: 本头各表的 InterfaceMeta 特化 (最低版本 + 基线字节数), 供
+ * `pluginxx::validateInterface` / `interfaceHas` 使用。必须放在表声明之后,
  * 且纯 C 编译单元不参与 (本块被 `__cplusplus` 排除)。 */
 #ifdef __cplusplus
-#include "agentxx/plugin/api/plugin_iface_meta.h"
+#include "agentxx/plugin/api/plugin_interface_meta.h"
 #include "agentxx/plugin/api/plugin_spec.h"
 #endif
 

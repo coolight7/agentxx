@@ -196,11 +196,11 @@ std::string helloLine() {
 }
 
 /// 关注会话行: 要哪个会话由对端在握手后用 session_focus 声明
-std::string focusLine(std::string_view sessionId, uint64_t reqId) {
+std::string focusLine(std::string_view sessionId, uint64_t requestId) {
     agentxx::agent::WireSessionFocus focus;
     focus.agentId     = "root";
     focus.sessionId   = std::string{sessionId};
-    focus.reqId       = reqId;
+    focus.requestId       = requestId;
     focus.historyTail = 0;
     focus.language    = "zh-cn";
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(focus)});
@@ -209,33 +209,33 @@ std::string focusLine(std::string_view sessionId, uint64_t reqId) {
 std::string userInputLine(
     std::string_view sessionId,
     std::string_view text,
-    uint64_t         reqId,
+    uint64_t         requestId,
     std::string_view delivery = {}
 ) {
     agentxx::agent::WireUserInput input;
     input.agentId   = "root";
     input.sessionId = std::string{sessionId};
     input.text      = std::string{text};
-    input.reqId     = reqId;
+    input.requestId     = requestId;
     input.delivery  = std::string{delivery};
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(input)});
 }
 
-/// 按 reqId 找应答 (没有则空)
-std::optional<agentxx::agent::WireReply> findReply(const Collected& c, uint64_t reqId) {
+/// 按 requestId 找应答 (没有则空)
+std::optional<agentxx::agent::WireReply> findReply(const Collected& c, uint64_t requestId) {
     for (const auto& m : c.messages) {
-        if (const auto* r = std::get_if<agentxx::agent::WireReply>(&m); r && r->reqId == reqId) {
+        if (const auto* r = std::get_if<agentxx::agent::WireReply>(&m); r && r->requestId == requestId) {
             return *r;
         }
     }
     return std::nullopt;
 }
 
-/// 指定 reqId 的应答在输出序列里的位置; 未出现返回 -1
-int indexOfReply(const Collected& c, uint64_t reqId) {
+/// 指定 requestId 的应答在输出序列里的位置; 未出现返回 -1
+int indexOfReply(const Collected& c, uint64_t requestId) {
     for (size_t i = 0; i < c.messages.size(); ++i) {
         if (const auto* r = std::get_if<agentxx::agent::WireReply>(&c.messages[i]);
-            r && r->reqId == reqId) {
+            r && r->requestId == requestId) {
             return static_cast<int>(i);
         }
     }

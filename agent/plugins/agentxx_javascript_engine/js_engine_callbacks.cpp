@@ -552,15 +552,15 @@ int32_t PLUGINXX_CALL JsEngine::commandExecute(
     (void)error_out;
     auto* cb = static_cast<JsClientCallback*>(ud);
     if (!cb || !cb->engine) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto*               engine = cb->engine;
     if (!engine->host()) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto reply = takeReply(notify);
     if (!reply) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     reply->command   = true;
     reply->collapsed = false; ///< 命令动作是 JSON 文本, 不能按折叠文本取值
@@ -577,7 +577,7 @@ int32_t PLUGINXX_CALL JsEngine::commandExecute(
         return 0;
     } catch (...) {
         failReply(reply.release(), "command callback failed");
-        return AGENTXX_RESULT_ERR_INTERNAL;
+        return AGENTXX_RESULT_ERROR_INTERNAL;
     }
 }
 
@@ -592,8 +592,8 @@ void PLUGINXX_CALL JsEngine::uiActionFire(const AgentxxUiActionContext* ctx, voi
         return;
     }
     try {
-        const auto* jsonIface
-            = pluginxx::queryInterface<PluginxxJsonIface>(host, PLUGINXX_IFACE_JSON);
+        const auto* jsonInterface
+            = pluginxx::queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
         const std::string owner{agentxx::plugin::PluginStringView::str(ctx->owner_id)};
         const std::string action{agentxx::plugin::PluginStringView::str(ctx->action_id)};
         std::string       args{agentxx::plugin::PluginStringView::str(ctx->action_args)};
@@ -602,8 +602,8 @@ void PLUGINXX_CALL JsEngine::uiActionFire(const AgentxxUiActionContext* ctx, voi
         }
         const std::string payload = fmt::format(
             "{{\"ownerId\":{},\"actionId\":{},\"args\":{}}}",
-            agentxx::plugin::jsonEscape(host, jsonIface, owner),
-            agentxx::plugin::jsonEscape(host, jsonIface, action),
+            agentxx::plugin::jsonEscape(host, jsonInterface, owner),
+            agentxx::plugin::jsonEscape(host, jsonInterface, action),
             args
         );
         engine->postCallback(cb, payload);
@@ -630,11 +630,11 @@ void PLUGINXX_CALL JsEngine::keybindFire(void* ud) {
         return;
     }
     try {
-        const auto* jsonIface
-            = pluginxx::queryInterface<PluginxxJsonIface>(host, PLUGINXX_IFACE_JSON);
+        const auto* jsonInterface
+            = pluginxx::queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
         const std::string payload = fmt::format(
             "{{\"keys\":{}}}",
-            agentxx::plugin::jsonEscape(host, jsonIface, cb->label)
+            agentxx::plugin::jsonEscape(host, jsonInterface, cb->label)
         );
         engine->postCallback(cb, payload);
     } catch (...) {

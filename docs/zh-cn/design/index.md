@@ -530,24 +530,24 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 
 #### 内部委派流程 (NodeInterrupt → 总线派发 → 一次性子代理)
 
-内部路径 (上下文压缩等) 经 `ReqSubagentBatch` / `service.subagent.execute` 派发一次性子代理:
+内部路径 (上下文压缩等) 经 `RequestSubagentBatch` / `service.subagent.execute` 派发一次性子代理:
 走统一创建实现, 一次性预设 (不写会话库、不接受外部输入、不建运行时也不登记), 跑一轮后回收节点。
 
 ```
-内部调用方 (上下文压缩等) 发起 ReqSubagentBatch / service.subagent.execute
+内部调用方 (上下文压缩等) 发起 RequestSubagentBatch / service.subagent.execute
   → SubAgentManagerTool (单实例, service.subagent.execute 始终注册)
       → 校验任务参数 (agentType 合法 + message/messages 至少其一)
       → MiddlewareContext::requestInterrupt: 首次存储中断参数 ({tasks: [...]})
         到 graphData, 抛出 NodeInterrupt → engine checkpoint 暂停父图
   → AgentRunner (统一中断循环, 主 agent 与子代理共用同一实现):
       → 逐个解析 graphData 中的 interrupt args, 按 handle name 分派:
-        - "subagent" 中断: 解析 ReqSubagentBatch (共享实现
+        - "subagent" 中断: 解析 RequestSubagentBatch (共享实现
           parseSubagentBatchFromInterrupt), 经本 agent 的全局总线
           service.subagent 请求委派
         - 其他中断 (权限询问等 HIL): 经会话总线 service.interrupt 请求,
           超时取 IO 端点 interruptTimeout 配置; 等待与列表由待处理中断表负责
   → AgentHost::spawnBatch → spawnOneTask:
-      → 每个任务转成 events::ReqAgentRun, 预设 enableSessionStore=false、
+      → 每个任务转成 events::RequestAgentRun, 预设 enableSessionStore=false、
         acceptExternalInput=false, 调统一创建实现 createAgentSessionFromRequest:
         - 派生配置 makeSubagentConfig(parentConfig, SubagentInherit): 缺省 (inherit 全关)
           = 轻量子代理 (不建 MCP 连接 / 不加载插件 / 不注入父级 Skill、Memory);
@@ -637,10 +637,10 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   不再收该会话的推送
 - **Wire Protocol (v7)**: 双向 JSON 消息协议。**完整消息类型与字段表以
   [wire-protocol-fields.md](wire-protocol-fields.md) 为准**，这份表是生成物，由测试模块 `wire_schema`
-  逐字节校验。约定：`{"type": "<类型>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`；
-  请求必带 `reqId` 且必回一条 `reply{reqId, ok, reason?, error?, data?}`，失败原因取
+  逐字节校验。约定：`{"type": "<类型>", "requestId"?, "agentId"?, "sessionId"?, ...payload}`；
+  请求必带 `requestId` 且必回一条 `reply{requestId, ok, reason?, error?, data?}`，失败原因取
   `WireReplyReason`，如 `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`；
-  连接级错误走 `error{code, message}`；推送不带 `reqId`。消息目录：
+  连接级错误走 `error{code, message}`；推送不带 `requestId`。消息目录：
   - 连接级：`hello` / `hello_ack` / `reply` / `error` / `log` / `broadcast_watch` /
     `broadcast_value` / `agent_list`
   - 关注：`session_focus` / `session_unfocus`
@@ -672,8 +672,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     `{currentDir, parentDir, entries[]}`
 - **客户端注册工具 (反向调用)**: 客户端经 `host_tool_register` / `host_tool_unregister`
   在服务端注册/注销本机工具 (名称/描述/JSON Schema/超时), 模型调用该工具时服务端从注册了该
-  工具的连接里选一条发 `host_tool_call{agentId, sessionId, name, argsJson, timeoutSec, reqId}`,
-  客户端执行后回 `reply{reqId, ok, data: {result}}` 或 `ok=false`，此时 `reason=tool_failed`;
+  工具的连接里选一条发 `host_tool_call{agentId, sessionId, name, argsJson, timeoutSec, requestId}`,
+  客户端执行后回 `reply{requestId, ok, data: {result}}` 或 `ok=false`，此时 `reason=tool_failed`;
   服务端侧以 `HostTool` (继承 XXToolBase, 见 `agentxx/tools/host_tool.h`) 接入统一工具调度。
   FFI 外部注册工具走同一套结构 (见 [ffi.md](ffi.md))
 - **上行多模态附件**: `user_input.attachments` 携带附件列表 (字段见
@@ -735,7 +735,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   (`agentId` + `sessionId` → 历史尾窗)、广播订阅、host tool 注册都在 host 端点里按连接记录;
   会话状态 (消息队列 / 当前模型 / 上下文统计 / 中断等待) 由该会话的 `SessionRuntime` 持有并修改,
   client-io 之间不直接通信:
-  - 只回发起方: 所有请求的 `reply` (按 `reqId` 配对; 调用方自己分配 `reqId`, 同一连接可以同时有
+  - 只回发起方: 所有请求的 `reply` (按 `requestId` 配对; 调用方自己分配 `requestId`, 同一连接可以同时有
     多条未完成请求)
   - 发给定会话的关注者: 实时增量 (`delta`)、`sync`、轮次结果 (`turn_result`)、`context_stats`、
     `queue_update`、中断询问与过期、`model_info`、`session_title`、`async_works`
@@ -1562,15 +1562,15 @@ stderr : 日志与诊断 (不混进 stdout, 保证 stdout 可逐行解析)
   服务端受理前校验: 超过大小限制 (图片 10MB, 音频 25MB, 视频 50MB) 以 `attachment_too_large`
   拒绝, 单条消息超过 5 个附件以 `too_many_attachments` 拒绝，应答 `reply` 的 `ok=false`,
   `data.status="rejected"`, `data.reason` 为上述原因
-- 连接阶段与 WS 一致: 未握手前只接受 `hello`；其余带 `reqId` 的请求回 `reply`
+- 连接阶段与 WS 一致: 未握手前只接受 `hello`；其余带 `requestId` 的请求回 `reply`
   `reason="invalid_state"`, 并推一条 `error{code:"not_handshaken"}`
 
 最小示例:
 
 ```bash
 printf '%s\n' '{"type":"hello"}' \
-              '{"type":"session_focus","agentId":"root","sessionId":"s1","historyTail":0,"reqId":1}' \
-              '{"type":"user_input","agentId":"root","sessionId":"s1","text":"你好","reqId":2}' \
+              '{"type":"session_focus","agentId":"root","sessionId":"s1","historyTail":0,"requestId":1}' \
+              '{"type":"user_input","agentId":"root","sessionId":"s1","text":"你好","requestId":2}' \
   | agentxx jsonl --config agentxx-config.yaml \
   | jq -c 'select(.type=="reply" or .type=="turn_result")'
 ```
@@ -1708,7 +1708,7 @@ agent.ioCtx->run();
 
 ```
 User Input → TUIClientAgentIO/StdIOClientAgentIO
-    → ClientAgentIOBase.sendUserInput() (WireUserInput 带 agentId + sessionId + reqId)
+    → ClientAgentIOBase.sendUserInput() (WireUserInput 带 agentId + sessionId + requestId)
     → ChannelAgentIOTransport::send() (client 端, 零序列化)
     → ChannelAgentIOTransport::recv() (server 端)
     → HostEndpoint::serveTransport → onConnectionMessage (按地址路由)
@@ -1861,7 +1861,7 @@ client 端点是 `ClientAgentIOBase` 的子类 (`TUIClientAgentIO` / `StdIOClien
 
 ```
 AgentIOBase (连接处理: 收包循环与按连接发送)
-    ├── nextReqId() [双向]        → 分配请求序号 (请求带 reqId 且必有一条 reply)
+    ├── nextReqId() [双向]        → 分配请求序号 (请求带 requestId 且必有一条 reply)
     ├── sendOnConnection() [双向] → 经一条连接发送 WireMessage (static; 判空、判活、比较发送状态)
     ├── serveConnection() [双向]  → 收包循环: 从 transport 读消息交 onConnectionMessage, 结束后调
     │                                 onConnectionClosed (子类 co_await 调用)
@@ -1874,7 +1874,7 @@ ClientAgentIOBase : AgentIOBase (client 端点: TUIClientAgentIO / StdIOClientAg
     │                                  须已设置 transport, 否则记错误日志并丢弃)
     ├── setTransport() / transport() / setEventSink() [client] → transport 与事件接收器注入
     ├── runTransportLoop() [client]  → 收包循环: 经 serveConnection 读消息交 onPeerMessage
-    ├── requestCancel() [client]     → 请求取消 (返回 reqId)
+    ├── requestCancel() [client]     → 请求取消 (返回 requestId)
     ├── requestSessionFocus() / requestSessionUnfocus() [client] → 关注 / 取消关注一个会话
     │                                  (关注参数按会话记下, 重连后据此重新关注)
     ├── requestSelectModel() [client] → 请求切换会话模型
@@ -1927,7 +1927,7 @@ HostEndpoint / AgentEndpoint (服务端连接与路由; 每个 AgentHost 一个�
     ├── onConnectionMessage(): hello / broadcast_watch / reply 在 host 级处理;
     │      agent 级按 agentId 找 AgentEndpoint; 会话级按 (agentId, sessionId) 转 SessionRuntime
     ├── 出站: publishSession (只发关注该会话的连接) / publishAgent / publishHost
-    ├── replyOk / replyFail → 统一 WireReply (按请求 reqId 只回发起连接)
+    ├── replyOk / replyFail → 统一 WireReply (按请求 requestId 只回发起连接)
     └── 根挂载/卸载 → 更新 agents_, 广播 agent_list, 清掉该根的全部关注项与 host tool 登记
 
 AgentIOTransportBase (传输层抽象)
@@ -2027,11 +2027,11 @@ stream.subscribe([](const EventModelToken& e) -> asio::awaitable<void> {
 co_await stream.publish(EventModelToken{.token = "hello"});
 
 // 请求-响应流 (HIL)
-auto& rr = bus.getRR<ReqPermission, RespPermission>("service.permission");
-rr.serve([](const ReqPermission& req, size_t corrId) -> asio::awaitable<RespPermission> {
+auto& rr = bus.getRR<RequestPermission, RespPermission>("service.permission");
+rr.serve([](const RequestPermission& req, size_t corrId) -> asio::awaitable<RespPermission> {
     co_return RespPermission{.decision = RespPermission::Decision::Allow};
 });
-auto resp = co_await rr.request(ReqPermission{.category = "filesystem_write"});
+auto resp = co_await rr.request(RequestPermission{.category = "filesystem_write"});
 ```
 
 事件主题 (Topic) 命名规范: `<scope>.<subject>[.<detail>]`
@@ -2050,17 +2050,17 @@ auto resp = co_await rr.request(ReqPermission{.category = "filesystem_write"});
 | `io.user_input` | EventUserInput | 单向 | 用户输入 |
 | `io.cancel` | EventCancel | 单向 | 取消信号 |
 | `agent.error` | EventError | 单向 | 错误通知 |
-| `service.interrupt` | ReqInterrupt / RespInterrupt | RR | 中断 HIL |
-| `service.permission` | ReqPermission / RespPermission | RR | 权限询问 |
-| `service.subagent` | ReqSubagentBatch / RespSubagentBatch | RR | Subagent 委派 (统一批量, 单任务 = 1 个 task) |
-| `service.crossagent` | ReqCrossAgent / RespCrossAgent | RR | 跨 agent 查询 |
+| `service.interrupt` | RequestInterrupt / RespInterrupt | RR | 中断 HIL |
+| `service.permission` | RequestPermission / RespPermission | RR | 权限询问 |
+| `service.subagent` | RequestSubagentBatch / RespSubagentBatch | RR | Subagent 委派 (统一批量, 单任务 = 1 个 task) |
+| `service.crossagent` | RequestCrossAgent / RespCrossAgent | RR | 跨 agent 查询 |
 
 主程序总线 (HostBus, AgentHost 持有, 跨 agent 路由):
 
 | Topic | 类型 | 方向 | 说明 |
 |---|---|---|---|
-| `agent.spawn` | ReqHostSpawn / RespHostSpawn | RR | 派生子代理 (不限制嵌套深度) |
-| `agent.message` | ReqHostMessage / RespHostMessage | RR | 任意→任意 agent 消息 (mailbox / A2A 桥接) |
+| `agent.spawn` | RequestHostSpawn / RespHostSpawn | RR | 派生子代理 (不限制嵌套深度) |
+| `agent.message` | RequestHostMessage / RespHostMessage | RR | 任意→任意 agent 消息 (mailbox / A2A 桥接) |
 
 #### 5. 会话隔离与无锁设计
 
@@ -2266,13 +2266,13 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │──── hello {token, protocolVersion, capabilities} ────────→│ 验证 token / 版本
   │←── hello_ack {ok, protocolVersion, capabilities, deviceId, plugins, agents[]} ──│
   │                                    │
-  │──── session_focus {agentId, sessionId, historyTail, lastSeq, afterViewSeq, language, reqId=1} →│
-  │←── reply {reqId=1, ok, data:{workDir, title}} ──│
+  │──── session_focus {agentId, sessionId, historyTail, lastSeq, afterViewSeq, language, requestId=1} →│
+  │←── reply {requestId=1, ok, data:{workDir, title}} ──│
   │←── sync {fromIndex, totalMessages, deltaSeq, …} ─│ 完整/尾窗同步
   │←── model_list / model_info / permission_state / context_stats / async_works / queue_update …
   │                                    │
-  │──── user_input {agentId, sessionId, text, reqId=2} ──→│ SessionRuntime::handleUserInput
-  │←── reply {reqId=2, ok, data:{status:"started", delivery}} ──│ 受理应答 (不表示轮次结束)
+  │──── user_input {agentId, sessionId, text, requestId=2} ──→│ SessionRuntime::handleUserInput
+  │←── reply {requestId=2, ok, data:{status:"started", delivery}} ──│ 受理应答 (不表示轮次结束)
   │                                    │ runTurnAsync()
   │←── delta (stream_begin, seq=1) ────│ 段开始 (角色 + 思考元数据 + id)
   │←── delta (text_token, seq=2) ──────│
@@ -2294,18 +2294,18 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │                                    │ seq 不连续 / 缓冲里没有 / 服务端重启 (seq 从 0) 回退完整 sync;
   │                                    │ 客户端按 sync.deltaSeq 重置记录的去重序号
   │                                    │
-  │──── cancel {…, reqId} ────────────→│ 取消当前轮次 → reply
-  │──── select_model {model, reqId} ──→│ 切换会话模型 → reply (data:{model}) + 推 model_info
+  │──── cancel {…, requestId} ────────────→│ 取消当前轮次 → reply
+  │──── select_model {model, requestId} ──→│ 切换会话模型 → reply (data:{model}) + 推 model_info
   │                                    │
   │←── model_list {models[], capabilities[]} ─│ 按根推送 (选模型/增删模型后重推; 首次关注该根时补)
   │←── model_info {currentModel} ──────│ 按会话推送 (当前模型变更时)
   │←── permission_state {fullAuth} ────│ 按根推送 (状态变更广播; 首次关注该根时补)
-  │──── permission_set {fullAuth, reqId} →│ 切换并广播新状态 → reply (data:{fullAuth})
+  │──── permission_set {fullAuth, requestId} →│ 切换并广播新状态 → reply (data:{fullAuth})
   │                                    │
-  │──── get_append_component_info {agentId, reqId} →│ 查询 Plugin/MCP/Skill/Memory 组件加载信息
+  │──── get_append_component_info {agentId, requestId} →│ 查询 Plugin/MCP/Skill/Memory 组件加载信息
   │←── reply {data:{notifications[]}} ─│
   │                                    │
-  │──── get_context {agentId, sessionId, tail?, reqId} →│ 查询当前会话上下文
+  │──── get_context {agentId, sessionId, tail?, requestId} →│ 查询当前会话上下文
   │←── reply {data:{messages[]}} ──────│
   │                                    │
   │ (可选) 日志转发
@@ -2316,17 +2316,17 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   │ 规则由服务端权限处理器注册              │
   │                                    │
   │ (可选) 会话选择弹窗 (TUI F3)
-  │──── list_sessions {beforeMs, beforeId, limit, keyword, reqId} →│ 列举持久化会话 (阻塞 I/O 交给线程池)
+  │──── list_sessions {beforeMs, beforeId, limit, keyword, requestId} →│ 列举持久化会话 (阻塞 I/O 交给线程池)
   │←── reply {data:{sessions[], totalCount, hasMore, totalBytes}} ─│
   │──── session_unfocus{旧} + session_focus{新, historyTail, language} →│ 换关注对象 (不重连)
   │←── reply {data:{workDir, title}} + sync / model_info / context_stats … │
   │                                    │
   │ (可选) 历史分页 (TUI 向上滚动到窗口顶部)
-  │──── get_view_messages {beforeIndex, count, reqId} →│ 切片 [max(0,before-count), before)
+  │──── get_view_messages {beforeIndex, count, requestId} →│ 切片 [max(0,before-count), before)
   │←── reply {data:{startIndex, totalCount, messages[]}} ─│ 客户端前插 + 滚动锚定, 视口内容稳定
   │                                    │
   │ (可选) 跨设备附件选择 (client 与 server 不同设备时, 文件选择弹窗多出"服务端"标签页)
-  │──── list_dir {path, allowedExtensions, reqId} →│ 服务端目录扫描 (线程池执行, UTF-8 路径);
+  │──── list_dir {path, allowedExtensions, requestId} →│ 服务端目录扫描 (线程池执行, UTF-8 路径);
   │←── reply {data:{currentDir, parentDir, entries[]}} ─│ 只回目录与媒体文件, 条目带 supported
   │                                    │ 选中服务端文件时附件只带 pathOrUrl (不含 base64),
   │                                    │ 由服务端自行读取并编码 (不经客户端搬运)
@@ -2537,10 +2537,10 @@ agent/
 │   │   │   │   │                     #   引入 agentxx::plugin (PluginStringView/PluginString/Task/sleep/offload/
 │   │   │   │   │                     #   spawn/PluginBaseT/...), 另有广播 / 网络便捷入口、生命周期入口公共实现
 │   │   │   │   │                     #   (createCtxEntry / destroyCtxEntry) 与 agentxx::ui 别名
-│   │   │   │   ├── agent_plugin_kit.h # SDK agent 侧 header-only: AgentIfaces、tool (kit 协程体/同步体/asio
+│   │   │   │   ├── agent_plugin_kit.h # SDK agent 侧 header-only: AgentInterfaces、tool (kit 协程体/同步体/asio
 │   │   │   │   │                     #   协程体)、ToolSchemaBuilder、providePoint、图节点、工具权限声明、
 │   │   │   │   │                     #   call_tool、会话运行时 / 后台任务、PluginBase、AGENTXX_AGENT_PLUGIN_*_EXPORT
-│   │   │   │   ├── client_plugin_kit.h # SDK client 侧 header-only: ClientIfaces、client 六张表调用、
+│   │   │   │   ├── client_plugin_kit.h # SDK client 侧 header-only: ClientInterfaces、client 六张表调用、
 │   │   │   │   │                     #   界面组件、ClientPluginBase、ActionController、AGENTXX_CLIENT_PLUGIN_*_EXPORT
 │   │   │   │   ├── plugin_guard.h    # 边界异常守卫 (通用部分在 pluginxx/kit/guard.h + client 日志表重载)
 │   │   │   │   └── agentxx_ui_kit.g.h # agentxx 扩展 kit (生成物; 命名空间 agentxx::ui::kit,
@@ -3103,7 +3103,7 @@ EventBus (事件总线)
 - COM 风格接口表查询: 核心 vtable 冻结 (alloc/free + query_interface; 原先放 strdup 的位置已移出 vtable, 改为基于 alloc 的头文件内联 `pluginxx_strdup`), 能力按 IID 字符串查询独立接口表 (每张表四件套: IID + `struct_size` + `version`/`_VERSION` + `_MIN_VERSION` + `_BASELINE_SIZE`; 判定 = `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE`); 插件级要求 `api_version >= PLUGINXX_MIN_API_VERSION`
 - Agent 侧 20 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx_plugin_net`) + 11 张业务表 (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除; 命令表 (`control`) 让插件注册与调用控制面命令; agent 类型模板表 (`agent_type`) 让插件登记 `plugin.<插件名>.<名字>` 形式的 `agent_type` (内置/代码注册走 `agentxx.<名字>`)
 - Client 侧 17 张接口表: 9 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel) + 1 张网络表 `agentxx_plugin_net` (两侧都提供) + 7 张业务表 (共享的声明式界面表 `agentxx.ui` 加 `agentxx.client.*` 六张: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
-- 附加成员与结构体规则: 表成员只能追加在表尾 (基线不变 + `ifaceHas` 判定), 重排/改签名/删成员要换 IID; 跨边界结构体 (spec/input) 统一带 `struct_size` (填充方填长度, 读取方 `specSizeOk`/`specHas` 判定) —— 见 plugins.md §17
+- 附加成员与结构体规则: 表成员只能追加在表尾 (基线不变 + `interfaceHas` 判定), 重排/改签名/删成员要换 IID; 跨边界结构体 (spec/input) 统一带 `struct_size` (填充方填长度, 读取方 `specSizeOk`/`specHas` 判定) —— 见 plugins.md §17
 - 现代 SDK (plugin_kit.h): 
   - `AGENTXX_AGENT_PLUGIN_EXPORT` / `AGENTXX_CLIENT_PLUGIN_EXPORT` 声明式导出宏, 自动包裹 C ABI 异常守卫与实例上下文生命周期
   - `ToolSchemaBuilder` 链式参数构建器，自动与主程序 `toolPrompt` 提示词覆盖融合

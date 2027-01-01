@@ -984,9 +984,9 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     }
     // 不限制等待时间: 用户可能长时间未响应权限询问,
     // 避免被总线默认 30s 超时截断导致权限被误判为拒绝
-    auto resp = co_await bus->request<events::ReqPermission, events::RespPermission>(
+    auto resp = co_await bus->request<events::RequestPermission, events::RespPermission>(
         events::Topic::Permission,
-        events::ReqPermission{
+        events::RequestPermission{
             .agentName = ctxPtr->agentConfig ? ctxPtr->agentConfig->agentName : std::string{},
             .sessionId = std::move(sessionId),
             .toolName  = std::string{toolName},
@@ -1081,18 +1081,18 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
     unregisterFromBus();
     registeredBus_ = bus;
 
-    // 1. 注册权限检查服务端 (ReqToolPermissionCheck -> RespToolPermissionCheck)
+    // 1. 注册权限检查服务端 (RequestToolPermissionCheck -> RespToolPermissionCheck)
     // - 工具权限限制由工具来源方声明: 插件在注册工具后经 agentxx.agent.permission
     //   接口表声明 (见 PluginManager::registerToolPermission), 本中间件据此判定
     // - 未声明权限的工具不参与权限判定 (直接放行)
     // - 判定理由 (decision/reason/rule/target) 随响应回给调用方, 供工具结果文本、
     //   日志与诊断共用
     checkServerId_
-        = bus->getRR<events::ReqToolPermissionCheck, events::RespToolPermissionCheck>(
+        = bus->getRR<events::RequestToolPermissionCheck, events::RespToolPermissionCheck>(
                  events::Topic::ToolPermissionCheck
         )
               .registerServer(
-                  [this](const events::ReqToolPermissionCheck& req, size_t)
+                  [this](const events::RequestToolPermissionCheck& req, size_t)
                       -> asio::awaitable<events::RespToolPermissionCheck> {
                       utilxx_base::Json argsCopy = req.arguments;
                       std::string       reason;
@@ -1144,7 +1144,7 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
 void PermissionMiddlewareHandle::unregisterFromBus() {
     if (auto bus = registeredBus_.lock()) {
         if (checkServerId_ != 0) {
-            bus->getRR<events::ReqToolPermissionCheck, events::RespToolPermissionCheck>(
+            bus->getRR<events::RequestToolPermissionCheck, events::RespToolPermissionCheck>(
                    events::Topic::ToolPermissionCheck
             )
                 .unregisterServer(checkServerId_);

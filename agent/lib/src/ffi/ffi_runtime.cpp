@@ -325,7 +325,7 @@ void FfiAgentRuntime::joinFinishThreadIfNeeded() {
 }
 
 FfiAgentRuntime::~FfiAgentRuntime() {
-    // 析构时若收尾线程还在跑, 先等它结束 (它负责发 EVT_STOPPED)
+    // 析构时若收尾线程还在跑, 先等它结束 (它负责发 EVENT_STOPPED)
     joinFinishThreadIfNeeded();
 
     // 保护: 若未显式 stop, 保证内部线程与所有资源安全退出与释放
@@ -370,7 +370,7 @@ int FfiAgentRuntime::start(std::string& err) {
     State expected = State::Created;
     if (!state_.compare_exchange_strong(expected, State::Starting)) {
         err = "状态错误: 仅 Created 状态可 start";
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
 
     clientIoCtx_ = std::make_shared<asio::io_context>();
@@ -397,9 +397,9 @@ int FfiAgentRuntime::start(std::string& err) {
     auto weakSelf = std::weak_ptr<FfiAgentRuntime>{shared_from_this()};
     calls_        = std::make_shared<CallRegistry>(
         *clientIoCtx_,
-        [weakSelf](uint64_t reqId, std::string_view op, const CallOutcome& outcome) {
+        [weakSelf](uint64_t requestId, std::string_view op, const CallOutcome& outcome) {
             if (auto sp = weakSelf.lock()) {
-                sp->deliverResult(reqId, op, outcome);
+                sp->deliverResult(requestId, op, outcome);
             }
         },
         [clientIO = clientIO_]() {
@@ -407,20 +407,20 @@ int FfiAgentRuntime::start(std::string& err) {
         }
     );
 
-    // 应答分流: client io 线程收到带 reqId 的应答 → 结算对应调用
+    // 应答分流: client io 线程收到带 requestId 的应答 → 结算对应调用
     clientIO_->onCallReply
         = [weakSelf](
-              uint64_t          reqId,
+              uint64_t          requestId,
               utilxx_base::Json result,
               bool              ok,
               std::string       reason,
               std::string       message
           ) {
               if (auto sp = weakSelf.lock()) {
-                  sp->onCallReply(reqId, std::move(result), ok, std::move(reason), std::move(message));
+                  sp->onCallReply(requestId, std::move(result), ok, std::move(reason), std::move(message));
               }
           };
-    // 端点收尾: 仍未完成的调用按取消收尾 (在 join 之前, 因此排在 EVT_STOPPED 之前)
+    // 端点收尾: 仍未完成的调用按取消收尾 (在 join 之前, 因此排在 EVENT_STOPPED 之前)
     clientIO_->onStopping = [weakSelf]() {
         if (auto sp = weakSelf.lock()) {
             sp->onRuntimeStopping();
@@ -446,7 +446,7 @@ int FfiAgentRuntime::start(std::string& err) {
     clientIO_->setClientThreadId(clientThread_.get_id());
 
     // 客户端插件: 管理器挂在 client io 线程上, 插件加载投成协程
-    // - 不等加载完成就发 EVT_READY: 插件加载可能拖很久, 嵌入方程序可以先画自己的界面;
+    // - 不等加载完成就发 EVENT_READY: 插件加载可能拖很久, 嵌入方程序可以先画自己的界面;
     //   加载完成后有 plugins_loaded 事件, 嵌入方程序那时候重取快照
     {
         FfiClientPluginOptions pluginOptions;
@@ -488,7 +488,7 @@ int FfiAgentRuntime::start(std::string& err) {
     }
     rtCfg.onInitError = [self = shared_from_this()](std::string_view errmsg) {
         self->clientIO_->notifyError(
-            AGENTXX_FFI_ERR_INIT,
+            AGENTXX_FFI_ERROR_INIT,
             "init_failed",
             fmt::format("agent init failed: {}", errmsg)
         );
@@ -496,7 +496,7 @@ int FfiAgentRuntime::start(std::string& err) {
         self->state_.compare_exchange_strong(expected, State::Failed);
     };
     rtCfg.onServerReady = [self = shared_from_this()]() {
-        // 先置 Ready 再通知: 就绪回调里嵌入方程序可能立刻操作, 不能遇到 ERR_STATE
+        // 先置 Ready 再通知: 就绪回调里嵌入方程序可能立刻操作, 不能遇到 ERROR_STATE
         // - 只允许 Starting -> Ready: stop() 已经把状态推进到 Stopping 后, 迟到的
         //   就绪回调不能把句柄"复活"成可受理状态 (那样新调用会登记进已停止的表,
         //   既拿不到应答也不会超时)
@@ -513,7 +513,7 @@ int FfiAgentRuntime::start(std::string& err) {
     if (!runtime_) {
         err = "启动壳创建失败 (参数不完整)";
         state_.store(State::Failed, std::memory_order_release);
-        return AGENTXX_FFI_ERR_INTERNAL;
+        return AGENTXX_FFI_ERROR_INTERNAL;
     }
     runtime_->start();
 
@@ -536,7 +536,7 @@ void FfiAgentRuntime::stopInternal() {
         runtime_->stop();
     }
 
-    // 2) 等端点把"未完成调用按取消收尾"跑完: 那些应答必须排在 EVT_STOPPED 之前,
+    // 2) 等端点把"未完成调用按取消收尾"跑完: 那些应答必须排在 EVENT_STOPPED 之前,
     //    而它们可能是在收尾线程上投递进 client io 的, 因此在停 client io 之前
     //    投一个屏障并等它执行 (超时只记日志, 不让收尾卡死)
     if (clientIoCtx_ && !clientIoCtx_->stopped()) {
@@ -642,14 +642,14 @@ void FfiAgentRuntime::stopInternal() {
 
 void FfiAgentRuntime::finishStop() {
     state_.store(State::Stopped, std::memory_order_release);
-    // EVT_STOPPED 是最后一个事件: 发完之后不会再有任何回调
+    // EVENT_STOPPED 是最后一个事件: 发完之后不会再有任何回调
     if (callbacks_.on_event != nullptr) {
-        emitOwnedEvent(callbacks_, AGENTXX_FFI_EVT_STOPPED, "{}");
+        emitOwnedEvent(callbacks_, AGENTXX_FFI_EVENT_STOPPED, "{}");
     }
 }
 
 int FfiAgentRuntime::stop(std::string& /*err*/) {
-    // 幂等: 只有第一次受理负责发 EVT_STOPPED
+    // 幂等: 只有第一次受理负责发 EVENT_STOPPED
     if (stopRequested_.exchange(true, std::memory_order_acq_rel)) {
         return AGENTXX_FFI_OK;
     }
@@ -659,7 +659,7 @@ int FfiAgentRuntime::stop(std::string& /*err*/) {
         return AGENTXX_FFI_OK;
     }
     if (st == State::Created) {
-        // 还没启动任何内部线程: 直接在调用线程收尾并发 EVT_STOPPED
+        // 还没启动任何内部线程: 直接在调用线程收尾并发 EVENT_STOPPED
         // (此时不可能与其它事件并发)
         state_.store(State::Stopping, std::memory_order_release);
         clientIO_.reset();
@@ -688,18 +688,18 @@ int FfiAgentRuntime::stop(std::string& /*err*/) {
 int FfiAgentRuntime::destroy(std::string& err) {
     if (isOnAnyInternalThread()) {
         err = "不能在内部线程 (事件回调/收尾线程) 内调用 destroy; "
-              "请在等到 EVT_STOPPED 的线程上调用";
-        return AGENTXX_FFI_ERR_STATE;
+              "请在等到 EVENT_STOPPED 的线程上调用";
+        return AGENTXX_FFI_ERROR_STATE;
     }
     const State st = state();
     if (st != State::Created && st != State::Stopped) {
         err = fmt::format(
-            "状态错误: 当前状态 {} 不能 destroy; 先 stop 并等 EVT_STOPPED",
+            "状态错误: 当前状态 {} 不能 destroy; 先 stop 并等 EVENT_STOPPED",
             static_cast<int>(st)
         );
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
-    // 纯释放: 收尾线程早在发 EVT_STOPPED 之前就做完了业务, 这里只回收线程
+    // 纯释放: 收尾线程早在发 EVENT_STOPPED 之前就做完了业务, 这里只回收线程
     joinFinishThreadIfNeeded();
     return AGENTXX_FFI_OK;
 }
@@ -709,21 +709,21 @@ int FfiAgentRuntime::destroy(std::string& err) {
 // ---------------------------------------------------------------------------
 
 void FfiAgentRuntime::deliverResult(
-    uint64_t          reqId,
+    uint64_t          requestId,
     std::string_view  op,
     const CallOutcome& outcome
 ) {
-    // EVT_STOPPED 之后不再有事件 (收尾已走完, 迟到的应答直接丢弃)
+    // EVENT_STOPPED 之后不再有事件 (收尾已走完, 迟到的应答直接丢弃)
     if (state() == State::Stopped) {
-        XX_LOGD("[ffi] result for call #{} dropped (handle stopped)", reqId);
+        XX_LOGD("[ffi] result for call #{} dropped (handle stopped)", requestId);
         return;
     }
-    auto emit = [this, reqId, opName = std::string{op}, outcome] {
+    auto emit = [this, requestId, opName = std::string{op}, outcome] {
         if (!clientIO_) {
             return;
         }
         clientIO_->emitCallResult(
-            reqId,
+            requestId,
             opName,
             outcome.ok,
             outcome.code,
@@ -732,8 +732,8 @@ void FfiAgentRuntime::deliverResult(
             outcome.result
         );
     };
-    // 已在 client io 线程 (服务端应答 / 超时 / 收尾) 就同步发, 保证"每个 reqId 恰好
-    // 一条应答且排在 EVT_STOPPED 之前"; 其余线程 (call_cancel / 本地 op) 投递过去
+    // 已在 client io 线程 (服务端应答 / 超时 / 收尾) 就同步发, 保证"每个 requestId 恰好
+    // 一条应答且排在 EVENT_STOPPED 之前"; 其余线程 (call_cancel / 本地 op) 投递过去
     if (isOnClientThread() || !clientIoCtx_ || clientIoCtx_->stopped()) {
         emit();
         return;
@@ -742,7 +742,7 @@ void FfiAgentRuntime::deliverResult(
 }
 
 void FfiAgentRuntime::onCallReply(
-    uint64_t          reqId,
+    uint64_t          requestId,
     utilxx_base::Json result,
     bool              ok,
     std::string       reason,
@@ -756,9 +756,9 @@ void FfiAgentRuntime::onCallReply(
     outcome.result    = std::move(result);
     outcome.errorName = std::move(reason);
     outcome.message   = std::move(message);
-    if (!calls_->settle(reqId, std::move(outcome))) {
+    if (!calls_->settle(requestId, std::move(outcome))) {
         // 迟到应答 (已超时/已取消/已收尾): 丢弃, 不产生第二条应答
-        XX_LOGD("[ffi] late reply for call #{} dropped", reqId);
+        XX_LOGD("[ffi] late reply for call #{} dropped", requestId);
     }
 }
 
@@ -771,7 +771,7 @@ void FfiAgentRuntime::onRuntimeStopping() {
     // 等不到应答。stop() 之后 begin() 一律返回 0, 调用方按状态错误返回。
     calls_->stop();
     const size_t canceled
-        = calls_->failAll(AGENTXX_FFI_ERR_CANCELED, "canceled", "runtime is stopping");
+        = calls_->failAll(AGENTXX_FFI_ERROR_CANCELED, "canceled", "runtime is stopping");
     if (canceled > 0) {
         XX_LOGD("[ffi] {} pending call(s) canceled by runtime stop", canceled);
     }
@@ -785,17 +785,17 @@ void FfiAgentRuntime::notifyError(int code, std::string name, std::string messag
 
 int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std::string& err) {
     if (outReqId == nullptr) {
-        err = "out_req_id 不能为空";
-        return AGENTXX_FFI_ERR_INVALID;
+        err = "out_request_id 不能为空";
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     *outReqId = 0;
     if (!acceptsCalls()) {
         err = "状态错误: 句柄未启动或已停止";
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     if (!calls_ || !clientIO_ || !clientIoCtx_) {
         err = "状态错误: 调用通道尚未就绪";
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
 
     utilxx_base::Json req;
@@ -803,36 +803,36 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
         req = utilxx_base::Json::parse(requestJson);
     } catch (const std::exception& e) {
         err = fmt::format("request_json 非法 JSON: {}", e.what());
-        return AGENTXX_FFI_ERR_JSON;
+        return AGENTXX_FFI_ERROR_JSON;
     }
     if (!req.is_object()) {
         err = "request_json 必须是 JSON 对象, 形如 {\"op\":\"model.list\",\"args\":{}}";
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
 
     std::string op;
     if (req.contains("op") && !req["op"].is_null()) {
         if (!req["op"].is_string()) {
             err = "request_json.op 必须是字符串";
-            return AGENTXX_FFI_ERR_INVALID;
+            return AGENTXX_FFI_ERROR_INVALID;
         }
         op = req["op"].get<std::string>();
     }
     if (op.empty()) {
         err = "request_json 缺少 op";
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     const FfiOpDef* def = findOp(op);
     if (def == nullptr) {
         err = fmt::format("未知 op '{}' (用 get_capabilities 取可用 op 清单)", op);
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
 
     utilxx_base::Json args = utilxx_base::Json::object();
     if (req.contains("args") && !req["args"].is_null()) {
         if (!req["args"].is_object()) {
             err = "request_json.args 必须是对象";
-            return AGENTXX_FFI_ERR_INVALID;
+            return AGENTXX_FFI_ERROR_INVALID;
         }
         args = req["args"];
     }
@@ -841,12 +841,12 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
     if (req.contains("timeoutMs") && !req["timeoutMs"].is_null()) {
         if (!req["timeoutMs"].is_number_integer()) {
             err = "request_json.timeoutMs 必须是整数 (毫秒)";
-            return AGENTXX_FFI_ERR_INVALID;
+            return AGENTXX_FFI_ERROR_INVALID;
         }
         const int64_t v = req["timeoutMs"].get<int64_t>();
         if (v < 0) {
             err = "request_json.timeoutMs 不能为负数 (0 = 不超时)";
-            return AGENTXX_FFI_ERR_INVALID;
+            return AGENTXX_FFI_ERROR_INVALID;
         }
         timeoutMs = static_cast<int32_t>(std::min<int64_t>(v, INT32_MAX));
     }
@@ -874,18 +874,18 @@ int FfiAgentRuntime::submitArgs(
     std::string&     err
 ) {
     if (outReqId == nullptr) {
-        err = "out_req_id 不能为空";
-        return AGENTXX_FFI_ERR_INVALID;
+        err = "out_request_id 不能为空";
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     *outReqId = 0;
     const FfiOpDef* def = findOp(op);
     if (def == nullptr) {
         err = fmt::format("未知 op '{}' (用 get_capabilities 取可用 op 清单)", op);
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     if (!args.is_object()) {
         err = "op 参数必须是对象";
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     return submitPrepared(
         *def,
@@ -906,14 +906,14 @@ int FfiAgentRuntime::submitBody(
     std::function<int32_t(CallContext&, std::string&)> body
 ) {
     if (outReqId == nullptr) {
-        err = "out_req_id 不能为空";
-        return AGENTXX_FFI_ERR_INVALID;
+        err = "out_request_id 不能为空";
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     *outReqId = 0;
     const FfiOpDef* def = findOp(op);
     if (def == nullptr) {
         err = fmt::format("未知 op '{}' (用 get_capabilities 取可用 op 清单)", op);
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     return submitPrepared(*def, timeoutMs, outReqId, err, body);
 }
@@ -926,17 +926,17 @@ int FfiAgentRuntime::submitPrepared(
     const std::function<int32_t(CallContext&, std::string&)>& body
 ) {
     if (outReqId == nullptr) {
-        err = "out_req_id 不能为空";
-        return AGENTXX_FFI_ERR_INVALID;
+        err = "out_request_id 不能为空";
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     *outReqId = 0;
     if (!acceptsCalls()) {
         err = "状态错误: 句柄未启动或已停止";
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
     if (!calls_ || !clientIO_ || !clientIoCtx_) {
         err = "状态错误: 调用通道尚未就绪";
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
 
     int32_t effectiveTimeoutMs = timeoutMs < 0 ? def.defaultTimeoutMs : static_cast<int32_t>(timeoutMs);
@@ -945,16 +945,16 @@ int FfiAgentRuntime::submitPrepared(
         effectiveTimeoutMs = 0;
     }
 
-    const uint64_t reqId = calls_->begin(def, effectiveTimeoutMs);
-    if (reqId == 0) {
+    const uint64_t requestId = calls_->begin(def, effectiveTimeoutMs);
+    if (requestId == 0) {
         // 收尾已经开始 (stop 已把未完成的调用按取消结算过): 这条调用没有入表,
         // 既不会收到服务端应答也不会超时, 按状态错误当场返回 (不发应答)
         err = "状态错误: 句柄正在停止, 不再受理新调用";
-        return AGENTXX_FFI_ERR_STATE;
+        return AGENTXX_FFI_ERROR_STATE;
     }
 
     CallContext ctx;
-    ctx.reqId       = reqId;
+    ctx.requestId       = requestId;
     ctx.def         = &def;
     ctx.agentId     = agentId_;
     ctx.sessionId   = currentSessionId();
@@ -963,7 +963,7 @@ int FfiAgentRuntime::submitPrepared(
     // 本地 op 的完成回调可能被异步调用 (挂起的中断等), 只持弱引用
     const std::weak_ptr<FfiAgentRuntime> weakSelf = weak_from_this();
     ctx.completeLocal
-        = [weakSelf, reqId](utilxx_base::Json result) {
+        = [weakSelf, requestId](utilxx_base::Json result) {
               auto sp = weakSelf.lock();
               if (!sp || !sp->calls_) {
                   return;
@@ -971,12 +971,12 @@ int FfiAgentRuntime::submitPrepared(
               CallOutcome outcome;
               outcome.ok     = true;
               outcome.result = std::move(result);
-              sp->calls_->settle(reqId, std::move(outcome));
+              sp->calls_->settle(requestId, std::move(outcome));
           };
     // 本地 op 自己判定失败时用 (如 hosttool.respond 的 callId 不在待应答表里):
-    // 同样走一条 EVT_RESULT 应答, 不是同步错误
+    // 同样走一条 EVENT_RESULT 应答, 不是同步错误
     ctx.completeFailure
-        = [weakSelf, reqId](int32_t code, std::string errorName, std::string message) {
+        = [weakSelf, requestId](int32_t code, std::string errorName, std::string message) {
               auto sp = weakSelf.lock();
               if (!sp || !sp->calls_) {
                   return;
@@ -986,7 +986,7 @@ int FfiAgentRuntime::submitPrepared(
               outcome.code      = code;
               outcome.errorName = std::move(errorName);
               outcome.message   = std::move(message);
-              sp->calls_->settle(reqId, std::move(outcome));
+              sp->calls_->settle(requestId, std::move(outcome));
           };
 
     std::string opErr;
@@ -994,37 +994,37 @@ int FfiAgentRuntime::submitPrepared(
     try {
         rc = body(ctx, opErr);
     } catch (const std::exception& e) {
-        rc    = AGENTXX_FFI_ERR_INTERNAL;
+        rc    = AGENTXX_FFI_ERROR_INTERNAL;
         opErr = fmt::format("op '{}' threw: {}", def.name, e.what());
     } catch (...) {
-        rc    = AGENTXX_FFI_ERR_INTERNAL;
+        rc    = AGENTXX_FFI_ERROR_INTERNAL;
         opErr = fmt::format("op '{}' threw an unknown exception", def.name);
     }
     if (rc != 0) {
-        // 同步失败: 撤销登记, 不写 out_req_id, 也就没有应答
-        calls_->abort(reqId);
+        // 同步失败: 撤销登记, 不写 out_request_id, 也就没有应答
+        calls_->abort(requestId);
         err = opErr.empty() ? fmt::format("op '{}' failed synchronously", def.name) : opErr;
         return rc;
     }
 
-    *outReqId = reqId;
+    *outReqId = requestId;
     return AGENTXX_FFI_OK;
 }
 
-int FfiAgentRuntime::callCancel(uint64_t reqId, std::string& err) {
-    if (reqId == 0) {
-        err = "req_id 不能为 0";
-        return AGENTXX_FFI_ERR_INVALID;
+int FfiAgentRuntime::callCancel(uint64_t requestId, std::string& err) {
+    if (requestId == 0) {
+        err = "request_id 不能为 0";
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     if (!calls_) {
-        err = fmt::format("call #{} already completed (nothing to cancel)", reqId);
+        err = fmt::format("call #{} already completed (nothing to cancel)", requestId);
         return AGENTXX_FFI_OK;
     }
-    if (calls_->cancel(reqId)) {
+    if (calls_->cancel(requestId)) {
         return AGENTXX_FFI_OK;
     }
     // 幂等: 已完成/从未发出 —— 给一条说明但不当作错误 (避免竞态里出现伪错误)
-    err = fmt::format("call #{} already completed (nothing to cancel)", reqId);
+    err = fmt::format("call #{} already completed (nothing to cancel)", requestId);
     return AGENTXX_FFI_OK;
 }
 

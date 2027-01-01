@@ -47,7 +47,7 @@ void PLUGINXX_CALL kindCallTrampoline(void* ud, int32_t status, const PluginxxSt
     }
     if (holder->done) {
         holder->done(
-            status == PLUGINXX_OPERATOR_OK ? PLUGINXX_RESULT_OK : PLUGINXX_RESULT_ERR_STATE,
+            status == PLUGINXX_OPERATOR_OK ? PLUGINXX_RESULT_OK : PLUGINXX_RESULT_ERROR_STATE,
             text
         );
     }

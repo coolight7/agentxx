@@ -19,7 +19,7 @@ class InterruptBroker {
 public:
     /// 一条待应答的压缩请求
     struct PendingCompactAck {
-        uint64_t                              reqId = 0;
+        uint64_t                              requestId = 0;
         std::shared_ptr<AgentIOTransportBase> sender;
     };
 
@@ -33,13 +33,13 @@ public:
     // 压缩应答 (按提交顺序 FIFO)
     // -------------------------------------------------------------------
 
-    void addCompactAck(uint64_t reqId, const std::shared_ptr<AgentIOTransportBase>& sender);
+    void addCompactAck(uint64_t requestId, const std::shared_ptr<AgentIOTransportBase>& sender);
 
     /// 取走最早一条 (压缩完成事件到达时用)
     std::optional<PendingCompactAck> popCompactAck();
 
-    /// 按 reqId 取走一条 (压缩提交失败时移除对应条目)
-    std::optional<PendingCompactAck> takeCompactAck(uint64_t reqId);
+    /// 按 requestId 取走一条 (压缩提交失败时移除对应条目)
+    std::optional<PendingCompactAck> takeCompactAck(uint64_t requestId);
 
     /// 取走全部 (运行时停止时统一回失败)
     std::deque<PendingCompactAck> takeAllCompactAcks();

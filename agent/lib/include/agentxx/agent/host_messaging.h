@@ -25,12 +25,12 @@ class HostMessaging {
 public:
     /// 一个本地 agent 的消息信箱
     using Mailbox
-        = std::function<asio::awaitable<events::RespHostMessage>(const events::ReqHostMessage&)>;
+        = std::function<asio::awaitable<events::RespHostMessage>(const events::RequestHostMessage&)>;
 
     /// 按 `req.toAgentId` 路由一条跨 agent 消息
     /// - 目标 agent 需注册 mailbox 或注册为远程 agent (A2A 桥接);
     ///   否则返回明确的 not-implemented 错误
-    asio::awaitable<events::RespHostMessage> sendMessage(events::ReqHostMessage req) const;
+    asio::awaitable<events::RespHostMessage> sendMessage(events::RequestHostMessage req) const;
 
     /// 注册 agent 消息信箱 (扩展点: 持久会话 agent / 远程 A2A 桥接挂接)
     void setMailbox(std::string_view agentId, Mailbox mailbox);
@@ -50,7 +50,7 @@ private:
     /// 经 A2A 协议向远程 agent 发送消息并等待终态 (轮询 GetTask)
     asio::awaitable<events::RespHostMessage> sendViaA2a(
         std::shared_ptr<agentxx::protocol::A2aClient> client,
-        const events::ReqHostMessage&                 req
+        const events::RequestHostMessage&                 req
     ) const;
 
     std::map<std::string, Mailbox, std::less<>> mailboxes_;

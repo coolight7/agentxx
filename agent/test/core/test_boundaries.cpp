@@ -586,7 +586,7 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
 ///
 /// 数量约定: 9 张通用表 + 11 张 agent 业务表 = 20 (与 `PluginManager::kInterfaceTableCount`
 /// 一致); 6 张 client 自有表 (ui / session / wire / self / timer / keybind)。
-/// 声明式界面 (`agentxx.ui`) 用共享库的 `PluginxxUiIface`，在数量常量里单算一张。
+/// 声明式界面 (`agentxx.ui`) 用共享库的 `PluginxxUiInterface`，在数量常量里单算一张。
 void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     const auto genericHeader
         = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "tables.h";
@@ -607,10 +607,10 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     // 接口表 IID 一律下划线: `<应用名>_<表名>` (`PLUGINXX_TABLE_ID`);
     // 表名分两族 —— 通用表 `plugin_*`, 业务表 `agent_*` / `client_*`
     const Group groups[] = {
-        {&genericHeader, "PLUGINXX_IFACE_",             9,  "agentxx_plugin_", false},
-        {&agentHeader,   "AGENTXX_PLUGIN_IFACE_AGENT_", 11, "agentxx_agent_",  true,
+        {&genericHeader, "PLUGINXX_INTERFACE_",             9,  "agentxx_plugin_", false},
+        {&agentHeader,   "AGENTXX_PLUGIN_INTERFACE_AGENT_", 11, "agentxx_agent_",  true,
          "AGENTXX_TABLE_ID"},
-        {&clientHeader,  "AGENTXX_IFACE_CLIENT_",       6,  "agentxx_client_", true,
+        {&clientHeader,  "AGENTXX_INTERFACE_CLIENT_",       6,  "agentxx_client_", true,
          "AGENTXX_TABLE_ID"},
     };
 
@@ -622,8 +622,8 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
             v.push_back(where + ": 无法读取接口表声明头 (接口表名检查依赖它)");
             continue;
         }
-        // IID 有两种写法: 字面量 (`#define X_IFACE_A "pluginxx.a"`) 与
-        // 表名拼接 (`#define X_IFACE_A PLUGINXX_TABLE_ID("plugin_a")`, 实际值 = `<应用名>_a`)
+        // IID 有两种写法: 字面量 (`#define X_INTERFACE_A "pluginxx.a"`) 与
+        // 表名拼接 (`#define X_INTERFACE_A PLUGINXX_TABLE_ID("plugin_a")`, 实际值 = `<应用名>_a`)
         const std::regex literalPattern{
             std::string{R"re(^[ \t]*#[ \t]*define[ \t]+)re"} + group.macro
             + R"re([A-Z0-9_]+[ \t]+"([^"]+)")re"
@@ -689,7 +689,7 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
 /// 规则 9: 接口表四件套齐全
 ///
 /// 每张接口表必须同时具备四项, 缺一不可 (新增表同样):
-/// - **IID** (`X_IFACE_<名>`): `query_interface` 的键, 由 `PLUGINXX_TABLE_ID` /
+/// - **IID** (`X_INTERFACE_<名>`): `query_interface` 的键, 由 `PLUGINXX_TABLE_ID` /
 ///   `AGENTXX_TABLE_ID` 拼出 (下划线形式, 见 `pluginxx/api/app.h`);
 /// - **`struct_size`** 字段: 主程序加载时填 `sizeof(表)`;
 /// - **`version`** 字段 + `X_VERSION`: 语义档位;
@@ -699,8 +699,8 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
 /// 还检查:
 /// - 三个常量都写在这张表声明之前 (声明顺序即"邻近"), 且 `sizeof(表名)` 指回同一张表;
 /// - `MIN_VERSION <= VERSION`;
-/// - 每张表在 `plugin_iface_meta.h` / `pluginxx/api/iface_meta.h` 里恰有一条
-///   `IfaceMeta` 特化 (漏加特化不会编译失败, 只会让该表退化为"必须完整", 因此必须查)。
+/// - 每张表在 `plugin_interface_meta.h` / `pluginxx/api/interface_meta.h` 里恰有一条
+///   `InterfaceMeta` 特化 (漏加特化不会编译失败, 只会让该表退化为"必须完整", 因此必须查)。
 ///
 /// 数量: 通用 9 + agent 业务 11 + client 业务 6 = 26 张。
 void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
@@ -714,18 +714,18 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
     const fs::path genericHeader
         = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "tables.h";
     const fs::path genericMeta
-        = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "iface_meta.h";
+        = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "interface_meta.h";
     const fs::path agentHeader
         = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "plugin_api.h";
     const fs::path clientHeader
         = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "client_plugin_api.h";
     const fs::path agentMeta
-        = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "plugin_iface_meta.h";
+        = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "plugin_interface_meta.h";
 
     const Group groups[] = {
-        {&genericHeader, "PLUGINXX_IFACE_",             "通用",        9},
-        {&agentHeader,   "AGENTXX_PLUGIN_IFACE_AGENT_", "agent 业务",  11},
-        {&clientHeader,  "AGENTXX_IFACE_CLIENT_",       "client 业务", 6 },
+        {&genericHeader, "PLUGINXX_INTERFACE_",             "通用",        9},
+        {&agentHeader,   "AGENTXX_PLUGIN_INTERFACE_AGENT_", "agent 业务",  11},
+        {&clientHeader,  "AGENTXX_INTERFACE_CLIENT_",       "client 业务", 6 },
     };
 
     size_t                tableTotal = 0;
@@ -739,8 +739,8 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
             v.push_back(where + ": 无法读取接口表声明头 (四件套检查依赖它)");
             continue;
         }
-        // 表结构体名 (typedef struct XxxIface { ... } XxxIface;)
-        const std::regex tableRe{R"re(typedef[ \t]+struct[ \t]+(\w+Iface)[ \t]*\{)re"};
+        // 表结构体名 (typedef struct XxxInterface { ... } XxxInterface;)
+        const std::regex tableRe{R"re(typedef[ \t]+struct[ \t]+(\w+Interface)[ \t]*\{)re"};
         // 一行一条 `#define`: IID / 数值 / 基线(sizeof) 三种形态用同一条正则拆开,
         // 避免 `X_MIN_VERSION` 被 `X_VERSION` 的写法重复匹配
         const std::regex defineRe{
@@ -891,19 +891,19 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
         tableTotal += tables.size();
     }
 
-    // 每张表恰一条 IfaceMeta 特化 (漏加特化不会编译失败, 只会让该表退化为"必须完整")
-    // - 只数本清单里的表: cxx_pluginxx 的 iface_meta.h 里还带着 kind / net / ui 与
+    // 每张表恰一条 InterfaceMeta 特化 (漏加特化不会编译失败, 只会让该表退化为"必须完整")
+    // - 只数本清单里的表: cxx_pluginxx 的 interface_meta.h 里还带着 kind / net / ui 与
     //   核心 vtable 的特化, 那几张表不在本清单 (通用表只算 tables.h 里的 9 张),
     //   它们的布局由该库自己的测试负责
     std::map<std::string, size_t> metaCounts;
     for (const auto& file : metaFiles) {
         const auto text = readTextFile(file);
         if (text.empty()) {
-            v.push_back(toGeneric(file.lexically_relative(root)) + ": 无法读取 IfaceMeta 特化头");
+            v.push_back(toGeneric(file.lexically_relative(root)) + ": 无法读取 InterfaceMeta 特化头");
             continue;
         }
         static const std::regex kSpecialize{
-            R"re(struct[ \t]+IfaceMeta[ \t]*<[ \t]*(\w+)[ \t]*>)re"
+            R"re(struct[ \t]+InterfaceMeta[ \t]*<[ \t]*(\w+)[ \t]*>)re"
         };
         for (auto it = std::sregex_iterator(text.begin(), text.end(), kSpecialize);
              it != std::sregex_iterator();
@@ -916,7 +916,7 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
         const auto count = it == metaCounts.end() ? size_t{0} : it->second;
         if (count != 1) {
             v.push_back(
-                "接口表 `" + name + "` 的 IfaceMeta 特化有 " + std::to_string(count)
+                "接口表 `" + name + "` 的 InterfaceMeta 特化有 " + std::to_string(count)
                 + " 条 (必须恰 1 条, 否则这张表退化为必须完整)"
             );
         }
@@ -937,7 +937,7 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
 /// 逐项比对。
 ///
 /// 追加成员时同步更新本清单 (在期望顺序末尾加一项), 同时 `X_VERSION` +1、
-/// `X_BASELINE_SIZE` 保持不变、调用点改用 `ifaceHas`。
+/// `X_BASELINE_SIZE` 保持不变、调用点改用 `interfaceHas`。
 void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
     struct TableLayout {
         const char* table;   ///< 表结构体名
@@ -946,46 +946,46 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 
     // 清单由表头按声明顺序生成 (生成脚本见 resource/history/plugin-version/work.md)
     static const TableLayout kExpected[] = {
-        {"AgentxxClientKeybindIface",     "register_keybind|unregister_keybind|list_keybinds"                                                                                                                                                                                                                                                                                 },
-        {"AgentxxClientSelfIface",
+        {"AgentxxClientKeybindInterface",     "register_keybind|unregister_keybind|list_keybinds"                                                                                                                                                                                                                                                                                 },
+        {"AgentxxClientSelfInterface",
          "get_own_info|get_plugin_args|get_plugin_config_path|get_language|set_language"                                                                                                                                                                                                                                                                                      },
-        {"AgentxxClientSessionIface",     "get_client_state|send_user_input|request_cancel"                                                                                                                                                                                                                                                                                   },
-        {"AgentxxClientTimerIface",       "set_timer|cancel_timer|is_visible"                                                                                                                                                                                                                                                                                                 },
-        {"AgentxxClientUiIface",
+        {"AgentxxClientSessionInterface",     "get_client_state|send_user_input|request_cancel"                                                                                                                                                                                                                                                                                   },
+        {"AgentxxClientTimerInterface",       "set_timer|cancel_timer|is_visible"                                                                                                                                                                                                                                                                                                 },
+        {"AgentxxClientUiInterface",
          "register_command|unregister_command|show_toast|update_tool_decor|bind_action_handler|unbind_action_handler|open_overlay|close_overlay"
         },
-        {"AgentxxClientWireIface",        "send_plugin_data"                                                                                                                                                                                                                                                                                                                  },
-        {"AgentxxPluginAgentTypeIface",  "register_agent_type|unregister_agent_type"                                                                                                                                                                                                                                                                                          },
-        {"AgentxxPluginControlIface",     "register_command|unregister_command|call_command"                                                                                                                                                                                                                                                                    },
-        {"AgentxxPluginGraphIface",
+        {"AgentxxClientWireInterface",        "send_plugin_data"                                                                                                                                                                                                                                                                                                                  },
+        {"AgentxxPluginAgentTypeInterface",  "register_agent_type|unregister_agent_type"                                                                                                                                                                                                                                                                                          },
+        {"AgentxxPluginControlInterface",     "register_command|unregister_command|call_command"                                                                                                                                                                                                                                                                    },
+        {"AgentxxPluginGraphInterface",
          "register_node_type|unregister_node_type|get_graph_json|get_graph_name|set_graph_json"                                                                                                                                                                                                                                                                               },
-        {"AgentxxPluginModelIface",       "get_config"                                                                                                                                                                                                                                                                                                                        },
-        {"AgentxxPluginMountIface",       "list|get"                                                                                                                                                                                                                                                                                                                          },
-        {"AgentxxPluginRuntimeIface",
+        {"AgentxxPluginModelInterface",       "get_config"                                                                                                                                                                                                                                                                                                                        },
+        {"AgentxxPluginMountInterface",       "list|get"                                                                                                                                                                                                                                                                                                                          },
+        {"AgentxxPluginRuntimeInterface",
          "mount_root|unmount_root|open_channel|close_channel|send_input|cancel|select_model|respond_interrupt|get_channel_state|get_context_messages|list_runtime|register_trigger|unregister_trigger|emit_event|register_timer|unregister_timer|submit_async_work|cancel_async_work|get_async_work|list_async_work"
         },
-        {"AgentxxPluginPermissionIface",
+        {"AgentxxPluginPermissionInterface",
          "register_tool_permission|unregister_tool_permission|check_paths"                                                                                                                                                                                                                                                                                                    },
-        {"AgentxxPluginPromptIface",      "get_prompt|set_prompt|get_tool_prompt"                                                                                                                                                                                                                                                                                              },
-        {"AgentxxPluginResourcesIface",
+        {"AgentxxPluginPromptInterface",      "get_prompt|set_prompt|get_tool_prompt"                                                                                                                                                                                                                                                                                              },
+        {"AgentxxPluginResourcesInterface",
          "register_skill_dir|unregister_skill_dir|register_memory_file|unregister_memory_file|register_mcp_server|unregister_mcp_server|get_own_resources"
         },
-        {"AgentxxPluginSessionIface",     "get_share_store|add_share_store|get_session_work_dir|is_canceled|get_view_messages|count_view_messages|set_view_messages|append_view_messages|update_view_messages|get_llm_messages|count_llm_messages|set_llm_messages|append_llm_messages|update_llm_messages|get_session_temp_dir|list_sessions|focus_session|unfocus_session|submit_input|cancel_session|query_session|run_agent_session" },
-        {"AgentxxPluginToolsIface",       "register_tool|unregister_tool|call_tool"                                                                                                                                                                                                                                                                           },
-        {"PluginxxCancelIface",           "op_cancel"                                                                                                                                                                                                                                                                                              },
-        {"PluginxxCapabilitiesIface",
+        {"AgentxxPluginSessionInterface",     "get_share_store|add_share_store|get_session_work_dir|is_canceled|get_view_messages|count_view_messages|set_view_messages|append_view_messages|update_view_messages|get_llm_messages|count_llm_messages|set_llm_messages|append_llm_messages|update_llm_messages|get_session_temp_dir|list_sessions|focus_session|unfocus_session|submit_input|cancel_session|query_session|run_agent_session" },
+        {"AgentxxPluginToolsInterface",       "register_tool|unregister_tool|call_tool"                                                                                                                                                                                                                                                                           },
+        {"PluginxxCancelInterface",           "op_cancel"                                                                                                                                                                                                                                                                                              },
+        {"PluginxxCapabilitiesInterface",
          "register_capability|unregister_capability|invoke_capability|capability_info|list_capabilities|unregister_capability_ex"
         },
-        {"PluginxxConfigIface",
+        {"PluginxxConfigInterface",
          "get_config|get_plugin_args|get_plugin_config_path|get_language|set_language"
         },
-        {"PluginxxBroadcastsIface",
+        {"PluginxxBroadcastsInterface",
          "declare_broadcast|publish_broadcast|subscribe_broadcast|read_broadcast|unsubscribe_broadcast|end_broadcast|subscribe_broadcast_ex"},
-        {"PluginxxJsonIface",             "json_get_string|json_escape"                                                                                                                                                                                                                                                                                                       },
-        {"PluginxxLogIface",              "log"                                                                                                                                                                                                                                                                                                                               },
-        {"PluginxxPluginsIface",          "list_plugins|get_plugin|get_own_info"                                                                                                                                                                                                                                                                                              },
-        {"PluginxxSchedulerIface",        "is_io_thread|sleep|offload|request_driver|cancel_driver"                                                                                                                                                                                                                                                                                   },
-        {"PluginxxTasksIface",            "register_task|cancel_task"                                                                                                                                                                                                                                                                                                         },
+        {"PluginxxJsonInterface",             "json_get_string|json_escape"                                                                                                                                                                                                                                                                                                       },
+        {"PluginxxLogInterface",              "log"                                                                                                                                                                                                                                                                                                                               },
+        {"PluginxxPluginsInterface",          "list_plugins|get_plugin|get_own_info"                                                                                                                                                                                                                                                                                              },
+        {"PluginxxSchedulerInterface",        "is_io_thread|sleep|offload|request_driver|cancel_driver"                                                                                                                                                                                                                                                                                   },
+        {"PluginxxTasksInterface",            "register_task|cancel_task"                                                                                                                                                                                                                                                                                                         },
     };
 
     const fs::path headers[] = {
@@ -1034,7 +1034,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
             continue;
         }
         static const std::regex kTable{
-            R"re(typedef[ \t]+struct[ \t]+(\w+Iface)[ \t]*\{([\s\S]*?)\}[ \t]*\1[ \t]*;)re"
+            R"re(typedef[ \t]+struct[ \t]+(\w+Interface)[ \t]*\{([\s\S]*?)\}[ \t]*\1[ \t]*;)re"
         };
         for (auto it = std::sregex_iterator(text.begin(), text.end(), kTable);
              it != std::sregex_iterator();

@@ -968,15 +968,15 @@ public:
     }
 
     /// 登记一条会话列表请求 (模拟请求已发出、应答未到)
-    void injectSessionListPending(uint64_t reqId, const std::string& sessionId) {
+    void injectSessionListPending(uint64_t requestId, const std::string& sessionId) {
         PendingReply pending;
         pending.kind      = PendingReplyKind::SessionList;
         pending.sessionId = sessionId;
-        notePendingReply(reqId, std::move(pending));
+        notePendingReply(requestId, std::move(pending));
     }
     /// 模拟请求超时 (应答表里的超时处理)
-    void expirePending(uint64_t reqId) {
-        onPendingReplyTimeout(reqId);
+    void expirePending(uint64_t requestId) {
+        onPendingReplyTimeout(requestId);
     }
 };
 
@@ -1175,7 +1175,7 @@ void test_tui_permission_state_sync_and_toggle() {
             sawSetFullAuth = true;
             XX_TEST_EXPECT_TRUE(set->fullAuth);
             XX_TEST_EXPECT_EQ(set->agentId, std::string("root"));
-            XX_TEST_EXPECT_TRUE(set->reqId != 0);
+            XX_TEST_EXPECT_TRUE(set->requestId != 0);
         }
     }
     XX_TEST_EXPECT_TRUE(sawSetFullAuth);
@@ -2385,7 +2385,7 @@ void test_tui_add_model_result_switches_model() {
     auto transport = std::make_shared<MockTestTransport>();
     tui->setTransport(transport);
 
-    // 提交新增模型 (发 model_add, reqId 由端点分配)
+    // 提交新增模型 (发 model_add, requestId 由端点分配)
     agentxx::agent::ModelConfig mc;
     mc.name    = "new-model";
     mc.baseUrl = "https://api.example.com/v1";
@@ -2395,7 +2395,7 @@ void test_tui_add_model_result_switches_model() {
 
     // 成功应答 (reply.data = {name}): cachedModelName (状态栏) 与 pendingModel (下一条消息) 都切到新模型
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId = okReqId,
+        .requestId = okReqId,
         .ok    = true,
         .data  = agentxx::agent::io::replyDataNameToJson(agentxx::agent::WireDataName{"new-model"}),
     }});
@@ -2413,7 +2413,7 @@ void test_tui_add_model_result_switches_model() {
     const uint64_t failReqId = tui->requestAddModel(bad);
     XX_TEST_EXPECT_TRUE(failReqId != 0);
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId  = failReqId,
+        .requestId  = failReqId,
         .ok     = false,
         .reason = std::string{agentxx::agent::WireReplyReason::InvalidArgs},
         .error  = "模型名称已存在: bad-model",
@@ -2497,10 +2497,10 @@ void test_tui_session_list_first_page_pending_reply() {
 
     // 1. 首屏请求发出, 未应答前列表处于 loading
     tui->requestFirstSessionListPageForTest();
-    uint64_t reqId = 0;
+    uint64_t requestId = 0;
     for (const auto& msg : transport->sentMessages) {
         if (auto* req = std::get_if<agentxx::agent::WireListSessions>(&msg)) {
-            reqId = req->reqId;
+            requestId = req->requestId;
             XX_TEST_EXPECT_EQ(req->limit, uint32_t{50});
             // 默认只列根会话: 首屏请求带 kinds=[agent]
             XX_TEST_EXPECT_EQ(req->kinds.size(), size_t{1});
@@ -2509,10 +2509,10 @@ void test_tui_session_list_first_page_pending_reply() {
             }
         }
     }
-    XX_TEST_EXPECT_TRUE(reqId != 0);
+    XX_TEST_EXPECT_TRUE(requestId != 0);
     XX_TEST_EXPECT_FALSE(tui->sharedState().readSnapshot()->sessionListLoaded);
 
-    // 2. 应答按登记的 reqId 命中, 列表与已加载标志写回
+    // 2. 应答按登记的 requestId 命中, 列表与已加载标志写回
     agentxx::agent::WireDataSessionList data;
     agentxx::agent::SessionInfo        info;
     info.sessionId    = "s1";
@@ -2521,7 +2521,7 @@ void test_tui_session_list_first_page_pending_reply() {
     data.sessions.push_back(std::move(info));
     data.totalCount = 1;
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId = reqId,
+        .requestId = requestId,
         .ok    = true,
         .data  = agentxx::agent::io::replyDataSessionListToJson(data),
     }});
@@ -2641,8 +2641,8 @@ void test_tui_pending_request_timeout_and_disconnect() {
 
 /// 关注会话应答按登记表配对: 不再凭 data 里有没有 workDir 猜应答种类
 ///
-/// - 本端 requestSessionFocus 登记的请求, 应答按 reqId 命中并写入会话标题
-/// - 没登记过的 reqId 即使带 workDir/title 也丢弃
+/// - 本端 requestSessionFocus 登记的请求, 应答按 requestId 命中并写入会话标题
+/// - 没登记过的 requestId 即使带 workDir/title 也丢弃
 /// - 已切到别的会话后, 旧会话的迟到关注应答不覆盖当前会话标题
 void test_tui_focus_reply_matched_by_reqid() {
     asio::io_context ioc;
@@ -2651,7 +2651,7 @@ void test_tui_focus_reply_matched_by_reqid() {
     auto             transport = std::make_shared<MockTestTransport>();
     tui->setTransport(transport);
 
-    // 1. 关注当前会话: 请求带分配的 reqId 与尾窗/语言参数
+    // 1. 关注当前会话: 请求带分配的 requestId 与尾窗/语言参数
     transport->sentMessages.clear();
     const uint64_t focusReq1 = tui->requestSessionFocus("session-1", 10, "zh-cn");
     XX_TEST_EXPECT_TRUE(focusReq1 != 0);
@@ -2659,7 +2659,7 @@ void test_tui_focus_reply_matched_by_reqid() {
     for (const auto& msg : transport->sentMessages) {
         if (auto* f = std::get_if<agentxx::agent::WireSessionFocus>(&msg)) {
             sawFocus = true;
-            XX_TEST_EXPECT_EQ(f->reqId, focusReq1);
+            XX_TEST_EXPECT_EQ(f->requestId, focusReq1);
             XX_TEST_EXPECT_EQ(f->sessionId, std::string("session-1"));
             XX_TEST_EXPECT_EQ(f->historyTail, 10);
             XX_TEST_EXPECT_EQ(f->language, std::string("zh-cn"));
@@ -2669,7 +2669,7 @@ void test_tui_focus_reply_matched_by_reqid() {
 
     // 2. 应答命中: 写入会话标题
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId = focusReq1,
+        .requestId = focusReq1,
         .ok    = true,
         .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
             .workDir = "/srv/work",
@@ -2678,9 +2678,9 @@ void test_tui_focus_reply_matched_by_reqid() {
     }});
     XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionTitle, std::string("会话一"));
 
-    // 3. 没登记的 reqId: 即使 data 里有 workDir 与 title 也不动当前会话
+    // 3. 没登记的 requestId: 即使 data 里有 workDir 与 title 也不动当前会话
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId = 999999,
+        .requestId = 999999,
         .ok    = true,
         .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
             .workDir = "/other",
@@ -2695,7 +2695,7 @@ void test_tui_focus_reply_matched_by_reqid() {
     XX_TEST_EXPECT_EQ(tui->currentSessionId(), std::string("session-3"));
     XX_TEST_EXPECT_TRUE(tui->sharedState().readSnapshot()->sessionTitle.empty());
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId = staleFocus,
+        .requestId = staleFocus,
         .ok    = true,
         .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
             .workDir = "/old",
@@ -2709,13 +2709,13 @@ void test_tui_focus_reply_matched_by_reqid() {
     for (const auto& msg : transport->sentMessages) {
         if (auto* f = std::get_if<agentxx::agent::WireSessionFocus>(&msg)) {
             if (f->sessionId == "session-3") {
-                focusReq3 = f->reqId;
+                focusReq3 = f->requestId;
             }
         }
     }
     XX_TEST_EXPECT_TRUE(focusReq3 != 0);
     tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
-        .reqId = focusReq3,
+        .requestId = focusReq3,
         .ok    = true,
         .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
             .workDir = "/srv/work3",
@@ -2766,7 +2766,7 @@ void test_tui_sync_keeps_session_independent_state() {
     }
 }
 
-/// 插件数据上行 (send_plugin_data / client_interfaces 上报): 请求必须带默认根 id 与 reqId
+/// 插件数据上行 (send_plugin_data / client_interfaces 上报): 请求必须带默认根 id 与 requestId
 ///
 /// 这两项漏填时, 服务端按空 agentId 找不到根, 回 agent_not_found; 启动日志里
 /// 会出现 `[tui] request 0 failed: agent '' is not mounted (agent_not_found)`
@@ -2777,7 +2777,7 @@ void test_tui_plugin_data_up_message_fields() {
     auto             transport = std::make_shared<MockTestTransport>();
     tui->setTransport(transport);
 
-    // 1. 默认根 id 为 root; reqId 由请求序号分配 (非 0), 主题与数据原样带上
+    // 1. 默认根 id 为 root; requestId 由请求序号分配 (非 0), 主题与数据原样带上
     transport->sentMessages.clear();
     XX_TEST_EXPECT_TRUE(
         tui->sendPluginDataUp("agentxx.client.host.client_interfaces", R"({"interfaces":[]})")
@@ -2787,7 +2787,7 @@ void test_tui_plugin_data_up_message_fields() {
         if (auto* up = std::get_if<agentxx::agent::WirePluginDataUp>(&msg)) {
             sawUp = true;
             XX_TEST_EXPECT_EQ(up->agentId, std::string("root"));
-            XX_TEST_EXPECT_TRUE(up->reqId != 0);
+            XX_TEST_EXPECT_TRUE(up->requestId != 0);
             XX_TEST_EXPECT_EQ(
                 up->topic,
                 std::string("agentxx.client.host.client_interfaces")
@@ -2798,7 +2798,7 @@ void test_tui_plugin_data_up_message_fields() {
     XX_TEST_EXPECT_TRUE(sawUp);
 
     // 2. 换了默认根 (hello_ack 里 primary 的那个) 之后, 上行请求跟着用新的根 id,
-    //    且每次请求的 reqId 不同
+    //    且每次请求的 requestId 不同
     transport->sentMessages.clear();
     tui->setAgentId("agent-2");
     XX_TEST_EXPECT_TRUE(tui->sendPluginDataUp("agentxx.client.plugin.demo.refresh", "{}"));
@@ -2809,11 +2809,11 @@ void test_tui_plugin_data_up_message_fields() {
         if (auto* up = std::get_if<agentxx::agent::WirePluginDataUp>(&msg)) {
             ++upCount;
             XX_TEST_EXPECT_EQ(up->agentId, std::string("agent-2"));
-            XX_TEST_EXPECT_TRUE(up->reqId != 0);
+            XX_TEST_EXPECT_TRUE(up->requestId != 0);
             if (firstReqId == 0) {
-                firstReqId = up->reqId;
+                firstReqId = up->requestId;
             } else {
-                XX_TEST_EXPECT_TRUE(up->reqId != firstReqId);
+                XX_TEST_EXPECT_TRUE(up->requestId != firstReqId);
             }
         }
     }

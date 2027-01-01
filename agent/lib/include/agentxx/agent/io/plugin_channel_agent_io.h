@@ -29,7 +29,7 @@ public:
 
     /// 事件投递回调 (由管理器提供)
     /// - `text` 与 `payload` 只在调用期间有效 (`payload` 为 nullptr 表示空载荷)
-    /// - `kind` 取 `AGENTXX_PLUGIN_CHANNEL_EVT_*`
+    /// - `kind` 取 `AGENTXX_PLUGIN_CHANNEL_EVENT_*`
     using EventFn = std::function<void(
         int32_t                  kind,
         int64_t                  interruptId,

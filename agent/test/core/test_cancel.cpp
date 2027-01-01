@@ -657,13 +657,13 @@ static asio::awaitable<void> test_cancel_queue_paused_backlog_resume() {
     sc->setTurnActiveForTest(true);
 
     // 2. 在轮次进行中，推入积压消息 backlog 1 和 backlog 2
-    auto pushInput = [&](const char* text, uint64_t reqId) {
+    auto pushInput = [&](const char* text, uint64_t requestId) {
         agentxx::agent::WireUserInput in;
         in.agentId   = "root";
         in.sessionId = "cancel-queue-paused-test";
         in.text      = text;
-        in.reqId     = reqId;
-        sc->handleUserInput(nullptr, std::move(in), reqId);
+        in.requestId     = requestId;
+        sc->handleUserInput(nullptr, std::move(in), requestId);
     };
     pushInput("backlog 1", 1);
     pushInput("backlog 2", 2);

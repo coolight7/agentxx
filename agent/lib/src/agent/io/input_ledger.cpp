@@ -17,7 +17,7 @@ void InputLedger::persistAdmitted(
     const std::shared_ptr<SessionStore>& store,
     const std::shared_ptr<Session>&      session,
     const MessageQueueItem&              item,
-    uint64_t                             reqId,
+    uint64_t                             requestId,
     int64_t                              admittedSeq
 ) {
     if (!item.id.empty()) {
@@ -43,8 +43,8 @@ void InputLedger::persistAdmitted(
         {"model",    item.model   },
         {"delivery", item.delivery},
     };
-    if (reqId != 0) {
-        payload["requestId"] = reqId;
+    if (requestId != 0) {
+        payload["requestId"] = requestId;
     }
     if (!item.attachments.empty()) {
         utilxx_base::Json arr = utilxx_base::Json::array();

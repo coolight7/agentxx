@@ -218,22 +218,22 @@ void PluginMount::removePromptContributions(std::string_view owner) {
 
 int PluginMount::setPromptJson(PluginInstance* inst, PluginxxStringView prompt_json) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&prompt_json)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW("Plugin `{}` setPromptJson rejected: instance is closing or disabled", inst->name);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto c = agent_.lock();
     if (!c || !c->agentConfig) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     try {
         auto j = utilxx_base::Json::parse(
             std::string_view{prompt_json.data, static_cast<size_t>(prompt_json.size)}
         );
         if (!j.is_object()) {
-            return AGENTXX_RESULT_ERR_JSON;
+            return AGENTXX_RESULT_ERROR_JSON;
         }
 
         std::vector<std::string> touched;
@@ -278,7 +278,7 @@ int PluginMount::setPromptJson(PluginInstance* inst, PluginxxStringView prompt_j
         extensionNoteRegistration(inst);
         return AGENTXX_RESULT_OK;
     } catch (...) {
-        return AGENTXX_RESULT_ERR_JSON;
+        return AGENTXX_RESULT_ERROR_JSON;
     }
 }
 

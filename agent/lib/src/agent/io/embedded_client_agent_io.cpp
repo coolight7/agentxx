@@ -172,7 +172,7 @@ asio::awaitable<void> EmbeddedClientAgentIO::awaitInterruptResponse(
         resp.sessionId    = std::move(sessionId);
         resp.interruptId  = id;
         resp.result       = std::move(result);
-        resp.reqId        = nextReqId();
+        resp.requestId        = nextReqId();
         sendToPeer(agent::WireMessage{std::move(resp)});
     }
     co_return;

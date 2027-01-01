@@ -511,11 +511,11 @@ void test_wire_list_dir_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. WireListDir 序列化与反序列化 (会话级: 带 agentId + sessionId + reqId)
+    // 1. WireListDir 序列化与反序列化 (会话级: 带 agentId + sessionId + requestId)
     WireListDir req;
     req.agentId           = "root";
     req.sessionId         = "s1";
-    req.reqId             = 42;
+    req.requestId             = 42;
     req.path              = "/home/test/workspace";
     req.allowedExtensions = {".png", ".jpg", ".wav"};
 
@@ -523,10 +523,10 @@ void test_wire_list_dir_protocol() {
     XX_TEST_EXPECT_EQ(reqJson["type"].get<std::string>(), std::string(MsgType::ListDir));
     XX_TEST_EXPECT_EQ(reqJson["agentId"].get<std::string>(), std::string("root"));
     XX_TEST_EXPECT_EQ(reqJson["sessionId"].get<std::string>(), std::string("s1"));
-    XX_TEST_EXPECT_EQ(reqJson["reqId"].get<uint64_t>(), uint64_t{42});
+    XX_TEST_EXPECT_EQ(reqJson["requestId"].get<uint64_t>(), uint64_t{42});
     XX_TEST_EXPECT_EQ(reqJson["path"].get<std::string>(), std::string("/home/test/workspace"));
 
-    // reqId 由 deserialize 在入口统一写回, 单个 fromJson 不读它 (见第 3 步的整包往返)
+    // requestId 由 deserialize 在入口统一写回, 单个 fromJson 不读它 (见第 3 步的整包往返)
     auto deserReq = listDirFromJson(reqJson);
     XX_TEST_EXPECT_EQ(deserReq.agentId, std::string("root"));
     XX_TEST_EXPECT_EQ(deserReq.sessionId, std::string("s1"));
@@ -575,7 +575,7 @@ void test_wire_list_dir_protocol() {
     auto* p = std::get_if<WireListDir>(&deserMsg.value());
     XX_TEST_EXPECT_TRUE(p != nullptr);
     if (p) {
-        XX_TEST_EXPECT_EQ(p->reqId, uint64_t{42});
+        XX_TEST_EXPECT_EQ(p->requestId, uint64_t{42});
         XX_TEST_EXPECT_EQ(p->allowedExtensions.size(), size_t{3});
     }
 }
@@ -584,12 +584,12 @@ void test_wire_permission_state_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. 切换请求 (permission_set: agentId + fullAuth + reqId) 往返
+    // 1. 切换请求 (permission_set: agentId + fullAuth + requestId) 往返
     {
         WirePermissionSet setMsg;
         setMsg.agentId  = "root";
         setMsg.fullAuth = true;
-        setMsg.reqId    = 5;
+        setMsg.requestId    = 5;
         auto setJson    = toJson(setMsg);
         XX_TEST_EXPECT_EQ(setJson["type"].get<std::string>(), std::string(MsgType::PermissionSet));
         XX_TEST_EXPECT_EQ(setJson["agentId"].get<std::string>(), std::string("root"));
@@ -603,7 +603,7 @@ void test_wire_permission_state_protocol() {
         if (p) {
             XX_TEST_EXPECT_EQ(p->agentId, std::string("root"));
             XX_TEST_EXPECT_TRUE(p->fullAuth);
-            XX_TEST_EXPECT_EQ(p->reqId, uint64_t{5});
+            XX_TEST_EXPECT_EQ(p->requestId, uint64_t{5});
         }
         // 字段缺失时按"授权"处理 (与结构体默认值一致)
         auto missing = permissionSetFromJson(utilxx_base::Json::parse(R"({"type":"permission_set"})"));
@@ -642,12 +642,12 @@ void test_wire_add_model_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. 新增模型请求 (model_add: 带 agentId + sessionId + reqId): 关键字段往返
+    // 1. 新增模型请求 (model_add: 带 agentId + sessionId + requestId): 关键字段往返
     {
         WireModelAdd req;
         req.agentId                  = "root";
         req.sessionId                = "sess-1";
-        req.reqId                    = 6;
+        req.requestId                    = 6;
         req.name                     = "my-model";
         req.modelType                = "openai-responses";
         req.baseUrl                  = "https://api.example.com/v1";
@@ -669,7 +669,7 @@ void test_wire_add_model_protocol() {
         XX_TEST_EXPECT_EQ(reqJson["type"].get<std::string>(), std::string(MsgType::ModelAdd));
         XX_TEST_EXPECT_EQ(reqJson["agentId"].get<std::string>(), std::string("root"));
         XX_TEST_EXPECT_EQ(reqJson["sessionId"].get<std::string>(), std::string("sess-1"));
-        XX_TEST_EXPECT_EQ(reqJson["reqId"].get<uint64_t>(), uint64_t{6});
+        XX_TEST_EXPECT_EQ(reqJson["requestId"].get<uint64_t>(), uint64_t{6});
         XX_TEST_EXPECT_EQ(reqJson["name"].get<std::string>(), std::string("my-model"));
         XX_TEST_EXPECT_TRUE(reqJson["sendThinking"].get<bool>());
         XX_TEST_EXPECT_FALSE(reqJson["requestReasoningSummary"].get<bool>());
@@ -684,7 +684,7 @@ void test_wire_add_model_protocol() {
         if (p) {
             XX_TEST_EXPECT_EQ(p->agentId, std::string("root"));
             XX_TEST_EXPECT_EQ(p->sessionId, std::string("sess-1"));
-            XX_TEST_EXPECT_EQ(p->reqId, uint64_t{6});
+            XX_TEST_EXPECT_EQ(p->requestId, uint64_t{6});
             XX_TEST_EXPECT_EQ(p->name, std::string("my-model"));
             XX_TEST_EXPECT_EQ(p->modelType, std::string("openai-responses"));
             XX_TEST_EXPECT_EQ(p->baseUrl, std::string("https://api.example.com/v1"));
@@ -755,13 +755,13 @@ void test_wire_add_model_protocol() {
 
         // 失败应答走 WireReply (ok=false + reason + error), 不写 data
         WireReply fail;
-        fail.reqId  = 6;
+        fail.requestId  = 6;
         fail.ok     = false;
         fail.reason = std::string{WireReplyReason::InvalidArgs};
         fail.error  = "模型名称已存在: bad-model";
         auto failBack = replyFromJson(utilxx_base::Json::parse(serialize(WireMessage{fail})));
         XX_TEST_EXPECT_FALSE(failBack.ok);
-        XX_TEST_EXPECT_EQ(failBack.reqId, uint64_t{6});
+        XX_TEST_EXPECT_EQ(failBack.requestId, uint64_t{6});
         XX_TEST_EXPECT_EQ(failBack.reason, std::string{WireReplyReason::InvalidArgs});
         XX_TEST_EXPECT_EQ(failBack.error, std::string("模型名称已存在: bad-model"));
     }

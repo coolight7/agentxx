@@ -875,8 +875,8 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(list);
-    const int64_t reqId = (list && !list->items.empty()) ? list->items[0].interruptId : 0;
-    XX_TEST_EXPECT_TRUE(reqId > 0);
+    const int64_t requestId = (list && !list->items.empty()) ? list->items[0].interruptId : 0;
+    XX_TEST_EXPECT_TRUE(requestId > 0);
     if (list && !list->items.empty()) {
         XX_TEST_EXPECT_EQ(list->items[0].sessionId, std::string{"interrupt-rows"});
         XX_TEST_EXPECT_EQ(list->items[0].node, std::string{"ask"});
@@ -885,11 +885,11 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
 
     // 提示行先到: insert_message (等待中, 不可点击的提示)
     auto ins = co_await fx->waitFor<agentxx::agent::WireDelta>(
-        [reqId](const agentxx::agent::WireDelta& d) {
+        [requestId](const agentxx::agent::WireDelta& d) {
             return d.type == agentxx::agent::WireDelta::Type::InsertMessage && d.message
                    && d.message->role == agentxx::agent::ViewMessage::Role::Tip
                    && d.message->tip && d.message->tip->interrupt
-                   && d.message->tip->interrupt->interruptId == reqId;
+                   && d.message->tip->interrupt->interruptId == requestId;
         },
         3000
     );
@@ -908,7 +908,7 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         XX_TEST_EXPECT_EQ(rows.size(), size_t{1});
         if (!rows.empty() && rows[0].tip && rows[0].tip->interrupt) {
             XX_TEST_EXPECT_EQ(rows[0].role, agentxx::agent::ViewMessage::Role::Tip);
-            XX_TEST_EXPECT_EQ(rows[0].tip->interrupt->interruptId, reqId);
+            XX_TEST_EXPECT_EQ(rows[0].tip->interrupt->interruptId, requestId);
             XX_TEST_EXPECT_TRUE(
                 rows[0].tip->interrupt->status
                 == agentxx::agent::ViewMessage::TipInterruptStatus::Pending
@@ -922,11 +922,11 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
     agentxx::agent::WireInterruptResponse resp;
     resp.agentId     = "root";
     resp.sessionId   = "interrupt-rows";
-    resp.interruptId = reqId;
+    resp.interruptId = requestId;
     resp.result      = agentxx::middleware::makeInterruptResult(
         utilxx_base::Json{{"path", "/tmp/b.txt"}}
     );
-    resp.reqId = fx->nextReqId();
+    resp.requestId = fx->nextReqId();
     fx->send(agentxx::agent::WireMessage{std::move(resp)});
     co_await testSleep(ex, std::chrono::milliseconds{100});
     XX_TEST_EXPECT_TRUE(*done);
@@ -940,11 +940,11 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
     }
 
     auto upd = co_await fx->waitFor<agentxx::agent::WireDelta>(
-        [reqId](const agentxx::agent::WireDelta& d) {
+        [requestId](const agentxx::agent::WireDelta& d) {
             return d.type == agentxx::agent::WireDelta::Type::UpdateMessage && d.message
                    && d.message->role == agentxx::agent::ViewMessage::Role::Tip
                    && d.message->tip && d.message->tip->interrupt
-                   && d.message->tip->interrupt->interruptId == reqId;
+                   && d.message->tip->interrupt->interruptId == requestId;
         },
         3000
     );
@@ -997,8 +997,8 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(list2);
-    const int64_t reqId2 = (list2 && !list2->items.empty()) ? list2->items[0].interruptId : 0;
-    XX_TEST_EXPECT_TRUE(reqId2 != reqId);
+    const int64_t requestId2 = (list2 && !list2->items.empty()) ? list2->items[0].interruptId : 0;
+    XX_TEST_EXPECT_TRUE(requestId2 != requestId);
     {
         const auto rows = sess->viewWindow();
         XX_TEST_EXPECT_EQ(rows.size(), size_t{2});
@@ -1013,9 +1013,9 @@ static asio::awaitable<void> test_session_controller_interrupt_row_lifecycle() {
     agentxx::agent::WireInterruptResponse cancelResp;
     cancelResp.agentId     = "root";
     cancelResp.sessionId   = "interrupt-rows";
-    cancelResp.interruptId = reqId2;
+    cancelResp.interruptId = requestId2;
     cancelResp.result      = utilxx_base::Json::object();
-    cancelResp.reqId       = fx->nextReqId();
+    cancelResp.requestId       = fx->nextReqId();
     cancelResp.canceled    = true;
     fx->send(agentxx::agent::WireMessage{std::move(cancelResp)});
     co_await testSleep(ex, std::chrono::milliseconds{100});
@@ -1127,9 +1127,9 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(list);
-    int64_t reqId = 0;
+    int64_t requestId = 0;
     if (list && !list->items.empty()) {
-        reqId = list->items[0].interruptId;
+        requestId = list->items[0].interruptId;
     }
     fx->close();
     XX_TEST_EXPECT_FALSE(fx->endpoint()->hasAliveUiConnection());
@@ -1144,9 +1144,9 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
     agentxx::agent::WireInterruptResponse resp;
     resp.agentId     = "root";
     resp.sessionId   = "session-keep-running";
-    resp.interruptId = reqId;
+    resp.interruptId = requestId;
     resp.result      = utilxx_base::Json::array({"true"});
-    resp.reqId       = late->nextReqId();
+    resp.requestId       = late->nextReqId();
     late->send(agentxx::agent::WireMessage{std::move(resp)});
     co_await testSleep(ex, std::chrono::milliseconds{50});
     XX_TEST_EXPECT_TRUE(*done);
@@ -2749,33 +2749,33 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(c1pl);
-    int64_t  reqId   = 0;
+    int64_t  requestId   = 0;
     uint64_t listRev = 0;
     if (c1pl) {
-        reqId   = c1pl->items[0].interruptId;
+        requestId   = c1pl->items[0].interruptId;
         listRev = c1pl->revision;
         XX_TEST_EXPECT_EQ(c1pl->items[0].node, std::string("perm"));
     }
     auto c2pl = co_await peer2->waitFor<agentxx::agent::WirePendingInterrupts>(
-        [reqId](const agentxx::agent::WirePendingInterrupts& l) {
-            return !l.items.empty() && l.items[0].interruptId == reqId;
+        [requestId](const agentxx::agent::WirePendingInterrupts& l) {
+            return !l.items.empty() && l.items[0].interruptId == requestId;
         },
         3000
     );
     XX_TEST_EXPECT_HAS_VALUE(c2pl);
     if (c2pl) {
-        XX_TEST_EXPECT_EQ(c2pl->items[0].interruptId, reqId);
+        XX_TEST_EXPECT_EQ(c2pl->items[0].interruptId, requestId);
     }
 
     // 客户端 1 回复中断允许 (按 agentId + sessionId + interruptId 定位)
     agentxx::agent::WireInterruptResponse resp;
     resp.agentId     = "root";
     resp.sessionId   = "multi-client-session";
-    resp.interruptId = reqId;
+    resp.interruptId = requestId;
     resp.result      = utilxx_base::Json::object({
         {"ask", true}
     });
-    resp.reqId       = fx->nextReqId();
+    resp.requestId       = fx->nextReqId();
     fx->send(agentxx::agent::WireMessage{std::move(resp)});
 
     co_await testSleep(ex, std::chrono::milliseconds{50});
@@ -3359,7 +3359,7 @@ static asio::awaitable<void> test_control_http_agent_ws() {
         agentxx::agent::WireSessionFocus{
             .agentId     = "root",
             .sessionId   = sessionId,
-            .reqId       = focusReqChannel,
+            .requestId       = focusReqChannel,
             .historyTail = 0,
         }
     });
@@ -3367,19 +3367,19 @@ static asio::awaitable<void> test_control_http_agent_ws() {
         agentxx::agent::WireSessionFocus{
             .agentId     = "root",
             .sessionId   = sessionId,
-            .reqId       = focusReqWs,
+            .requestId       = focusReqWs,
             .historyTail = 0,
         }
     });
     XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
         return channelInbox->has<agentxx::agent::WireReply>(
                    [focusReqChannel](const agentxx::agent::WireReply& r) {
-                       return r.reqId == focusReqChannel && r.ok;
+                       return r.requestId == focusReqChannel && r.ok;
                    }
                )
                && wsInbox->has<agentxx::agent::WireReply>(
                    [focusReqWs](const agentxx::agent::WireReply& r) {
-                       return r.reqId == focusReqWs && r.ok;
+                       return r.requestId == focusReqWs && r.ok;
                    }
                );
     }));
@@ -3431,13 +3431,13 @@ static asio::awaitable<void> test_control_http_agent_ws() {
         agentxx::agent::WireGetViewMessages{
             .agentId   = "root",
             .sessionId = sessionId,
-            .reqId     = wsReqId,
+            .requestId     = wsReqId,
         }
     });
     XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
         return wsInbox->has<agentxx::agent::WireReply>(
             [wsReqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == wsReqId;
+                return r.requestId == wsReqId;
             }
         );
     }));
@@ -3450,7 +3450,7 @@ static asio::awaitable<void> test_control_http_agent_ws() {
     }
     XX_TEST_EXPECT_FALSE(channelInbox->has<agentxx::agent::WireReply>(
         [wsReqId](const agentxx::agent::WireReply& r) {
-            return r.reqId == wsReqId;
+            return r.requestId == wsReqId;
         }
     ));
 
@@ -3460,13 +3460,13 @@ static asio::awaitable<void> test_control_http_agent_ws() {
         agentxx::agent::WireGetContext{
             .agentId   = "root",
             .sessionId = sessionId,
-            .reqId     = channelReqId,
+            .requestId     = channelReqId,
         }
     });
     XX_TEST_EXPECT_TRUE(co_await waitConditionOn(ex, [&]() {
         return channelInbox->has<agentxx::agent::WireReply>(
             [channelReqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == channelReqId;
+                return r.requestId == channelReqId;
             }
         );
     }));
@@ -3478,7 +3478,7 @@ static asio::awaitable<void> test_control_http_agent_ws() {
     }
     XX_TEST_EXPECT_FALSE(wsInbox->has<agentxx::agent::WireReply>(
         [channelReqId](const agentxx::agent::WireReply& r) {
-            return r.reqId == channelReqId;
+            return r.requestId == channelReqId;
         }
     ));
 
@@ -3571,12 +3571,12 @@ static asio::awaitable<void> test_view_messages_pagination() {
         req.sessionId   = sessionId;
         req.beforeIndex = beforeIndex;
         req.count       = count;
-        req.reqId       = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId       = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -3696,12 +3696,12 @@ static asio::awaitable<void> test_view_paging_with_store() {
         req.sessionId   = sessionId;
         req.beforeIndex = beforeIndex;
         req.count       = count;
-        req.reqId       = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId       = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -3970,7 +3970,7 @@ static asio::awaitable<void> test_session_controller_message_queue() {
         agentxx::agent::WireInterruptAndRunNext next;
         next.agentId   = "root";
         next.sessionId = "queue-test-session";
-        next.reqId     = fx->nextReqId();
+        next.requestId     = fx->nextReqId();
         fx->send(agentxx::agent::WireMessage{std::move(next)});
     }
     auto t4 = co_await fx->waitFor<agentxx::agent::WireTurnResult>(
@@ -4164,13 +4164,13 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
         req.imageInput     = true;
         req.sendThinking   = true;
         req.extraApiConfig = utilxx_base::Json::parse(R"({"reasoning_effort":"high"})");
-        req.reqId          = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId          = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4238,13 +4238,13 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
         bad.sessionId = "add-model-session";
         bad.name      = "bad-model";
         bad.modelType = "openai";
-        bad.reqId     = fx->nextReqId();
-        const uint64_t reqId = bad.reqId;
+        bad.requestId     = fx->nextReqId();
+        const uint64_t requestId = bad.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(bad)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4270,13 +4270,13 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
         dup.name      = "added-by-wire";
         dup.baseUrl   = "https://other.example.com";
         dup.apiKey    = "sk-other";
-        dup.reqId     = fx->nextReqId();
-        const uint64_t reqId = dup.reqId;
+        dup.requestId     = fx->nextReqId();
+        const uint64_t requestId = dup.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(dup)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4364,13 +4364,13 @@ static asio::awaitable<void> test_session_controller_multi_client_sync() {
         req.agentId   = "root";
         req.sessionId = "multi-client-sync-session";
         req.model     = "model-b";
-        req.reqId     = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId     = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4408,13 +4408,13 @@ static asio::awaitable<void> test_session_controller_multi_client_sync() {
         req.baseUrl   = "https://api.example.com/v1";
         req.apiKey    = "sk-wire";
         req.modelName = "gpt-wire";
-        req.reqId     = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId     = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4454,13 +4454,13 @@ static asio::awaitable<void> test_session_controller_multi_client_sync() {
         req.agentId   = "root";
         req.sessionId = "multi-client-sync-session";
         req.name      = "model-b";
-        req.reqId     = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId     = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4558,13 +4558,13 @@ static asio::awaitable<void> test_session_scope_validation() {
         agentxx::agent::WireGetContext req;
         req.agentId   = "no-such-agent";
         req.sessionId = "some-session";
-        req.reqId     = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId     = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4584,13 +4584,13 @@ static asio::awaitable<void> test_session_scope_validation() {
         agentxx::agent::WireGetContext req;
         req.agentId   = "root";
         req.sessionId = "";
-        req.reqId     = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId     = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4612,13 +4612,13 @@ static asio::awaitable<void> test_session_scope_validation() {
         agentxx::agent::WireGetContext req;
         req.agentId   = "root";
         req.sessionId = "never-seen";
-        req.reqId     = fx->nextReqId();
-        const uint64_t reqId = req.reqId;
+        req.requestId     = fx->nextReqId();
+        const uint64_t requestId = req.requestId;
         fx->send(agentxx::agent::WireMessage{std::move(req)});
 
         auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -4661,7 +4661,7 @@ static asio::awaitable<void> test_remote_user_input_attachments() {
     input.agentId   = "root";
     input.sessionId = "att-session";
     input.text      = "请分析这张图";
-    input.reqId     = 88;
+    input.requestId     = 88;
     input.attachments.push_back(agentxx::agent::MediaAttachment{
         .type        = agentxx::agent::MediaType::Image,
         .displayName = "diagram.png",
@@ -4674,7 +4674,7 @@ static asio::awaitable<void> test_remote_user_input_attachments() {
 
     auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
         [](const agentxx::agent::WireReply& r) {
-            return r.reqId == 88;
+            return r.requestId == 88;
         },
         3000
     );
@@ -4703,7 +4703,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_oversize() {
     input.agentId   = "root";
     input.sessionId = "att-oversize-session";
     input.text      = "超大文件";
-    input.reqId     = 99;
+    input.requestId     = 99;
     input.attachments.push_back(agentxx::agent::MediaAttachment{
         .type        = agentxx::agent::MediaType::Image,
         .displayName = "too_large.png",
@@ -4714,7 +4714,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_oversize() {
     // 应答 rejected 且原因 = attachment_too_large (参数类错误: reason=invalid_args)
     auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
         [](const agentxx::agent::WireReply& r) {
-            return r.reqId == 99;
+            return r.requestId == 99;
         },
         3000
     );
@@ -4752,7 +4752,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_count_limit() {
     input.agentId   = "root";
     input.sessionId = "att-count-session";
     input.text      = "太多附件";
-    input.reqId     = 120;
+    input.requestId     = 120;
     for (size_t i = 0; i < agentxx::agent::kMaxAttachmentsPerMessage + 1; ++i) {
         input.attachments.push_back(agentxx::agent::MediaAttachment{
             .type        = agentxx::agent::MediaType::Image,
@@ -4765,7 +4765,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_count_limit() {
 
     auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
         [](const agentxx::agent::WireReply& r) {
-            return r.reqId == 120;
+            return r.requestId == 120;
         },
         3000
     );
@@ -4819,7 +4819,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_to_llm() {
     input.agentId   = "root";
     input.sessionId = "att-llm-session";
     input.text      = "看一下这张图";
-    input.reqId     = 501;
+    input.requestId     = 501;
     input.attachments.push_back(agentxx::agent::MediaAttachment{
         .type        = agentxx::agent::MediaType::Image,
         .displayName = "diagram.png",

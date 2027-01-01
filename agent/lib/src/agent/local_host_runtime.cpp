@@ -248,7 +248,7 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
         if (cfg_.autoRequestComponents) {
             clientIO_->sendToPeer(WireGetAppendComponentInfo{
                 .agentId = agentId_,
-                .reqId   = clientIO_->nextReqId(),
+                .requestId   = clientIO_->nextReqId(),
             });
         }
         clientIO_->onServerReady();
@@ -326,8 +326,8 @@ void LocalHostRuntime::sendInput(WireUserInput input) {
     if (input.sessionId.empty()) {
         input.sessionId = cfg_.sessionId;
     }
-    if (input.reqId == 0) {
-        input.reqId = inputRequestId_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (input.requestId == 0) {
+        input.requestId = inputRequestId_.fetch_add(1, std::memory_order_relaxed) + 1;
     }
     if (clientIO_) {
         auto clientIO = clientIO_;
@@ -339,7 +339,7 @@ void LocalHostRuntime::sendInput(WireUserInput input) {
     if (endpoint_) {
         auto ep = endpoint_;
         asio::post(agent_->ioCtx->get_executor(), [ep, input = std::move(input)]() mutable {
-            ep->submitLocalMessage(WireMessage{std::move(input)}, input.reqId);
+            ep->submitLocalMessage(WireMessage{std::move(input)}, input.requestId);
         });
     }
 }

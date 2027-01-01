@@ -13,7 +13,7 @@
 /// 2. 校验层: 主程序加载前按前缀过滤出本侧声明, 与主程序支持集比对 ——
 ///    require 未满足 → 跳过加载 (INFO + 原因记录, 非错误: 同一插件目录
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
-/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVT_READY 与
+/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVENT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
 ///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
@@ -60,7 +60,7 @@ namespace plugin {
 /// 2. 校验层: 主程序加载前按前缀过滤出本侧声明, 与主程序支持集比对 ——
 ///    require 未满足 → 跳过加载 (INFO + 原因记录, 非错误: 同一插件目录
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
-/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVT_READY 与
+/// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVENT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
 ///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
@@ -82,48 +82,48 @@ namespace plugin_interfaces {
 /// 核心 vtable) + 标准接口表全集 (libagentxx 即此类主程序); 精简第三方主程序
 /// 可仅声明实际实现的下述子集
 inline constexpr std::string_view AgentCore = "agentxx.agent.core";
-/// COM 风格接口表 IID (与 plugin_api.h 的 AGENTXX_IFACE_AGENT_* 宏一一对应;
+/// COM 风格接口表 IID (与 plugin_api.h 的 AGENTXX_INTERFACE_AGENT_* 宏一一对应;
 /// 清单 interfaces.require 可按插件实际查询的表精确声明)
-inline constexpr std::string_view AgentTools = AGENTXX_PLUGIN_IFACE_AGENT_TOOLS;
+inline constexpr std::string_view AgentTools = AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS;
 /// 广播 (频道声明 / 发布 / 订阅 / 读 / 结束) —— 取代已删的 `agentxx.agent.event`
-inline constexpr std::string_view AgentBroadcasts   = PLUGINXX_IFACE_BROADCASTS;
+inline constexpr std::string_view AgentBroadcasts   = PLUGINXX_INTERFACE_BROADCASTS;
 /// 能力 (声明 + 实现行 + 调用)
-inline constexpr std::string_view AgentCapabilities = PLUGINXX_IFACE_CAPABILITIES;
+inline constexpr std::string_view AgentCapabilities = PLUGINXX_INTERFACE_CAPABILITIES;
 /// 网络 (HTTP / TCP / WS / UDP; 插件不直接建连接)
-inline constexpr std::string_view AgentNet          = PLUGINXX_IFACE_NET;
-inline constexpr std::string_view AgentScheduler    = PLUGINXX_IFACE_SCHEDULER;
-inline constexpr std::string_view AgentSession      = AGENTXX_PLUGIN_IFACE_AGENT_SESSION;
-inline constexpr std::string_view AgentPlugins      = PLUGINXX_IFACE_PLUGINS;
-inline constexpr std::string_view AgentConfig       = PLUGINXX_IFACE_CONFIG;
-inline constexpr std::string_view AgentPrompt       = AGENTXX_PLUGIN_IFACE_AGENT_PROMPT;
-inline constexpr std::string_view AgentJson         = PLUGINXX_IFACE_JSON;
-inline constexpr std::string_view AgentLog          = PLUGINXX_IFACE_LOG;
-inline constexpr std::string_view AgentResources    = AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES;
-inline constexpr std::string_view AgentModel        = AGENTXX_PLUGIN_IFACE_AGENT_MODEL;
-inline constexpr std::string_view AgentCancel  = PLUGINXX_IFACE_CANCEL;
-inline constexpr std::string_view AgentTasks   = PLUGINXX_IFACE_TASKS;
+inline constexpr std::string_view AgentNet          = PLUGINXX_INTERFACE_NET;
+inline constexpr std::string_view AgentScheduler    = PLUGINXX_INTERFACE_SCHEDULER;
+inline constexpr std::string_view AgentSession      = AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION;
+inline constexpr std::string_view AgentPlugins      = PLUGINXX_INTERFACE_PLUGINS;
+inline constexpr std::string_view AgentConfig       = PLUGINXX_INTERFACE_CONFIG;
+inline constexpr std::string_view AgentPrompt       = AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT;
+inline constexpr std::string_view AgentJson         = PLUGINXX_INTERFACE_JSON;
+inline constexpr std::string_view AgentLog          = PLUGINXX_INTERFACE_LOG;
+inline constexpr std::string_view AgentResources    = AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES;
+inline constexpr std::string_view AgentModel        = AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL;
+inline constexpr std::string_view AgentCancel  = PLUGINXX_INTERFACE_CANCEL;
+inline constexpr std::string_view AgentTasks   = PLUGINXX_INTERFACE_TASKS;
 
 /// ---- client 侧: 接口表名 + 细粒度能力名 (映射到 `agentxx.client.ui` 表的非空成员) ----
 /// 客户端自有界面能力表整体 (`agentxx.client.ui`: 命令 / toast / 工具装饰 / 动作回调 /
 /// overlay): 声明它等价于"需要这些子能力全部"; 只有覆盖全部子能力的主程序才会声明本项
 /// (tui; cli 只有 toast/command 故不声明)。插件应优先按下方的细粒度能力名精确声明自己
 /// 实际使用的子能力 —— 声明表整体会让"主程序缺某子能力"变成"整个插件不可加载/告警"
-inline constexpr std::string_view ClientUi         = AGENTXX_IFACE_CLIENT_UI;
-/// 声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiIface` 原样):
+inline constexpr std::string_view ClientUi         = AGENTXX_INTERFACE_CLIENT_UI;
+/// 声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiInterface` 原样):
 /// 声明项 / 内容 / 插件自建插槽 / 通知。能渲染插件声明的界面的主程序才声明本项;
 /// 具体某个插槽能不能画, 看 `get_client_state()` 的 `ui.slots`
-inline constexpr std::string_view ClientDeclarativeUi = PLUGINXX_IFACE_UI;
+inline constexpr std::string_view ClientDeclarativeUi = PLUGINXX_INTERFACE_UI;
 /// 客户端广播: 插件端的客户端事件与跨端插件数据都走 `<应用名>.broadcasts`
-inline constexpr std::string_view ClientBroadcasts = PLUGINXX_IFACE_BROADCASTS;
+inline constexpr std::string_view ClientBroadcasts = PLUGINXX_INTERFACE_BROADCASTS;
 /// 客户端网络: 与 agent 侧同一个 `PluginNetService`
-inline constexpr std::string_view ClientNet        = PLUGINXX_IFACE_NET;
+inline constexpr std::string_view ClientNet        = PLUGINXX_INTERFACE_NET;
 inline constexpr std::string_view ClientToast      = "agentxx.client.toast";
 /// 全局快捷键: 主程序提供 `agentxx.client.keybind` 表 (注册/注销/列表),
 /// 快捷键在表单控件有焦点时同样生效 (见该表说明)
-inline constexpr std::string_view ClientKeybind     = AGENTXX_IFACE_CLIENT_KEYBIND;
+inline constexpr std::string_view ClientKeybind     = AGENTXX_INTERFACE_CLIENT_KEYBIND;
 /// 定时器: 主程序提供 `agentxx.client.timer` 表 (一次性/周期定时器 + 区域可见性查询);
 /// 主程序动画等级为 Disabled 时拒绝注册 (插件据此降级为静态展示)
-inline constexpr std::string_view ClientTimer = AGENTXX_IFACE_CLIENT_TIMER;
+inline constexpr std::string_view ClientTimer = AGENTXX_INTERFACE_CLIENT_TIMER;
 /// 工具消息装饰与工具行内容 (ui 表 update_tool_decor 与 `agentxx.client.tool` 上的
 /// 声明项 + 内容; TUI 声明, CLI 无消息渲染面不声明)
 inline constexpr std::string_view ClientMsgDecor    = "agentxx.client.msg_decor";

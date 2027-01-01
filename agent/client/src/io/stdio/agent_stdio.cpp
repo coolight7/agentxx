@@ -247,7 +247,7 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 输入受理应答: 统计待完成的轮次 (已开始 / 已排队各对应一次 TurnEnd;
     // 注入当前轮次的 steered 不另计), 被拒绝的不产生轮次
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
-        if (reply->reqId != 0 && inputReqIds_.erase(reply->reqId) > 0) {
+        if (reply->requestId != 0 && inputReqIds_.erase(reply->requestId) > 0) {
             if (reply->ok && reply->data.is_object() && reply->data.contains("status")) {
                 const auto data = agentxx::agent::io::replyDataUserInputFromJson(reply->data);
                 if (std::string_view{data.status} == agentxx::agent::InputStatus::Started
@@ -263,9 +263,9 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     if (auto* ack = std::get_if<agentxx::agent::WireHelloAck>(&msg)) {
         agentxx::agent::ClientAgentIOBase::handleHelloAck(*ack);
     }
-    // 拦截启动信息响应 (按请求时记下的 reqId 识别), 整批统计 MCP/Skill/Memory/Plugins
+    // 拦截启动信息响应 (按请求时记下的 requestId 识别), 整批统计 MCP/Skill/Memory/Plugins
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
-        if (appendInfoReqId_ == 0 || reply->reqId != appendInfoReqId_) {
+        if (appendInfoReqId_ == 0 || reply->requestId != appendInfoReqId_) {
             agentxx::agent::ClientAgentIOBase::onPeerMessage(std::move(msg));
             return;
         }
@@ -349,20 +349,20 @@ asio::awaitable<std::optional<std::string>> StdIOClientAgentIO::getInput() {
 }
 
 uint64_t StdIOClientAgentIO::sendUserInput(std::string sessionId, std::string text) {
-    const uint64_t reqId = ClientAgentIOBase::sendUserInput(std::move(sessionId), std::move(text));
-    if (reqId != 0) {
-        inputReqIds_.insert(reqId);
+    const uint64_t requestId = ClientAgentIOBase::sendUserInput(std::move(sessionId), std::move(text));
+    if (requestId != 0) {
+        inputReqIds_.insert(requestId);
     }
-    return reqId;
+    return requestId;
 }
 
 uint64_t StdIOClientAgentIO::requestAppendComponentInfo(std::string sessionId) {
-    const uint64_t reqId
+    const uint64_t requestId
         = ClientAgentIOBase::requestAppendComponentInfo(std::move(sessionId));
-    if (reqId != 0) {
-        appendInfoReqId_ = reqId;
+    if (requestId != 0) {
+        appendInfoReqId_ = requestId;
     }
-    return reqId;
+    return requestId;
 }
 
 // ---------------------------------------------------------------------------
@@ -697,7 +697,7 @@ asio::awaitable<void> StdIOClientAgentIO::askInterrupt(PendingInterrupt item) {
     resp.sessionId   = item.sessionId;
     resp.interruptId = item.interruptId;
     resp.result      = agentxx::middleware::makeInterruptResult(values);
-    resp.reqId       = nextReqId();
+    resp.requestId       = nextReqId();
     sendToPeer(std::move(resp));
     finishInterruptQuestion();
 }

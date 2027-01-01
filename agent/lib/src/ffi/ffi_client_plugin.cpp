@@ -58,7 +58,7 @@ void emitClientUiEvent(
         fields = Json::object();
     }
     fields["kind"] = std::string{kind};
-    endpoint->emitEvent(AGENTXX_FFI_EVT_CLIENT_PLUGIN, fields.dump());
+    endpoint->emitEvent(AGENTXX_FFI_EVENT_CLIENT_PLUGIN, fields.dump());
 }
 
 /// 客户端插件 UI 适配器: 管理器信号 → FFI 事件
@@ -703,12 +703,12 @@ int32_t FfiClientPluginService::dispatchAction(
             auto parsed = Json::parse(argsJson);
             if (!parsed.is_object()) {
                 XX_LOGD("[ffi] client ui action: args_json must be a JSON object");
-                return AGENTXX_FFI_ERR_INVALID;
+                return AGENTXX_FFI_ERROR_INVALID;
             }
             args = std::move(parsed);
         } catch (const std::exception& e) {
             XX_LOGD("[ffi] client ui action: invalid args_json ({})", e.what());
-            return AGENTXX_FFI_ERR_JSON;
+            return AGENTXX_FFI_ERROR_JSON;
         }
     }
     if (!valueJson.empty()) {
@@ -723,7 +723,7 @@ int32_t FfiClientPluginService::dispatchAction(
             }
         } catch (const std::exception& e) {
             XX_LOGD("[ffi] client ui action: invalid value_json ({})", e.what());
-            return AGENTXX_FFI_ERR_JSON;
+            return AGENTXX_FFI_ERROR_JSON;
         }
     }
 
@@ -732,7 +732,7 @@ int32_t FfiClientPluginService::dispatchAction(
     const std::string actionId = strOf(action.name);
     if (actionId.empty()) {
         XX_LOGD("[ffi] client ui action: empty name");
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
 
     // 插件名: 显式给的优先; 否则从内容全名 plugin.<插件 id>.<短名> 推导
@@ -790,12 +790,12 @@ int32_t FfiClientPluginService::invokeCommand(
             auto parsed = Json::parse(argsJson);
             if (!parsed.is_object()) {
                 XX_LOGD("[ffi] client ui command `{}`: args_json must be a JSON object", name);
-                return AGENTXX_FFI_ERR_INVALID;
+                return AGENTXX_FFI_ERROR_INVALID;
             }
             args = parsed.dump();
         } catch (const std::exception& e) {
             XX_LOGD("[ffi] client ui command `{}`: invalid args_json ({})", name, e.what());
-            return AGENTXX_FFI_ERR_JSON;
+            return AGENTXX_FFI_ERROR_JSON;
         }
     }
     // 命中的命令归谁: 从注册表快照查 (与 hasCommand 同一份命令名)

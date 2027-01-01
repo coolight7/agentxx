@@ -217,7 +217,7 @@ asio::awaitable<void> test_host_spawn_e2e() {
                 = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
             // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:841)
-            agentxx::events::ReqSubagentBatch e2eReq{
+            agentxx::events::RequestSubagentBatch e2eReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "parent-session",
                 .cancelToken     = nullptr,
@@ -232,7 +232,7 @@ asio::awaitable<void> test_host_spawn_e2e() {
             };
             resp = co_await agent->getContext()
                        ->bus->request<
-                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RequestSubagentBatch,
                            agentxx::events::RespSubagentBatch>(
                            agentxx::events::Topic::Subagent,
                            e2eReq,
@@ -313,7 +313,7 @@ asio::awaitable<void> test_host_subagent_runtime_wiring() {
             parentSession->bus
                 = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
-            agentxx::events::ReqSubagentBatch req{
+            agentxx::events::RequestSubagentBatch req{
                 .parentAgentName = "root",
                 .parentSessionId = "parent-session",
                 .cancelToken     = token,
@@ -328,7 +328,7 @@ asio::awaitable<void> test_host_subagent_runtime_wiring() {
             };
             resp = co_await rootAgent->getContext()
                        ->bus->request<
-                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RequestSubagentBatch,
                            agentxx::events::RespSubagentBatch>(
                            agentxx::events::Topic::Subagent,
                            req,
@@ -456,7 +456,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
                 = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
             // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:8406)
-            agentxx::events::ReqSubagentBatch sameCtxReq{
+            agentxx::events::RequestSubagentBatch sameCtxReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "parent-session",
                 .cancelToken     = nullptr,
@@ -475,7 +475,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
             };
             sameCtxResp = co_await agent->getContext()
                               ->bus->request<
-                                  agentxx::events::ReqSubagentBatch,
+                                  agentxx::events::RequestSubagentBatch,
                                   agentxx::events::RespSubagentBatch>(
                                   agentxx::events::Topic::Subagent,
                                   sameCtxReq,
@@ -483,7 +483,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
                               );
 
             // 对照: 默认模式 (无 messages/sessionId) → 独立线程 + config 默认模型
-            agentxx::events::ReqSubagentBatch normalReq{
+            agentxx::events::RequestSubagentBatch normalReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "parent-session",
                 .cancelToken     = nullptr,
@@ -502,7 +502,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
             };
             normalResp = co_await agent->getContext()
                              ->bus->request<
-                                 agentxx::events::ReqSubagentBatch,
+                                 agentxx::events::RequestSubagentBatch,
                                  agentxx::events::RespSubagentBatch>(
                                  agentxx::events::Topic::Subagent,
                                  normalReq,
@@ -628,7 +628,7 @@ asio::awaitable<void> test_host_spawn_keep_provided_system() {
                 = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
             // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:841)
-            agentxx::events::ReqSubagentBatch keptReq{
+            agentxx::events::RequestSubagentBatch keptReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "parent-session",
                 .cancelToken     = nullptr,
@@ -644,7 +644,7 @@ asio::awaitable<void> test_host_spawn_keep_provided_system() {
             };
             keptResp = co_await agent->getContext()
                            ->bus->request<
-                               agentxx::events::ReqSubagentBatch,
+                               agentxx::events::RequestSubagentBatch,
                                agentxx::events::RespSubagentBatch>(
                                agentxx::events::Topic::Subagent,
                                keptReq,
@@ -652,7 +652,7 @@ asio::awaitable<void> test_host_spawn_keep_provided_system() {
                            );
 
             // 对照: 同样的 systemPrompt, 但不要保留 → 按子代理配置重建
-            agentxx::events::ReqSubagentBatch rebuiltReq{
+            agentxx::events::RequestSubagentBatch rebuiltReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "parent-session",
                 .cancelToken     = nullptr,
@@ -667,7 +667,7 @@ asio::awaitable<void> test_host_spawn_keep_provided_system() {
             };
             rebuiltResp = co_await agent->getContext()
                               ->bus->request<
-                                  agentxx::events::ReqSubagentBatch,
+                                  agentxx::events::RequestSubagentBatch,
                                   agentxx::events::RespSubagentBatch>(
                                   agentxx::events::Topic::Subagent,
                                   rebuiltReq,
@@ -750,7 +750,7 @@ asio::awaitable<void> test_host_spawn_tool_policy() {
             auto spawnOne = [&](std::optional<utilxx_base::Json> tools,
                                 std::string                      tag) -> asio::awaitable<void> {
                 // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE
-                agentxx::events::ReqSubagentBatch req{
+                agentxx::events::RequestSubagentBatch req{
                     .parentAgentName = "root",
                     .parentSessionId  = "parent-session",
                     .cancelToken     = nullptr,
@@ -769,7 +769,7 @@ asio::awaitable<void> test_host_spawn_tool_policy() {
                 };
                 auto resp = co_await agent->getContext()
                                 ->bus->request<
-                                    agentxx::events::ReqSubagentBatch,
+                                    agentxx::events::RequestSubagentBatch,
                                     agentxx::events::RespSubagentBatch>(
                                     agentxx::events::Topic::Subagent,
                                     req,
@@ -954,7 +954,7 @@ asio::awaitable<void> test_host_spawn_nested_delegation() {
                 = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
             // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:841)
-            agentxx::events::ReqSubagentBatch nestedReq{
+            agentxx::events::RequestSubagentBatch nestedReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "parent-session",
                 .cancelToken     = nullptr,
@@ -969,7 +969,7 @@ asio::awaitable<void> test_host_spawn_nested_delegation() {
             };
             resp = co_await agent->getContext()
                        ->bus->request<
-                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RequestSubagentBatch,
                            agentxx::events::RespSubagentBatch>(
                            agentxx::events::Topic::Subagent,
                            nestedReq,
@@ -1028,7 +1028,7 @@ asio::awaitable<void> test_host_spawn_batch() {
             // [workaround] 提取聚合为具名变量, 绕过 g++ 16.1 对
             // request<Req,Resp>(topic, 复杂聚合字面量, timeout) 的 ICE
             // (gimplify.cc:8406 internal compiler error)
-            agentxx::events::ReqSubagentBatch batchReq{
+            agentxx::events::RequestSubagentBatch batchReq{
                 .parentAgentName = "root",
                 .parentSessionId  = "",
                 .cancelToken     = nullptr,
@@ -1049,7 +1049,7 @@ asio::awaitable<void> test_host_spawn_batch() {
             };
             resp = co_await agent->getContext()
                        ->bus->request<
-                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RequestSubagentBatch,
                            agentxx::events::RespSubagentBatch>(
                            agentxx::events::Topic::Subagent,
                            batchReq,
@@ -1093,7 +1093,7 @@ asio::awaitable<void> test_host_mailbox_message() {
 
     host->messaging().setMailbox(
         "worker",
-        [](const agentxx::events::ReqHostMessage& req
+        [](const agentxx::events::RequestHostMessage& req
         ) -> asio::awaitable<agentxx::events::RespHostMessage> {
             co_return agentxx::events::RespHostMessage{
                 .content = "echo: " + req.message,
@@ -1110,9 +1110,9 @@ asio::awaitable<void> test_host_mailbox_message() {
         keepAliveRun([&]() -> asio::awaitable<void> {
             okResp
                 = co_await host->hostBus()
-                      ->request<agentxx::events::ReqHostMessage, agentxx::events::RespHostMessage>(
+                      ->request<agentxx::events::RequestHostMessage, agentxx::events::RespHostMessage>(
                           agentxx::events::HostTopic::AgentMessage,
-                          agentxx::events::ReqHostMessage{
+                          agentxx::events::RequestHostMessage{
                               .fromAgentId = "root",
                               .toAgentId   = "worker",
                               .message     = "hello",
@@ -1122,9 +1122,9 @@ asio::awaitable<void> test_host_mailbox_message() {
                       );
             missResp
                 = co_await host->hostBus()
-                      ->request<agentxx::events::ReqHostMessage, agentxx::events::RespHostMessage>(
+                      ->request<agentxx::events::RequestHostMessage, agentxx::events::RespHostMessage>(
                           agentxx::events::HostTopic::AgentMessage,
-                          agentxx::events::ReqHostMessage{
+                          agentxx::events::RequestHostMessage{
                               .fromAgentId = "root",
                               .toAgentId   = "nobody",
                               .message     = "hi",
@@ -1231,9 +1231,9 @@ asio::awaitable<void> test_host_remote_a2a() {
             host->messaging().registerRemoteAgent("remote-worker", client);
 
             resp = co_await host->hostBus()
-                       ->request<agentxx::events::ReqHostMessage, agentxx::events::RespHostMessage>(
+                       ->request<agentxx::events::RequestHostMessage, agentxx::events::RespHostMessage>(
                            agentxx::events::HostTopic::AgentMessage,
-                           agentxx::events::ReqHostMessage{
+                           agentxx::events::RequestHostMessage{
                                .fromAgentId = "root",
                                .toAgentId   = "remote-worker",
                                .message     = "hi remote",
@@ -1345,14 +1345,14 @@ asio::awaitable<void> test_host_store_root_conflict() {
 ///
 /// 写成具名函数而不是在 `co_await` 处直接写带指定初始化器的临时量: GCC 16 在
 /// 协程帧里为这种临时量建变量时会报内部错误 (gimple_add_tmp_var)。
-agentxx::events::ReqSubagentBatch makeQqBatchRequest(std::string_view rootId) {
+agentxx::events::RequestSubagentBatch makeQqBatchRequest(std::string_view rootId) {
     agentxx::events::SubagentBatchItem item;
     item.agentType = "qq_worker";
     item.systemPrompt = "You are a QQ worker.";
     item.message      = "do it";
     item.resultId     = "c1";
 
-    agentxx::events::ReqSubagentBatch req;
+    agentxx::events::RequestSubagentBatch req;
     req.parentAgentName = std::string{rootId};
     req.parentSessionId = "qq_group_1";
     req.cancelToken     = nullptr;
@@ -1468,7 +1468,7 @@ asio::awaitable<void> test_host_multi_root() {
                 );
                 auto resp = co_await qqAgent->getContext()
                                 ->bus->request<
-                                    agentxx::events::ReqSubagentBatch,
+                                    agentxx::events::RequestSubagentBatch,
                                     agentxx::events::RespSubagentBatch>(
                                     agentxx::events::Topic::Subagent,
                                     makeQqBatchRequest(qqRootId),
@@ -1805,14 +1805,14 @@ asio::awaitable<void> test_host_spawn_inherit_env() {
                     .resultId     = "call_" + tag,
                 };
                 item.inherit = inherit;
-                agentxx::events::ReqSubagentBatch req{
+                agentxx::events::RequestSubagentBatch req{
                     .parentAgentName = "root",
                     .parentSessionId  = "parent-session",
                     .cancelToken     = nullptr,
                     .tasks           = {item},
                 };
                 auto resp = co_await ctx->bus->request<
-                    agentxx::events::ReqSubagentBatch,
+                    agentxx::events::RequestSubagentBatch,
                     agentxx::events::RespSubagentBatch>(
                     agentxx::events::Topic::Subagent,
                     req,
@@ -2160,7 +2160,7 @@ asio::awaitable<void> test_host_subagent_permission_bubble() {
                 .resultId     = "call_perm",
             };
             item.inherit = agentxx::agent::SubagentInherit::full();
-            agentxx::events::ReqSubagentBatch req{
+            agentxx::events::RequestSubagentBatch req{
                 .parentAgentName = "root",
                 .parentSessionId = "parent-session",
                 .cancelToken     = nullptr,
@@ -2169,7 +2169,7 @@ asio::awaitable<void> test_host_subagent_permission_bubble() {
             batchResp = co_await agent->getContext()
                             ->bus
                             ->request<
-                                agentxx::events::ReqSubagentBatch,
+                                agentxx::events::RequestSubagentBatch,
                                 agentxx::events::RespSubagentBatch>(
                                 agentxx::events::Topic::Subagent,
                                 req,
@@ -2451,7 +2451,7 @@ asio::awaitable<void> test_host_subagent_inherit_permission_and_workdir() {
             // 子代理走统一创建与运行入口 (与 `agentxx_agent_run` 工具同一份请求)
             auto runSubagent
                 = [&](std::string message) -> asio::awaitable<agentxx::events::RespAgentRun> {
-                agentxx::events::ReqAgentRun req;
+                agentxx::events::RequestAgentRun req;
                 req.agentType       = "agentxx.agent_task";
                 req.message         = std::move(message);
                 req.callerSessionId = "parent-session";
@@ -2585,7 +2585,7 @@ asio::awaitable<void> test_host_subagent_async_task_view_not_leaked() {
             co_await agent->init();
             host->attachRoot(agent);
             parentSession = agent->getContext()->getSession("parent-session");
-            agentxx::events::ReqAgentRun req;
+            agentxx::events::RequestAgentRun req;
             req.agentType       = "agentxx.agent_task";
             req.message         = "async then write";
             req.callerSessionId = "parent-session";
@@ -2688,7 +2688,7 @@ asio::awaitable<void> test_host_subagent_hil_bubble() {
             co_await agent->init();
             host->attachRoot(agent);
             parentSession = agent->getContext()->getSession("parent-session");
-            agentxx::events::ReqAgentRun req;
+            agentxx::events::RequestAgentRun req;
             req.agentType       = "agentxx.agent_task";
             req.message         = "save note";
             req.callerSessionId = "parent-session";
@@ -3027,7 +3027,7 @@ asio::awaitable<void> test_host_subagent_long_tool_loop() {
             parentSession->bus
                 = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
-            agentxx::events::ReqSubagentBatch req{
+            agentxx::events::RequestSubagentBatch req{
                 .parentAgentName = "root",
                 .parentSessionId = "parent-session",
                 .cancelToken     = nullptr,
@@ -3042,7 +3042,7 @@ asio::awaitable<void> test_host_subagent_long_tool_loop() {
             };
             resp = co_await agent->getContext()
                        ->bus->request<
-                           agentxx::events::ReqSubagentBatch,
+                           agentxx::events::RequestSubagentBatch,
                            agentxx::events::RespSubagentBatch>(
                            agentxx::events::Topic::Subagent,
                            req,
@@ -3163,10 +3163,10 @@ asio::awaitable<void> test_host_oneoff_subagent_not_stored() {
                     Outcome out;
                     auto    resp = co_await ctx->bus
                                      ->request<
-                                         events::ReqSubagentBatch,
+                                         events::RequestSubagentBatch,
                                          events::RespSubagentBatch>(
                                          events::Topic::Subagent,
-                                         events::ReqSubagentBatch{
+                                         events::RequestSubagentBatch{
                                              .parentAgentName = "root",
                                              .parentSessionId = "parent-session",
                                              .tasks           = {std::move(task)},
@@ -3323,10 +3323,10 @@ asio::awaitable<void> test_host_oneoff_subagent_not_stored() {
                     Outcome out;
                     auto    resp = co_await ctx->bus
                                      ->request<
-                                         events::ReqSubagentBatch,
+                                         events::RequestSubagentBatch,
                                          events::RespSubagentBatch>(
                                          events::Topic::Subagent,
-                                         events::ReqSubagentBatch{
+                                         events::RequestSubagentBatch{
                                              .parentAgentName = "root",
                                              .parentSessionId = "parent-session",
                                              .tasks           = {std::move(task)},

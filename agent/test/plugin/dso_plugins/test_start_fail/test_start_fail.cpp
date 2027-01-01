@@ -61,7 +61,7 @@ void setError(const PluginxxHost* host, PluginxxString* out, const char* text) {
     out->size    = size;
 }
 
-const void* queryIface(const PluginxxHost* host, const char* iid) {
+const void* queryInterface(const PluginxxHost* host, const char* iid) {
     const auto view = sv(iid);
     return host->vtable->query_interface(host, &view);
 }
@@ -71,7 +71,7 @@ const void* queryIface(const PluginxxHost* host, const char* iid) {
 /// - 声明与发布的载荷由主程序当场复制, 因此这里的字面量/栈缓冲只在调用期间有效
 void report(const PluginxxHost* host, const char* step, bool ok) {
     const auto* broadcasts
-        = static_cast<const PluginxxBroadcastsIface*>(queryIface(host, PLUGINXX_IFACE_BROADCASTS));
+        = static_cast<const PluginxxBroadcastsInterface*>(queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS));
     if (!broadcasts || !broadcasts->publish_broadcast) {
         return;
     }
@@ -231,11 +231,11 @@ void runMountStep(MountJob* job) {
     PluginxxOperatorHandle* op = nullptr;
     switch (job->step) {
     case 0: { // 工具
-        const auto* tools = static_cast<const AgentxxPluginToolsIface*>(
-            queryIface(host, AGENTXX_PLUGIN_IFACE_AGENT_TOOLS)
+        const auto* tools = static_cast<const AgentxxPluginToolsInterface*>(
+            queryInterface(host, AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS)
         );
         if (!tools || !tools->register_tool) {
-            finishMountFail(job, "tool_iface", "tools interface is unavailable");
+            finishMountFail(job, "tool_interface", "tools interface is unavailable");
             return;
         }
         AgentxxPluginToolSpec tool{};
@@ -247,11 +247,11 @@ void runMountStep(MountJob* job) {
         break;
     }
     case 1: { // 图节点类型
-        const auto* graph = static_cast<const AgentxxPluginGraphIface*>(
-            queryIface(host, AGENTXX_PLUGIN_IFACE_AGENT_GRAPH)
+        const auto* graph = static_cast<const AgentxxPluginGraphInterface*>(
+            queryInterface(host, AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH)
         );
         if (!graph || !graph->register_node_type) {
-            finishMountFail(job, "graph_iface", "graph interface is unavailable");
+            finishMountFail(job, "graph_interface", "graph interface is unavailable");
             return;
         }
         AgentxxPluginGraphNodeTypeSpec node{};
@@ -262,11 +262,11 @@ void runMountStep(MountJob* job) {
         break;
     }
     case 2: { // 广播订阅 (频道必须先声明再订阅)
-        const auto* broadcasts = static_cast<const PluginxxBroadcastsIface*>(
-            queryIface(host, PLUGINXX_IFACE_BROADCASTS)
+        const auto* broadcasts = static_cast<const PluginxxBroadcastsInterface*>(
+            queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS)
         );
         if (!broadcasts || !broadcasts->subscribe_broadcast) {
-            finishMountFail(job, "broadcasts_iface", "broadcasts interface is unavailable");
+            finishMountFail(job, "broadcasts_interface", "broadcasts interface is unavailable");
             return;
         }
         if (broadcasts->declare_broadcast) {
@@ -292,11 +292,11 @@ void runMountStep(MountJob* job) {
         break;
     }
     case 3: { // prompt 贡献
-        const auto* prompt = static_cast<const AgentxxPluginPromptIface*>(
-            queryIface(host, AGENTXX_PLUGIN_IFACE_AGENT_PROMPT)
+        const auto* prompt = static_cast<const AgentxxPluginPromptInterface*>(
+            queryInterface(host, AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT)
         );
         if (!prompt || !prompt->set_prompt) {
-            finishMountFail(job, "prompt_iface", "prompt interface is unavailable");
+            finishMountFail(job, "prompt_interface", "prompt interface is unavailable");
             return;
         }
         const auto promptJson = sv(R"({"appendSystemPrompts":{"dso_rollback":"probe"}})");
@@ -304,11 +304,11 @@ void runMountStep(MountJob* job) {
         break;
     }
     case 4: { // 订阅通知型功能埋点 (频道由主程序声明, 这里只订阅)
-        const auto* broadcasts = static_cast<const PluginxxBroadcastsIface*>(
-            queryIface(host, PLUGINXX_IFACE_BROADCASTS)
+        const auto* broadcasts = static_cast<const PluginxxBroadcastsInterface*>(
+            queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS)
         );
         if (!broadcasts || !broadcasts->subscribe_broadcast) {
-            finishMountFail(job, "broadcasts_iface", "broadcasts interface is unavailable");
+            finishMountFail(job, "broadcasts_interface", "broadcasts interface is unavailable");
             return;
         }
         const auto pointTopic = sv("agentxx.agent.notify.model.start");
@@ -326,21 +326,21 @@ void runMountStep(MountJob* job) {
         break;
     }
     case 5: { // 能力注册
-        const auto* capabilities = static_cast<const PluginxxCapabilitiesIface*>(
-            queryIface(host, PLUGINXX_IFACE_CAPABILITIES)
+        const auto* capabilities = static_cast<const PluginxxCapabilitiesInterface*>(
+            queryInterface(host, PLUGINXX_INTERFACE_CAPABILITIES)
         );
         if (!capabilities || !capabilities->register_capability) {
-            finishMountFail(job, "capabilities_iface", "capabilities interface is unavailable");
+            finishMountFail(job, "capabilities_interface", "capabilities interface is unavailable");
             return;
         }
         PluginxxCapabilitySpec capSpec{};
         capSpec.version     = PLUGINXX_API_VERSION;
         capSpec.struct_size = sizeof(PluginxxCapabilitySpec);
         capSpec.id          = sv("dso.rollback.cap");
-        capSpec.impls       = PLUGINXX_CAPABILITY_IMPLS_ONE;
+        capSpec.impls       = PLUGINXX_CAPABILITY_IMPLEMENTATIONS_ONE;
         capSpec.merge       = PLUGINXX_CAPABILITY_MERGE_NONE;
-        capSpec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
-        capSpec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPL;
+        capSpec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
+        capSpec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPLEMENTATION;
         capSpec.run_start   = &probeCapabilityStart;
         capSpec.user_data   = nullptr;
         op = capabilities->register_capability(
@@ -354,11 +354,11 @@ void runMountStep(MountJob* job) {
         break;
     }
     default: { // 资源注册 (skill 扫描目录; 所有权归本插件, 卸载/回滚时移除)
-        const auto* resources = static_cast<const AgentxxPluginResourcesIface*>(
-            queryIface(host, AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES)
+        const auto* resources = static_cast<const AgentxxPluginResourcesInterface*>(
+            queryInterface(host, AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES)
         );
         if (!resources || !resources->register_skill_dir) {
-            finishMountFail(job, "resources_iface", "resources interface is unavailable");
+            finishMountFail(job, "resources_interface", "resources interface is unavailable");
             return;
         }
         const auto skillDir = sv("/tmp/agentxx_dso_rollback_skills");

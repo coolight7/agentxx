@@ -14,10 +14,10 @@ namespace events {
 /// - 会话级主题在 `agentxx.agent.*` 的其余段 (见 agentxx/event/events.h 的 Topic),
 ///   本组固定为 `agentxx.agent.host.*`
 struct HostTopic {
-    /// 派生子代理 (RR): ReqHostSpawn / RespHostSpawn
+    /// 派生子代理 (RR): RequestHostSpawn / RespHostSpawn
     /// - 任意 agent 可发起; 不限制嵌套深度与并发数, 父节点的取消令牌级联中止子代理
     inline static constexpr std::string_view AgentSpawn{"agentxx.agent.host.spawn"};
-    /// 任意→任意 agent 消息 (RR): ReqHostMessage / RespHostMessage
+    /// 任意→任意 agent 消息 (RR): RequestHostMessage / RespHostMessage
     /// - 目标 agent 需注册 mailbox; 未注册时返回明确的 not-implemented 错误
     /// - 本地节点直投; 远程 agent (A2A) 由事件总线持有者转发
     inline static constexpr std::string_view AgentMessage{"agentxx.agent.host.message"};
@@ -25,7 +25,7 @@ struct HostTopic {
 
 /// ===== 派生子代理 =====
 
-struct ReqHostSpawn {
+struct RequestHostSpawn {
     /// 发起方 agent id (空 = 事件总线持有者外部/根)
     std::string parentAgentId;
     /// 子代理名称 (模板名/标签)
@@ -51,7 +51,7 @@ struct RespHostSpawn {
 
 /// ===== 跨 agent 消息 =====
 
-struct ReqHostMessage {
+struct RequestHostMessage {
     /// 发起方 agent id
     std::string fromAgentId;
     /// 目标 agent id

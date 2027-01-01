@@ -77,13 +77,13 @@ std::string callerSystemPrompt(
     return ctx->buildSystemPromptStable(sessionId);
 }
 
-events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
+events::RequestSubagentBatch parseSubagentBatchFromInterrupt(
     const middleware::InterruptHandleArg&         interruptArg,
     std::string_view                              agentName,
     std::string_view                              sessionId,
     std::shared_ptr<neograph::graph::CancelToken> cancelToken
 ) {
-    events::ReqSubagentBatch batchReq{
+    events::RequestSubagentBatch batchReq{
         .parentAgentName = std::string{agentName},
         .parentSessionId = std::string{sessionId},
         .cancelToken     = std::move(cancelToken),
@@ -350,7 +350,7 @@ asio::awaitable<agentxx::util::ToolResult>
             );
             // 委派请求不限制超时: 子代理可能长时间运行, 总线默认 30s 会截断长任务
             auto batchResp = co_await agentCtxPtr->bus
-                                 ->request<events::ReqSubagentBatch, events::RespSubagentBatch>(
+                                 ->request<events::RequestSubagentBatch, events::RespSubagentBatch>(
                                      events::Topic::Subagent,
                                      std::move(batchReq),
                                      std::chrono::milliseconds{0}
@@ -441,11 +441,11 @@ void SubAgentManagerTool::registerOnBus(const std::shared_ptr<agentxx::events::E
     registeredBus_ = bus;
 
     executeServerId_
-        = bus->getRR<events::ReqSubagentExecute, events::RespSubagentExecute>(
+        = bus->getRR<events::RequestSubagentExecute, events::RespSubagentExecute>(
                  events::Topic::SubagentExecute
         )
               .registerServer(
-                  [this](const events::ReqSubagentExecute& req, size_t)
+                  [this](const events::RequestSubagentExecute& req, size_t)
                       -> asio::awaitable<events::RespSubagentExecute> {
                       co_return co_await agentxx::util::catchErrorAsync<
                           events::RespSubagentExecute>(
@@ -475,7 +475,7 @@ void SubAgentManagerTool::registerOnBus(const std::shared_ptr<agentxx::events::E
 void SubAgentManagerTool::unregisterFromBus() {
     if (auto bus = registeredBus_.lock()) {
         if (executeServerId_ != 0) {
-            bus->getRR<events::ReqSubagentExecute, events::RespSubagentExecute>(
+            bus->getRR<events::RequestSubagentExecute, events::RespSubagentExecute>(
                    events::Topic::SubagentExecute
             )
                 .unregisterServer(executeServerId_);
@@ -669,14 +669,14 @@ asio::awaitable<agentxx::util::ToolResult>
     if (!agentCtxPtr->bus) {
         co_return agentxx::util::ToolResult::fail("agent bus not available");
     }
-    events::ReqAgentRun req;
+    events::RequestAgentRun req;
     req.agentSessionId = arguments.value("agentSessionId", std::string{});
     req.agentType      = agentType;
     req.message        = message;
     req.attachments    = parseAttachmentsArg(arguments);
     req.callerSessionId = callerSessionIdOf(arguments);
     // 请求不限制超时: agent 会话可能要跑很久 (还可能停下来等用户处理中断)
-    auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentRun, events::RespAgentRun>(
+    auto resp = co_await agentCtxPtr->bus->request<events::RequestAgentRun, events::RespAgentRun>(
         events::Topic::AgentRun,
         std::move(req),
         std::chrono::milliseconds{0}
@@ -754,10 +754,10 @@ asio::awaitable<agentxx::util::ToolResult>
     if (!agentCtxPtr->bus) {
         co_return agentxx::util::ToolResult::fail("agent bus not available");
     }
-    events::ReqAgentCancel req;
+    events::RequestAgentCancel req;
     req.agentSessionId = agentSessionId;
     req.reason         = arguments.value("reason", std::string{});
-    auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentCancel, events::RespAgentCancel>(
+    auto resp = co_await agentCtxPtr->bus->request<events::RequestAgentCancel, events::RespAgentCancel>(
         events::Topic::AgentCancel,
         std::move(req),
         std::chrono::milliseconds{0}
@@ -832,11 +832,11 @@ asio::awaitable<agentxx::util::ToolResult>
     if (!agentCtxPtr->bus) {
         co_return agentxx::util::ToolResult::fail("agent bus not available");
     }
-    events::ReqAgentQuery req;
+    events::RequestAgentQuery req;
     req.agentSessionId  = agentSessionId;
     req.opt             = opt;
     req.callerSessionId = callerSessionIdOf(arguments);
-    auto resp = co_await agentCtxPtr->bus->request<events::ReqAgentQuery, events::RespAgentQuery>(
+    auto resp = co_await agentCtxPtr->bus->request<events::RequestAgentQuery, events::RespAgentQuery>(
         events::Topic::AgentQuery,
         std::move(req),
         std::chrono::milliseconds{0}

@@ -179,7 +179,7 @@ std::string sessionFocusLine(std::string_view sessionId) {
     agentxx::agent::WireSessionFocus focus;
     focus.agentId      = "root";
     focus.sessionId    = std::string{sessionId};
-    focus.reqId        = 1;
+    focus.requestId        = 1;
     focus.historyTail  = 0; // jsonl 没有滚动翻页界面: 完整同步
     focus.language     = "zh-cn";
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(focus)});
@@ -190,7 +190,7 @@ std::string userInputLine(std::string_view sessionId, std::string_view text, uin
     input.agentId   = "root";
     input.sessionId = std::string{sessionId};
     input.text      = std::string{text};
-    input.reqId     = requestId;
+    input.requestId     = requestId;
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(input)});
 }
 

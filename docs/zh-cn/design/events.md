@@ -490,7 +490,7 @@ status: value
   `asynchronous_only` 的工具（`agentxx_agent_run`）不能直接调用，只能经 `agentxx_async_run`
   启动，直接调用按失败结果交回并写明原因。
   插件侧同一能力走 `submit_async_work` 的 `tool_name` / `tool_args_json`,
-  旧布局填不出来时按 `ERR_ARG` 拒。
+  旧布局填不出来时按 `ERROR_ARG` 拒。
   `agentxx_agent_run` 也在这一条路径上：后台执行时它经创建者总线请求 agent 会话服务
   （与会话表 `run_agent_session` 同一份实现）, 等这一轮跑完，结果文本带会话 id。
 

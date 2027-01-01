@@ -197,16 +197,16 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_check_paths(
 }
 
 
-static const AgentxxPluginPermissionIface g_ifacePermission = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginPermissionIface),
+static const AgentxxPluginPermissionInterface g_interfacePermission = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginPermissionInterface),
     /* register_tool_permission */ xx_register_tool_permission,
     /* unregister_tool_permission */ xx_unregister_tool_permission,
     /* check_paths */ xx_check_paths,
 };
 
-const AgentxxPluginPermissionIface* vtablePermissionIface() {
-    return &g_ifacePermission;
+const AgentxxPluginPermissionInterface* vtablePermissionInterface() {
+    return &g_interfacePermission;
 }
 
 } // namespace plugin

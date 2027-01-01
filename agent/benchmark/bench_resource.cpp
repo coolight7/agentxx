@@ -799,7 +799,7 @@ struct FfiBenchEvents {
     bool   stopped = false;
     size_t turnEnd = 0;
 
-    /// 应答: reqId → (ok, error.name, result JSON 文本)
+    /// 应答: requestId → (ok, error.name, result JSON 文本)
     struct Reply {
         bool        ok = false;
         std::string errorName;
@@ -830,7 +830,7 @@ struct FfiBenchEvents {
         return cb;
     }
 
-    /// 等 EVT_READY
+    /// 等 EVENT_READY
     bool waitReady(std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(mutex);
         return cv.wait_for(lock, timeout, [this] {
@@ -838,7 +838,7 @@ struct FfiBenchEvents {
         });
     }
 
-    /// 等 EVT_STOPPED (最后一个事件)
+    /// 等 EVENT_STOPPED (最后一个事件)
     bool waitStopped(std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(mutex);
         return cv.wait_for(lock, timeout, [this] {
@@ -855,15 +855,15 @@ struct FfiBenchEvents {
     }
 
     /// 等某条调用的应答
-    bool waitReply(uint64_t reqId, std::chrono::milliseconds timeout, Reply& out) {
+    bool waitReply(uint64_t requestId, std::chrono::milliseconds timeout, Reply& out) {
         std::unique_lock<std::mutex> lock(mutex);
-        const bool                   hit = cv.wait_for(lock, timeout, [this, reqId] {
-            return replies.find(reqId) != replies.end();
+        const bool                   hit = cv.wait_for(lock, timeout, [this, requestId] {
+            return replies.find(requestId) != replies.end();
         });
         if (!hit) {
             return false;
         }
-        out = replies[reqId];
+        out = replies[requestId];
         return true;
     }
 
@@ -918,16 +918,16 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
         text = std::string_view{payload->data, static_cast<size_t>(payload->size)};
     }
 
-    if (type == AGENTXX_FFI_EVT_DELTA || type == AGENTXX_FFI_EVT_DELTA_TEXT_BATCH) {
+    if (type == AGENTXX_FFI_EVENT_DELTA || type == AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH) {
         ev->deltaEvents.fetch_add(1, std::memory_order_relaxed);
         ev->deltaBytes.fetch_add(text.size(), std::memory_order_relaxed);
-    } else if (type == AGENTXX_FFI_EVT_RESULT) {
-        uint64_t     reqId = 0;
+    } else if (type == AGENTXX_FFI_EVENT_RESULT) {
+        uint64_t     requestId = 0;
         bool         ok    = false;
         Reply        reply;
         try {
             auto j = neograph::json::parse(text);
-            reqId  = j.value("reqId", uint64_t{0});
+            requestId  = j.value("requestId", uint64_t{0});
             ok     = j.value("ok", false);
             if (ok) {
                 if (ev->keepResult.load(std::memory_order_relaxed)) {
@@ -941,15 +941,15 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
                 reply.errorMessage = err.value("message", std::string{});
             }
         } catch (...) {
-            // 解析失败也照常按 reqId=0 记一条 (不会命中任何等待)
+            // 解析失败也照常按 requestId=0 记一条 (不会命中任何等待)
         }
         reply.ok = ok;
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
-            ev->replies[reqId] = std::move(reply);
+            ev->replies[requestId] = std::move(reply);
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_SYNC) {
+    } else if (type == AGENTXX_FFI_EVENT_SYNC) {
         size_t msgs = 0;
         try {
             auto j = neograph::json::parse(text);
@@ -968,19 +968,19 @@ void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
             ev->syncCount = msgs;
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_READY) {
+    } else if (type == AGENTXX_FFI_EVENT_READY) {
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
             ev->ready = true;
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_STOPPED) {
+    } else if (type == AGENTXX_FFI_EVENT_STOPPED) {
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
             ev->stopped = true;
         }
         ev->cv.notify_all();
-    } else if (type == AGENTXX_FFI_EVT_TURN_END) {
+    } else if (type == AGENTXX_FFI_EVENT_TURN_END) {
         {
             std::lock_guard<std::mutex> lock(ev->mutex);
             ++ev->turnEnd;
@@ -1015,7 +1015,7 @@ public:
     FfiBenchHandle(const FfiBenchHandle&)            = delete;
     FfiBenchHandle& operator=(const FfiBenchHandle&) = delete;
 
-    /// create + start + 等 EVT_READY
+    /// create + start + 等 EVENT_READY
     bool open(
         const std::string&        cfgJson,
         const std::string&        modelJson,
@@ -1041,7 +1041,7 @@ public:
             return false;
         }
         if (!events_.waitReady(readyTimeout)) {
-            lastError_ = "EVT_READY timeout";
+            lastError_ = "EVENT_READY timeout";
             return false;
         }
         return true;
@@ -1065,22 +1065,22 @@ public:
         return out;
     }
 
-    /// 只提交, 返回 reqId (0 = 同步失败)
+    /// 只提交, 返回 requestId (0 = 同步失败)
     uint64_t submit(std::string_view op, const neograph::json& args, int32_t timeoutMs = 0) {
         if (handle_ == nullptr) {
             return 0;
         }
         const std::string reqJson = requestJson(op, args, timeoutMs);
         AgentxxStringView reqSv{reqJson.data(), static_cast<uint64_t>(reqJson.size())};
-        uint64_t          reqId = 0;
+        uint64_t          requestId = 0;
         AgentxxString     log{nullptr, 0};
-        const int32_t     rc = lib_.fnCall(handle_, &reqSv, &reqId, &log);
+        const int32_t     rc = lib_.fnCall(handle_, &reqSv, &requestId, &log);
         noteLog(log);
         if (rc != AGENTXX_FFI_OK) {
             lastError_ = fmt::format("{}: submit failed: code {}", op, rc);
             return 0;
         }
-        return reqId;
+        return requestId;
     }
 
     /// 提交并等应答 (超时也算失败)
@@ -1091,12 +1091,12 @@ public:
         std::chrono::milliseconds   timeout = std::chrono::seconds{30},
         int32_t                     timeoutMs = 0
     ) {
-        const uint64_t reqId = submit(op, args, timeoutMs);
-        if (reqId == 0) {
+        const uint64_t requestId = submit(op, args, timeoutMs);
+        if (requestId == 0) {
             return false;
         }
-        if (!events_.waitReply(reqId, timeout, reply)) {
-            lastError_ = fmt::format("{}: EVT_RESULT timeout (reqId={})", op, reqId);
+        if (!events_.waitReply(requestId, timeout, reply)) {
+            lastError_ = fmt::format("{}: EVENT_RESULT timeout (requestId={})", op, requestId);
             return false;
         }
         return true;
@@ -1107,7 +1107,7 @@ public:
         return events_.waitTurnEndBeyond(baseline, timeout);
     }
 
-    /// stop + 等 EVT_STOPPED
+    /// stop + 等 EVENT_STOPPED
     bool close(std::chrono::milliseconds timeout = std::chrono::seconds{60}) {
         if (handle_ == nullptr) {
             return true;
@@ -1637,7 +1637,7 @@ void benchResourceFfi(BenchReporter& reporter) {
         }
 
         if (ok) {
-            // 在指定句柄上切到长会话, 量"提交 → 收到 EVT_SYNC"的耗时与体积
+            // 在指定句柄上切到长会话, 量"提交 → 收到 EVENT_SYNC"的耗时与体积
             struct SyncRun {
                 double ms    = 0.0;
                 size_t bytes = 0;
@@ -1647,16 +1647,16 @@ void benchResourceFfi(BenchReporter& reporter) {
                 auto&  ev       = h.events();
                 size_t baseline = ev.syncGenerationCount();
                 const auto t0   = std::chrono::steady_clock::now();
-                const uint64_t reqId
+                const uint64_t requestId
                     = h.submit("session.switch", neograph::json{{"sessionId", longSessionId}});
                 ev.waitSyncBeyond(baseline, std::chrono::seconds{30});
                 const auto t1 = std::chrono::steady_clock::now();
                 SyncRun    run;
                 run.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 ev.snapSync(run.bytes, run.msgs);
-                if (reqId != 0) {
+                if (requestId != 0) {
                     FfiBenchEvents::Reply reply;
-                    ev.waitReply(reqId, std::chrono::seconds{30}, reply);
+                    ev.waitReply(requestId, std::chrono::seconds{30}, reply);
                 }
                 std::cout << "  [resource][ffi] sync tail " << label << ": "
                           << fmt::format("{:.1f} ms, {} bytes, {} messages", run.ms, run.bytes, run.msgs)
@@ -1689,7 +1689,7 @@ void benchResourceFfi(BenchReporter& reporter) {
             const auto reportSync
                 = [&](const char* point, const SyncRun& run, const char* label) {
                 const std::string note = fmt::format(
-                    "session.switch -> EVT_SYNC with {}: {} messages, {} bytes, {:.1f} ms",
+                    "session.switch -> EVENT_SYNC with {}: {} messages, {} bytes, {:.1f} ms",
                     label,
                     run.msgs,
                     run.bytes,
@@ -1729,9 +1729,9 @@ void benchResourceFfi(BenchReporter& reporter) {
     phaseTracker.printTable("ffi 分阶段内存");
     reporter.attachPhases("ffi", "self", phaseTracker.samples());
 
-    // 停止 + 等 EVT_STOPPED, 再 destroy (v4 的 stop 是异步的, destroy 只认 Stopped)
+    // 停止 + 等 EVENT_STOPPED, 再 destroy (v4 的 stop 是异步的, destroy 只认 Stopped)
     if (!ffi.close()) {
-        std::cout << "  [resource][ffi] stop/EVT_STOPPED failed: " << ffi.lastError() << std::endl;
+        std::cout << "  [resource][ffi] stop/EVENT_STOPPED failed: " << ffi.lastError() << std::endl;
     }
     ffi.destroy();
     simChunked.stop();

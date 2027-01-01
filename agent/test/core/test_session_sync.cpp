@@ -140,7 +140,7 @@ struct Fixture {
         input.agentId   = "root";
         input.sessionId = sessionId;
         input.text      = std::move(text);
-        input.reqId     = ++reqSeq;
+        input.requestId     = ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
 
@@ -156,7 +156,7 @@ struct Fixture {
         agentxx::agent::WireSessionFocus focus;
         focus.agentId      = "root";
         focus.sessionId    = sessionId;
-        focus.reqId        = ++reqSeq;
+        focus.requestId        = ++reqSeq;
         focus.lastSeq      = lastSeq;
         focus.afterViewSeq = afterViewSeq;
         focus.historyTail  = tailCount;
@@ -462,7 +462,7 @@ asio::awaitable<void> test_auto_title_push() {
         .agentId   = "root",
         .sessionId = "sync-auto-title",
         .title     = "改名后的标题",
-        .reqId     = ++fx->reqSeq,
+        .requestId     = ++fx->reqSeq,
     }});
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->titleCount() >= 2;

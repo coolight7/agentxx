@@ -391,16 +391,16 @@ public:
         )) {
         host_.vtable = &kTestHostVtable;
         host_.opaque = this;
-        iface_.version     = PLUGINXX_IFACE_NET_VERSION;
-        iface_.struct_size = sizeof(PluginxxNetIface);
-        iface_.call        = &TestNet::callThunk;
-        iface_.cancel      = &TestNet::cancelThunk;
+        interface_.version     = PLUGINXX_INTERFACE_NET_VERSION;
+        interface_.struct_size = sizeof(PluginxxNetInterface);
+        interface_.call        = &TestNet::callThunk;
+        interface_.cancel      = &TestNet::cancelThunk;
         // 附件下载写入磁盘在 "<dataDir>/<属主>/data/downloads/"; 不设就没法下载
         hub_->setDataDir(std::move(dataDir));
         hub_->start();
 
         net_.host        = &host_;
-        net_.net         = &iface_;
+        net_.net         = &interface_;
         net_.eventTopic  = agentxx::plugin::netEventTopic(kOwner);
     }
 
@@ -525,7 +525,7 @@ private:
     }
 
     PluginxxHost           host_{};
-    PluginxxNetIface       iface_{};
+    PluginxxNetInterface       interface_{};
     std::shared_ptr<utilxx::NetHub> hub_;
     agentxx::chatbot::ChatbotNet   net_;
 };

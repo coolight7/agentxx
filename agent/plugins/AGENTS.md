@@ -48,7 +48,7 @@
 插件挂载 / 模型只能在 `AgentConfig` 级说, 而"再加载一个自己"不成立 (实例全程只一份)。
 完整示例见 `example_runtime`, 设计见 [plugins.md](../../docs/zh-cn/design/plugins.md) §19。
 
-- 建根只能在 `start`: 在 `mount` 回调里调 `mount_root` 返回 `ERR_STATE`
+- 建根只能在 `start`: 在 `mount` 回调里调 `mount_root` 返回 `ERROR_STATE`
   (否则每个 agent 再建一根, 嵌套没有终点)。
 - 建根 / 开通道 / 关通道都是**发起后返回**; 要"确实可用"就等 `READY` 事件。
 - 通道事件回调在该根所属 io 线程上执行, **必须快速返回**: 整个进程的会话都在这条线程,

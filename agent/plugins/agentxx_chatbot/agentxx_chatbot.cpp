@@ -53,10 +53,10 @@ namespace ac = agentxx::chatbot;
 
 // 任务事件阶段码与 SDK 宏一致 (测试目标不包含 SDK 头, 常量在 chatbot_task.h 共用)
 static_assert(
-    ac::kTaskEventQueued == AGENTXX_PLUGIN_ASYNC_WORK_EVT_QUEUED
-        && ac::kTaskEventStarted == AGENTXX_PLUGIN_ASYNC_WORK_EVT_STARTED
-        && ac::kTaskEventFinished == AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED
-        && ac::kTaskEventCanceled == AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED,
+    ac::kTaskEventQueued == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_QUEUED
+        && ac::kTaskEventStarted == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_STARTED
+        && ac::kTaskEventFinished == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED
+        && ac::kTaskEventCanceled == AGENTXX_PLUGIN_ASYNC_WORK_EVENT_CANCELED,
     "chatbot_task event codes must match plugin_api.h"
 );
 
@@ -502,25 +502,25 @@ void onChannelEventImpl(ChatbotCtx& ctx, const ChannelEvent& ev) {
         [&ctx, kind, channelId, interruptId, text = std::move(text), payload = std::move(payload)](
         ) {
             switch (kind) {
-                case AGENTXX_PLUGIN_CHANNEL_EVT_READY:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_READY:
                     ctx.engine.onChannelReady(channelId);
                     break;
-                case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START:
                     ctx.engine.onChannelTurnStart(channelId);
                     break;
-                case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END:
                     ctx.engine.onChannelTurnEnd(channelId, text, payload);
                     break;
-                case AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED:
                     ctx.engine.onChannelClosed(channelId, payload);
                     break;
-                case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT:
                     ctx.engine.onChannelInterrupt(channelId, interruptId, payload);
                     break;
-                case AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT:
                     ctx.engine.onChannelDeltaText(channelId, text);
                     break;
-                case AGENTXX_PLUGIN_CHANNEL_EVT_ERROR:
+                case AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR:
                     ctx.log.warn(fmt::format("channel {} error: {}", channelId, text));
                     break;
                 default:
@@ -1165,7 +1165,7 @@ void onTaskChannelEventOnIo(
     auto ownerIt = ctx.taskChannelOwners.find(channelId);
     if (ownerIt == ctx.taskChannelOwners.end()) {
         // 通道就绪事件可能比开通道的应答先到: 按载荷里的会话 id 认领这条通道
-        if (kind != AGENTXX_PLUGIN_CHANNEL_EVT_READY) {
+        if (kind != AGENTXX_PLUGIN_CHANNEL_EVENT_READY) {
             return;
         }
         const auto payload   = parseTaskPayload(payloadJson);
@@ -1191,7 +1191,7 @@ void onTaskChannelEventOnIo(
     auto& state = stateIt->second;
 
     switch (kind) {
-        case AGENTXX_PLUGIN_CHANNEL_EVT_READY: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_READY: {
             if (!state.inputSent) {
                 state.inputSent = true;
                 ctx.spawnIo(detachedLog(
@@ -1201,13 +1201,13 @@ void onTaskChannelEventOnIo(
             }
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START: {
             if (ctx.tasks.onEvent(asyncId, ac::kTaskEventStarted, "{}")) {
                 ctx.panelChanged();
             }
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END: {
             const auto  payload     = parseTaskPayload(payloadJson);
             const bool  interrupted = payload.value("interrupted", false);
             const bool  hasError    = payload.value("hasError", false);
@@ -1231,7 +1231,7 @@ void onTaskChannelEventOnIo(
             );
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_ERROR: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR: {
             const auto        payload = parseTaskPayload(payloadJson);
             const std::string message = payload.value("message", text);
             const std::string out     = Json{
@@ -1242,7 +1242,7 @@ void onTaskChannelEventOnIo(
             finishTaskChannel(ctx, asyncId, ac::kTaskEventFinished, out, std::string{});
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT: {
             // 后台任务没有人盯着询问: 权限询问自动允许, 其它中断用空结果恢复
             const auto        payload = parseTaskPayload(payloadJson);
             const std::string node    = payload.value("node", std::string{});
@@ -1255,7 +1255,7 @@ void onTaskChannelEventOnIo(
             ));
             break;
         }
-        case AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED: {
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED: {
             const bool pending = [&] {
                 const auto* record = ctx.tasks.recordOf(asyncId);
                 return record != nullptr && ac::taskStatePending(record->state);

@@ -50,9 +50,9 @@ namespace detail {
 struct TableCallCtx {
     const PluginxxHost* host = nullptr;
 
-    struct Ifaces {
-        const PluginxxCancelIface*    cancel    = nullptr;
-        const PluginxxSchedulerIface* scheduler = nullptr;
+    struct Interfaces {
+        const PluginxxCancelInterface*    cancel    = nullptr;
+        const PluginxxSchedulerInterface* scheduler = nullptr;
     } iface;
 };
 
@@ -111,8 +111,8 @@ inline bool isPluginExecutorThread() noexcept {
 template<typename StartFn>
 pluginxx::detail::TableOpResult tableOpWait(
     const PluginxxHost*           host,
-    const PluginxxCancelIface*    cancel,
-    const PluginxxSchedulerIface* scheduler,
+    const PluginxxCancelInterface*    cancel,
+    const PluginxxSchedulerInterface* scheduler,
     StartFn&&                     start,
     std::chrono::milliseconds     timeout = std::chrono::seconds{15}
 ) {
@@ -170,7 +170,7 @@ pluginxx::detail::TableOpResult tableOpWait(
 /// 失败/被拒/超时返回 `nullptr`。
 inline PluginxxSubscription* subscribeBroadcastWait(
     const PluginxxHost*            host,
-    const PluginxxBroadcastsIface* broadcasts,
+    const PluginxxBroadcastsInterface* broadcasts,
     const PluginxxScopeRef*        scope,
     std::string_view               id,
     void(PLUGINXX_CALL* handler)(const PluginxxStringView*, void*),
@@ -205,8 +205,8 @@ inline PluginxxSubscription* subscribeBroadcastWait(
 template<typename StartFn, typename DoneFn>
 void tableOpSubmit(
     const PluginxxHost*           host,
-    const PluginxxCancelIface*    cancel,
-    const PluginxxSchedulerIface* scheduler,
+    const PluginxxCancelInterface*    cancel,
+    const PluginxxSchedulerInterface* scheduler,
     StartFn&&                     start,
     DoneFn&&                      done
 ) {

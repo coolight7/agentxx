@@ -378,7 +378,7 @@ asio::awaitable<void> test_subagent_emit_reaches_parent_watch() {
         asio::co_spawn(
             *fx->io,
             [fx, state]() -> asio::awaitable<void> {
-                agentxx::events::ReqSubagentBatch req{
+                agentxx::events::RequestSubagentBatch req{
                     .parentAgentName = "root",
                     .parentSessionId = fx->sessionId,
                     .cancelToken     = nullptr,
@@ -392,7 +392,7 @@ asio::awaitable<void> test_subagent_emit_reaches_parent_watch() {
                 auto resp
                     = co_await fx->agent->getContext()
                           ->bus
-                          ->request<agentxx::events::ReqSubagentBatch, agentxx::events::RespSubagentBatch>(
+                          ->request<agentxx::events::RequestSubagentBatch, agentxx::events::RespSubagentBatch>(
                               agentxx::events::Topic::Subagent,
                               std::move(req),
                               std::chrono::seconds(30)

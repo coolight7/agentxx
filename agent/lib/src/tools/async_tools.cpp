@@ -495,10 +495,10 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     // 问一次 (与前台同一套权限中间件, 该询问用户时照旧询问)
     if (state.ctx->bus) {
         auto resp = co_await state.ctx->bus->request<
-            agentxx::events::ReqToolPermissionCheck,
+            agentxx::events::RequestToolPermissionCheck,
             agentxx::events::RespToolPermissionCheck>(
             agentxx::events::Topic::ToolPermissionCheck,
-            agentxx::events::ReqToolPermissionCheck{
+            agentxx::events::RequestToolPermissionCheck{
                 .agentName
                 = state.ctx->agentConfig ? state.ctx->agentConfig->agentName : std::string{},
                 .sessionId = sessionId,

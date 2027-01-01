@@ -107,7 +107,7 @@ struct Fixture {
         sim.stop();
     }
 
-    /// 发一条用户输入 (reqId 自动分配)
+    /// 发一条用户输入 (requestId 自动分配)
     uint64_t send(std::string text) {
         return ep->sendInput(sessionId, std::move(text));
     }
@@ -281,7 +281,7 @@ asio::awaitable<void> test_stages_input_stop_and_flush() {
     const uint64_t rejectedReqId = fx->send("after shutdown");
     auto           ack           = co_await fx->ep->waitFor<agentxx::agent::WireReply>(
         [rejectedReqId](const agentxx::agent::WireReply& r) {
-            return r.reqId == rejectedReqId;
+            return r.requestId == rejectedReqId;
         },
         3000
     );
@@ -366,10 +366,10 @@ asio::awaitable<void> test_stopped_session_recreated() {
     hostEp->shutdownSession("root", "stopped-session");
     XX_TEST_EXPECT_TRUE(hostEp->findSessionRuntime("root", "stopped-session") == nullptr);
 
-    const auto reqId = fx->send("after session stop");
+    const auto requestId = fx->send("after session stop");
     auto       ack   = co_await fx->ep->waitFor<agentxx::agent::WireReply>(
-        [reqId](const agentxx::agent::WireReply& r) {
-            return r.reqId == reqId;
+        [requestId](const agentxx::agent::WireReply& r) {
+            return r.requestId == requestId;
         },
         3000
     );

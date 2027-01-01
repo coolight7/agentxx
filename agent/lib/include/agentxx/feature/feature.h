@@ -559,7 +559,7 @@ template<class TReq, class TValue>
 class ProvidePoint : public PointBase {
 public:
 
-    using ReqType   = TReq;
+    using RequestType   = TReq;
     using ValueType = TValue;
     /// 核心实现: 返回 nullopt 表示"没意见, 继续问下一个"
     using CoreImplFn

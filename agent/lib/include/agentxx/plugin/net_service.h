@@ -66,7 +66,7 @@ public:
                       int64_t*                    outRequestId,
                       std::weak_ptr<void>         guard = {});
 
-    /// 取消一个进行中的请求 (不存在/已完成返回 `PLUGINXX_RESULT_ERR_NOT_FOUND`)
+    /// 取消一个进行中的请求 (不存在/已完成返回 `PLUGINXX_RESULT_ERROR_NOT_FOUND`)
     int32_t cancel(std::string_view owner, int64_t requestId, std::string* outJson);
 
     /// 关掉某个插件 (属主) 的全部服务、连接与未完成请求

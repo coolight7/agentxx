@@ -30,37 +30,37 @@
 
 /* ==================== 通用失败段 (-5000 ~ -5099) ==================== */
 
-#define AGENTXX_RESULT_ERR_ARG (-5000)
+#define AGENTXX_RESULT_ERROR_ARG (-5000)
 ///< 参数非法：空指针 / 空字符串 / 枚举越界 / `struct_size` 低于基线布局
 
-#define AGENTXX_RESULT_ERR_JSON (-5001)
+#define AGENTXX_RESULT_ERROR_JSON (-5001)
 ///< 参数里的 JSON 文本非法：解析失败 / 不是对象 / 不是期望的形态
 
-#define AGENTXX_RESULT_ERR_STATE (-5002)
+#define AGENTXX_RESULT_ERROR_STATE (-5002)
 ///< 当前状态不允许：未就绪 / 关闭中 / 已停止 / 在 `mount` 回调里做只能在 `start` 做的事
 
-#define AGENTXX_RESULT_ERR_NOT_FOUND (-5003)
+#define AGENTXX_RESULT_ERROR_NOT_FOUND (-5003)
 ///< 目标不存在：工具 / 会话 / 资源 / 图 / 挂载 / 根 / 通道 / 触发器 / 定时器 / 任务 / 键位 / 句柄
 
-#define AGENTXX_RESULT_ERR_NO_AGENT (-5004)
+#define AGENTXX_RESULT_ERROR_NO_AGENT (-5004)
 ///< agent 引用无效：引用缺失 / 指向已卸载的挂载 / 序号不匹配。注册类接口返回它，且无副作用
 
-#define AGENTXX_RESULT_ERR_NOT_OWNER (-5005)
+#define AGENTXX_RESULT_ERROR_NOT_OWNER (-5005)
 ///< 对象不属于本实例：注销别人的工具或权限声明、替别人的工具声明权限、图定义已被别的实例占用
 
-#define AGENTXX_RESULT_ERR_CONFLICT (-5006)
+#define AGENTXX_RESULT_ERROR_CONFLICT (-5006)
 ///< 名字或 id 冲突：工具 / 节点类型重名，同一 `sessionId` 开了两个通道，键位已被占用
 
-#define AGENTXX_RESULT_ERR_LIMIT (-5007)
+#define AGENTXX_RESULT_ERROR_LIMIT (-5007)
 ///< 超过上限：根数 / 通道数 / 触发器 / 定时器 / 键位 / UI 描述大小
 
-#define AGENTXX_RESULT_ERR_UNSUPPORTED (-5008)
+#define AGENTXX_RESULT_ERROR_UNSUPPORTED (-5008)
 ///< 主程序没提供这项能力：权限中间件未安装 / 运行时容器未 attach / 客户端没接该子能力
 
-#define AGENTXX_RESULT_ERR_FAILED (-5009)
+#define AGENTXX_RESULT_ERROR_FAILED (-5009)
 ///< 执行失败：写入磁盘 / 投递 / 目标侧拒绝 / init 失败；具体原因看日志
 
-#define AGENTXX_RESULT_ERR_INTERNAL (-5010)
+#define AGENTXX_RESULT_ERROR_INTERNAL (-5010)
 ///< 实现内部错误：异常逃逸 / 不变量被破坏，不该发生
 
 #ifdef __cplusplus
@@ -75,27 +75,27 @@ inline const char* resultName(int32_t code) {
     switch (code) {
         case AGENTXX_RESULT_OK:
             return "ok";
-        case AGENTXX_RESULT_ERR_ARG:
+        case AGENTXX_RESULT_ERROR_ARG:
             return "invalid_argument";
-        case AGENTXX_RESULT_ERR_JSON:
+        case AGENTXX_RESULT_ERROR_JSON:
             return "invalid_json";
-        case AGENTXX_RESULT_ERR_STATE:
+        case AGENTXX_RESULT_ERROR_STATE:
             return "invalid_state";
-        case AGENTXX_RESULT_ERR_NOT_FOUND:
+        case AGENTXX_RESULT_ERROR_NOT_FOUND:
             return "not_found";
-        case AGENTXX_RESULT_ERR_NO_AGENT:
+        case AGENTXX_RESULT_ERROR_NO_AGENT:
             return "invalid_agent";
-        case AGENTXX_RESULT_ERR_NOT_OWNER:
+        case AGENTXX_RESULT_ERROR_NOT_OWNER:
             return "not_owner";
-        case AGENTXX_RESULT_ERR_CONFLICT:
+        case AGENTXX_RESULT_ERROR_CONFLICT:
             return "conflict";
-        case AGENTXX_RESULT_ERR_LIMIT:
+        case AGENTXX_RESULT_ERROR_LIMIT:
             return "limit_exceeded";
-        case AGENTXX_RESULT_ERR_UNSUPPORTED:
+        case AGENTXX_RESULT_ERROR_UNSUPPORTED:
             return "unsupported";
-        case AGENTXX_RESULT_ERR_FAILED:
+        case AGENTXX_RESULT_ERROR_FAILED:
             return "failed";
-        case AGENTXX_RESULT_ERR_INTERNAL:
+        case AGENTXX_RESULT_ERROR_INTERNAL:
             return "internal";
         default:
             return nullptr;

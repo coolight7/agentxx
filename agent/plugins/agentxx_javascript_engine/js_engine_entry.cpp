@@ -62,8 +62,8 @@ static void* PLUGINXX_CALL jsCapStart(
             args_json ? static_cast<size_t>(args_json->size) : 0
         };
         // 参数解析经主程序 agent 侧的 agentxx.agent.json 接口表 (对转义/嵌套结构可靠)
-        const agentxx::plugin::AgentIfaces selfIf
-            = agentxx::plugin::AgentIfaces::query(selfHost);
+        const agentxx::plugin::AgentInterfaces selfIf
+            = agentxx::plugin::AgentInterfaces::query(selfHost);
         if (!selfIf.json || !selfIf.json->json_get_string) {
             return setErr("interpreter.js: host lacks agentxx.agent.json interface");
         }
@@ -182,7 +182,7 @@ constexpr const char* kJsScriptFileName = "plugin.js";
 bool readJsKindArgs(
     const PluginxxHost*                 selfHost,
     const PluginxxStringView*           argsJson,
-    const agentxx::plugin::AgentIfaces& iface,
+    const agentxx::plugin::AgentInterfaces& iface,
     JsKindArgs&                         out,
     std::string&                        why
 ) {
@@ -260,8 +260,8 @@ static void* PLUGINXX_CALL jsKindStart(
         const PluginxxHost* selfHost = engine->host() != nullptr ? engine->host() : caller_host;
         // 脚本里的注册归属于**调用方插件实例** (主程序把目标插件交给这里)
         const PluginxxHost* scriptHost = caller_host != nullptr ? caller_host : selfHost;
-        const agentxx::plugin::AgentIfaces iface
-            = agentxx::plugin::AgentIfaces::query(selfHost);
+        const agentxx::plugin::AgentInterfaces iface
+            = agentxx::plugin::AgentInterfaces::query(selfHost);
         // 错误回答: 消息按 JSON 字符串转义后拼进 {"ok":false,"error":...}
         auto failJson = [&](const std::string& msg) {
             return fmt::format(
@@ -374,7 +374,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
         }
         // COM 风格接口表查询: 一次性查询全部已知 IID (存入局部;
         // 不可用函数级 static —— 多实例加载时各主程序接口表指针不同)
-        const agentxx::plugin::AgentIfaces s_if = agentxx::plugin::AgentIfaces::query(host);
+        const agentxx::plugin::AgentInterfaces s_if = agentxx::plugin::AgentInterfaces::query(host);
         if (!s_if.capabilities || !s_if.capabilities->register_capability || !s_if.log) {
             engine->guardLog("interpreter.js create: host lacks capabilities/log interface");
             agentxx::plugin::detail::notifyLifecycleFailure(
@@ -464,7 +464,7 @@ static void jsStartAdvance(JsStartState* st) {
     };
     JsEngine*                           engine = st->engine;
     const PluginxxHost*                 host   = engine->host();
-    const agentxx::plugin::AgentIfaces  iface  = agentxx::plugin::AgentIfaces::query(host);
+    const agentxx::plugin::AgentInterfaces  iface  = agentxx::plugin::AgentInterfaces::query(host);
     if (!iface.capabilities || !iface.capabilities->register_capability) {
         fail(st, "interpreter.js start: host lacks capabilities interface");
         return;
@@ -488,10 +488,10 @@ static void jsStartAdvance(JsStartState* st) {
         spec.version     = PLUGINXX_API_VERSION;
         spec.struct_size = sizeof(PluginxxCapabilitySpec);
         spec.id          = idSv;
-        spec.impls       = PLUGINXX_CAPABILITY_IMPLS_ONE;
+        spec.impls       = PLUGINXX_CAPABILITY_IMPLEMENTATIONS_ONE;
         spec.merge       = PLUGINXX_CAPABILITY_MERGE_NONE;
-        spec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
-        spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPL;
+        spec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
+        spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPLEMENTATION;
         spec.run_start   = step.fn;
         spec.cancel      = nullptr;
         spec.user_data   = engine;
@@ -524,7 +524,7 @@ static void jsStartAdvance(JsStartState* st) {
         return; ///< 结论在 jsStartStepDone 里交回
     }
     // 最后一步: 登记形态 `js` (接管框架预置的脚本形态)
-    auto* kinds = pluginxx::queryInterface<PluginxxKindIface>(host, PLUGINXX_IFACE_KIND);
+    auto* kinds = pluginxx::queryInterface<PluginxxKindInterface>(host, PLUGINXX_INTERFACE_KIND);
     if (kinds == nullptr || kinds->register_kind == nullptr) {
         fail(st, "interpreter.js start: host does not implement the plugin kind table");
         return;
@@ -606,7 +606,7 @@ static void PLUGINXX_CALL jsEngineStart(
             return setErr("interpreter.js start: JS runtime init failed");
         }
         const PluginxxHost*                host  = engine->host();
-        const agentxx::plugin::AgentIfaces iface = agentxx::plugin::AgentIfaces::query(host);
+        const agentxx::plugin::AgentInterfaces iface = agentxx::plugin::AgentInterfaces::query(host);
         if (!iface.capabilities || !iface.capabilities->register_capability) {
             engine->requestStop(nullptr);
             return setErr("interpreter.js start: host lacks capabilities interface");
@@ -782,11 +782,11 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_destroy(
     // 异常不得外泄, 否则 JS 线程/runtime 泄漏且主程序卸载流程被打断;
     // 先借本实例主程序句柄加载日志闭包再 delete (delete 后不得访问成员)
     const PluginxxHost*     ownHost = engine ? engine->host() : nullptr;
-    const PluginxxLogIface* ownLog  = nullptr;
+    const PluginxxLogInterface* ownLog  = nullptr;
     if (ownHost && ownHost->vtable && ownHost->vtable->query_interface) {
-        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_IFACE_LOG);
+        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
         ownLog
-            = static_cast<const PluginxxLogIface*>(ownHost->vtable->query_interface(ownHost, &iidSv)
+            = static_cast<const PluginxxLogInterface*>(ownHost->vtable->query_interface(ownHost, &iidSv)
             );
     }
     agentxx::plugin::guardCallVoid(
@@ -859,11 +859,11 @@ extern "C" PLUGINXX_EXPORT void agentxx_client_plugin_create(
             return;
         }
         // 引擎自身要用的通用表 (日志 / JSON 参数解析 / 能力注册) 必须存在
-        const agentxx::plugin::ClientIfaces s_if = agentxx::plugin::ClientIfaces::query(host);
-        const ::PluginxxCapabilitiesIface*  caps
-            = pluginxx::queryInterface<::PluginxxCapabilitiesIface>(
+        const agentxx::plugin::ClientInterfaces s_if = agentxx::plugin::ClientInterfaces::query(host);
+        const ::PluginxxCapabilitiesInterface*  caps
+            = pluginxx::queryInterface<::PluginxxCapabilitiesInterface>(
                 host,
-                PLUGINXX_IFACE_CAPABILITIES
+                PLUGINXX_INTERFACE_CAPABILITIES
             );
         if (!s_if.log || !s_if.json || !caps) {
             engine->guardLog("interpreter.js create: host lacks log/json/capabilities interface");
@@ -896,11 +896,11 @@ extern "C" PLUGINXX_EXPORT void agentxx_client_plugin_destroy(
 ) {
     auto* engine = static_cast<JsEngine*>(plugin_ctx);
     const PluginxxHost*     ownHost = engine ? engine->host() : nullptr;
-    const PluginxxLogIface* ownLog  = nullptr;
+    const PluginxxLogInterface* ownLog  = nullptr;
     if (ownHost && ownHost->vtable && ownHost->vtable->query_interface) {
-        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_IFACE_LOG);
+        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
         ownLog
-            = static_cast<const PluginxxLogIface*>(ownHost->vtable->query_interface(ownHost, &iidSv)
+            = static_cast<const PluginxxLogInterface*>(ownHost->vtable->query_interface(ownHost, &iidSv)
             );
     }
     agentxx::plugin::guardCallVoid(

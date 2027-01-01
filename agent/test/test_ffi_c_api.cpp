@@ -5,17 +5,17 @@
 // 覆盖 (v4 提交 + 应答模型):
 //  1. 版本/内存/错误串 (含新增的 canceled / rejected)
 //  2. create 错误路径 (非法 JSON/缺模型/回调结构体字段) → NULL + AgentxxString log
-//  3. 生命周期 + 会话对话: create→start→EVT_READY→input.send 应答→流式 DELTA→TURN_END
+//  3. 生命周期 + 会话对话: create→start→EVENT_READY→input.send 应答→流式 DELTA→TURN_END
 //  4. 查询类 op: model.list / context.get / context.view_page / session.list /
 //     components.get / permission.get_state
 //  5. call 的同步校验: 未知 op / 缺 op / args 非对象 / timeoutMs 非法 → 错误码, 无应答
 //  6. 并发: 同一句柄 20 个调用同时在飞, 各自拿到自己的应答
 //  7. 取消: 延迟应答的调用被 call_cancel 取消 → 恰好一条 canceled 应答; 迟到应答被丢弃;
-//     再次取消已完成 reqId → OK (幂等)
+//     再次取消已完成 requestId → OK (幂等)
 //  8. 顺序: 先等 model.add / model.select 的应答, 再查 model.list 能看到新状态
 //  9. 事件回调内调 call / call_cancel (旧实现里等满 10s 的死锁场景)
-// 10. 生命周期: stop 受理即返回、EVT_STOPPED 是最后一个事件、运行中 destroy → ERR_STATE、
-//     重复 stop 只发一次 EVT_STOPPED、收尾时未完成的调用以 canceled 收尾
+// 10. 生命周期: stop 受理即返回、EVENT_STOPPED 是最后一个事件、运行中 destroy → ERROR_STATE、
+//     重复 stop 只发一次 EVENT_STOPPED、收尾时未完成的调用以 canceled 收尾
 // 11. 本地 op: language.get/set、delta.set_batch、cli.exec (不进 wire, 立即应答)
 // 12. hosttool.register/unregister/respond 的应答数据
 // 13. 模型管理: model.add → 写入磁盘 → model.remove
@@ -77,9 +77,9 @@ int g_ffi_failed = 0;
 struct FfiEventRecorder {
     mutable std::mutex                                       m;
     std::vector<std::pair<AgentxxFFIEventType, std::string>> events;
-    /// reqId → EVT_RESULT 的 payload (每个 reqId 只应有一条)
+    /// requestId → EVENT_RESULT 的 payload (每个 requestId 只应有一条)
     std::map<uint64_t, std::string> results;
-    /// 同一 reqId 收到应答的次数 (校验"恰好一条")
+    /// 同一 requestId 收到应答的次数 (校验"恰好一条")
     std::map<uint64_t, int> resultCount;
     /// 每个事件到达时回调 (锁外调用, 用于"回调内调 API"的用例)
     std::function<void(AgentxxFFIEventType, std::string_view)> onAnyEvent;
@@ -101,12 +101,12 @@ struct FfiEventRecorder {
         const auto t = static_cast<AgentxxFFIEventType>(type);
         {
             std::lock_guard<std::mutex> lock(self->m);
-            if (t == AGENTXX_FFI_EVT_RESULT) {
+            if (t == AGENTXX_FFI_EVENT_RESULT) {
                 try {
                     auto j      = utilxx_base::Json::parse(s);
-                    auto reqId  = j.value("reqId", uint64_t{0});
-                    self->results[reqId] = s;
-                    ++self->resultCount[reqId];
+                    auto requestId  = j.value("requestId", uint64_t{0});
+                    self->results[requestId] = s;
+                    ++self->resultCount[requestId];
                 } catch (...) {
                 }
             }
@@ -175,7 +175,7 @@ struct FfiEventRecorder {
     bool hasDeltaKind(const char* kind) const {
         std::lock_guard<std::mutex> lock(m);
         for (const auto& [type, payload] : events) {
-            if (type != AGENTXX_FFI_EVT_DELTA) {
+            if (type != AGENTXX_FFI_EVENT_DELTA) {
                 continue;
             }
             try {
@@ -189,14 +189,14 @@ struct FfiEventRecorder {
         return false;
     }
 
-    /// 等某个 reqId 的应答; 返回 payload (超时给空串)
-    std::string waitResult(uint64_t reqId, int timeoutMs) {
+    /// 等某个 requestId 的应答; 返回 payload (超时给空串)
+    std::string waitResult(uint64_t requestId, int timeoutMs) {
         const auto deadline
             = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         while (std::chrono::steady_clock::now() < deadline) {
             {
                 std::lock_guard<std::mutex> lock(m);
-                auto                        it = results.find(reqId);
+                auto                        it = results.find(requestId);
                 if (it != results.end()) {
                     return it->second;
                 }
@@ -204,13 +204,13 @@ struct FfiEventRecorder {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         std::lock_guard<std::mutex> lock(m);
-        auto                        it = results.find(reqId);
+        auto                        it = results.find(requestId);
         return it == results.end() ? std::string{} : it->second;
     }
 
-    int resultCountOf(uint64_t reqId) const {
+    int resultCountOf(uint64_t requestId) const {
         std::lock_guard<std::mutex> lock(m);
-        auto                        it = resultCount.find(reqId);
+        auto                        it = resultCount.find(requestId);
         return it == resultCount.end() ? 0 : it->second;
     }
 };
@@ -222,7 +222,7 @@ struct FfiEventRecorder {
 struct CallReply {
     /// 是否受理成功 (false = 同步被拒, 不会有应答)
     bool              submitted = false;
-    uint64_t          reqId     = 0;
+    uint64_t          requestId     = 0;
     bool              ok        = false;
     int               code      = 0;
     std::string       name;
@@ -235,7 +235,7 @@ struct FfiTestClient {
     FfiEventRecorder  rec;
     std::string       lastLog;
 
-    /// 把 EVT_RESULT 的 payload 解析成一条应答
+    /// 把 EVENT_RESULT 的 payload 解析成一条应答
     static CallReply parseReply(const std::string& payload) {
         CallReply reply;
         reply.submitted = true;
@@ -257,19 +257,19 @@ struct FfiTestClient {
         return reply;
     }
 
-    /// 等某次提交的应答 (已受理的 reqId)
-    CallReply waitFor(uint64_t reqId, int waitTimeout = 15000) {
-        auto reply  = parseReply(rec.waitResult(reqId, waitTimeout));
-        reply.reqId = reqId;
+    /// 等某次提交的应答 (已受理的 requestId)
+    CallReply waitFor(uint64_t requestId, int waitTimeout = 15000) {
+        auto reply  = parseReply(rec.waitResult(requestId, waitTimeout));
+        reply.requestId = requestId;
         return reply;
     }
 
     /// 具名入口: 控制面命令 (`agentxx_ffi_cli_exec`)
-    int32_t cliExec(const AgentxxFFICliRequest& req, uint64_t& reqId) {
-        reqId = 0;
+    int32_t cliExec(const AgentxxFFICliRequest& req, uint64_t& requestId) {
+        requestId = 0;
         lastLog.clear();
         AgentxxString log{};
-        const int32_t rc = agentxx_ffi_cli_exec(a, &req, &reqId, &log);
+        const int32_t rc = agentxx_ffi_cli_exec(a, &req, &requestId, &log);
         if (log.data != nullptr) {
             lastLog.assign(log.data, static_cast<size_t>(log.size));
         }
@@ -278,11 +278,11 @@ struct FfiTestClient {
     }
 
     /// 具名入口: 发输入 (`agentxx_ffi_input_send`)
-    int32_t inputSend(const AgentxxFFIInputSend& req, uint64_t& reqId) {
-        reqId = 0;
+    int32_t inputSend(const AgentxxFFIInputSend& req, uint64_t& requestId) {
+        requestId = 0;
         lastLog.clear();
         AgentxxString log{};
-        const int32_t rc = agentxx_ffi_input_send(a, &req, &reqId, &log);
+        const int32_t rc = agentxx_ffi_input_send(a, &req, &requestId, &log);
         if (log.data != nullptr) {
             lastLog.assign(log.data, static_cast<size_t>(log.size));
         }
@@ -291,11 +291,11 @@ struct FfiTestClient {
     }
 
     /// 具名入口: 嵌入方工具应答 (`agentxx_ffi_host_tool_respond`)
-    int32_t hostToolRespond(const AgentxxFFIHostToolResult& req, uint64_t& reqId) {
-        reqId = 0;
+    int32_t hostToolRespond(const AgentxxFFIHostToolResult& req, uint64_t& requestId) {
+        requestId = 0;
         lastLog.clear();
         AgentxxString log{};
-        const int32_t rc = agentxx_ffi_host_tool_respond(a, &req, &reqId, &log);
+        const int32_t rc = agentxx_ffi_host_tool_respond(a, &req, &requestId, &log);
         if (log.data != nullptr) {
             lastLog.assign(log.data, static_cast<size_t>(log.size));
         }
@@ -304,12 +304,12 @@ struct FfiTestClient {
     }
 
     /// 提交一次调用; 返回 C API 的返回码, 并把 log 收进 lastLog
-    int32_t submit(const std::string& requestJson, uint64_t& reqId) {
-        reqId = 0;
+    int32_t submit(const std::string& requestJson, uint64_t& requestId) {
+        requestId = 0;
         lastLog.clear();
         AgentxxString log{};
         auto          sv = agentxx_string_view(requestJson.data(), requestJson.size());
-        const int32_t rc = agentxx_ffi_call(a, &sv, &reqId, &log);
+        const int32_t rc = agentxx_ffi_call(a, &sv, &requestId, &log);
         if (log.data != nullptr) {
             lastLog.assign(log.data, static_cast<size_t>(log.size));
         }
@@ -331,22 +331,22 @@ struct FfiTestClient {
             req["timeoutMs"] = timeoutMs;
         }
         CallReply reply;
-        uint64_t  reqId = 0;
-        const int rc    = submit(req.dump(), reqId);
+        uint64_t  requestId = 0;
+        const int rc    = submit(req.dump(), requestId);
         if (rc != AGENTXX_FFI_OK) {
             return reply;
         }
-        reply = waitFor(reqId, waitTimeout);
+        reply = waitFor(requestId, waitTimeout);
         return reply;
     }
 
     bool ready(int timeoutMs = 20000) {
-        return rec.wait(AGENTXX_FFI_EVT_READY, timeoutMs);
+        return rec.wait(AGENTXX_FFI_EVENT_READY, timeoutMs);
     }
 
-    /// 等 EVT_STOPPED (destroy 的前置条件)
+    /// 等 EVENT_STOPPED (destroy 的前置条件)
     bool waitStopped(int timeoutMs = 30000) {
-        return rec.wait(AGENTXX_FFI_EVT_STOPPED, timeoutMs);
+        return rec.wait(AGENTXX_FFI_EVENT_STOPPED, timeoutMs);
     }
 
     int32_t start() {
@@ -385,9 +385,9 @@ struct FfiTestClient {
         return rc;
     }
 
-    int32_t cancel(uint64_t reqId) {
+    int32_t cancel(uint64_t requestId) {
         AgentxxString log{};
-        const int32_t rc = agentxx_ffi_call_cancel(a, reqId, &log);
+        const int32_t rc = agentxx_ffi_call_cancel(a, requestId, &log);
         lastLog.clear();
         if (log.data != nullptr) {
             lastLog.assign(log.data, static_cast<size_t>(log.size));
@@ -642,13 +642,13 @@ void testVersionAndMemory() {
     XX_TEST_EXPECT_TRUE(std::string_view(errOk.data, errOk.size) == "success");
 
     AgentxxStringView errInv{};
-    XX_TEST_EXPECT_EQ(agentxx_ffi_strerror(AGENTXX_FFI_ERR_INVALID, &errInv), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_EQ(agentxx_ffi_strerror(AGENTXX_FFI_ERROR_INVALID, &errInv), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(std::string_view(errInv.data, errInv.size) == "invalid argument");
 
     // v4 新增的两个错误码
     AgentxxStringView errCanceled{};
     XX_TEST_EXPECT_EQ(
-        agentxx_ffi_strerror(AGENTXX_FFI_ERR_CANCELED, &errCanceled),
+        agentxx_ffi_strerror(AGENTXX_FFI_ERROR_CANCELED, &errCanceled),
         AGENTXX_FFI_OK
     );
     XX_TEST_EXPECT_TRUE(
@@ -656,7 +656,7 @@ void testVersionAndMemory() {
     );
     AgentxxStringView errRejected{};
     XX_TEST_EXPECT_EQ(
-        agentxx_ffi_strerror(AGENTXX_FFI_ERR_REJECTED, &errRejected),
+        agentxx_ffi_strerror(AGENTXX_FFI_ERROR_REJECTED, &errRejected),
         AGENTXX_FFI_OK
     );
     XX_TEST_EXPECT_TRUE(
@@ -738,18 +738,18 @@ void testCreateInvalid() {
     }
 
     // NULL 句柄校验
-    XX_TEST_EXPECT_EQ(agentxx_ffi_destroy(nullptr, &log), AGENTXX_FFI_ERR_INVALID);
+    XX_TEST_EXPECT_EQ(agentxx_ffi_destroy(nullptr, &log), AGENTXX_FFI_ERROR_INVALID);
     agentxx_ffi_string_free(&log);
-    XX_TEST_EXPECT_EQ(agentxx_ffi_stop(nullptr, &log), AGENTXX_FFI_ERR_INVALID);
+    XX_TEST_EXPECT_EQ(agentxx_ffi_stop(nullptr, &log), AGENTXX_FFI_ERROR_INVALID);
     agentxx_ffi_string_free(&log);
 
-    uint64_t      reqId = 123;
+    uint64_t      requestId = 123;
     AgentxxString l2{};
     XX_TEST_EXPECT_EQ(
-        agentxx_ffi_call(nullptr, nullptr, &reqId, &l2),
-        AGENTXX_FFI_ERR_INVALID
+        agentxx_ffi_call(nullptr, nullptr, &requestId, &l2),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     agentxx_ffi_string_free(&l2);
 }
 
@@ -775,7 +775,7 @@ void testLifecycleAndConversation() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
     {
-        auto ready = client.rec.first(AGENTXX_FFI_EVT_READY);
+        auto ready = client.rec.first(AGENTXX_FFI_EVENT_READY);
         XX_TEST_EXPECT_TRUE(ready.find("\"sessionId\"") != std::string::npos);
     }
 
@@ -783,8 +783,8 @@ void testLifecycleAndConversation() {
     {
         auto reply = client.call("model.list");
         XX_TEST_EXPECT_TRUE(reply.submitted && reply.ok);
-        // reqId 与连接上其它请求 (session_focus / components) 共用一套号, 不固定从 1 起
-        XX_TEST_EXPECT_TRUE(reply.reqId > 0);
+        // requestId 与连接上其它请求 (session_focus / components) 共用一套号, 不固定从 1 起
+        XX_TEST_EXPECT_TRUE(reply.requestId > 0);
         XX_TEST_EXPECT_EQ(
             reply.result.value("currentModel", std::string{}),
             std::string{"ffi-mock"}
@@ -812,10 +812,10 @@ void testLifecycleAndConversation() {
             std::string{"started"}
         );
     }
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     XX_TEST_EXPECT_TRUE(client.rec.hasDeltaKind("text_token"));
     {
-        auto turn = client.rec.first(AGENTXX_FFI_EVT_TURN_END);
+        auto turn = client.rec.first(AGENTXX_FFI_EVENT_TURN_END);
         try {
             auto j = utilxx_base::Json::parse(turn);
             XX_TEST_EXPECT_TRUE(j.value("hasError", true) == false);
@@ -824,8 +824,8 @@ void testLifecycleAndConversation() {
             TEST_FAIL << "TURN_END payload not JSON: " << turn << std::endl;
         }
     }
-    // 启动时自动拉过一次模型信息: 非应答 (reqId == 0) 的应答走广播事件
-    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVT_MODEL_INFO));
+    // 启动时自动拉过一次模型信息: 非应答 (requestId == 0) 的应答走广播事件
+    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVENT_MODEL_INFO));
 
     // 上下文: 整份 + 只取尾部
     {
@@ -887,7 +887,7 @@ void testLifecycleAndConversation() {
         }
     }
 
-    // 停止: 受理即返回, 收尾完成后 EVT_STOPPED 是最后一个事件
+    // 停止: 受理即返回, 收尾完成后 EVENT_STOPPED 是最后一个事件
     // 具名入口: 与同名 op 走同一份实现 (结构体入参)
     {
         XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), int32_t{7});
@@ -896,28 +896,28 @@ void testLifecycleAndConversation() {
         AgentxxFFICliRequest cli{};
         cli.struct_size = sizeof(AgentxxFFICliRequest);
         cli.timeout_ms  = -1;
-        uint64_t reqId  = 0;
+        uint64_t requestId  = 0;
 
         auto badSize      = cli;
         badSize.struct_size = 1;
-        XX_TEST_EXPECT_EQ(client.cliExec(badSize, reqId), AGENTXX_FFI_ERR_INVALID);
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(client.cliExec(badSize, requestId), AGENTXX_FFI_ERROR_INVALID);
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
         // 空命令
-        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_ERR_INVALID);
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, requestId), AGENTXX_FFI_ERROR_INVALID);
 
         cli.cmd = agentxx_string_view_cstr("app.ping");
         // 坏 JSON / 不是对象
         const std::string badJson = "{not json";
         cli.args_json = agentxx_string_view(badJson.data(), badJson.size());
-        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_ERR_JSON);
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, requestId), AGENTXX_FFI_ERROR_JSON);
         const std::string arrayJson = "[]";
         cli.args_json = agentxx_string_view(arrayJson.data(), arrayJson.size());
-        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_ERR_INVALID);
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, requestId), AGENTXX_FFI_ERROR_INVALID);
 
         const std::string emptyObj = "{}";
         cli.args_json = agentxx_string_view(emptyObj.data(), emptyObj.size());
-        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_OK);
-        auto typedCli = client.waitFor(reqId);
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, requestId), AGENTXX_FFI_OK);
+        auto typedCli = client.waitFor(requestId);
         XX_TEST_EXPECT_TRUE(typedCli.ok);
         XX_TEST_EXPECT_EQ(
             typedCli.result.value("cmd", std::string{}),
@@ -934,24 +934,24 @@ void testLifecycleAndConversation() {
         send.struct_size = sizeof(AgentxxFFIInputSend);
         send.timeout_ms  = -1;
         // 没文本也没附件: 与 op 相同的同步参数检查
-        XX_TEST_EXPECT_EQ(client.inputSend(send, reqId), AGENTXX_FFI_ERR_INVALID);
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(client.inputSend(send, requestId), AGENTXX_FFI_ERROR_INVALID);
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
         // 附件不是数组
         send.text            = agentxx_string_view_cstr("hi from typed symbol");
         const std::string badAttach = "{}";
         send.attachments_json = agentxx_string_view(badAttach.data(), badAttach.size());
-        XX_TEST_EXPECT_EQ(client.inputSend(send, reqId), AGENTXX_FFI_ERR_INVALID);
+        XX_TEST_EXPECT_EQ(client.inputSend(send, requestId), AGENTXX_FFI_ERROR_INVALID);
         send.attachments_json = AgentxxStringView{};
-        XX_TEST_EXPECT_EQ(client.inputSend(send, reqId), AGENTXX_FFI_OK);
-        auto typedSend = client.waitFor(reqId, 30000);
+        XX_TEST_EXPECT_EQ(client.inputSend(send, requestId), AGENTXX_FFI_OK);
+        auto typedSend = client.waitFor(requestId, 30000);
         XX_TEST_EXPECT_TRUE(typedSend.ok);
 
         // ---- hosttool.respond ----
         AgentxxFFIHostToolResult tool{};
         tool.struct_size = sizeof(AgentxxFFIHostToolResult);
         // call_id 必填
-        XX_TEST_EXPECT_EQ(client.hostToolRespond(tool, reqId), AGENTXX_FFI_ERR_INVALID);
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(client.hostToolRespond(tool, requestId), AGENTXX_FFI_ERROR_INVALID);
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
         const std::string toolResult = "{\"value\":1}";
         tool.call_id     = 987654321;
         tool.ok          = 1;
@@ -959,17 +959,17 @@ void testLifecycleAndConversation() {
         tool.result_json = agentxx_string_view(toolResult.data(), toolResult.size());
         tool.error       = AgentxxStringView{};
         // 没有对应的挂起工具调用: 同步受理成功, 结果由服务端判定
-        XX_TEST_EXPECT_EQ(client.hostToolRespond(tool, reqId), AGENTXX_FFI_OK);
-        XX_TEST_EXPECT_TRUE(reqId != 0);
-        (void)client.waitFor(reqId, 5000);
+        XX_TEST_EXPECT_EQ(client.hostToolRespond(tool, requestId), AGENTXX_FFI_OK);
+        XX_TEST_EXPECT_TRUE(requestId != 0);
+        (void)client.waitFor(requestId, 5000);
     }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
-    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVT_STOPPED));
+    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVENT_STOPPED));
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
     XX_TEST_EXPECT_EQ(
         client.rec.lastEventType(),
-        static_cast<int>(AGENTXX_FFI_EVT_STOPPED)
+        static_cast<int>(AGENTXX_FFI_EVENT_STOPPED)
     );
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
 
@@ -991,71 +991,71 @@ void testCallValidation() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    uint64_t reqId = 0U;
+    uint64_t requestId = 0U;
 
     // 未知 op
-    XX_TEST_EXPECT_EQ(client.submit(R"({"op":"no.such.op"})", reqId), AGENTXX_FFI_ERR_INVALID);
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(client.submit(R"({"op":"no.such.op"})", requestId), AGENTXX_FFI_ERROR_INVALID);
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     XX_TEST_EXPECT_TRUE(client.lastLog.find("no.such.op") != std::string::npos);
 
     // 缺 op
-    XX_TEST_EXPECT_EQ(client.submit(R"({"args":{}})", reqId), AGENTXX_FFI_ERR_INVALID);
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(client.submit(R"({"args":{}})", requestId), AGENTXX_FFI_ERROR_INVALID);
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
     // op 不是字符串
-    XX_TEST_EXPECT_EQ(client.submit(R"({"op":7})", reqId), AGENTXX_FFI_ERR_INVALID);
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(client.submit(R"({"op":7})", requestId), AGENTXX_FFI_ERROR_INVALID);
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
     // 非法 JSON
-    XX_TEST_EXPECT_EQ(client.submit("{not json", reqId), AGENTXX_FFI_ERR_JSON);
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(client.submit("{not json", requestId), AGENTXX_FFI_ERROR_JSON);
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
     // args 不是对象
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"model.list","args":[]})", reqId),
-        AGENTXX_FFI_ERR_INVALID
+        client.submit(R"({"op":"model.list","args":[]})", requestId),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
     // timeoutMs 非法
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"model.list","timeoutMs":"soon"})", reqId),
-        AGENTXX_FFI_ERR_INVALID
+        client.submit(R"({"op":"model.list","timeoutMs":"soon"})", requestId),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"model.list","timeoutMs":-1})", reqId),
-        AGENTXX_FFI_ERR_INVALID
+        client.submit(R"({"op":"model.list","timeoutMs":-1})", requestId),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
     // op 自己的参数校验 (缺 itemId / 空 name)
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"input.queue.remove","args":{}})", reqId),
-        AGENTXX_FFI_ERR_INVALID
+        client.submit(R"({"op":"input.queue.remove","args":{}})", requestId),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"model.remove","args":{"name":""}})", reqId),
-        AGENTXX_FFI_ERR_INVALID
+        client.submit(R"({"op":"model.remove","args":{"name":""}})", requestId),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
     // 输入为空 / 附件超限: 同一条校验路径 (与 CLI/插件共用)
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"input.send","args":{}})", reqId),
-        AGENTXX_FFI_ERR_INVALID
+        client.submit(R"({"op":"input.send","args":{}})", requestId),
+        AGENTXX_FFI_ERROR_INVALID
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
 
-    // 句柄状态: 停止后调用直接 ERR_STATE (也没有应答)
+    // 句柄状态: 停止后调用直接 ERROR_STATE (也没有应答)
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
     XX_TEST_EXPECT_EQ(
-        client.submit(R"({"op":"model.list"})", reqId),
-        AGENTXX_FFI_ERR_STATE
+        client.submit(R"({"op":"model.list"})", requestId),
+        AGENTXX_FFI_ERROR_STATE
     );
-    XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
 
     mock.stop();
@@ -1077,15 +1077,15 @@ void testConcurrentCalls() {
     XX_TEST_EXPECT_TRUE(client.ready());
 
     constexpr int          kCalls = 20;
-    std::vector<uint64_t>  reqIds(kCalls, 0);
+    std::vector<uint64_t>  requestIds(kCalls, 0);
     std::vector<std::thread> threads;
     for (int i = 0; i < kCalls; ++i) {
         // 从多个线程同时提交: call 必须可重入 (任意线程可调)
-        threads.emplace_back([&client, &reqIds, i] {
-            reqIds[static_cast<size_t>(i)] = 0;
+        threads.emplace_back([&client, &requestIds, i] {
+            requestIds[static_cast<size_t>(i)] = 0;
             AgentxxString log{};
             auto          sv = agentxx_string_view_cstr(R"({"op":"model.list"})");
-            const int32_t rc = agentxx_ffi_call(client.a, &sv, &reqIds[static_cast<size_t>(i)], &log);
+            const int32_t rc = agentxx_ffi_call(client.a, &sv, &requestIds[static_cast<size_t>(i)], &log);
             agentxx_ffi_string_free(&log);
             XX_TEST_EXPECT_EQ(rc, AGENTXX_FFI_OK);
         });
@@ -1094,18 +1094,18 @@ void testConcurrentCalls() {
         t.join();
     }
 
-    // 每个 reqId 各不相同, 且都收到自己的应答
-    std::vector<uint64_t> sorted = reqIds;
+    // 每个 requestId 各不相同, 且都收到自己的应答
+    std::vector<uint64_t> sorted = requestIds;
     std::sort(sorted.begin(), sorted.end());
     XX_TEST_EXPECT_TRUE(std::unique(sorted.begin(), sorted.end()) == sorted.end());
-    for (uint64_t id : reqIds) {
+    for (uint64_t id : requestIds) {
         XX_TEST_EXPECT_TRUE(id != 0);
         auto payload = client.rec.waitResult(id, 15000);
         XX_TEST_EXPECT_TRUE(!payload.empty());
         XX_TEST_EXPECT_EQ(client.rec.resultCountOf(id), 1);
         try {
             auto j = utilxx_base::Json::parse(payload);
-            XX_TEST_EXPECT_EQ(j.value("reqId", uint64_t{0}), id);
+            XX_TEST_EXPECT_EQ(j.value("requestId", uint64_t{0}), id);
             XX_TEST_EXPECT_EQ(j.value("op", std::string{}), std::string{"model.list"});
             XX_TEST_EXPECT_TRUE(j.value("ok", false));
         } catch (...) {
@@ -1137,26 +1137,26 @@ void testCancelSemantics() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    uint64_t reqId = 0;
+    uint64_t requestId = 0;
     XX_TEST_EXPECT_EQ(
         client.submit(
             R"({"op":"input.send","args":{"text":"collected","delivery":"collect"}})",
-            reqId
+            requestId
         ),
         AGENTXX_FFI_OK
     );
-    XX_TEST_EXPECT_TRUE(reqId != 0);
+    XX_TEST_EXPECT_TRUE(requestId != 0);
     // 立刻取消 (应答还在合并窗口里)
-    XX_TEST_EXPECT_EQ(client.cancel(reqId), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_EQ(client.cancel(requestId), AGENTXX_FFI_OK);
 
-    auto payload = client.rec.waitResult(reqId, 10000);
+    auto payload = client.rec.waitResult(requestId, 10000);
     XX_TEST_EXPECT_TRUE(!payload.empty());
     try {
         auto j    = utilxx_base::Json::parse(payload);
         bool ok   = j.value("ok", true);
         XX_TEST_EXPECT_FALSE(ok);
         auto err  = j.value("error", utilxx_base::Json::object());
-        XX_TEST_EXPECT_EQ(err.value("code", 0), static_cast<int>(AGENTXX_FFI_ERR_CANCELED));
+        XX_TEST_EXPECT_EQ(err.value("code", 0), static_cast<int>(AGENTXX_FFI_ERROR_CANCELED));
         XX_TEST_EXPECT_EQ(err.value("name", std::string{}), std::string{"canceled"});
     } catch (...) {
         g_ffi_failed++;
@@ -1165,14 +1165,14 @@ void testCancelSemantics() {
 
     // 合并窗口结束后服务端仍会回 input_ack (迟到应答): 不得产生第二条应答
     std::this_thread::sleep_for(std::chrono::milliseconds(900));
-    XX_TEST_EXPECT_EQ(client.rec.resultCountOf(reqId), 1);
+    XX_TEST_EXPECT_EQ(client.rec.resultCountOf(requestId), 1);
 
     // 幂等: 再次取消已完成的调用 → OK + log 说明
-    XX_TEST_EXPECT_EQ(client.cancel(reqId), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_EQ(client.cancel(requestId), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.lastLog.find("already completed") != std::string::npos);
 
-    // req_id == 0 非法
-    XX_TEST_EXPECT_EQ(client.cancel(0), AGENTXX_FFI_ERR_INVALID);
+    // request_id == 0 非法
+    XX_TEST_EXPECT_EQ(client.cancel(0), AGENTXX_FFI_ERROR_INVALID);
 
     // 超时: 给 1ms 的 timeoutMs, 应答应是 timeout (合并窗口 400ms 远大于它)
     uint64_t timedReq = 0;
@@ -1188,7 +1188,7 @@ void testCancelSemantics() {
     try {
         auto j      = utilxx_base::Json::parse(timedPayload);
         auto err    = j.value("error", utilxx_base::Json::object());
-        XX_TEST_EXPECT_EQ(err.value("code", 0), static_cast<int>(AGENTXX_FFI_ERR_TIMEOUT));
+        XX_TEST_EXPECT_EQ(err.value("code", 0), static_cast<int>(AGENTXX_FFI_ERROR_TIMEOUT));
         XX_TEST_EXPECT_EQ(err.value("name", std::string{}), std::string{"timeout"});
     } catch (...) {
         g_ffi_failed++;
@@ -1268,7 +1268,7 @@ void testOrdering() {
         auto reply = client.call("model.select", utilxx_base::Json{{"name", "no-such-model"}});
         XX_TEST_EXPECT_FALSE(reply.ok);
         XX_TEST_EXPECT_EQ(reply.name, std::string{"model_not_found"});
-        XX_TEST_EXPECT_EQ(reply.code, static_cast<int>(AGENTXX_FFI_ERR_REJECTED));
+        XX_TEST_EXPECT_EQ(reply.code, static_cast<int>(AGENTXX_FFI_ERROR_REJECTED));
     }
     // 5. 删除当前使用的模型 → 被拒 (TypedResponse 的 ok:false)
     {
@@ -1290,7 +1290,7 @@ void testOrdering() {
         auto reply = client.call("model.add", args);
         XX_TEST_EXPECT_FALSE(reply.ok);
         XX_TEST_EXPECT_EQ(reply.name, std::string{"invalid_args"});
-        XX_TEST_EXPECT_EQ(reply.code, static_cast<int>(AGENTXX_FFI_ERR_CONFIG));
+        XX_TEST_EXPECT_EQ(reply.code, static_cast<int>(AGENTXX_FFI_ERROR_CONFIG));
     }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
@@ -1323,23 +1323,23 @@ void testCallFromCallback() {
                                 AgentxxFFIEventType t,
                                 std::string_view
                             ) {
-        if (t != AGENTXX_FFI_EVT_READY || insideCallback.exchange(true)) {
+        if (t != AGENTXX_FFI_EVENT_READY || insideCallback.exchange(true)) {
             return;
         }
         // 直接在事件回调线程上提交调用 + 取消: 两者都必须立即返回
         AgentxxString log{};
-        uint64_t      reqId = 0;
+        uint64_t      requestId = 0;
         auto          sv    = agentxx_string_view_cstr(R"({"op":"model.list"})");
-        innerRc             = agentxx_ffi_call(client.a, &sv, &reqId, &log);
+        innerRc             = agentxx_ffi_call(client.a, &sv, &requestId, &log);
         agentxx_ffi_string_free(&log);
         // 取消刚提交的那条 (可能已完成, 两种情况都返回 OK)
-        cancelRc = agentxx_ffi_call_cancel(client.a, reqId, &log);
+        cancelRc = agentxx_ffi_call_cancel(client.a, requestId, &log);
         agentxx_ffi_string_free(&log);
     };
 
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready(20000));
-    // ready() 只保证 EVT_READY 已记进事件列表: 此刻回调可能还在事件线程上跑,
+    // ready() 只保证 EVENT_READY 已记进事件列表: 此刻回调可能还在事件线程上跑,
     // 等回调把两项调用结果都写完再断言
     const auto callbackDeadline
         = std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -1363,7 +1363,7 @@ void testCallFromCallback() {
     mock.stop();
 }
 
-/// 9) 生命周期: destroy 的状态约束、重复 stop 只发一次 EVT_STOPPED、
+/// 9) 生命周期: destroy 的状态约束、重复 stop 只发一次 EVENT_STOPPED、
 ///    收尾时未完成的调用以 canceled 收尾
 void testLifecycleAsync() {
     FfiMockLLM mock;
@@ -1377,15 +1377,15 @@ void testLifecycleAsync() {
     FfiTestClient client;
     XX_TEST_EXPECT_TRUE(ffiCreate(client, nullptr, mock.modelJson()));
 
-    // ① 未 start 就 stop: Created 状态直接收尾, 也会发一条 EVT_STOPPED
-    //    (SDK 因此可以无脑 "stop → 等 EVT_STOPPED → destroy")
+    // ① 未 start 就 stop: Created 状态直接收尾, 也会发一条 EVENT_STOPPED
+    //    (SDK 因此可以无脑 "stop → 等 EVENT_STOPPED → destroy")
     {
         FfiTestClient created;
         XX_TEST_EXPECT_TRUE(ffiCreate(created, nullptr, mock.modelJson()));
         XX_TEST_EXPECT_EQ(created.stop(), AGENTXX_FFI_OK);
         XX_TEST_EXPECT_TRUE(created.waitStopped(5000));
         XX_TEST_EXPECT_EQ(
-            created.rec.count(AGENTXX_FFI_EVT_STOPPED),
+            created.rec.count(AGENTXX_FFI_EVENT_STOPPED),
             size_t{1}
         );
         XX_TEST_EXPECT_EQ(created.destroy(), AGENTXX_FFI_OK);
@@ -1394,9 +1394,9 @@ void testLifecycleAsync() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    // ② 运行中 destroy → ERR_STATE (先 stop 并等 EVT_STOPPED)
-    XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_ERR_STATE);
-    XX_TEST_EXPECT_TRUE(client.lastLog.find("EVT_STOPPED") != std::string::npos);
+    // ② 运行中 destroy → ERROR_STATE (先 stop 并等 EVENT_STOPPED)
+    XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_ERROR_STATE);
+    XX_TEST_EXPECT_TRUE(client.lastLog.find("EVENT_STOPPED") != std::string::npos);
 
     // ③ 收尾时还有未完成的调用: 提交一条延迟应答的调用, 然后立刻 stop
     uint64_t pending = 0;
@@ -1411,13 +1411,13 @@ void testLifecycleAsync() {
     // 重复 stop 幂等: 不再发事件
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
-    XX_TEST_EXPECT_EQ(client.rec.count(AGENTXX_FFI_EVT_STOPPED), size_t{1});
+    XX_TEST_EXPECT_EQ(client.rec.count(AGENTXX_FFI_EVENT_STOPPED), size_t{1});
     XX_TEST_EXPECT_EQ(
         client.rec.lastEventType(),
-        static_cast<int>(AGENTXX_FFI_EVT_STOPPED)
+        static_cast<int>(AGENTXX_FFI_EVENT_STOPPED)
     );
 
-    // 未完成的调用以 canceled 收尾, 且排在 EVT_STOPPED 之前 (恰好一条)
+    // 未完成的调用以 canceled 收尾, 且排在 EVENT_STOPPED 之前 (恰好一条)
     XX_TEST_EXPECT_EQ(client.rec.resultCountOf(pending), 1);
     {
         auto payload = client.rec.waitResult(pending, 1000);
@@ -1426,7 +1426,7 @@ void testLifecycleAsync() {
             auto err = j.value("error", utilxx_base::Json::object());
             XX_TEST_EXPECT_EQ(
                 err.value("code", 0),
-                static_cast<int>(AGENTXX_FFI_ERR_CANCELED)
+                static_cast<int>(AGENTXX_FFI_ERROR_CANCELED)
             );
         } catch (...) {
             g_ffi_failed++;
@@ -1466,14 +1466,14 @@ void testStopCallRace() {
         const std::string req = R"({"op":"model.list","args":{}})";
         auto              sv  = agentxx_string_view(req.data(), req.size());
         while (!stopIssued.load(std::memory_order_acquire)) {
-            uint64_t      reqId = 0;
+            uint64_t      requestId = 0;
             AgentxxString log{};
             // 直接调 C API: FfiTestClient::submit 会写 lastLog, 不是线程安全的
-            const int32_t rc = agentxx_ffi_call(client.a, &sv, &reqId, &log);
+            const int32_t rc = agentxx_ffi_call(client.a, &sv, &requestId, &log);
             agentxx_ffi_string_free(&log);
             if (rc == AGENTXX_FFI_OK) {
                 std::lock_guard<std::mutex> lock(mtx);
-                accepted.push_back(reqId);
+                accepted.push_back(requestId);
             }
         }
     });
@@ -1551,7 +1551,7 @@ void testLocalOps() {
     XX_TEST_EXPECT_TRUE(
         client.call("input.send", utilxx_base::Json{{"text", "batched"}}).ok
     );
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     {
         // 关闭合批: 之后逐条收到 delta (不再等窗口)
         auto reply = client.call("delta.set_batch", utilxx_base::Json{{"maxDelayMs", 0}});
@@ -1560,12 +1560,12 @@ void testLocalOps() {
     }
     // maxDelayMs 负数被拒
     {
-        uint64_t reqId = 0;
+        uint64_t requestId = 0;
         XX_TEST_EXPECT_EQ(
-            client.submit(R"({"op":"delta.set_batch","args":{"maxDelayMs":-5}})", reqId),
-            AGENTXX_FFI_ERR_INVALID
+            client.submit(R"({"op":"delta.set_batch","args":{"maxDelayMs":-5}})", requestId),
+            AGENTXX_FFI_ERROR_INVALID
         );
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     }
     // cli.exec: 执行一条控制命令, 结果与命令行同一份信封
     {
@@ -1586,14 +1586,14 @@ void testLocalOps() {
             std::string{"unknown_cmd"}
         );
     }
-    // 缺 cmd: 同步拒绝, 不产生 reqId
+    // 缺 cmd: 同步拒绝, 不产生 requestId
     {
-        uint64_t reqId = 0;
+        uint64_t requestId = 0;
         XX_TEST_EXPECT_EQ(
-            client.submit(R"({"op":"cli.exec","args":{}})", reqId),
-            AGENTXX_FFI_ERR_INVALID
+            client.submit(R"({"op":"cli.exec","args":{}})", requestId),
+            AGENTXX_FFI_ERROR_INVALID
         );
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     }
     // input.send: 与命令行同一份信封 (等本轮结束, 模型是本地互操作桩)
     {
@@ -1671,12 +1671,12 @@ void testHostToolOps() {
     }
     // 参数校验: 空 tools
     {
-        uint64_t reqId = 0;
+        uint64_t requestId = 0;
         XX_TEST_EXPECT_EQ(
-            client.submit(R"({"op":"hosttool.register","args":{"tools":[]}})", reqId),
-            AGENTXX_FFI_ERR_INVALID
+            client.submit(R"({"op":"hosttool.register","args":{"tools":[]}})", requestId),
+            AGENTXX_FFI_ERROR_INVALID
         );
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
@@ -1709,7 +1709,7 @@ void testCapabilities() {
         // 置空
         XX_TEST_EXPECT_EQ(
             agentxx_ffi_get_capabilities(nullptr, nullptr, &log),
-            AGENTXX_FFI_ERR_INVALID
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
     }
@@ -1842,7 +1842,7 @@ void testSessionListBrokenStore() {
 
     // 跑一轮让会话库目录建起来
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "broken store seed"}}).ok);
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
 
     // 注入一个损坏的会话库: 目录像会话, 里面的 session.db 是垃圾字节
     {
@@ -1919,18 +1919,18 @@ void testHilInterrupt() {
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "read hostname"}}).ok);
 
     // 等待权限中断请求
-    if (!client.rec.wait(AGENTXX_FFI_EVT_INTERRUPT_REQ, 30000)) {
+    if (!client.rec.wait(AGENTXX_FFI_EVENT_INTERRUPT_REQUEST, 30000)) {
         auto tools = client.call("cli.exec", utilxx_base::Json{{"cmd", "tool.list"}});
         TEST_FAIL << "no interrupt request; mock requests=" << mock.requestCount.load()
                   << " lastRequest=" << mock.capturedBody().substr(0, 600)
                   << " tool.list=" << tools.result.dump() << std::endl;
     }
-    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVT_INTERRUPT_REQ));
-    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED));
+    XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVENT_INTERRUPT_REQUEST));
+    XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED));
 
     int64_t interruptId = -1;
     {
-        auto payload = client.rec.first(AGENTXX_FFI_EVT_INTERRUPT_REQ);
+        auto payload = client.rec.first(AGENTXX_FFI_EVENT_INTERRUPT_REQUEST);
         try {
             auto j      = utilxx_base::Json::parse(payload);
             interruptId = j.value("interruptId", int64_t{-1});
@@ -1960,11 +1960,11 @@ void testHilInterrupt() {
     });
 
     // 轮次应恢复并结束
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     responder.join();
     XX_TEST_EXPECT_TRUE(respondReply.ok);
     {
-        auto turn = client.rec.first(AGENTXX_FFI_EVT_TURN_END);
+        auto turn = client.rec.first(AGENTXX_FFI_EVENT_TURN_END);
         try {
             auto j = utilxx_base::Json::parse(turn);
             XX_TEST_EXPECT_TRUE(j.value("hasError", true) == false);
@@ -1974,27 +1974,27 @@ void testHilInterrupt() {
         }
     }
 
-    // 已应答后再次应答同一 id: 本地就拦下 (ERR_INTERRUPT, 无应答)
+    // 已应答后再次应答同一 id: 本地就拦下 (ERROR_INTERRUPT, 无应答)
     {
-        uint64_t reqId = 0;
+        uint64_t requestId = 0;
         auto     req   = utilxx_base::Json{
             {"op",   "interrupt.respond"                                                },
             {"args", {{ "interruptId", interruptId}, {"values", {{ "decision", "true" }}}}},
         };
-        XX_TEST_EXPECT_EQ(client.submit(req.dump(), reqId), AGENTXX_FFI_ERR_INTERRUPT);
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(client.submit(req.dump(), requestId), AGENTXX_FFI_ERROR_INTERRUPT);
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     }
     // 约定外载荷 (values 非对象) 被拒绝
     {
-        uint64_t reqId = 0;
+        uint64_t requestId = 0;
         utilxx_base::Json values = utilxx_base::Json::array({"true"});
         auto     req             = utilxx_base::Json::object();
         req["op"]                = "interrupt.respond";
         req["args"]             = utilxx_base::Json::object();
         req["args"]["interruptId"] = interruptId;
         req["args"]["values"]      = std::move(values);
-        XX_TEST_EXPECT_EQ(client.submit(req.dump(), reqId), AGENTXX_FFI_ERR_INVALID);
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(client.submit(req.dump(), requestId), AGENTXX_FFI_ERROR_INVALID);
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
     }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
@@ -2023,9 +2023,9 @@ void testTurnCancel() {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     XX_TEST_EXPECT_TRUE(client.call("input.cancel").ok);
 
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 20000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 20000));
     {
-        auto turn = client.rec.first(AGENTXX_FFI_EVT_TURN_END);
+        auto turn = client.rec.first(AGENTXX_FFI_EVENT_TURN_END);
         try {
             auto j = utilxx_base::Json::parse(turn);
             XX_TEST_EXPECT_TRUE(j.value("hasError", false) == true);
@@ -2044,7 +2044,7 @@ void testTurnCancel() {
     mock.stop();
 }
 
-/// 16) 多 runtime 并发独立运行 (独立线程模型 + 独立 reqId 空间)
+/// 16) 多 runtime 并发独立运行 (独立线程模型 + 独立 requestId 空间)
 void testMultipleRuntimesConcurrent() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -2066,11 +2066,11 @@ void testMultipleRuntimesConcurrent() {
     for (size_t i = 0; i < kRuntimeCount; ++i) {
         XX_TEST_EXPECT_TRUE(slots[i]->ready());
     }
-    // 每个句柄的 reqId 独立 (各自从自己的连接号段里取)
+    // 每个句柄的 requestId 独立 (各自从自己的连接号段里取)
     for (size_t i = 0; i < kRuntimeCount; ++i) {
         auto reply = slots[i]->call("model.list");
         XX_TEST_EXPECT_TRUE(reply.ok);
-        XX_TEST_EXPECT_TRUE(reply.reqId > 0);
+        XX_TEST_EXPECT_TRUE(reply.requestId > 0);
     }
     // 并发发送输入并各自收到 TURN_END
     std::vector<std::thread> threads;
@@ -2085,7 +2085,7 @@ void testMultipleRuntimesConcurrent() {
         t.join();
     }
     for (size_t i = 0; i < kRuntimeCount; ++i) {
-        XX_TEST_EXPECT_TRUE(slots[i]->rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+        XX_TEST_EXPECT_TRUE(slots[i]->rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
     }
     for (size_t i = 0; i < kRuntimeCount; ++i) {
         XX_TEST_EXPECT_EQ(slots[i]->stop(), AGENTXX_FFI_OK);
@@ -2109,19 +2109,19 @@ void testHeadless() {
     XX_TEST_EXPECT_TRUE(ffiCreate(client, nullptr, mock.modelJson(), /*headless=*/true));
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
 
-    // 没有 EVT_READY 可等: 起跑后直接调 op (服务端就绪前提交也受理)
+    // 没有 EVENT_READY 可等: 起跑后直接调 op (服务端就绪前提交也受理)
     bool sawOk = false;
     for (int i = 0; i < 100 && !sawOk; ++i) {
-        uint64_t      reqId = 0;
+        uint64_t      requestId = 0;
         AgentxxString log{};
         auto          sv = agentxx_string_view_cstr(R"({"op":"model.list"})");
-        const int32_t rc = agentxx_ffi_call(client.a, &sv, &reqId, &log);
+        const int32_t rc = agentxx_ffi_call(client.a, &sv, &requestId, &log);
         agentxx_ffi_string_free(&log);
-        if (rc == AGENTXX_FFI_OK && reqId != 0) {
+        if (rc == AGENTXX_FFI_OK && requestId != 0) {
             sawOk = true;
             // headless 也照常结算 (看不到应答, 但不会卡住调用表)
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
-            XX_TEST_EXPECT_EQ(client.rec.resultCountOf(reqId), 0);
+            XX_TEST_EXPECT_EQ(client.rec.resultCountOf(requestId), 0);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -2129,7 +2129,7 @@ void testHeadless() {
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     // headless 也能通过状态判断收尾完成 (destroy 只认 Stopped)
-    int32_t rc = AGENTXX_FFI_ERR_STATE;
+    int32_t rc = AGENTXX_FFI_ERROR_STATE;
     for (int i = 0; i < 300 && rc != AGENTXX_FFI_OK; ++i) {
         rc = client.destroy();
         if (rc != AGENTXX_FFI_OK) {
@@ -2176,7 +2176,7 @@ void testSessionStoreOps() {
 
     // 一轮对话: 会话随轮次写入磁盘
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "hello store"}}).ok);
-    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
+    XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVENT_TURN_END, 30000));
 
     // 会话列表: 写入磁盘打开后至少一条, 且带 sessionId
     std::string sessionId;
@@ -2251,7 +2251,7 @@ void testClientUiValidation() {
     // NULL 句柄
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_snapshot(nullptr, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2265,13 +2265,13 @@ void testClientUiValidation() {
     // 空 id 不能当“找不到内容”: 拼错的 id 会被误当成正常空结果
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_content(client.a, &emptySv, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_request(client.a, &emptySv, 0, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2283,12 +2283,12 @@ void testClientUiValidation() {
     // 区域: 空 id / 负尺寸 → INVALID; 0 尺寸 (未知) 合法
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_region(client.a, &emptySv, 10, 10, 1, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&log);
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_region(client.a, &id, -1, 10, 1, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&log);
     XX_TEST_EXPECT_EQ(
@@ -2302,7 +2302,7 @@ void testClientUiValidation() {
     auto okState  = agentxx_string_view_cstr("ready");
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_client_state(client.a, &badState, nullptr, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&log);
     XX_TEST_EXPECT_EQ(
@@ -2323,7 +2323,7 @@ void testClientUiValidation() {
     row.tool_name   = agentxx_string_view_cstr("read_file");
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_tool_row(client.a, &row, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2331,7 +2331,7 @@ void testClientUiValidation() {
     row.part         = static_cast<AgentxxClientUiToolPart>(7);
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_tool_row(client.a, &row, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2350,7 +2350,7 @@ void testClientUiValidation() {
     action.name        = agentxx_string_view_cstr("a.do");
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_action(client.a, &action, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2358,7 +2358,7 @@ void testClientUiValidation() {
     action.name = emptySv;
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_action(client.a, &action, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2383,7 +2383,7 @@ void testClientUiValidation() {
     // 命令 / 快捷键: 空 name / keys → INVALID; 合法入参 → OK + handled:false
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_command(client.a, &emptySv, nullptr, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2402,7 +2402,7 @@ void testClientUiValidation() {
     agentxx_ffi_string_free(&log);
     XX_TEST_EXPECT_EQ(
         agentxx_ffi_client_ui_keybind(client.a, &emptySv, &out, &log),
-        AGENTXX_FFI_ERR_INVALID
+        AGENTXX_FFI_ERROR_INVALID
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
@@ -2418,18 +2418,18 @@ void testClientUiValidation() {
     agentxx_ffi_string_free(&log);
 
     // ---- 按插槽的内容通道 (提交 + 应答): 入参校验 ----
-    // 结构性入参错 / 语法错在受理前就拒掉 (不写 out_req_id, 不发应答);
-    // 合法入参在未启动的句柄上回 ERR_STATE
+    // 结构性入参错 / 语法错在受理前就拒掉 (不写 out_request_id, 不发应答);
+    // 合法入参在未启动的句柄上回 ERROR_STATE
     {
-        uint64_t reqId = 0;
+        uint64_t requestId = 0;
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, nullptr, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, nullptr, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(nullptr, nullptr, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(nullptr, nullptr, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
 
@@ -2437,82 +2437,82 @@ void testClientUiValidation() {
         activateReq.struct_size = 1; // 少于 sizeof → 拒
         activateReq.slot        = agentxx_string_view_cstr("agentxx.client.panel");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
 
         activateReq.struct_size = sizeof(activateReq);
         activateReq.slot        = emptySv;
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
 
         activateReq.slot      = agentxx_string_view_cstr("agentxx.client.panel");
         activateReq.args_json = agentxx_string_view_cstr("[1]");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         activateReq.args_json = agentxx_string_view_cstr("{bad");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_JSON
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_JSON
         );
         agentxx_ffi_string_free(&log);
         activateReq.args_json   = emptySv;
         activateReq.values_json = agentxx_string_view_cstr("7");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         activateReq.values_json = emptySv;
         activateReq.ids_json    = agentxx_string_view_cstr("{\"a\":1}");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         activateReq.ids_json = agentxx_string_view_cstr("[\"ok\",1]");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         activateReq.ids_json = emptySv;
         activateReq.parent   = -1;
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         activateReq.parent = 0;
-        // 合法入参: 未启动的句柄回状态错误, 不写 reqId
+        // 合法入参: 未启动的句柄回状态错误, 不写 requestId
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
-            AGENTXX_FFI_ERR_STATE
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_STATE
         );
-        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
         agentxx_ffi_string_free(&log);
 
         // 取消激活: 句柄必须 > 0
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_deactivate(client.a, 0, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_deactivate(client.a, 0, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_deactivate(client.a, -3, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_deactivate(client.a, -3, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_deactivate(client.a, 1, &reqId, &log),
-            AGENTXX_FFI_ERR_STATE
+            agentxx_ffi_client_ui_deactivate(client.a, 1, &requestId, &log),
+            AGENTXX_FFI_ERROR_STATE
         );
         agentxx_ffi_string_free(&log);
 
@@ -2522,61 +2522,61 @@ void testClientUiValidation() {
         scopeReq.handle      = 1;
         scopeReq.args_json   = agentxx_string_view_cstr("[]");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         scopeReq.args_json = emptySv;
         scopeReq.handle    = 0;
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         scopeReq.handle = 1;
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &reqId, &log),
-            AGENTXX_FFI_ERR_STATE
+            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &requestId, &log),
+            AGENTXX_FFI_ERROR_STATE
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_update_scope(client.a, nullptr, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_update_scope(client.a, nullptr, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
 
         // 选中 / 路由 / 注册候选: 空插槽不能当正常请求
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_set_selected(client.a, &emptySv, nullptr, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_set_selected(client.a, &emptySv, nullptr, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         auto panelSlot = agentxx_string_view_cstr("agentxx.client.panel");
         auto itemId    = agentxx_string_view_cstr("plugin.example.board");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_set_selected(client.a, &panelSlot, &itemId, &reqId, &log),
-            AGENTXX_FFI_ERR_STATE
+            agentxx_ffi_client_ui_set_selected(client.a, &panelSlot, &itemId, &requestId, &log),
+            AGENTXX_FFI_ERROR_STATE
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_set_route(client.a, &emptySv, nullptr, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_set_route(client.a, &emptySv, nullptr, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         auto routeText = agentxx_string_view_cstr("/songs");
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_set_route(client.a, &panelSlot, &routeText, &reqId, &log),
-            AGENTXX_FFI_ERR_STATE
+            agentxx_ffi_client_ui_set_route(client.a, &panelSlot, &routeText, &requestId, &log),
+            AGENTXX_FFI_ERROR_STATE
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_registrations(client.a, &emptySv, &reqId, &log),
-            AGENTXX_FFI_ERR_INVALID
+            agentxx_ffi_client_ui_registrations(client.a, &emptySv, &requestId, &log),
+            AGENTXX_FFI_ERROR_INVALID
         );
         agentxx_ffi_string_free(&log);
         XX_TEST_EXPECT_EQ(
-            agentxx_ffi_client_ui_registrations(client.a, &panelSlot, &reqId, &log),
-            AGENTXX_FFI_ERR_STATE
+            agentxx_ffi_client_ui_registrations(client.a, &panelSlot, &requestId, &log),
+            AGENTXX_FFI_ERROR_STATE
         );
         agentxx_ffi_string_free(&log);
     }
@@ -2584,7 +2584,7 @@ void testClientUiValidation() {
     // 未 start 的句柄可以销毁 (Created 状态)
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
 
-    // ---- 按插槽的内容通道: 启动后合法入参经 EVT_RESULT 回空结果 ----
+    // ---- 按插槽的内容通道: 启动后合法入参经 EVENT_RESULT 回空结果 ----
     // (未启用客户端插件: 与同步导出函数的约定一致, 不按错误处理)
     {
         FfiMockLLM mock;
@@ -2649,61 +2649,61 @@ void testClientUiValidation() {
         }
         // op 自己的参数校验 (缺 slot / 类型不对 / 句柄非正)
         {
-            uint64_t reqId = 0;
+            uint64_t requestId = 0;
             XX_TEST_EXPECT_EQ(
-                started.submit(R"({"op":"client_ui.activate","args":{}})", reqId),
-                AGENTXX_FFI_ERR_INVALID
+                started.submit(R"({"op":"client_ui.activate","args":{}})", requestId),
+                AGENTXX_FFI_ERROR_INVALID
             );
-            XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+            XX_TEST_EXPECT_EQ(requestId, uint64_t{0});
             XX_TEST_EXPECT_EQ(
                 started.submit(
                     R"({"op":"client_ui.activate","args":{"slot":"agentxx.client.panel","args":[]}})",
-                    reqId
+                    requestId
                 ),
-                AGENTXX_FFI_ERR_INVALID
+                AGENTXX_FFI_ERROR_INVALID
             );
             XX_TEST_EXPECT_EQ(
                 started.submit(
                     R"({"op":"client_ui.activate","args":{"slot":"agentxx.client.panel","parent":-1}})",
-                    reqId
+                    requestId
                 ),
-                AGENTXX_FFI_ERR_INVALID
+                AGENTXX_FFI_ERROR_INVALID
             );
             XX_TEST_EXPECT_EQ(
-                started.submit(R"({"op":"client_ui.deactivate","args":{"handle":0}})", reqId),
-                AGENTXX_FFI_ERR_INVALID
+                started.submit(R"({"op":"client_ui.deactivate","args":{"handle":0}})", requestId),
+                AGENTXX_FFI_ERROR_INVALID
             );
             XX_TEST_EXPECT_EQ(
                 started.submit(
                     R"({"op":"client_ui.update_scope","args":{"handle":1,"values":"x"}})",
-                    reqId
+                    requestId
                 ),
-                AGENTXX_FFI_ERR_INVALID
+                AGENTXX_FFI_ERROR_INVALID
             );
             XX_TEST_EXPECT_EQ(
-                started.submit(R"({"op":"client_ui.set_selected","args":{}})", reqId),
-                AGENTXX_FFI_ERR_INVALID
+                started.submit(R"({"op":"client_ui.set_selected","args":{}})", requestId),
+                AGENTXX_FFI_ERROR_INVALID
             );
             XX_TEST_EXPECT_EQ(
-                started.submit(R"({"op":"client_ui.registrations","args":{"slot":""}})", reqId),
-                AGENTXX_FFI_ERR_INVALID
+                started.submit(R"({"op":"client_ui.registrations","args":{"slot":""}})", requestId),
+                AGENTXX_FFI_ERROR_INVALID
             );
         }
-        // 具名函数与同名 op 走同一份实现: 合法入参回 OK + reqId, 应答经 EVT_RESULT
+        // 具名函数与同名 op 走同一份实现: 合法入参回 OK + requestId, 应答经 EVENT_RESULT
         {
             AgentxxClientUiActivate request{};
             request.struct_size = sizeof(request);
             request.slot        = agentxx_string_view_cstr("agentxx.client.panel");
             request.ids_json    = agentxx_string_view_cstr(R"(["plugin.example.board"])");
             request.args_json   = agentxx_string_view_cstr(R"({"page":1})");
-            uint64_t reqId      = 0;
+            uint64_t requestId      = 0;
             XX_TEST_EXPECT_EQ(
-                agentxx_ffi_client_ui_activate(started.a, &request, &reqId, &log),
+                agentxx_ffi_client_ui_activate(started.a, &request, &requestId, &log),
                 AGENTXX_FFI_OK
             );
-            XX_TEST_EXPECT_TRUE(reqId != 0);
+            XX_TEST_EXPECT_TRUE(requestId != 0);
             agentxx_ffi_string_free(&log);
-            auto reply = started.waitFor(reqId, 10000);
+            auto reply = started.waitFor(requestId, 10000);
             XX_TEST_EXPECT_TRUE(reply.ok);
             XX_TEST_EXPECT_EQ(reply.result.value("handle", int64_t{1}), int64_t{0});
             XX_TEST_EXPECT_FALSE(reply.result.value("valid", true));
@@ -2713,35 +2713,35 @@ void testClientUiValidation() {
             request.struct_size = sizeof(request);
             request.handle      = 1;
             request.values_json = agentxx_string_view_cstr(R"({"n":2})");
-            uint64_t reqId      = 0;
+            uint64_t requestId      = 0;
             XX_TEST_EXPECT_EQ(
-                agentxx_ffi_client_ui_update_scope(started.a, &request, &reqId, &log),
+                agentxx_ffi_client_ui_update_scope(started.a, &request, &requestId, &log),
                 AGENTXX_FFI_OK
             );
-            XX_TEST_EXPECT_TRUE(reqId != 0);
+            XX_TEST_EXPECT_TRUE(requestId != 0);
             agentxx_ffi_string_free(&log);
-            auto reply = started.waitFor(reqId, 10000);
+            auto reply = started.waitFor(requestId, 10000);
             XX_TEST_EXPECT_TRUE(reply.ok);
             XX_TEST_EXPECT_FALSE(reply.result.value("valid", true));
         }
         {
             auto slotSv = agentxx_string_view_cstr("agentxx.client.panel");
-            uint64_t reqId = 0;
+            uint64_t requestId = 0;
             XX_TEST_EXPECT_EQ(
-                agentxx_ffi_client_ui_deactivate(started.a, 7, &reqId, &log),
+                agentxx_ffi_client_ui_deactivate(started.a, 7, &requestId, &log),
                 AGENTXX_FFI_OK
             );
-            XX_TEST_EXPECT_TRUE(reqId != 0);
+            XX_TEST_EXPECT_TRUE(requestId != 0);
             agentxx_ffi_string_free(&log);
-            XX_TEST_EXPECT_TRUE(started.waitFor(reqId, 10000).ok);
-            reqId = 0;
+            XX_TEST_EXPECT_TRUE(started.waitFor(requestId, 10000).ok);
+            requestId = 0;
             XX_TEST_EXPECT_EQ(
-                agentxx_ffi_client_ui_registrations(started.a, &slotSv, &reqId, &log),
+                agentxx_ffi_client_ui_registrations(started.a, &slotSv, &requestId, &log),
                 AGENTXX_FFI_OK
             );
-            XX_TEST_EXPECT_TRUE(reqId != 0);
+            XX_TEST_EXPECT_TRUE(requestId != 0);
             agentxx_ffi_string_free(&log);
-            auto reply = started.waitFor(reqId, 10000);
+            auto reply = started.waitFor(requestId, 10000);
             XX_TEST_EXPECT_TRUE(reply.ok);
             XX_TEST_EXPECT_EQ(
                 reply.result.value("items", utilxx_base::Json::array()).size(),

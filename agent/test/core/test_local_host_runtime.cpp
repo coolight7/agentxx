@@ -321,7 +321,7 @@ void testParseUserInputJson() {
             XX_TEST_EXPECT_EQ(r->attachments.size(), size_t{1});
             // 会话与请求序号由调用方补 (解析函数不决定"这条输入属于谁")
             XX_TEST_EXPECT_TRUE(r->sessionId.empty());
-            XX_TEST_EXPECT_EQ(r->reqId, uint64_t{0});
+            XX_TEST_EXPECT_EQ(r->requestId, uint64_t{0});
         }
     }
 

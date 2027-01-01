@@ -878,7 +878,7 @@ class WirePendingInterrupts implements WireMessage {
 /// 客户端对某条待处理中断的应答 (按 agentId + sessionId + interruptId 定位)
 ///
 /// `result` 是结果对象 (取消时不发); `canceled` 为 true 表示取消这条中断;
-/// 地址字段按 C++ `putAddr` 约定为空时省略; `requestId` 非 0 时写 `reqId`
+/// 地址字段按 C++ `putAddr` 约定为空时省略; `requestId` 非 0 时写 `requestId`
 /// (等 `reply` 用)
 class WireInterruptResponse implements WireMessage {
   @override
@@ -906,7 +906,7 @@ class WireInterruptResponse implements WireMessage {
     interruptId: j['interruptId'] as int? ?? 0,
     result: j['result'],
     canceled: j['canceled'] as bool? ?? false,
-    requestId: j['reqId'] as int? ?? 0,
+    requestId: j['requestId'] as int? ?? 0,
   );
 
   @override
@@ -917,7 +917,7 @@ class WireInterruptResponse implements WireMessage {
     'interruptId': interruptId,
     if (result != null) 'result': result,
     if (canceled) 'canceled': true,
-    if (requestId != 0) 'reqId': requestId,
+    if (requestId != 0) 'requestId': requestId,
   };
 }
 

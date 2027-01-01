@@ -268,7 +268,7 @@ asio::awaitable<agentxx::util::ToolResult> PluginTool::execute_async(const utilx
 
 int PluginMount::registerTool(PluginInstance* inst, const AgentxxPluginToolSpec* spec) {
     if (!inst || !spec || agentxx::plugin::PluginStringView::empty(spec->name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 执行期复查：请求可能排在 IO 队列里，等执行时实例已进入 Closing/Disabled。
     if (!acceptsRegistration(inst)) {
@@ -280,18 +280,18 @@ int PluginMount::registerTool(PluginInstance* inst, const AgentxxPluginToolSpec*
             inst->lifetime ? pluginxx::pluginInstanceStateName(inst->lifetime->state())
                            : "no-lifetime"
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     std::string toolName{spec->name.data, spec->name.size};
 
     if (toolRegistry()->contains(toolName)) {
         XX_LOGW("ToolRegistry: tool `{}` conflicts with built-in tool", toolName);
-        return AGENTXX_RESULT_ERR_CONFLICT;
+        return AGENTXX_RESULT_ERROR_CONFLICT;
     }
 
     auto shared = inst->self.lock();
     if (!shared) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto tool = std::make_shared<PluginTool>(
         agent_,
@@ -302,7 +302,7 @@ int PluginMount::registerTool(PluginInstance* inst, const AgentxxPluginToolSpec*
         entryOf(inst).mount.extensionRecordId
     );
     if (!toolRegistry()->registerTool(toolName, tool)) {
-        return AGENTXX_RESULT_ERR_CONFLICT;
+        return AGENTXX_RESULT_ERROR_CONFLICT;
     }
     entryOf(inst).tools.names.push_back(toolName);
     entryOf(inst).tools.objects.push_back(tool);
@@ -313,13 +313,13 @@ int PluginMount::registerTool(PluginInstance* inst, const AgentxxPluginToolSpec*
 
 int PluginMount::unregisterTool(PluginInstance* inst, PluginxxStringView name) {
     if (!inst || agentxx::plugin::PluginStringView::empty(name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     std::string toolName = svToStr(name);
     auto        it = std::find(entryOf(inst).tools.names.begin(), entryOf(inst).tools.names.end(), toolName);
     if (it == entryOf(inst).tools.names.end()) {
         XX_LOGW("Plugin `{}` unregister tool `{}` not owned by this plugin", inst->name, toolName);
-        return AGENTXX_RESULT_ERR_NOT_OWNER;
+        return AGENTXX_RESULT_ERROR_NOT_OWNER;
     }
     entryOf(inst).tools.names.erase(it);
     toolRegistry()->unregisterTool(toolName);
@@ -344,7 +344,7 @@ int PluginMount::registerToolPermission(
     const AgentxxPluginToolPermissionSpec* spec
 ) {
     if (!inst || !spec || agentxx::plugin::PluginStringView::empty(spec->tool_name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 长度门槛: 0 = 基线布局, 低于基线一律拒绝 (见 plugin_spec.h)
     if (!agentxx::plugin::specSizeOk<AgentxxPluginToolPermissionSpec>(spec->struct_size)) {
@@ -353,7 +353,7 @@ int PluginMount::registerToolPermission(
             inst->name,
             static_cast<int>(spec->struct_size)
         );
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     // 执行期复查: 请求可能排在 IO 队列里, 等执行时实例已进入 Closing/Disabled。
     if (!acceptsRegistration(inst)) {
@@ -361,7 +361,7 @@ int PluginMount::registerToolPermission(
             "Plugin `{}` register tool permission rejected: instance is closing or disabled",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     std::string toolName{spec->tool_name.data, spec->tool_name.size};
     // 只接受本实例注册过的工具: 防止插件为其他插件/内置工具声明权限
@@ -372,7 +372,7 @@ int PluginMount::registerToolPermission(
             inst->name,
             toolName
         );
-        return AGENTXX_RESULT_ERR_NOT_OWNER;
+        return AGENTXX_RESULT_ERROR_NOT_OWNER;
     }
     auto* permission = permissionMiddleware();
     if (!permission) {
@@ -381,7 +381,7 @@ int PluginMount::registerToolPermission(
             inst->name,
             toolName
         );
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
 
     // C ABI 声明 -> 中间件声明 (枚举值非法时拒绝, 避免插件笔误静默生效)
@@ -400,7 +400,7 @@ int PluginMount::registerToolPermission(
                 toolName,
                 static_cast<int>(spec->scope)
             );
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
     }
     switch (spec->target_kind) {
         case AGENTXX_PLUGIN_PERMISSION_TARGET_NONE:
@@ -419,7 +419,7 @@ int PluginMount::registerToolPermission(
                 toolName,
                 static_cast<int>(spec->target_kind)
             );
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!agentxx::plugin::PluginStringView::empty(spec->target_arg)) {
         decl.targetArgs.emplace_back(spec->target_arg.data, spec->target_arg.size);
@@ -443,7 +443,7 @@ int PluginMount::registerToolPermission(
 
 int PluginMount::unregisterToolPermission(PluginInstance* inst, PluginxxStringView toolName) {
     if (!inst || agentxx::plugin::PluginStringView::empty(toolName)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     std::string name = svToStr(toolName);
     auto        it   = std::find(
@@ -452,7 +452,7 @@ int PluginMount::unregisterToolPermission(PluginInstance* inst, PluginxxStringVi
         name
     );
     if (it == entryOf(inst).permissions.tools.end()) {
-        return AGENTXX_RESULT_ERR_NOT_FOUND;
+        return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
     entryOf(inst).permissions.tools.erase(it);
     // 中间件未加载时无声明可撤销 (禁用/卸载阶段始终调用本函数做收尾)
@@ -471,7 +471,7 @@ int PluginMount::checkPermissionPaths(
     std::vector<int32_t>&           outDecisions
 ) {
     if (!inst || paths.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     size_t permissionScope = 0;
     switch (scope) {
@@ -489,12 +489,12 @@ int PluginMount::checkPermissionPaths(
                 inst->name,
                 static_cast<int>(scope)
             );
-            return AGENTXX_RESULT_ERR_ARG;
+            return AGENTXX_RESULT_ERROR_ARG;
     }
     // 权限中间件未加载: 无规则可判定, 返回失败让调用方跳过过滤 (按原行为处理)
     auto* permission = permissionMiddleware();
     if (!permission) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     auto decisions = permission->decidePaths(paths, permissionScope, sessionId);
     outDecisions.clear();
@@ -525,24 +525,24 @@ int PluginMount::registerGraphNodeType(
 ) {
     if (!inst || !spec || agentxx::plugin::PluginStringView::empty(spec->type)
         || !spec->run_start) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW(
             "Plugin `{}` registerGraphNodeType rejected: instance is closing or disabled",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ctx = agent_.lock();
     if (!ctx || !ctx->graphRegistry) {
         XX_LOGW("Plugin `{}` register graph node type: graphRegistry not ready", inst->name);
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     std::string type{spec->type.data, spec->type.size};
     auto        shared = inst->self.lock();
     if (!shared) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto slotIt = graphTypeSlots_.find(type);
     if (slotIt == graphTypeSlots_.end()) {
@@ -552,7 +552,7 @@ int PluginMount::registerGraphNodeType(
                 inst->name,
                 type
             );
-            return AGENTXX_RESULT_ERR_CONFLICT;
+            return AGENTXX_RESULT_ERROR_CONFLICT;
         }
         slotIt = graphTypeSlots_.emplace(type, std::make_shared<GraphTypeSlot>()).first;
     }
@@ -568,7 +568,7 @@ int PluginMount::registerGraphNodeType(
             inst->name,
             type
         );
-        return AGENTXX_RESULT_ERR_NOT_OWNER;
+        return AGENTXX_RESULT_ERROR_NOT_OWNER;
     }
     // 记录注册 (卸载/禁用时清理; 注册表本身无法删除类型, 清理仅移出实例表,
     // 已编译 engine 不受影响 —— 节点工厂持有 weak_ptr, 实例释放后创建即失败)
@@ -647,7 +647,7 @@ int PluginMount::registerGraphNodeType(
 
 int PluginMount::unregisterGraphNodeType(PluginInstance* inst, PluginxxStringView type) {
     if (!inst || agentxx::plugin::PluginStringView::empty(type)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     std::string typeStr = svToStr(type);
     auto        it      = std::find_if(
@@ -663,7 +663,7 @@ int PluginMount::unregisterGraphNodeType(PluginInstance* inst, PluginxxStringVie
             inst->name,
             typeStr
         );
-        return AGENTXX_RESULT_ERR_NOT_OWNER;
+        return AGENTXX_RESULT_ERROR_NOT_OWNER;
     }
     if (it->slot) {
         it->slot->invalidate(inst);
@@ -681,19 +681,19 @@ int PluginMount::unregisterGraphNodeType(PluginInstance* inst, PluginxxStringVie
 
 int PluginMount::registerAgentType(PluginInstance* inst, const AgentxxPluginAgentTypeSpec* spec) {
     if (!inst || !spec || agentxx::plugin::PluginStringView::empty(&spec->name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW(
             "Plugin `{}` registerAgentType rejected: instance is closing or disabled",
             inst->name
         );
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     auto ctx = agent_.lock();
     if (!ctx || !ctx->agentTypes) {
         XX_LOGW("Plugin `{}` register agent type: agent type registry not ready", inst->name);
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     agentxx::agent::AgentTypeSpec type;
     type.name = svToStr(&spec->name);
@@ -704,7 +704,7 @@ int PluginMount::registerAgentType(PluginInstance* inst, const AgentxxPluginAgen
             inst->name,
             type.name
         );
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     type.depict       = svToStr(&spec->depict);
     type.systemPrompt = svToStr(&spec->system_prompt);
@@ -717,7 +717,7 @@ int PluginMount::registerAgentType(PluginInstance* inst, const AgentxxPluginAgen
             svToStr(&spec->name),
             err
         );
-        return AGENTXX_RESULT_ERR_CONFLICT;
+        return AGENTXX_RESULT_ERROR_CONFLICT;
     }
     auto& names = entryOf(inst).agentTypes.names;
     names.erase(std::remove(names.begin(), names.end(), svToStr(&spec->name)), names.end());
@@ -729,7 +729,7 @@ int PluginMount::registerAgentType(PluginInstance* inst, const AgentxxPluginAgen
 
 int PluginMount::unregisterAgentType(PluginInstance* inst, PluginxxStringView name) {
     if (!inst || agentxx::plugin::PluginStringView::empty(name)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     std::string nameStr = svToStr(&name);
     auto&       names   = entryOf(inst).agentTypes.names;
@@ -740,7 +740,7 @@ int PluginMount::unregisterAgentType(PluginInstance* inst, PluginxxStringView na
             inst->name,
             nameStr
         );
-        return AGENTXX_RESULT_ERR_NOT_OWNER;
+        return AGENTXX_RESULT_ERROR_NOT_OWNER;
     }
     if (auto ctx = agent_.lock(); ctx && ctx->agentTypes) {
         ctx->agentTypes->unregisterType(nameStr, inst->name);
@@ -760,11 +760,11 @@ std::string PluginMount::getGraphJson() {
 
 int PluginMount::setGraphJson(PluginInstance* inst, PluginxxStringView graph_json) {
     if (!inst || agentxx::plugin::PluginStringView::empty(graph_json)) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto ctx = agent_.lock();
     if (!ctx) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     // 独占 slot: 图定义同时只允许一个插件实例占用。
     // 两个插件交替覆盖时, 任何一方卸载都无法判断该恢复成哪一份定义;
@@ -776,13 +776,13 @@ int PluginMount::setGraphJson(PluginInstance* inst, PluginxxStringView graph_jso
             inst->name,
             graphDefinitionOwner_
         );
-        return AGENTXX_RESULT_ERR_NOT_OWNER;
+        return AGENTXX_RESULT_ERROR_NOT_OWNER;
     }
     try {
         auto j = utilxx_base::Json::parse(std::string_view{graph_json.data, graph_json.size});
         if (!j.is_object()) {
             XX_LOGW("Plugin `{}` set_graph_json: not a JSON object", inst->name);
-            return AGENTXX_RESULT_ERR_JSON;
+            return AGENTXX_RESULT_ERROR_JSON;
         }
         if (graphDefinitionOwner_.empty()) {
             // 首次占用: 记住当前定义 (内置图或主程序/前一个占用者留下的定义),
@@ -802,7 +802,7 @@ int PluginMount::setGraphJson(PluginInstance* inst, PluginxxStringView graph_jso
         return AGENTXX_RESULT_OK;
     } catch (const std::exception& e) {
         XX_LOGW("Plugin `{}` set_graph_json parse failed: {}", inst->name, e.what());
-        return AGENTXX_RESULT_ERR_JSON;
+        return AGENTXX_RESULT_ERROR_JSON;
     }
 }
 

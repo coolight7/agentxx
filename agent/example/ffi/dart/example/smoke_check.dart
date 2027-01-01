@@ -5,7 +5,7 @@
 ///   场景 B: HIL 权限中断 (all_ask 模式) → respondInterrupt(decision) → 轮次恢复
 ///   场景 C: 调用顺序 (model.add → model.select → model.list 依次生效)
 ///   场景 D: 取消 (AgentxxCancelToken 让在飞的调用以 canceled 收尾)
-///   场景 E: 生命周期 (stop → EVT_STOPPED → dispose)
+///   场景 E: 生命周期 (stop → EVENT_STOPPED → dispose)
 ///
 /// 运行 (在 dart/ 目录):
 ///   dart run example/smoke_check.dart
@@ -423,13 +423,13 @@ Future<void> _scenarioD(_MockServer mock) async {
       mock.responseDelayMs = 0;
     }
 
-    // 取消已完成的 reqId 是幂等的 (静默返回)
-    final reqId = client.callNoWait('model.list');
-    if (reqId <= 0) {
-      throw StateError('callNoWait 未返回 reqId');
+    // 取消已完成的 requestId 是幂等的 (静默返回)
+    final requestId = client.callNoWait('model.list');
+    if (requestId <= 0) {
+      throw StateError('callNoWait 未返回 requestId');
     }
-    client.cancelCall(reqId);
-    client.cancelCall(reqId); // 重复取消不应抛
+    client.cancelCall(requestId);
+    client.cancelCall(requestId); // 重复取消不应抛
   } finally {
     await client.dispose();
   }
@@ -448,7 +448,7 @@ Future<void> _scenarioE(_MockServer mock) async {
       .firstWhere((e) => e is TurnEndEvent)
       .timeout(const Duration(seconds: 60));
 
-  // stop 受理即返回; 收尾完成后 EVT_STOPPED 是最后一条事件
+  // stop 受理即返回; 收尾完成后 EVENT_STOPPED 是最后一条事件
   await client.stop().timeout(const Duration(seconds: 90));
 
   // 事件流是异步投递的: 先等消费者真的收到 StoppedEvent, 再确认它后面没有新事件
@@ -460,7 +460,7 @@ Future<void> _scenarioE(_MockServer mock) async {
   await Future<void>.delayed(const Duration(milliseconds: 300));
   sub.cancel();
   if (atStop != seen.length || seen.isEmpty || seen.last != 'StoppedEvent') {
-    throw StateError('EVT_STOPPED 不是最后一条事件: ${seen.skip(atStop)}');
+    throw StateError('EVENT_STOPPED 不是最后一条事件: ${seen.skip(atStop)}');
   }
 
   // destroy 在 Stopped 之后才成功 (dispose 内部先 stop 再 destroy)

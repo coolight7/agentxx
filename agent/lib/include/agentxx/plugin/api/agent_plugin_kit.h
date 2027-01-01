@@ -1,6 +1,6 @@
 /// 插件开发 SDK (C++ header-only) —— agent 侧业务部分
 ///
-/// 包含本头即可写 agent 侧插件: `PluginBase` (实例上下文基类, 接口表聚合为 `AgentIfaces`)、
+/// 包含本头即可写 agent 侧插件: `PluginBase` (实例上下文基类, 接口表聚合为 `AgentInterfaces`)、
 /// 工具注册与模式构建、图节点、agent 类型模板、工具权限声明、功能埋点实现行、
 /// 会话运行时与后台任务便捷调用, 以及 `AGENTXX_AGENT_PLUGIN_*_EXPORT` 导出宏。
 ///
@@ -29,78 +29,78 @@ using agentxx::util::ToolStatus;
 /* ==================== 接口表聚合 ==================== */
 
 /// agent 侧接口表聚合 (一次查询; 成员为 NULL 表示主程序未实现该接口)
-struct AgentIfaces {
-    const AgentxxPluginToolsIface*      tools      = nullptr; ///< "agentxx.agent.tools"
-    const AgentxxPluginPermissionIface* permission = nullptr; ///< "agentxx.agent.permission"
-    const PluginxxCapabilitiesIface* capabilities = nullptr; ///< "pluginxx.capabilities"
-    const PluginxxSchedulerIface*    scheduler    = nullptr; ///< "pluginxx.scheduler"
+struct AgentInterfaces {
+    const AgentxxPluginToolsInterface*      tools      = nullptr; ///< "agentxx.agent.tools"
+    const AgentxxPluginPermissionInterface* permission = nullptr; ///< "agentxx.agent.permission"
+    const PluginxxCapabilitiesInterface* capabilities = nullptr; ///< "pluginxx.capabilities"
+    const PluginxxSchedulerInterface*    scheduler    = nullptr; ///< "pluginxx.scheduler"
     /// "agentxx.agent.session": 会话共享存储 / 工作目录 / 取消查询 / 消息读写
-    const AgentxxPluginSessionIface* session = nullptr; ///< "agentxx.agent.session"
-    const PluginxxPluginsIface*        plugins   = nullptr; ///< "pluginxx.plugins"
-    const PluginxxConfigIface*         config    = nullptr; ///< "pluginxx.config"
-    const AgentxxPluginPromptIface*    prompt    = nullptr; ///< "agentxx.agent.prompt"
-    const PluginxxJsonIface*           json      = nullptr; ///< "pluginxx.json"
-    const PluginxxLogIface*            log       = nullptr; ///< "pluginxx.log"
-    const AgentxxPluginResourcesIface* resources = nullptr; ///< "agentxx.agent.resources"
-    const AgentxxPluginModelIface*     model     = nullptr; ///< "agentxx.agent.model"
-    const PluginxxCancelIface*         cancel    = nullptr; ///< "pluginxx.cancel"
-    const AgentxxPluginGraphIface*     graph     = nullptr; ///< "agentxx.agent.graph"
+    const AgentxxPluginSessionInterface* session = nullptr; ///< "agentxx.agent.session"
+    const PluginxxPluginsInterface*        plugins   = nullptr; ///< "pluginxx.plugins"
+    const PluginxxConfigInterface*         config    = nullptr; ///< "pluginxx.config"
+    const AgentxxPluginPromptInterface*    prompt    = nullptr; ///< "agentxx.agent.prompt"
+    const PluginxxJsonInterface*           json      = nullptr; ///< "pluginxx.json"
+    const PluginxxLogInterface*            log       = nullptr; ///< "pluginxx.log"
+    const AgentxxPluginResourcesInterface* resources = nullptr; ///< "agentxx.agent.resources"
+    const AgentxxPluginModelInterface*     model     = nullptr; ///< "agentxx.agent.model"
+    const PluginxxCancelInterface*         cancel    = nullptr; ///< "pluginxx.cancel"
+    const AgentxxPluginGraphInterface*     graph     = nullptr; ///< "agentxx.agent.graph"
     /// "agentxx.agent.agent_type": agent 类型模板 (登记 / 注销 `plugin.<插件名>.<名字>`)
-    const AgentxxPluginAgentTypeIface* agentType = nullptr;
-    const PluginxxTasksIface*          tasks     = nullptr; ///< "pluginxx.tasks"
+    const AgentxxPluginAgentTypeInterface* agentType = nullptr;
+    const PluginxxTasksInterface*          tasks     = nullptr; ///< "pluginxx.tasks"
     /// "agentxx.agent.mount": 挂载查询 (诊断与自查)
-    const AgentxxPluginMountIface* mount = nullptr;
+    const AgentxxPluginMountInterface* mount = nullptr;
     /// "agentxx.agent.runtime": 会话运行时 (挂自己的根 / 开会话通道 / 事件驱动)
-    const AgentxxPluginRuntimeIface* runtime = nullptr;
+    const AgentxxPluginRuntimeInterface* runtime = nullptr;
     /// "agentxx.agent.control": 命令表 (注册 / 注销 / 调用命令)
-    const AgentxxPluginControlIface* control = nullptr;
+    const AgentxxPluginControlInterface* control = nullptr;
     /// "<应用名>.broadcasts": 广播 (频道声明 / 发布 / 订阅 / 读当前值 / 结束)
     /// - 插件的通知面走它 (通知型功能埋点、事件、跨端数据都可用)
-    const PluginxxBroadcastsIface* broadcasts = nullptr;
+    const PluginxxBroadcastsInterface* broadcasts = nullptr;
     /// "<应用名>.net": 网络 (HTTP / TCP / WS / UDP; 插件不直接建连接)
-    const PluginxxNetIface* net = nullptr;
+    const PluginxxNetInterface* net = nullptr;
 
 
     /// 从主程序查询全部已知 agent 侧接口表 (host 为空时返回全 NULL 聚合)
-    static AgentIfaces query(const PluginxxHost* host) {
-        AgentIfaces f;
+    static AgentInterfaces query(const PluginxxHost* host) {
+        AgentInterfaces f;
         if (!host || !host->vtable || !host->vtable->query_interface) {
             return f;
         }
-        f.tools = queryInterface<AgentxxPluginToolsIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_TOOLS);
-        f.permission = queryInterface<AgentxxPluginPermissionIface>(
+        f.tools = queryInterface<AgentxxPluginToolsInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS);
+        f.permission = queryInterface<AgentxxPluginPermissionInterface>(
             host,
-            AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION
+            AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
         );
         f.broadcasts
-            = queryInterface<PluginxxBroadcastsIface>(host, PLUGINXX_IFACE_BROADCASTS);
-        f.net = queryInterface<PluginxxNetIface>(host, PLUGINXX_IFACE_NET);
+            = queryInterface<PluginxxBroadcastsInterface>(host, PLUGINXX_INTERFACE_BROADCASTS);
+        f.net = queryInterface<PluginxxNetInterface>(host, PLUGINXX_INTERFACE_NET);
         f.capabilities
-            = queryInterface<PluginxxCapabilitiesIface>(host, PLUGINXX_IFACE_CAPABILITIES);
-        f.scheduler = queryInterface<PluginxxSchedulerIface>(host, PLUGINXX_IFACE_SCHEDULER);
+            = queryInterface<PluginxxCapabilitiesInterface>(host, PLUGINXX_INTERFACE_CAPABILITIES);
+        f.scheduler = queryInterface<PluginxxSchedulerInterface>(host, PLUGINXX_INTERFACE_SCHEDULER);
         f.session
-            = queryInterface<AgentxxPluginSessionIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_SESSION);
-        f.plugins = queryInterface<PluginxxPluginsIface>(host, PLUGINXX_IFACE_PLUGINS);
-        f.config  = queryInterface<PluginxxConfigIface>(host, PLUGINXX_IFACE_CONFIG);
+            = queryInterface<AgentxxPluginSessionInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION);
+        f.plugins = queryInterface<PluginxxPluginsInterface>(host, PLUGINXX_INTERFACE_PLUGINS);
+        f.config  = queryInterface<PluginxxConfigInterface>(host, PLUGINXX_INTERFACE_CONFIG);
         f.prompt
-            = queryInterface<AgentxxPluginPromptIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_PROMPT);
-        f.json      = queryInterface<PluginxxJsonIface>(host, PLUGINXX_IFACE_JSON);
-        f.log       = queryInterface<PluginxxLogIface>(host, PLUGINXX_IFACE_LOG);
-        f.resources = queryInterface<AgentxxPluginResourcesIface>(
+            = queryInterface<AgentxxPluginPromptInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT);
+        f.json      = queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
+        f.log       = queryInterface<PluginxxLogInterface>(host, PLUGINXX_INTERFACE_LOG);
+        f.resources = queryInterface<AgentxxPluginResourcesInterface>(
             host,
-            AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES
+            AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES
         );
-        f.model  = queryInterface<AgentxxPluginModelIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_MODEL);
-        f.cancel = queryInterface<PluginxxCancelIface>(host, PLUGINXX_IFACE_CANCEL);
-        f.graph  = queryInterface<AgentxxPluginGraphIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_GRAPH);
+        f.model  = queryInterface<AgentxxPluginModelInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL);
+        f.cancel = queryInterface<PluginxxCancelInterface>(host, PLUGINXX_INTERFACE_CANCEL);
+        f.graph  = queryInterface<AgentxxPluginGraphInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH);
         f.agentType
-            = queryInterface<AgentxxPluginAgentTypeIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_TYPE);
-        f.tasks = queryInterface<PluginxxTasksIface>(host, PLUGINXX_IFACE_TASKS);
-        f.mount = queryInterface<AgentxxPluginMountIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_MOUNT);
+            = queryInterface<AgentxxPluginAgentTypeInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE);
+        f.tasks = queryInterface<PluginxxTasksInterface>(host, PLUGINXX_INTERFACE_TASKS);
+        f.mount = queryInterface<AgentxxPluginMountInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT);
         f.runtime
-            = queryInterface<AgentxxPluginRuntimeIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME);
+            = queryInterface<AgentxxPluginRuntimeInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME);
         f.control
-            = queryInterface<AgentxxPluginControlIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_CONTROL);
+            = queryInterface<AgentxxPluginControlInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL);
         return f;
     }
 };
@@ -112,7 +112,7 @@ struct AgentIfaces {
 ///   要业务结果请在协程里 `co_await netCall(...)`; 不要在主程序 io 线程上自旋等待。
 inline NetResult netSubmit(
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     std::string_view        op,
     std::string_view        argsJson = "{}"
 ) {
@@ -129,7 +129,7 @@ inline NetResult netSubmit(
         result.json.assign(err.data, static_cast<size_t>(err.size));
         PluginString::free(host, &err);
     }
-    result.code = handle != nullptr ? PLUGINXX_RESULT_OK : PLUGINXX_RESULT_ERR_STATE;
+    result.code = handle != nullptr ? PLUGINXX_RESULT_OK : PLUGINXX_RESULT_ERROR_STATE;
     if (handle != nullptr) {
         // 只有受理层面的事实: 请求号按十进制放进 JSON, 需要取消时取它
         result.json = std::string{"{\"ok\":true,\"requestId\":"} + std::to_string(requestId)
@@ -152,15 +152,15 @@ inline NetResult netSubmit(
 ///
 /// - 只给同步工具实现体 (`tool`, 运行在工作线程) 用: 主程序把完成回调派发在自己的
 ///   io 线程上, 在工作线程上等不会占住它; 真在主程序 io 线程上调用会直接返回
-///   `{"ok":false,"error":"wrong_thread"}` (表入口码 ERR_STATE);
+///   `{"ok":false,"error":"wrong_thread"}` (表入口码 ERROR_STATE);
 /// - 等待预算取参数 JSON 里的 `timeoutMs` (正数), 没有时用 `defaultTimeoutMs`
 ///   (`<= 0` 或缺失取 60 秒); 超时后调 `net->cancel` 撤销这次请求并返回
 ///   `{"ok":false,"error":"timeout"}`;
 /// - 协程里不要用它, 用 `co_await netCall(...)`。
 inline NetResult netCallWait(
     const PluginxxHost*           host,
-    const PluginxxNetIface*       net,
-    const PluginxxSchedulerIface* scheduler,
+    const PluginxxNetInterface*       net,
+    const PluginxxSchedulerInterface* scheduler,
     std::string_view              op,
     std::string_view              argsJson,
     int64_t                       defaultTimeoutMs = 60000
@@ -170,7 +170,7 @@ inline NetResult netCallWait(
         return result;
     }
     if (scheduler && scheduler->is_io_thread && scheduler->is_io_thread(host) != 0) {
-        result.code = PLUGINXX_RESULT_ERR_STATE;
+        result.code = PLUGINXX_RESULT_ERROR_STATE;
         result.json = R"({"ok":false,"error":"wrong_thread"})";
         return result;
     }
@@ -230,7 +230,7 @@ inline NetResult netCallWait(
     auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, holder, &err);
     if (handle == nullptr) {
         delete holder;
-        result.code = PLUGINXX_RESULT_ERR_STATE;
+        result.code = PLUGINXX_RESULT_ERROR_STATE;
         if (err.data) {
             result.json.assign(err.data, static_cast<size_t>(err.size));
             PluginString::free(host, &err);
@@ -407,7 +407,7 @@ template<typename CompletionToken>
 auto asyncNetCall(
     asio::any_io_executor   ex,
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     std::string             op,
     std::string             argsJson,
     CompletionToken&&       token
@@ -438,7 +438,7 @@ auto asyncNetCall(
 
             if (!host || !net || !net->call) {
                 NetResult result;
-                result.code = PLUGINXX_RESULT_ERR_STATE;
+                result.code = PLUGINXX_RESULT_ERROR_STATE;
                 complete(std::move(self), std::move(result));
                 return;
             }
@@ -491,7 +491,7 @@ auto asyncNetCall(
             }
             delete holder;
             NetResult result;
-            result.code = PLUGINXX_RESULT_ERR_STATE;
+            result.code = PLUGINXX_RESULT_ERROR_STATE;
             if (err.data) {
                 result.json.assign(err.data, static_cast<size_t>(err.size));
                 PluginString::free(host, &err);
@@ -510,7 +510,7 @@ template<typename CompletionToken>
 auto netFetch(
     asio::any_io_executor   ex,
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     std::string_view        url,
     const NetHttpOptions&   options,
     CompletionToken&&       token
@@ -550,7 +550,7 @@ inline std::string netEventTopic(std::string_view pluginId) {
 ///   这个失败就别用本函数, 用 `co_await netCall(ctx, "ws.connect", args)`。
 inline NetResult netWsConnect(
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     std::string_view        url,
     std::string_view        id            = {},
     std::string_view        headersJson   = {},
@@ -568,7 +568,7 @@ inline NetResult netWsConnect(
             args["headers"] = detail::parseHeadersObject(headersJson, "headers");
         } catch (const std::exception& e) {
             NetResult bad;
-            bad.code = PLUGINXX_RESULT_ERR_ARG;
+            bad.code = PLUGINXX_RESULT_ERROR_ARG;
             bad.json = utilxx_base::Json{{"ok", false}, {"error", e.what()}}.dump();
             return bad;
         }
@@ -610,7 +610,7 @@ inline NetResult netWsConnect(
 /// 发 WebSocket 文本帧 (**提交即返回**, 不带回 `not_connected` 这类业务结果)
 inline NetResult netWsSend(
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     std::string_view        id,
     std::string_view        text
 ) {
@@ -624,7 +624,7 @@ inline NetResult netWsSend(
 /// 关闭 WebSocket 连接 (**提交即返回**; `code` 缺省 1000)
 inline NetResult netWsClose(
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     std::string_view        id,
     std::string_view        reason = {},
     int32_t                 code   = 1000
@@ -642,7 +642,7 @@ inline NetResult netWsClose(
 /// 回答一条 `http.request` 事件 (**提交即返回**)
 inline NetResult netHttpRespond(
     const PluginxxHost*     host,
-    const PluginxxNetIface* net,
+    const PluginxxNetInterface* net,
     int64_t                 requestId,
     std::string_view        body,
     int32_t                 status         = 200,
@@ -659,7 +659,7 @@ inline NetResult netHttpRespond(
             args["headers"] = detail::parseHeadersObject(extraHeaders, "extraHeaders");
         } catch (const std::exception& e) {
             NetResult bad;
-            bad.code = PLUGINXX_RESULT_ERR_ARG;
+            bad.code = PLUGINXX_RESULT_ERROR_ARG;
             bad.json = utilxx_base::Json{{"ok", false}, {"error", e.what()}}.dump();
             return bad;
         }
@@ -690,11 +690,11 @@ inline std::string
  * 关通道时释放。定义放在此处是因为 [PluginBase] 需要它作为成员类型。
  */
 
-/// 一条通道事件 (`kind` 取 `AGENTXX_PLUGIN_CHANNEL_EVT_*`)
+/// 一条通道事件 (`kind` 取 `AGENTXX_PLUGIN_CHANNEL_EVENT_*`)
 ///
 /// 字符串是**借用视图**, 只在回调期间有效; 要留到回调之后必须自己拷成 `std::string`。
 struct ChannelEvent {
-    int32_t          kind        = AGENTXX_PLUGIN_CHANNEL_EVT_READY;
+    int32_t          kind        = AGENTXX_PLUGIN_CHANNEL_EVENT_READY;
     int64_t          channelId   = 0;
     int64_t          interruptId = 0; ///< 仅中断类事件有效
     std::string_view text;
@@ -922,11 +922,11 @@ inline ToolPromptText parseToolPromptJson(std::string_view json) {
 ///
 /// 通用能力 (host / iface / log / config / language / strdup / jsonEscape /
 /// cancelRegistry / 协程驱动桥 / 后台协作任务) 全部继承自 [pluginxx::PluginBaseT],
-/// 以 agent 侧接口表聚合 [AgentIfaces] 作为其模板实参;
+/// 以 agent 侧接口表聚合 [AgentInterfaces] 作为其模板实参;
 /// 本类只补齐 agent 业务 helper: 会话工作目录 (workDir)、会话取消查询
 /// (sessionCanceled)、会话共享存储 (addShareStore), 并在 [onHostReady] 中挂钩业务事件。
 /// 工具提示词与模式构建用文件里的 `toolPromptOf` / `schemaOf` 协程入口。
-class PluginBase : public pluginxx::PluginBaseT<AgentIfaces> {
+class PluginBase : public pluginxx::PluginBaseT<AgentInterfaces> {
 public:
 
     // 配置 / 参数 / 配置路径 / 语言类协程入口由基类
@@ -1066,7 +1066,7 @@ public:
             [this, ref, sid](auto cb, auto ud, auto err) {
                 // 追加段成员: 表长不覆盖它时不能去读 (读到的是表外的内存)
                 if (!host || !iface.session
-                    || !pluginxx::ifaceHas<&AgentxxPluginSessionIface::get_session_temp_dir>(
+                    || !pluginxx::interfaceHas<&AgentxxPluginSessionInterface::get_session_temp_dir>(
                         iface.session
                     )) {
                     return static_cast<PluginxxOperatorHandle*>(nullptr);
@@ -1152,7 +1152,7 @@ public:
             ctx,
             agent,
             sid,
-            [](const AgentxxPluginSessionIface* s) { return s->get_view_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->get_view_messages; }
         );
     }
 
@@ -1167,7 +1167,7 @@ public:
             ctx,
             agent,
             sid,
-            [](const AgentxxPluginSessionIface* s) { return s->count_view_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->count_view_messages; }
         );
     }
 
@@ -1184,7 +1184,7 @@ public:
             agent,
             sid,
             messages_json,
-            [](const AgentxxPluginSessionIface* s) { return s->set_view_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->set_view_messages; }
         );
     }
 
@@ -1201,7 +1201,7 @@ public:
             agent,
             sid,
             messages_json,
-            [](const AgentxxPluginSessionIface* s) { return s->append_view_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->append_view_messages; }
         );
     }
 
@@ -1219,7 +1219,7 @@ public:
             agent,
             sid,
             messages_json,
-            [](const AgentxxPluginSessionIface* s) { return s->update_view_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->update_view_messages; }
         );
     }
 
@@ -1235,7 +1235,7 @@ public:
             ctx,
             agent,
             sid,
-            [](const AgentxxPluginSessionIface* s) { return s->get_llm_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->get_llm_messages; }
         );
     }
 
@@ -1273,7 +1273,7 @@ public:
             ctx,
             agent,
             sid,
-            [](const AgentxxPluginSessionIface* s) { return s->count_llm_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->count_llm_messages; }
         );
     }
 
@@ -1290,7 +1290,7 @@ public:
             agent,
             sid,
             messages_json,
-            [](const AgentxxPluginSessionIface* s) { return s->set_llm_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->set_llm_messages; }
         );
     }
 
@@ -1307,7 +1307,7 @@ public:
             agent,
             sid,
             messages_json,
-            [](const AgentxxPluginSessionIface* s) { return s->append_llm_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->append_llm_messages; }
         );
     }
 
@@ -1325,7 +1325,7 @@ public:
             agent,
             sid,
             messages_json,
-            [](const AgentxxPluginSessionIface* s) { return s->update_llm_messages; }
+            [](const AgentxxPluginSessionInterface* s) { return s->update_llm_messages; }
         );
     }
 
@@ -1343,7 +1343,7 @@ public:
             ctx,
             co_await asio::this_coro::executor,
             [this, ref, id = std::move(id)](auto cb, auto ud, auto err) {
-                if (!host || !iface.session || !pluginxx::ifaceHas<Member>(iface.session)) {
+                if (!host || !iface.session || !pluginxx::interfaceHas<Member>(iface.session)) {
                     return static_cast<PluginxxOperatorHandle*>(nullptr);
                 }
                 auto       r  = ref.raw();
@@ -1369,7 +1369,7 @@ public:
             ctx,
             co_await asio::this_coro::executor,
             [this, ref, id = std::move(id), arg = std::move(arg)](auto cb, auto ud, auto err) {
-                if (!host || !iface.session || !pluginxx::ifaceHas<Member>(iface.session)) {
+                if (!host || !iface.session || !pluginxx::interfaceHas<Member>(iface.session)) {
                     return static_cast<PluginxxOperatorHandle*>(nullptr);
                 }
                 auto       r     = ref.raw();
@@ -1394,7 +1394,7 @@ public:
             ctx,
             co_await asio::this_coro::executor,
             [this, ref, params = std::move(params)](auto cb, auto ud, auto err) {
-                if (!host || !iface.session || !pluginxx::ifaceHas<Member>(iface.session)) {
+                if (!host || !iface.session || !pluginxx::interfaceHas<Member>(iface.session)) {
                     return static_cast<PluginxxOperatorHandle*>(nullptr);
                 }
                 auto       r  = ref.raw();
@@ -1414,7 +1414,7 @@ public:
         const ScopeRef&  agent,
         std::string_view params_json = {}
     ) const {
-        co_return co_await sessionParamsOp<&AgentxxPluginSessionIface::list_sessions>(
+        co_return co_await sessionParamsOp<&AgentxxPluginSessionInterface::list_sessions>(
             ctx,
             agent,
             params_json
@@ -1429,7 +1429,7 @@ public:
         const ScopeRef&  agent,
         std::string_view sid
     ) const {
-        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::focus_session>(
+        co_return co_await sessionControlOp<&AgentxxPluginSessionInterface::focus_session>(
             ctx,
             agent,
             sid
@@ -1443,7 +1443,7 @@ public:
         const ScopeRef&  agent,
         std::string_view sid
     ) const {
-        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::unfocus_session>(
+        co_return co_await sessionControlOp<&AgentxxPluginSessionInterface::unfocus_session>(
             ctx,
             agent,
             sid
@@ -1459,7 +1459,7 @@ public:
         std::string_view sid,
         std::string_view input_json
     ) const {
-        co_return co_await sessionControlTextOp<&AgentxxPluginSessionIface::submit_input>(
+        co_return co_await sessionControlTextOp<&AgentxxPluginSessionInterface::submit_input>(
             ctx,
             agent,
             sid,
@@ -1474,7 +1474,7 @@ public:
         const ScopeRef&  agent,
         std::string_view sid
     ) const {
-        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::cancel_session>(
+        co_return co_await sessionControlOp<&AgentxxPluginSessionInterface::cancel_session>(
             ctx,
             agent,
             sid
@@ -1488,7 +1488,7 @@ public:
         const ScopeRef&  agent,
         std::string_view sid
     ) const {
-        co_return co_await sessionControlOp<&AgentxxPluginSessionIface::query_session>(
+        co_return co_await sessionControlOp<&AgentxxPluginSessionInterface::query_session>(
             ctx,
             agent,
             sid
@@ -1496,7 +1496,7 @@ public:
     }
 
     /// 建立并运行一个 agent 会话 (**协程形态**: `.text()` 是结果 JSON 文本)
-    /// - `params_json` 字段与 events::ReqAgentRun 对应 (见接口表 run_agent_session)
+    /// - `params_json` 字段与 events::RequestAgentRun 对应 (见接口表 run_agent_session)
     /// - 等会话这一轮跑完才返回
     template<typename Ctx>
     asio::awaitable<pluginxx::TableOpResult> runAgentSession(
@@ -1504,7 +1504,7 @@ public:
         const ScopeRef&  agent,
         std::string_view params_json
     ) const {
-        co_return co_await sessionParamsOp<&AgentxxPluginSessionIface::run_agent_session>(
+        co_return co_await sessionParamsOp<&AgentxxPluginSessionInterface::run_agent_session>(
             ctx,
             agent,
             params_json
@@ -3202,10 +3202,10 @@ inline asio::awaitable<pluginxx::TableOpResult> providePointAsync(
     const PointImplOptions& opts = {}
 ) {
     pluginxx::CapabilityOptions cap;
-    cap.impls     = PLUGINXX_CAPABILITY_IMPLS_MANY;
+    cap.impls     = PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY;
     cap.merge     = PLUGINXX_CAPABILITY_MERGE_FIRST;
-    cap.phases    = PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
-    cap.phase     = PLUGINXX_CAPABILITY_PHASE_IMPL;
+    cap.phases    = PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
+    cap.phase     = PLUGINXX_CAPABILITY_PHASE_IMPLEMENTATION;
     cap.priority  = opts.priority;
     cap.timeoutMs = opts.timeoutMs;
     cap.ownerTag  = opts.ownerTag;
@@ -4265,10 +4265,10 @@ template<typename Ctx>
 inline int32_t
     unregisterToolPermission(const Ctx& ctx, const ScopeRef& agent, std::string_view toolName) {
     if (!ctx.host || !ctx.iface.permission || !ctx.iface.permission->unregister_tool_permission) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     if (toolName.empty()) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     auto ref    = agent.raw();
     auto nameSv = PluginStringView::from(toolName);

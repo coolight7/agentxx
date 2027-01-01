@@ -31,7 +31,7 @@
 // 继承 PluginBase: 表调用是“提交 + co_await”, 协程驱动桥与接口表都在基类里。
 struct ResCtx : public agentxx::plugin::PluginBase {
     const PluginxxHost*          host = nullptr;
-    agentxx::plugin::AgentIfaces iface{};
+    agentxx::plugin::AgentInterfaces iface{};
 
     auto logger() const noexcept {
         return [this](const char* msg) noexcept {

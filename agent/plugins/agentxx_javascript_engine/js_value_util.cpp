@@ -234,8 +234,8 @@ int32_t permissionScopeOf(JSContext* ctx, JSValueConst v) {
 
 /// 能力登记的 `impls` 取值 ("one" | "many", 缺省 many)
 int32_t capabilityImplsOf(JSContext* ctx, JSValueConst opt) {
-    return propString(ctx, opt, "impls") == "one" ? PLUGINXX_CAPABILITY_IMPLS_ONE
-                                                   : PLUGINXX_CAPABILITY_IMPLS_MANY;
+    return propString(ctx, opt, "impls") == "one" ? PLUGINXX_CAPABILITY_IMPLEMENTATIONS_ONE
+                                                   : PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY;
 }
 
 /// 能力登记的 `merge` 取值 ("none" | "first" | "veto", 缺省 first)
@@ -256,7 +256,7 @@ uint32_t capabilityPhasesOf(JSContext* ctx, JSValueConst opt) {
     uint32_t mask     = 0;
     for (const auto& name : jsStringArray(ctx, phasesVal)) {
         if (name == "impl") {
-            mask |= PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
+            mask |= PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
         } else if (name == "before") {
             mask |= PLUGINXX_CAPABILITY_PHASE_MASK_BEFORE;
         } else if (name == "after") {
@@ -264,7 +264,7 @@ uint32_t capabilityPhasesOf(JSContext* ctx, JSValueConst opt) {
         }
     }
     JS_FreeValue(ctx, phasesVal);
-    return mask == 0 ? PLUGINXX_CAPABILITY_PHASE_MASK_IMPL : mask;
+    return mask == 0 ? PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION : mask;
 }
 
 /// 生成上下文：把广播 id 作键的上下文换成脚本写的名字，`args` / `values` / `data` 原样保留
@@ -369,13 +369,13 @@ JSValue netOutcomeToValue(JSContext* ctx, int32_t code, const std::string& json)
 /// 后台任务事件阶段 → JS 侧名字
 const char* asyncWorkPhaseName(int32_t phase) {
     switch (phase) {
-        case AGENTXX_PLUGIN_ASYNC_WORK_EVT_QUEUED:
+        case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_QUEUED:
             return "queued";
-        case AGENTXX_PLUGIN_ASYNC_WORK_EVT_STARTED:
+        case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_STARTED:
             return "started";
-        case AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED:
+        case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_FINISHED:
             return "finished";
-        case AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED:
+        case AGENTXX_PLUGIN_ASYNC_WORK_EVENT_CANCELED:
             return "canceled";
         default:
             return "unknown";
@@ -385,37 +385,37 @@ const char* asyncWorkPhaseName(int32_t phase) {
 /// 会话通道事件类型 → JS 侧名字
 const char* channelEventName(int32_t kind) {
     switch (kind) {
-        case AGENTXX_PLUGIN_CHANNEL_EVT_READY:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_READY:
             return "ready";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_START:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_START:
             return "turn_start";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_TEXT:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_TEXT:
             return "delta_text";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_DELTA_THINKING:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_DELTA_THINKING:
             return "delta_thinking";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_START:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_START:
             return "tool_start";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TOOL_END:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TOOL_END:
             return "tool_end";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_GENERATION_STATUS:
             return "gen_status";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TURN_END:
             return "turn_end";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_CONTEXT_STATS:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CONTEXT_STATISTICS:
             return "context_stats";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INPUT_ACK:
             return "input_ack";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_QUEUE_STATE:
             return "queue_state";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT:
             return "interrupt";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_INTERRUPT_EXPIRED:
             return "interrupt_expired";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_TIP:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_TIP:
             return "tip";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_ERROR:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_ERROR:
             return "error";
-        case AGENTXX_PLUGIN_CHANNEL_EVT_CLOSED:
+        case AGENTXX_PLUGIN_CHANNEL_EVENT_CLOSED:
             return "closed";
         default:
             return "unknown";

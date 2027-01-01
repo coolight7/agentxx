@@ -925,7 +925,7 @@ asio::awaitable<void>
     };
 
     // 主程序支持接口集 (加载前计算一次; 三层协商第 2 层的 require 限制数据源)
-    const auto hostIfaces = hostSupportedInterfaces();
+    const auto hostInterfaces = hostSupportedInterfaces();
 
     std::vector<Item> items;
     for (const auto& pc : plugins) {
@@ -952,7 +952,7 @@ asio::awaitable<void>
         } else if (std::filesystem::is_directory(std::filesystem::path(pc.path))) {
             std::string              name, entry;
             std::vector<std::string> depends, optionalDepends;
-            PluginManifestInterfaces ifaces;
+            PluginManifestInterfaces interfaces;
             if (parsePluginManifest(
                     std::filesystem::path(pc.path),
                     name,
@@ -960,13 +960,13 @@ asio::awaitable<void>
                     depends,
                     optionalDepends,
                     nullptr,
-                    &ifaces
+                    &interfaces
                 )) {
                 it.name    = name;
                 it.depends = std::move(depends);
                 // 接口协商限制 (dlopen 前跳过): require 未满足 → 记录原因并
                 // 跳过 (INFO 非错误; loadNativeAsync 内对直连调用有同款检查)
-                auto check = checkInterfacesForSide(ifaces, hostIfaces, false);
+                auto check = checkInterfacesForSide(interfaces, hostInterfaces, false);
                 if (!check.satisfied) {
                     auto missing = fmt::format("{}", fmt::join(check.missingRequired, ", "));
                     XX_LOGI(
@@ -1659,20 +1659,20 @@ static std::string copyView(const PluginxxStringView& sv) {
 
 /// "agentxx.client.ui" 展示接口表访问器 (定义于下方接口表加载区, 需在
 /// xx_cquery_interface 处前向引用)
-static const AgentxxClientUiIface* clientUiIface();
+static const AgentxxClientUiInterface* clientUiInterface();
 
-/// "agentxx.ui" 声明式界面表访问器 (共享库的 `PluginxxUiIface`)
-static const PluginxxUiIface* sharedUiIface();
+/// "agentxx.ui" 声明式界面表访问器 (共享库的 `PluginxxUiInterface`)
+static const PluginxxUiInterface* sharedUiInterface();
 
 /// 其余标准接口表 (定义于下方加载区; 此处前向引用供 query_interface 分发)
-extern const AgentxxClientSessionIface g_clientIfaceSession;
-extern const AgentxxClientWireIface    g_clientIfaceWire;
-extern const AgentxxClientSelfIface    g_clientIfaceSelf;
+extern const AgentxxClientSessionInterface g_clientInterfaceSession;
+extern const AgentxxClientWireInterface    g_clientInterfaceWire;
+extern const AgentxxClientSelfInterface    g_clientInterfaceSelf;
 /// 定时器 / 全局快捷键接口表 (agentxx.client.timer / agentxx.client.keybind)
-extern const AgentxxClientTimerIface   g_clientIfaceTimer;
-extern const AgentxxClientKeybindIface g_clientIfaceKeybind;
+extern const AgentxxClientTimerInterface   g_clientInterfaceTimer;
+extern const AgentxxClientKeybindInterface g_clientInterfaceKeybind;
 /// 网络接口表 (`<应用名>.net`; 与 agent 侧同一个 `PluginNetService`)
-extern const PluginxxNetIface g_clientIfaceNet;
+extern const PluginxxNetInterface g_clientInterfaceNet;
 
 // ---- 内存 ----
 
@@ -1694,32 +1694,32 @@ const void* PLUGINXX_CALL
     // 通用表 (log/json/config/plugins/broadcasts/scheduler/tasks/
     // cancel/capabilities) 由 cxx_pluginxx 提供 (见 pluginxx/host/tables_impl.h),
     // 主程序侧的业务表在下面逐个分发。
-    if (const void* generic = pluginxx::queryGenericPluginIface<ClientPluginInstance, ClientPluginManager>(n)) {
+    if (const void* generic = pluginxx::queryGenericPluginInterface<ClientPluginInstance, ClientPluginManager>(n)) {
         return generic;
     }
-    if (n == AGENTXX_IFACE_CLIENT_UI) {
-        return clientUiIface();
+    if (n == AGENTXX_INTERFACE_CLIENT_UI) {
+        return clientUiInterface();
     }
-    if (n == AGENTXX_IFACE_UI) {
-        return sharedUiIface();
+    if (n == AGENTXX_INTERFACE_UI) {
+        return sharedUiInterface();
     }
-    if (n == AGENTXX_IFACE_CLIENT_SESSION) {
-        return &g_clientIfaceSession;
+    if (n == AGENTXX_INTERFACE_CLIENT_SESSION) {
+        return &g_clientInterfaceSession;
     }
-    if (n == AGENTXX_IFACE_CLIENT_WIRE) {
-        return &g_clientIfaceWire;
+    if (n == AGENTXX_INTERFACE_CLIENT_WIRE) {
+        return &g_clientInterfaceWire;
     }
-    if (n == AGENTXX_IFACE_CLIENT_SELF) {
-        return &g_clientIfaceSelf;
+    if (n == AGENTXX_INTERFACE_CLIENT_SELF) {
+        return &g_clientInterfaceSelf;
     }
-    if (n == AGENTXX_IFACE_CLIENT_TIMER) {
-        return &g_clientIfaceTimer;
+    if (n == AGENTXX_INTERFACE_CLIENT_TIMER) {
+        return &g_clientInterfaceTimer;
     }
-    if (n == AGENTXX_IFACE_CLIENT_KEYBIND) {
-        return &g_clientIfaceKeybind;
+    if (n == AGENTXX_INTERFACE_CLIENT_KEYBIND) {
+        return &g_clientInterfaceKeybind;
     }
-    if (n == PLUGINXX_IFACE_NET) {
-        return &g_clientIfaceNet;
+    if (n == PLUGINXX_INTERFACE_NET) {
+        return &g_clientInterfaceNet;
     }
     return nullptr;
 }
@@ -2247,16 +2247,16 @@ std::string uiResultOrThrow(const char* what, int32_t rc) {
     }
     const char* reason = "state";
     switch (rc) {
-        case PLUGINXX_RESULT_ERR_ARG:
+        case PLUGINXX_RESULT_ERROR_ARG:
             reason = "arg";
             break;
-        case PLUGINXX_RESULT_ERR_PERMISSION:
+        case PLUGINXX_RESULT_ERROR_PERMISSION:
             reason = "namespace";
             break;
-        case PLUGINXX_RESULT_ERR_NOT_DECLARED:
+        case PLUGINXX_RESULT_ERROR_NOT_DECLARED:
             reason = "unknown_slot";
             break;
-        case PLUGINXX_RESULT_ERR_NOT_FOUND:
+        case PLUGINXX_RESULT_ERROR_NOT_FOUND:
             reason = "not_found";
             break;
         default:
@@ -2794,10 +2794,10 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_clist_keybinds(
 /// NULL/非 0) —— 与接口表 "NULL = 不支持" 约定的分工: 表级 NULL 用于主程序
 /// 整体缺失某子能力入口的场景 (当前主程序全部加载, 保留判空语义供第三方精简
 /// 主程序使用)。以函数内静态表实现 (前向引用无需 extern 声明)
-static const AgentxxClientUiIface* clientUiIface() {
-    static const AgentxxClientUiIface table = {
-        /* version */ AGENTXX_IFACE_CLIENT_UI_VERSION,
-        /* struct_size */ sizeof(AgentxxClientUiIface),
+static const AgentxxClientUiInterface* clientUiInterface() {
+    static const AgentxxClientUiInterface table = {
+        /* version */ AGENTXX_INTERFACE_CLIENT_UI_VERSION,
+        /* struct_size */ sizeof(AgentxxClientUiInterface),
         /* register_command */ xx_cregister_command,
         /* unregister_command */ xx_cunregister_command,
         /* show_toast */ xx_cshow_toast,
@@ -2810,15 +2810,15 @@ static const AgentxxClientUiIface* clientUiIface() {
     return &table;
 }
 
-/// "agentxx.ui" 声明式界面表: 就是共享库的 `PluginxxUiIface`, 成员顺序与它一致
+/// "agentxx.ui" 声明式界面表: 就是共享库的 `PluginxxUiInterface`, 成员顺序与它一致
 ///
 /// 十一个声明项 / 内容 / 插槽成员直接复用 client 侧原有的包装 (签名相同),
 /// `notify` 落到 toast。表级非空: 主程序支持声明式界面时整表可用, 不支持时
 /// `query_interface` 返回 NULL。
-static const PluginxxUiIface* sharedUiIface() {
-    static const PluginxxUiIface table = {
-        /* version */ AGENTXX_IFACE_UI_VERSION,
-        /* struct_size */ sizeof(PluginxxUiIface),
+static const PluginxxUiInterface* sharedUiInterface() {
+    static const PluginxxUiInterface table = {
+        /* version */ AGENTXX_INTERFACE_UI_VERSION,
+        /* struct_size */ sizeof(PluginxxUiInterface),
         /* register_entry */ xx_cregister_ui_item,
         /* unregister_entry */ xx_cunregister_ui_item,
         /* list_entries */ xx_clist_ui_items,
@@ -2837,23 +2837,23 @@ static const PluginxxUiIface* sharedUiIface() {
 
 // ---- 其余标准接口表 (进程级静态只读; 经 query_interface 分发) ----
 
-const AgentxxClientSessionIface g_clientIfaceSession = {
-    /* version */ AGENTXX_IFACE_CLIENT_SESSION_VERSION,
-    /* struct_size */ sizeof(AgentxxClientSessionIface),
+const AgentxxClientSessionInterface g_clientInterfaceSession = {
+    /* version */ AGENTXX_INTERFACE_CLIENT_SESSION_VERSION,
+    /* struct_size */ sizeof(AgentxxClientSessionInterface),
     /* get_client_state */ xx_cget_client_state,
     /* send_user_input */ xx_csend_user_input,
     /* request_cancel */ xx_crequest_cancel,
 };
 
-const AgentxxClientWireIface g_clientIfaceWire = {
-    /* version */ AGENTXX_IFACE_CLIENT_WIRE_VERSION,
-    /* struct_size */ sizeof(AgentxxClientWireIface),
+const AgentxxClientWireInterface g_clientInterfaceWire = {
+    /* version */ AGENTXX_INTERFACE_CLIENT_WIRE_VERSION,
+    /* struct_size */ sizeof(AgentxxClientWireInterface),
     /* send_plugin_data */ xx_csend_plugin_data,
 };
 
-const AgentxxClientSelfIface g_clientIfaceSelf = {
-    /* version */ AGENTXX_IFACE_CLIENT_SELF_VERSION,
-    /* struct_size */ sizeof(AgentxxClientSelfIface),
+const AgentxxClientSelfInterface g_clientInterfaceSelf = {
+    /* version */ AGENTXX_INTERFACE_CLIENT_SELF_VERSION,
+    /* struct_size */ sizeof(AgentxxClientSelfInterface),
     /* get_own_info */ xx_cget_own_info,
     /* get_plugin_args */ xx_cget_plugin_args,
     /* get_plugin_config_path */ xx_cget_plugin_config_path,
@@ -2861,17 +2861,17 @@ const AgentxxClientSelfIface g_clientIfaceSelf = {
     /* set_language */ xx_cset_language,
 };
 
-const AgentxxClientTimerIface g_clientIfaceTimer = {
-    /* version */ AGENTXX_IFACE_CLIENT_TIMER_VERSION,
-    /* struct_size */ sizeof(AgentxxClientTimerIface),
+const AgentxxClientTimerInterface g_clientInterfaceTimer = {
+    /* version */ AGENTXX_INTERFACE_CLIENT_TIMER_VERSION,
+    /* struct_size */ sizeof(AgentxxClientTimerInterface),
     /* set_timer */ xx_cset_timer,
     /* cancel_timer */ xx_ccancel_timer,
     /* is_visible */ xx_cis_visible,
 };
 
-const AgentxxClientKeybindIface g_clientIfaceKeybind = {
-    /* version */ AGENTXX_IFACE_CLIENT_KEYBIND_VERSION,
-    /* struct_size */ sizeof(AgentxxClientKeybindIface),
+const AgentxxClientKeybindInterface g_clientInterfaceKeybind = {
+    /* version */ AGENTXX_INTERFACE_CLIENT_KEYBIND_VERSION,
+    /* struct_size */ sizeof(AgentxxClientKeybindInterface),
     /* register_keybind */ xx_cregister_keybind,
     /* unregister_keybind */ xx_cunregister_keybind,
     /* list_keybinds */ xx_clist_keybinds,
@@ -2963,12 +2963,12 @@ static int32_t PLUGINXX_CALL xx_cnet_cancel(
     int64_t             request_id,
     PluginxxString*     out_json
 ) {
-    return agentxx::plugin::guardVtableCall(PLUGINXX_RESULT_ERR_INTERNAL, [&]() -> int32_t {
+    return agentxx::plugin::guardVtableCall(PLUGINXX_RESULT_ERROR_INTERNAL, [&]() -> int32_t {
         auto call = enterClientHost(host, /*allowClosing=*/true);
         auto mgr  = call.manager();
         auto inst = call.instance();
         if (!mgr || !inst || request_id <= 0) {
-            return PLUGINXX_RESULT_ERR_ARG;
+            return PLUGINXX_RESULT_ERROR_ARG;
         }
         std::string   result;
         const int32_t rc = mgr->netCancel(inst->name, request_id, &result);
@@ -2979,9 +2979,9 @@ static int32_t PLUGINXX_CALL xx_cnet_cancel(
     });
 }
 
-const PluginxxNetIface g_clientIfaceNet = {
-    /* version */ PLUGINXX_IFACE_NET_VERSION,
-    /* struct_size */ sizeof(PluginxxNetIface),
+const PluginxxNetInterface g_clientInterfaceNet = {
+    /* version */ PLUGINXX_INTERFACE_NET_VERSION,
+    /* struct_size */ sizeof(PluginxxNetInterface),
     /* call */ xx_cnet_call,
     /* cancel */ xx_cnet_cancel,
 };
@@ -3077,7 +3077,7 @@ int ClientPluginManager::sendPluginDataToPeer(
     PluginxxStringView    json
 ) {
     if (!inst || !uiAdapter_) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     const std::string topicStr = svToStr(topic);
     // 只能写 client 插件族 (`agentxx.client.plugin.<名字>.<事件>`); 不限定插件名,
@@ -3085,11 +3085,11 @@ int ClientPluginManager::sendPluginDataToPeer(
     std::string err;
     if (!agentxx::events::naming::validateClientPluginWriteTopic(topicStr, &err)) {
         XX_LOGW("[client_plugin] {} send_plugin_data rejected: {}", inst->name, err);
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     const std::string j = agentxx::plugin::PluginStringView::empty(json) ? "{}" : svToStr(json);
     return uiAdapter_->sendPluginData(topicStr, j) ? AGENTXX_RESULT_OK
-                                                   : AGENTXX_RESULT_ERR_FAILED;
+                                                   : AGENTXX_RESULT_ERROR_FAILED;
 }
 
 namespace {
@@ -3103,11 +3103,11 @@ int ClientPluginManager::bindActionHandler(
     void*                 user_data
 ) {
     if (!inst || !on_action) {
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     if (!acceptsRegistration(inst)) {
         XX_LOGW("[client_plugin] `{}` bindActionHandler rejected: closing or disabled", inst->name);
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     const std::string target = svToStr(target_id); // 空串 = 实例级 fallback
     if (!hostSupportedInterfaces().contains(std::string{plugin_interfaces::ClientAction})) {
@@ -3115,7 +3115,7 @@ int ClientPluginManager::bindActionHandler(
             "[client_plugin] bind_action `{}` rejected: interface agentxx.client.action unsupported",
             target.empty() ? "(fallback)" : target
         );
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
+        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
     }
     ClientActionBinding reg;
     reg.targetId = target;
@@ -3157,7 +3157,7 @@ int ClientPluginManager::unbindActionHandler(
     PluginxxStringView    target_id
 ) {
     if (!inst) {
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     const std::string target = svToStr(target_id);
     {

@@ -42,7 +42,7 @@ struct AgentCtx : public agentxx::plugin::PluginBase {};
 constexpr const char* kExampleProgressTopic = "plugin.example_plugin.progress";
 
 struct ClientCtx : public agentxx::plugin::ClientPluginBase {
-    const AgentxxClientUiIface* ui = nullptr;
+    const AgentxxClientUiInterface* ui = nullptr;
     /// 状态栏项内容 (声明项 + 内容; start 事务注册, 卸载时主程序撤销)
     std::shared_ptr<agentxx::plugin::Content> statusContent;
     /// 侧边栏面板内容
@@ -415,10 +415,10 @@ static asio::awaitable<void>
         spec.version     = PLUGINXX_API_VERSION;
         spec.struct_size = sizeof(PluginxxCapabilitySpec);
         spec.id          = capSv;
-        spec.impls       = PLUGINXX_CAPABILITY_IMPLS_MANY;
+        spec.impls       = PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY;
         spec.merge       = PLUGINXX_CAPABILITY_MERGE_FIRST;
-        spec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
-        spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPL;
+        spec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
+        spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPLEMENTATION;
         spec.run_start   = &on_demo_capability;
         // 作用域: 挂载引用 = 这一行只对该作用域生效 (空 = 进程级)
         // 表成员是异步约定: 登记结论只有结果里有 (失败不影响挂载, 只记日志)
@@ -885,7 +885,7 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
                 return std::string{R"_({"ok":true,"from":"example_plugin"})_"};
             },
             pluginxx::CapabilityOptions{
-                .impls = PLUGINXX_CAPABILITY_IMPLS_MANY,
+                .impls = PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY,
                 .merge = PLUGINXX_CAPABILITY_MERGE_FIRST,
             }
         );

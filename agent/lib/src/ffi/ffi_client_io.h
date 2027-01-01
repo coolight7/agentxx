@@ -30,8 +30,8 @@ void emitOwnedEvent(const AgentxxFFICallbacks& cb, int32_t type, std::string jso
 /// 并把 FFI 侧的调用请求转成 Wire 消息。
 ///
 /// 应答分流 (提交 + 应答模型):
-/// - 应答里 `reqId > 0`: 交给运行期按 reqId 结算对应调用 (不另发广播事件)
-/// - 应答里 `reqId == 0`: 不是应答 (别的客户端的请求结果 / 服务端主动广播),
+/// - 应答里 `requestId > 0`: 交给运行期按 requestId 结算对应调用 (不另发广播事件)
+/// - 应答里 `requestId == 0`: 不是应答 (别的客户端的请求结果 / 服务端主动广播),
 ///   只记一条调试日志后丢弃; 模型与权限等状态走各自的 wire 消息
 /// - 其余不认识的类型委托基类处理
 ///
@@ -51,13 +51,13 @@ public:
         return callbacks_.on_event != nullptr;
     }
 
-    /// 上报内部错误事件 (EVT_ERROR); 任意线程可调用 (自动投递到 client io 线程)
+    /// 上报内部错误事件 (EVENT_ERROR); 任意线程可调用 (自动投递到 client io 线程)
     void notifyError(int code, std::string name, std::string message);
 
-    /// 发一条调用应答事件 (EVT_RESULT); **必须在 client io 线程调用**
+    /// 发一条调用应答事件 (EVENT_RESULT); **必须在 client io 线程调用**
     /// - [op] op 名; [ok]/[code]/[errorName]/[message]/[result] 为应答内容
     void emitCallResult(
-        uint64_t          reqId,
+        uint64_t          requestId,
         std::string_view  op,
         bool              ok,
         int32_t           code,
@@ -66,7 +66,7 @@ public:
         const utilxx_base::Json& result
     );
 
-    /// 发一条事件 (EVT_*); **必须在 client io 线程调用**
+    /// 发一条事件 (EVENT_*); **必须在 client io 线程调用**
     void emitEvent(int32_t type, std::string json);
 
     /// 失败全部挂起中断 (client io 线程调用; 停止或析构时清理)
@@ -106,10 +106,10 @@ public:
     // -----------------------------------------------------------------------
 
     /// 一次调用的应答
-    /// - [result] 成功时给结果 (`resp:*` 类 op 为去掉 type/reqId 的应答 JSON)
+    /// - [result] 成功时给结果 (`resp:*` 类 op 为去掉 type/requestId 的应答 JSON)
     /// - [ok] false 时 [reason] 是机器可读原因, [message] 是给人看的说明
     std::function<void(
-        uint64_t                  reqId,
+        uint64_t                  requestId,
         utilxx_base::Json         result,
         bool                      ok,
         std::string               reason,
@@ -130,7 +130,7 @@ protected:
 
     void onContextStats(const agent::WireContextStats& stats) override;
 
-    /// 服务端就绪 (触发 EVT_READY)
+    /// 服务端就绪 (触发 EVENT_READY)
     void onServerReady() override;
 
     /// 处理对端消息: 应答分流 + 事件转换, 其余委托基类
@@ -145,20 +145,20 @@ protected:
 
 private:
 
-    /// 合批后的增量文本发出 (EVT_DELTA_TEXT_BATCH; 同一消息 id 内才会合批)
+    /// 合批后的增量文本发出 (EVENT_DELTA_TEXT_BATCH; 同一消息 id 内才会合批)
     void emitDeltaText(
         std::string_view msgId,
         std::string_view kind,
         std::string_view text
     ) override;
 
-    /// 非合批的增量发出 (EVT_DELTA)
+    /// 非合批的增量发出 (EVENT_DELTA)
     void emitDeltaEvent(const agent::WireDelta& delta) override;
 
-    /// 应答分流: reqId > 0 交给运行期结算, 0 按广播处理
-    void dispatchReply(uint64_t reqId, utilxx_base::Json json, bool ok, std::string reason, std::string message);
+    /// 应答分流: requestId > 0 交给运行期结算, 0 按广播处理
+    void dispatchReply(uint64_t requestId, utilxx_base::Json json, bool ok, std::string reason, std::string message);
 
-    /// 就绪信号与初始模型状态都到了才发 EVT_READY (client io 线程)
+    /// 就绪信号与初始模型状态都到了才发 EVENT_READY (client io 线程)
     void maybeEmitReady();
 
     static std::string dump(const utilxx_base::Json& j);
@@ -166,7 +166,7 @@ private:
     /// 事件回调 (值拷贝, 保持有效)
     AgentxxFFICallbacks callbacks_;
 
-    /// 已下发 EVT_HOST_TOOL_CALL 但嵌入方程序尚未应答的调用 id (用于停止时上报取消)
+    /// 已下发 EVENT_HOST_TOOL_CALL 但嵌入方程序尚未应答的调用 id (用于停止时上报取消)
     std::set<int64_t> pendingHostToolCalls_;
 
     /// 服务端推送的最近一份状态 (模型清单 / 各会话当前模型 / 权限状态)
@@ -178,7 +178,7 @@ private:
     /// 就绪与初始状态 (均在 client io 线程读写)
     bool serverReady_       = false; ///< 运行期已报告服务端就绪
     bool modelListReceived_ = false; ///< 首次 model_list 推送已到
-    bool readyEmitted_      = false; ///< EVT_READY 已发 (只发一次)
+    bool readyEmitted_      = false; ///< EVENT_READY 已发 (只发一次)
 };
 
 } // namespace ffi

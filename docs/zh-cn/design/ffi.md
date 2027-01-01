@@ -20,7 +20,7 @@
    动态调用, 两者走同一份实现 (见 4.3、4.4)。
 2. **提交 + 应答的调用模型**: 业务入口有两个——通用 `agentxx_ffi_call(op, args)` 与
    具名函数 (`agentxx_ffi_input_send` / `agentxx_ffi_cli_exec` / ...); 两者都立即返回
-   `reqId`, 结果经 `EVT_RESULT` 事件送达; 每个受理的 reqId **恰好一条应答**。
+   `requestId`, 结果经 `EVENT_RESULT` 事件送达; 每个受理的 requestId **恰好一条应答**。
 3. **严格 C ABI 规约**:
    - 8 字节结构体对齐: 全局 `#pragma pack(push, 8)`
    - 定长基础数据类型: 统一使用 `int32_t` / `int64_t` / `uint32_t` / `uint64_t`
@@ -55,7 +55,7 @@
 │  ┌─────────────────────────┐  ┌───────────────────────────┐ │
 │  │ Client-IO 线程          │  │ FfiClientAgentIO          │ │
 │  │ (专属 clientIoCtx_)     │◄─┤ (ClientAgentIOBase 端点)   │ │
-│  │                         │  │  按 reqId 分流应答         │ │
+│  │                         │  │  按 requestId 分流应答         │ │
 │  │ - 事件分发 & C 回调     │  │  中断挂起 / 合批冲刷       │ │
 │  │ - 超时检查 (共享定时器)  │  │  日志搬运 (1s pump)        │ │
 │  └─────────────┬───────────┘  └─────────────┬─────────────┘ │
@@ -67,7 +67,7 @@
 │  └────────────────────────────────────────────────────────┘ │
 │                                                             │
 │  收尾线程 (只在 stop 时起): 等会话停 → 插件 shutdown →         │
-│  停两条 io 线程 → 置 Stopped → 发 EVT_STOPPED                  │
+│  停两条 io 线程 → 置 Stopped → 发 EVENT_STOPPED                  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -80,23 +80,23 @@
    transport 已建好，init 期间的消息不会丢
 3. **在 server 线程**: `AgentHost::create` → `agent->init()` → `attachRoot` →
    `host->endpoint()->serveTransport` 接入连接 → `onServerReady`。其中 `create` 复用传入的 host，
-   `attachRoot` 负责子代理委派，`onServerReady` 发出 `EVT_READY`
+   `attachRoot` 负责子代理委派，`onServerReady` 发出 `EVENT_READY`
 4. `session_focus` 的应答带 `workDir` / `title`, 随后服务端按关注推送 `sync` / `model_list` /
    `model_info` / `permission_state` / `context_stats` 等，其中 `sync` 带尾窗 `syncTailCount`。
-   推送的事件有 `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_PERMISSION_STATE` 等；启动组件信息由
-   运行壳自动拉一次，对应配置 `autoRequestComponents`，结果走 `EVT_COMPONENTS`
+   推送的事件有 `EVENT_SYNC` / `EVENT_MODEL_INFO` / `EVENT_PERMISSION_STATE` 等；启动组件信息由
+   运行壳自动拉一次，对应配置 `autoRequestComponents`，结果走 `EVENT_COMPONENTS`
 
 停止时序 (`stopInternal`, 收尾线程执行):
 
 1. `runtime_->stop()`: 失败挂起中断 + 冲刷合批 + 关传输 + 停服务端点
 2. client io 屏障 (5s 内): 把仍在等待的调用按 `canceled` 收尾
-   —— 这些应答一定排在 `EVT_STOPPED` 之前
+   —— 这些应答一定排在 `EVENT_STOPPED` 之前
 3. 等 `runtime_->running()==false` (最长 20s)
 4. 摘日志 sink → `agent_->shutdownAsync` (插件关闭, 25s) → 停 server io + join
 5. 停 client io + join
 6. 显式释放 `clientIO_` / `runtime_` / `agent_` / `calls_`, 确保 channel 先于
    `io_context` 销毁
-7. 置 `Stopped` → 发 `EVT_STOPPED` (最后一个事件)
+7. 置 `Stopped` → 发 `EVENT_STOPPED` (最后一个事件)
 
 ## 3. 线程模型特性
 
@@ -133,17 +133,17 @@ typedef struct AgentxxString {
 
 // 错误码 (int32_t)
 #define AGENTXX_FFI_OK              0
-#define AGENTXX_FFI_ERR_INVALID    -1   /* 参数非法 (NULL 句柄/空串/未知 op/字段类型错) */
-#define AGENTXX_FFI_ERR_STATE      -2   /* 状态不允许 (未 start / 已 stop / 运行中 destroy) */
-#define AGENTXX_FFI_ERR_JSON       -3   /* JSON 解析失败 */
-#define AGENTXX_FFI_ERR_CONFIG     -4   /* 配置非法 (模型缺失/字段类型错误) */
-#define AGENTXX_FFI_ERR_INIT       -5   /* agent init 失败 */
-#define AGENTXX_FFI_ERR_INTERRUPT  -6   /* 中断 id 无效/已应答/已过期 */
-#define AGENTXX_FFI_ERR_TIMEOUT    -7   /* 调用超时 (也可出现在 EVT_RESULT 里) */
-#define AGENTXX_FFI_ERR_OOM        -8
-#define AGENTXX_FFI_ERR_CANCELED   -9   /* 被 call_cancel 取消 / 收尾时仍未完成 */
-#define AGENTXX_FFI_ERR_REJECTED  -10   /* 服务端拒绝 (error.name 给结构化原因) */
-#define AGENTXX_FFI_ERR_INTERNAL  -99
+#define AGENTXX_FFI_ERROR_INVALID    -1   /* 参数非法 (NULL 句柄/空串/未知 op/字段类型错) */
+#define AGENTXX_FFI_ERROR_STATE      -2   /* 状态不允许 (未 start / 已 stop / 运行中 destroy) */
+#define AGENTXX_FFI_ERROR_JSON       -3   /* JSON 解析失败 */
+#define AGENTXX_FFI_ERROR_CONFIG     -4   /* 配置非法 (模型缺失/字段类型错误) */
+#define AGENTXX_FFI_ERROR_INIT       -5   /* agent init 失败 */
+#define AGENTXX_FFI_ERROR_INTERRUPT  -6   /* 中断 id 无效/已应答/已过期 */
+#define AGENTXX_FFI_ERROR_TIMEOUT    -7   /* 调用超时 (也可出现在 EVENT_RESULT 里) */
+#define AGENTXX_FFI_ERROR_OOM        -8
+#define AGENTXX_FFI_ERROR_CANCELED   -9   /* 被 call_cancel 取消 / 收尾时仍未完成 */
+#define AGENTXX_FFI_ERROR_REJECTED  -10   /* 服务端拒绝 (error.name 给结构化原因) */
+#define AGENTXX_FFI_ERROR_INTERNAL  -99
 
 // 事件回调 (struct_size 用于跨版本扩展时判定字段可见性)
 typedef struct AgentxxFFICallbacks {
@@ -161,20 +161,20 @@ typedef struct AgentxxFFICallbacks {
 ### 4.2 调用模型 (提交 + 应答 + 取消)
 
 ```c
-uint64_t reqId = 0;
+uint64_t requestId = 0;
 AgentxxString log = {NULL, 0};
 AgentxxStringView req = {"{\"op\":\"model.list\",\"args\":{}}", 27};
-int32_t rc = agentxx_ffi_call(agent, &req, &reqId, &log);   /* 受理即返回 */
-/* ... 稍后 on_event 收到 EVT_RESULT {reqId, op, ok, result?|error?} ... */
+int32_t rc = agentxx_ffi_call(agent, &req, &requestId, &log);   /* 受理即返回 */
+/* ... 稍后 on_event 收到 EVENT_RESULT {requestId, op, ok, result?|error?} ... */
 ```
 
-- `rc == AGENTXX_FFI_OK` = **已受理**, 结果一定经 `EVT_RESULT` 到达
-  (`reqId` 与之对应)
+- `rc == AGENTXX_FFI_OK` = **已受理**, 结果一定经 `EVENT_RESULT` 到达
+  (`requestId` 与之对应)
 - `rc != 0` = 同步失败 (参数/状态), **不会有应答**, `log` 里是原因
 - 与 `agentxx_ffi_stop` 并发时: 停止受理之后 (`stop()` 已把状态推进到 Stopping /
-  收尾已清表) 提交的调用一律返回 `AGENTXX_FFI_ERR_STATE` 且无应答; 已受理的全部
+  收尾已清表) 提交的调用一律返回 `AGENTXX_FFI_ERROR_STATE` 且无应答; 已受理的全部
   以 `canceled` 收尾 —— 受不受理只看 `rc`, 没有"受理了但没有应答"的中间态
-- 同一句柄可以同时有任意多个未完成调用; 各自的应答按 `reqId` 匹配
+- 同一句柄可以同时有任意多个未完成调用; 各自的应答按 `requestId` 匹配
 - 需要"前一步真的生效再发下一步"时, 等前一步应答再提交下一步;
   同时提交的多个调用**不保证完成顺序**
 - `timeoutMs` 缺省用 op 表里的默认值 (`0` = 不限); 超时的应答是
@@ -183,12 +183,12 @@ int32_t rc = agentxx_ffi_call(agent, &req, &reqId, &log);   /* 受理即返回 *
 取消:
 
 ```c
-agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
+agentxx_ffi_call_cancel(agent, requestId, &log);   /* 任意线程, 幂等 */
 ```
 
 - 只停止"这次等待", **不撤回**已经提交给服务端的操作 (要撤回输入用 `input.cancel`)
 - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
-- `reqId` 不存在 (已完成/从未发出) 返回 `OK` 并在 `log` 里说明 "already completed"
+- `requestId` 不存在 (已完成/从未发出) 返回 `OK` 并在 `log` 里说明 "already completed"
 
 ### 4.3 导出符号清单 (33 个, 白名单见 `agent/lib/ffi_symbols.map`)
 
@@ -198,7 +198,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 | 版本 | `agentxx_ffi_api_version` / `agentxx_ffi_library_version` | API 版本校验 / 库版本字符串视图出参 |
 | 错误 | `agentxx_ffi_strerror` | 错误码 → 静态字符串视图出参 |
 | 能力清单 | `agentxx_ffi_get_capabilities` | `{"apiVersion","libraryVersion","ops":[...],"features":[...]}`; 传 NULL 句柄也可查询 |
-| 生命周期 | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | 创建 (不启动线程) / 异步启动 (EVT_READY) / 异步停止 (EVT_STOPPED) / 销毁 (纯释放) |
+| 生命周期 | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | 创建 (不启动线程) / 异步启动 (EVENT_READY) / 异步停止 (EVENT_STOPPED) / 销毁 (纯释放) |
 | 调用 | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | 通用入口与取消入口 |
 | 具名入口 | `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` | 每个能力一个符号, 结构体入参, 内部拼成同名 op (见 4.4) |
 | 日志 | `agentxx_ffi_drain_logs` | 取走积压日志 `[{"level","message"},...]` |
@@ -210,10 +210,10 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 - 1 → 2: `agentxx_ffi_send_input` 的文本参数改为输入 JSON (支持附件)
 - 2 → 3: 展示历史单写者 (wire 协议 v4), delta 改为按消息 id 寻址的操作集合
 - 3 → 4: **导出接口缩减为"提交 + 应答"**: 35 个符号 → 15 个; 删除全部同步阻塞查询、
-  `send_wire` 与 `event_queue_*`; 新增 `call` / `call_cancel` 与 `EVT_RESULT` /
-  `EVT_STOPPED`; `on_event` 的 payload 改为归回调所有; `stop` 改异步、`destroy` 变纯释放
+  `send_wire` 与 `event_queue_*`; 新增 `call` / `call_cancel` 与 `EVENT_RESULT` /
+  `EVENT_STOPPED`; `on_event` 的 payload 改为归回调所有; `stop` 改异步、`destroy` 变纯释放
 - 4 → 5: 新增客户端插件界面这一组 (9 个带类型导出函数 + 2 结构体 + 2 枚举) 与
-  `EVT_CLIENT_PLUGIN`; 原有 15 个符号的语义与结构体不变 (导出面 15 → 24)
+  `EVENT_CLIENT_PLUGIN`; 原有 15 个符号的语义与结构体不变 (导出面 15 → 24)
 - 5 → 6: 取消“业务能力只加 op 名, 不加符号”的约定。每个能力都给具名导出函数
   (结构体入参) 并保留同名 op, 两者走同一份实现; 本次新增 `agentxx_ffi_cli_exec` /
   `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` (导出面 24 → 27),
@@ -221,7 +221,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 - 6 → 7: 客户端插件界面增加按插槽的内容通道一组 (6 个导出符号:
   `agentxx_ffi_client_ui_activate` / `_deactivate` / `_update_scope` /
   `_set_selected` / `_set_route` / `_registrations`), 每个有一个同名 op (`client_ui.*`);
-  `EVT_CLIENT_PLUGIN` 增加 `slot_changed`; `content_updated` 与 `_content` / `snapshot`
+  `EVENT_CLIENT_PLUGIN` 增加 `slot_changed`; `content_updated` 与 `_content` / `snapshot`
   的条目增加 `hasContent` / `documentVersion` / `hasAnimation` / `error` 等字段
   (导出面 27 → 33; 原有 27 个符号的语义与结构体不变)
 
@@ -275,12 +275,12 @@ emitHostToolResult`), 不会出现两边行为不一致。
 | `model.add` | 模型配置对象 (同 `create` 的 `model_json`) | `reply` | 30s | result `{name}`; 失败 `code=-4` (要写 yaml 文件) |
 | `model.remove` | `name` | `reply` | 30s | result `{name}`; 删除当前模型被拒 |
 | `session.list` | `beforeMs?` / `beforeId?` / `limit?` (默认 50) / `keyword?` | `reply` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; 每条还带 `storeBytes` (该会话目录占用的字节数), 嵌入方据此显示存储占用并决定删除哪些; 取数出错 (库损坏/目录读不了) 时 `sessions` 为空且 `error` 带原因 —— **不会没有应答**, 也不会把失败当成“没有会话” |
-| `session.switch` | `sessionId` | `reply` | 60s | 切本地默认会话绑定 + 先 `session_unfocus`(旧) 再 `session_focus`(新); 在关注**提交后**应答 (result `{workDir, title}`); 历史 `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_CONTEXT_STATS` 已先于它发出 |
+| `session.switch` | `sessionId` | `reply` | 60s | 切本地默认会话绑定 + 先 `session_unfocus`(旧) 再 `session_focus`(新); 在关注**提交后**应答 (result `{workDir, title}`); 历史 `EVENT_SYNC` / `EVENT_MODEL_INFO` / `EVENT_CONTEXT_STATISTICS` 已先于它发出 |
 | `session.rename` | `title` | `reply` | 10s | result `{title}`; 空标题被拒 |
 | `session.compact` | – | `reply` | 0 (不限) | 压缩**完成后**应答 |
 | `context.get` | `tail?` (只取最近 N 条) | `reply` | 10s | `{messages[]}`; 不给 `tail` 为整份上下文 |
 | `context.view_page` | `beforeIndex?` / `count?` | `reply` | 10s | `{startIndex, totalCount, messages[]}` |
-| `components.get` | – | `reply` | 10s | `{notifications[]}`; 启动时仍会自动拉一次 (→ `EVT_COMPONENTS`) |
+| `components.get` | – | `reply` | 10s | `{notifications[]}`; 启动时仍会自动拉一次 (→ `EVENT_COMPONENTS`) |
 | `permission.get_state` | – | 本地 | – | `{fullAuth, available}`; 取端点里缓存的 `permission_state` 推送 |
 | `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` 是**生效后**的状态; 权限中间件缺失 → `error.name:"no_permission_middleware"` |
 | `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; 跨设备附件选择用 |
@@ -300,8 +300,8 @@ emitHostToolResult`), 不会出现两边行为不一致。
 | `client_ui.set_route` | `slot` / `route` | 本地 | – | `{slot,route}` |
 | `client_ui.registrations` | `slot` | 本地 | – | `{slot,items[]}`: 注册候选 (还没生成也能列出来) |
 
-`reply` / `本地` 类 op 的应答**只发一条 `EVT_RESULT`**; 服务端推送仍按各自的事件类型
-到达 (`EVT_MODEL_INFO` / `EVT_PERMISSION_STATE` 等)。
+`reply` / `本地` 类 op 的应答**只发一条 `EVENT_RESULT`**; 服务端推送仍按各自的事件类型
+到达 (`EVENT_MODEL_INFO` / `EVENT_PERMISSION_STATE` 等)。
 
 ### 4.5 事件类型 (`AgentxxFFIEventType`)
 
@@ -310,25 +310,25 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 
 | 事件 | payload | 说明 |
 |------|---------|------|
-| `EVT_READY` | `{"sessionId"}` | 服务端就绪, 可开始提交调用与输入 |
-| `EVT_STOPPED` | `{}` | 收尾完成 —— **最后一个事件**, 之后不会再有回调 |
-| `EVT_RESULT` | `{reqId, op, ok, result?}` 或 `{reqId, op, ok:false, error:{code,name,message}}` | 调用应答 (每个受理的 reqId 恰好一条) |
-| `EVT_ERROR` | `{code, name?, message}` | 与具体调用无关的内部错误 |
-| `EVT_SYNC` | wire sync JSON | 完整/尾窗历史同步 (`fromIndex` / `totalMessages`) |
-| `EVT_DELTA` | wire delta JSON | 流式增量: 消息级 op (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, 均带 `msgId`) + 界面状态类 op; 工具就是普通历史行 |
-| `EVT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | 合批后的文本/思考增量 (`delta.set_batch(>0)` 时才产出) |
-| `EVT_TURN_END` | wire turn_result JSON | 轮次结束 (`hasError` 报告异步错误) |
-| `EVT_CONTEXT_STATS` | wire context_stats JSON | 上下文 token 统计 + 会话累计用量 (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
-| `EVT_MODEL_INFO` | wire `model_list` 或 `model_info` JSON | 模型状态推送: `model_list` (按根: `models[]` + 各模型多模态输入能力 `capabilities[]`) 与 `model_info` (按会话: `currentModel`) 都从这条事件到达, 按 JSON 里的 `type` 区分 |
-| `EVT_COMPONENTS` | wire append_component_info JSON | 启动组件 (MCP/Skill/Memory/插件) 加载信息 |
-| `EVT_MESSAGE_QUEUE` | wire message_queue_update JSON | 待发队列变化 `{sessionId, items[], state?}` |
-| `EVT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | 完全授权状态**广播** |
-| `EVT_INTERRUPT_REQ` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL 中断询问 (服务端待处理中断列表里新出现的条目; 列表由全部会话共用, 按 `interruptId` 唯一); `argJson` 为 `InterruptHandleArg` (`{name,arg,resultId,ui}`), 渲染指引见 4.7 |
-| `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | 中断从待处理列表消失 (已处理/过期/取消), 不再可应答 |
-| `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
-| `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | 嵌入方工具调用被取消 (停止/销毁时未应答的调用统一上报) |
-| `EVT_PLUGIN_DATA` | wire plugin_data JSON | agent 侧插件事件转发 (`{topic,data}`) |
-| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | 客户端插件界面事件 (见 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `slot_changed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
+| `EVENT_READY` | `{"sessionId"}` | 服务端就绪, 可开始提交调用与输入 |
+| `EVENT_STOPPED` | `{}` | 收尾完成 —— **最后一个事件**, 之后不会再有回调 |
+| `EVENT_RESULT` | `{requestId, op, ok, result?}` 或 `{requestId, op, ok:false, error:{code,name,message}}` | 调用应答 (每个受理的 requestId 恰好一条) |
+| `EVENT_ERROR` | `{code, name?, message}` | 与具体调用无关的内部错误 |
+| `EVENT_SYNC` | wire sync JSON | 完整/尾窗历史同步 (`fromIndex` / `totalMessages`) |
+| `EVENT_DELTA` | wire delta JSON | 流式增量: 消息级 op (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, 均带 `msgId`) + 界面状态类 op; 工具就是普通历史行 |
+| `EVENT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | 合批后的文本/思考增量 (`delta.set_batch(>0)` 时才产出) |
+| `EVENT_TURN_END` | wire turn_result JSON | 轮次结束 (`hasError` 报告异步错误) |
+| `EVENT_CONTEXT_STATISTICS` | wire context_stats JSON | 上下文 token 统计 + 会话累计用量 (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
+| `EVENT_MODEL_INFO` | wire `model_list` 或 `model_info` JSON | 模型状态推送: `model_list` (按根: `models[]` + 各模型多模态输入能力 `capabilities[]`) 与 `model_info` (按会话: `currentModel`) 都从这条事件到达, 按 JSON 里的 `type` 区分 |
+| `EVENT_COMPONENTS` | wire append_component_info JSON | 启动组件 (MCP/Skill/Memory/插件) 加载信息 |
+| `EVENT_MESSAGE_QUEUE` | wire message_queue_update JSON | 待发队列变化 `{sessionId, items[], state?}` |
+| `EVENT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | 完全授权状态**广播** |
+| `EVENT_INTERRUPT_REQUEST` | `{"interruptId","agentId","sessionId","agentType","sessionTitle","node","handle","argJson","createdAtMs","deadlineMs"}` | HIL 中断询问 (服务端待处理中断列表里新出现的条目; 列表由全部会话共用, 按 `interruptId` 唯一); `argJson` 为 `InterruptHandleArg` (`{name,arg,resultId,ui}`), 渲染指引见 4.7 |
+| `EVENT_INTERRUPT_EXPIRED` | `{"interruptId"}` | 中断从待处理列表消失 (已处理/过期/取消), 不再可应答 |
+| `EVENT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
+| `EVENT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | 嵌入方工具调用被取消 (停止/销毁时未应答的调用统一上报) |
+| `EVENT_PLUGIN_DATA` | wire plugin_data JSON | agent 侧插件事件转发 (`{topic,data}`) |
+| `EVENT_CLIENT_PLUGIN` | `{kind, ...}` | 客户端插件界面事件 (见 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `slot_changed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 配置与模型 JSON (`agentxx_ffi_create` 参数)
 
@@ -376,7 +376,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
   "cacheControl": false,
   "imageInput": false, "audioInput": false, "videoInput": false,
   // ↑ 多模态输入能力 (与 yaml 的 image_input/audio_input/video_input 一致,
-  //   字段名兼容下划线写法): 经 model.list / EVT_MODEL_INFO 的 capabilities
+  //   字段名兼容下划线写法): 经 model.list / EVENT_MODEL_INFO 的 capabilities
   //   下发给嵌入方程序, 供其决定是否展示图片/音频/视频输入入口
   "extraHeaders": {"k":"v"}, "extraConfig": {} }
 ```
@@ -391,7 +391,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 
 ### 4.7 中断 UI 描述渲染指引 (嵌入方程序 GUI 零语义渲染)
 
-`EVT_INTERRUPT_REQ.argJson.ui` 是**自包含的表单描述**: 嵌入方程序不需要了解任何具体
+`EVENT_INTERRUPT_REQUEST.argJson.ui` 是**自包含的表单描述**: 嵌入方程序不需要了解任何具体
 询问类型 (权限确认/repeat 提醒/未来新增), 按下面的块类型表依次渲染即可;
 应答经 `interrupt.respond` 回传 `{"interruptId":N,"values":{"<控件 id>": 值}}`
 (FFI 侧负责包成服务端要的 `{"values": {...}}`)。
@@ -447,7 +447,7 @@ ui = { "version": 1,
 **示例 (权限询问的应答, 含勾选项)**
 
 ```jsonc
-// EVT_INTERRUPT_REQ.argJson.ui (节选; 由 preset::permissionCard 生成)
+// EVENT_INTERRUPT_REQUEST.argJson.ui (节选; 由 preset::permissionCard 生成)
 // 固定文案只带 i18n 键 (text/label/help 为空, 见下"文案约定"), 故示例中无字面文本
 { "version": 1,
   "header": { "segments": [ {"labelKey":"interrupt.permissionBadge",
@@ -507,20 +507,20 @@ Created ──start()──► Starting ──就绪──► Ready ──stop()
 ```
 
 - `create`: 任意线程, 同步完成 (解析配置 + 构造 agent, 不启动线程)
-- `start`: 受理即返回; 就绪发 `EVT_READY`, 失败发 `EVT_ERROR`
-- `stop`: 受理即返回 (任意线程, 含事件回调内), 收尾完成发 `EVT_STOPPED`;
+- `start`: 受理即返回; 就绪发 `EVENT_READY`, 失败发 `EVENT_ERROR`
+- `stop`: 受理即返回 (任意线程, 含事件回调内), 收尾完成发 `EVENT_STOPPED`;
   **幂等** (重复调用只发一次); Starting / Ready 期间提交的 `call` 照常受理,
-  Stopping 之后返回 `ERR_STATE`
+  Stopping 之后返回 `ERROR_STATE`
 - `destroy`: **只在 Created / Stopped 成功**, 纯释放不再阻塞收尾; 其余状态返回
-  `ERR_STATE` 并提示"先 stop 并等 EVT_STOPPED"; 在内部线程 (事件回调 / 收尾线程)
-  上调用同样被拒绝。收尾期间未完成的调用会以 `canceled` 收尾 (排在 `EVT_STOPPED` 之前)
+  `ERROR_STATE` 并提示"先 stop 并等 EVENT_STOPPED"; 在内部线程 (事件回调 / 收尾线程)
+  上调用同样被拒绝。收尾期间未完成的调用会以 `canceled` 收尾 (排在 `EVENT_STOPPED` 之前)
 
 **嵌入方程序提供的工具**
 
 ```
 hosttool.register {tools:[...]}        → 服务端注册进 ToolRegistry
 input.send(...)                        → 模型决定调用嵌入方工具
-EVT_HOST_TOOL_CALL {callId,name,argsJson,sessionId,timeoutSec}
+EVENT_HOST_TOOL_CALL {callId,name,argsJson,sessionId,timeoutSec}
 hosttool.respond {callId,ok,result}    → 回送结果 (服务端协程继续本轮)
 ```
 
@@ -529,7 +529,7 @@ hosttool.respond {callId,ok,result}    → 回送结果 (服务端协程继续�
 - 同名工具重复注册会先注销旧的再注册
 - 超过 `timeoutSec` 由服务端判定超时并让本轮继续 (工具结果记为失败), 不会永久挂住会话
 - 客户端断开时该客户端注册的嵌入方工具自动注销; `stop` / `destroy` 时未应答的调用统一
-  上报 `EVT_HOST_TOOL_CANCELED {callId, reason}`
+  上报 `EVENT_HOST_TOOL_CANCELED {callId, reason}`
 - 嵌入方程序工具在 `ToolRegistry` 里带 `HostTool` 包装, 调用时经 `callHostToolAsync`
   向注册该工具的客户端发 `host_tool_call` 并等应答
 
@@ -537,11 +537,11 @@ hosttool.respond {callId,ok,result}    → 回送结果 (服务端协程继续�
 
 本地路径唯一高频跨语言边界的是逐 token 的文本增量。`delta.set_batch(maxDelayMs)`
 把同一轮次同一流里的文本/思考 token 累积到窗口结束再发一条
-`EVT_DELTA_TEXT_BATCH {msgId, kind, text}`:
+`EVENT_DELTA_TEXT_BATCH {msgId, kind, text}`:
 
 ```
 delta.set_batch {maxDelayMs: 24}      → 打开合批 (建议 16~33ms)
-EVT_DELTA_TEXT_BATCH {kind,text} × N  → 嵌入方程序直接追加文本
+EVENT_DELTA_TEXT_BATCH {kind,text} × N  → 嵌入方程序直接追加文本
 delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
 ```
 
@@ -568,7 +568,7 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
   "delivery": "next-turn" }               // 可选; 空 = next-turn
 ```
 
-限额与拒绝 (与 wire 侧同一套约定; 超限是**同步失败** `AGENTXX_FFI_ERR_INVALID`,
+限额与拒绝 (与 wire 侧同一套约定; 超限是**同步失败** `AGENTXX_FFI_ERROR_INVALID`,
 `log` 写明是哪一项):
 
 | 项 | 上限 | 说明 |
@@ -589,7 +589,7 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
   (`empty_content` / `attachment_too_large` / `too_many_attachments` /
   `session_mismatch` / `server_stopped` / `bad_delivery` / `queue_cleared`)
 - 带附件的输入按 **next-turn 排队**(附件需要服务端加载编码, 只在轮次起始处理)
-- 模型能力: 先从 `model.list` / `EVT_MODEL_INFO` 的 `capabilities` 读到当前模型是否
+- 模型能力: 先从 `model.list` / `EVENT_MODEL_INFO` 的 `capabilities` 读到当前模型是否
   支持图片/音频/视频输入, 再决定是否给出附件入口; **服务端还会再检查一次**: 模型未声明
   的类型不会投给模型 (正文里补一行「[附件未传给模型] …」并保留文件名/路径)
 
@@ -599,12 +599,12 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
   需要顺序就 `await` 前一条应答再发下一条 —— 这是唯一可靠的顺序手段。
   `input.send` 的文本按提交顺序入队, 与应答到达顺序无关。
 - **超时**: 每条调用的初始时限 = `timeoutMs` (缺省用 op 表); 到点后 FFI 自己回一条
-  `code=-7 timeout` 应答并忘掉该 reqId, 之后到达的服务端应答被丢弃。超时**不撤回**
+  `code=-7 timeout` 应答并忘掉该 requestId, 之后到达的服务端应答被丢弃。超时**不撤回**
   已提交的操作 (输入仍会执行, 只是没人等它的结果)。
 - **取消**: `call_cancel` 只结束等待, 与超时同一条路径; 因此"先超时后取消"或
   "先取消后超时"都只会产生一条应答。
 - **收尾**: `stop` 期间仍未完成的调用由 FFI 统一以 `canceled` 收尾 (排在
-  `EVT_STOPPED` 之前), 因此 `EVT_STOPPED` 之后一定没有待完成的调用。
+  `EVENT_STOPPED` 之前), 因此 `EVENT_STOPPED` 之后一定没有待完成的调用。
 - **回调内调用**: 回调 (client io 线程) 里 `call` / `call_cancel` / `stop` /
   `drain_logs` 都是安全的 (没有任何跨线程等待); 但**不要**在回调里长时间阻塞,
   它挡着所有事件的分发。
@@ -651,8 +651,8 @@ TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界�
 | `agentxx_ffi_client_ui_set_route` | `slot` / `route` | `{slot,route}` (应答) | 页面背景插槽当前所在的路由 |
 | `agentxx_ffi_client_ui_registrations` | `slot` | `{slot,items[]}` (应答) | 一个插槽上的注册候选 (还没生成也能列出来) |
 
-后 6 个是**提交 + 应答**: 返回 `reqId`, 结果经 `EVT_RESULT` 回来 (op 名 `client_ui.*`,
-与 4.4 的同名 op 是同一份实现); 入参不合法时直接返回错误码 (不写 `out_req_id`, 也不发应答)。
+后 6 个是**提交 + 应答**: 返回 `requestId`, 结果经 `EVENT_RESULT` 回来 (op 名 `client_ui.*`,
+与 4.4 的同名 op 是同一份实现); 入参不合法时直接返回错误码 (不写 `out_request_id`, 也不发应答)。
 内容运行时只在主程序的 client io 线程上修改, 所以它们不能同步给结果。
 
 入参结构体 (其余入参是字符串视图, 与其它导出函数一致):
@@ -739,7 +739,7 @@ typedef struct AgentxxClientUiScopeUpdate {
 - 注册候选 (`_registrations` 的 `items[]`, 还没生成也能列出来):
   `{itemId, id, plugin, slot, title?, subtitle?, routes?, order, seq, minIntervalMs, inputs[], rev, error?}`
 
-`EVT_CLIENT_PLUGIN` 的 `kind`:
+`EVENT_CLIENT_PLUGIN` 的 `kind`:
 
 | kind | payload | 嵌入方程序做什么 |
 |------|---------|----------|
@@ -769,9 +769,9 @@ typedef struct AgentxxClientUiScopeUpdate {
   执行线程), `pending` 表示还没执行完, 没命中时 `reason` 说明原因 (`route_or_none` /
   `disabled` / `no_plugin` / `unknown_command` / `unknown_keybind`)
 - **入参校验** (启用插件后): 必填的 `id` / `name` / `keys` / `tool_call_id` 为空、枚举
-  越界、尺寸为负回 `AGENTXX_FFI_ERR_INVALID` (`action.name` 只在 CALL / ROUTE 时必填);
-  `args_json` / `value_json` 语法错回 `AGENTXX_FFI_ERR_JSON`, `args_json` 不是 JSON 对象回
-  `AGENTXX_FFI_ERR_INVALID`; 句柄已停止回 `AGENTXX_FFI_ERR_STATE`。嵌入方程序的拼接错误
+  越界、尺寸为负回 `AGENTXX_FFI_ERROR_INVALID` (`action.name` 只在 CALL / ROUTE 时必填);
+  `args_json` / `value_json` 语法错回 `AGENTXX_FFI_ERROR_JSON`, `args_json` 不是 JSON 对象回
+  `AGENTXX_FFI_ERROR_INVALID`; 句柄已停止回 `AGENTXX_FFI_ERROR_STATE`。嵌入方程序的拼接错误
   不会被当成"插件没内容"静默吞掉
 - **会话切换**: `session.switch` 后嵌入方程序应清本地内容缓存并重新 `snapshot`
 - **区域与可见性**: 面板切走时 `visible:0`, 让声明了 `pause_when_hidden` 的定时器暂停
@@ -800,13 +800,13 @@ final token = AgentxxCancelToken();
 final pending = client.call('session.compact', cancel: token);
 token.cancel();                                        // → AgentxxCanceledException
 
-await client.stop();                                   // 等 EVT_STOPPED
+await client.stop();                                   // 等 EVENT_STOPPED
 await client.dispose();                                // destroy + 释放回调
 ```
 
 其他语言按同样模式接入: 经 dlopen/dlsym (或平台等价物) 查找白名单符号, 注册
-`AgentxxFFICallbacks` 回调; 回调内立刻释放 payload (或把内容拷走), 再按 reqId 把
-`EVT_RESULT` 还原成各自的 Future/Promise。**同步等待原生调用返回结果是不可能的** ——
+`AgentxxFFICallbacks` 回调; 回调内立刻释放 payload (或把内容拷走), 再按 requestId 把
+`EVENT_RESULT` 还原成各自的 Future/Promise。**同步等待原生调用返回结果是不可能的** ——
 所有等待都在嵌入方程序自己的事件循环里完成。
 
 ## 6. 测试
@@ -830,16 +830,16 @@ await client.dispose();                                // destroy + 释放回调
   `["agent", "client"]`)，不写 = 未声明，两端都允许；只挂列出的那一端，
   生效端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 本配置声明的端
   (FFI 场景的 agent 端通常是 agent)
-- **调用表**: `CallRegistry` 记 `reqId → (op, 到期时刻)`; 超时靠**一个共享
+- **调用表**: `CallRegistry` 记 `requestId → (op, 到期时刻)`; 超时靠**一个共享
   `steady_timer`** + 按到期时刻排序的索引 (不是每调用一条定时器);
   `settle` 用 CAS 保证"恰好一条应答", 谁先到谁赢
 - **应答投递**: 已在 client io 线程 (服务端应答 / 超时 / 收尾) 就地发;
   其余线程 (`call_cancel` / 本地 op) `asio::post` 过去 —— 这样"取消/收尾产生的
-  应答排在 `EVT_STOPPED` 之前"不需要额外同步
-- **`input.send` 的 wire `reqId` 直接用 FFI 自己的 reqId**, 服务端回的 `reply`
+  应答排在 `EVENT_STOPPED` 之前"不需要额外同步
+- **`input.send` 的 wire `requestId` 直接用 FFI 自己的 requestId**, 服务端回的 `reply`
   (`data` 里有 `status` / `delivery` / `itemId` / `reason` / `detail`) 按它匹配,
   不需要第二张映射表
-- **HIL 输入描述**: `EVT_INTERRUPT_REQ` 的 `argJson` 为 `InterruptHandleArg`
+- **HIL 输入描述**: `EVENT_INTERRUPT_REQUEST` 的 `argJson` 为 `InterruptHandleArg`
   序列化 (`{name,arg,resultId,ui}`); `ui` 为必填的中断 UI 描述
   (schema 见 `agentxx/ui_desc/interrupt_ui.h`), 渲染指引见 4.7
 - **跨 CRT 堆**: 所有 `AgentxxString` 出参与事件 payload 均经 `agentxx_ffi_malloc`
@@ -868,8 +868,8 @@ await client.dispose();                                // destroy + 释放回调
 
 - 超时归调用方：`agentxx_ffi_call(..., timeoutMs <= 0)` = 不限，op 表的默认值只是默认；
   到点由 `CallRegistry` 产生一条 `timeout` 应答。
-- `agentxx_ffi_call_cancel(reqId)` 立刻以 `canceled` 收尾，晚到应答丢弃；`reqId` 不存在时返回 OK，该操作幂等。
-- 停机时先以 `canceled` 结算全部未完成请求，**然后**才发 `EVT_STOPPED`。
+- `agentxx_ffi_call_cancel(requestId)` 立刻以 `canceled` 收尾，晚到应答丢弃；`requestId` 不存在时返回 OK，该操作幂等。
+- 停机时先以 `canceled` 结算全部未完成请求，**然后**才发 `EVENT_STOPPED`。
 - 不变量：受理成功 ⇒ 恰好一条应答；不受理 ⇒ 不推应答；事件队列满要显式回 `busy`，不静默丢。
 
 ### 8.3 日志英文

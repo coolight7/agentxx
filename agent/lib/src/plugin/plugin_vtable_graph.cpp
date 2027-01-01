@@ -209,9 +209,9 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_set_graph_json(
 }
 
 
-static const AgentxxPluginGraphIface g_ifaceGraph = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginGraphIface),
+static const AgentxxPluginGraphInterface g_interfaceGraph = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginGraphInterface),
     /* register_node_type */ xx_register_node_type,
     /* unregister_node_type */ xx_unregister_node_type,
     /* get_graph_json */ xx_get_graph_json,
@@ -219,8 +219,8 @@ static const AgentxxPluginGraphIface g_ifaceGraph = {
     /* set_graph_json */ xx_set_graph_json,
 };
 
-const AgentxxPluginGraphIface* vtableGraphIface() {
-    return &g_ifaceGraph;
+const AgentxxPluginGraphInterface* vtableGraphInterface() {
+    return &g_interfaceGraph;
 }
 
 } // namespace plugin

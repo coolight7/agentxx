@@ -302,7 +302,7 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     // 委派请求不限制超时: 子代理可能长时间运行, 总线默认
                     // 30s 会截断长任务
                     batchResp = co_await ctx->bus
-                                    ->request<events::ReqSubagentBatch, events::RespSubagentBatch>(
+                                    ->request<events::RequestSubagentBatch, events::RespSubagentBatch>(
                                         events::Topic::Subagent,
                                         std::move(batchReq),
                                         std::chrono::milliseconds{0}
@@ -354,7 +354,7 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                             verify::CheckLevel::Low,
                             "session model open_interrupt",
                             sessionModel.open_interrupt(interruptReqId, interruptEpoch),
-                            "session=`{}` reqId={}",
+                            "session=`{}` requestId={}",
                             sessionId,
                             interruptReqId
                         );
@@ -365,7 +365,7 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                     auto resp = co_await
                         [&](
                         ) -> asio::awaitable<std::expected<events::RespInterrupt, std::string>> {
-                        auto req = events::ReqInterrupt{
+                        auto req = events::RequestInterrupt{
                             .agentName
                             = ctx->agentConfig ? ctx->agentConfig->agentName : std::string{},
                             .sessionId         = std::string{sessionId},
@@ -374,11 +374,11 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                             .handleName        = interruptArg.name,
                             .interruptArgsJson = interruptArg.toJson().dump(),
                             .resultId          = interruptArg.resultId,
-                            .reqId             = interruptReqId,
+                            .requestId             = interruptReqId,
                             .epoch             = interruptEpoch,
                         };
                         co_return co_await session->bus
-                            ->request<events::ReqInterrupt, events::RespInterrupt>(
+                            ->request<events::RequestInterrupt, events::RespInterrupt>(
                                 events::Topic::Interrupt,
                                 std::move(req),
                                 interruptTimeout
@@ -409,7 +409,7 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
                                 verify::CheckLevel::Low,
                                 "session model resolve_interrupt",
                                 resolveCode,
-                                "session=`{}` reqId={}",
+                                "session=`{}` requestId={}",
                                 sessionId,
                                 interruptReqId
                             );

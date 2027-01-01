@@ -131,7 +131,7 @@ inline bool inputStructValid(const T* value, std::string& err) {
 /// 句柄检查 (空指针 / 已销毁回 ERR_INVALID)
 inline int32_t checkHandle(AgentxxFFIAgent* a, AgentxxString* log) {
     if (a == nullptr || !a->impl) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "null handle", log);
     }
     return AGENTXX_FFI_OK;
 }
@@ -140,7 +140,7 @@ inline int32_t checkHandle(AgentxxFFIAgent* a, AgentxxString* log) {
 /// - 返回 0 = 可以继续; 非 0 = 已写好 log, 调用方直接返回
 inline int32_t clearOut(AgentxxString* out, AgentxxString* log) {
     if (out == nullptr) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "null out pointer", log);
     }
     out->data = nullptr;
     out->size = 0;
@@ -156,11 +156,11 @@ inline int32_t beginOutCall(AgentxxFFIAgent* a, AgentxxString* out, AgentxxStrin
     return checkHandle(a, log);
 }
 
-/// 提交式导出函数的统一开头: 清空 out_req_id
+/// 提交式导出函数的统一开头: 清空 out_request_id
 /// - 返回 0 = 可以继续; 非 0 = 已写好 log, 调用方直接返回
 inline int32_t beginRequestCall(uint64_t* outReqId, AgentxxString* log) {
     if (outReqId == nullptr) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out_req_id", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "null out_request_id", log);
     }
     *outReqId = 0;
     return AGENTXX_FFI_OK;

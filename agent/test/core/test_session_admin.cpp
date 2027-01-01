@@ -68,15 +68,15 @@ struct Fixture {
         return agent->agentContext->sessions->sessionStore;
     }
 
-    /// 发一条请求并等它的应答 (reqId 自动分配)
+    /// 发一条请求并等它的应答 (requestId 自动分配)
     template<typename Msg>
     asio::awaitable<std::optional<agentxx::agent::WireReply>> call(Msg msg) {
-        msg.reqId            = ep->nextReqId();
-        const uint64_t reqId = msg.reqId;
+        msg.requestId            = ep->nextReqId();
+        const uint64_t requestId = msg.requestId;
         ep->send(agentxx::agent::WireMessage{std::move(msg)});
         co_return co_await ep->waitFor<agentxx::agent::WireReply>(
-            [reqId](const agentxx::agent::WireReply& r) {
-                return r.reqId == reqId;
+            [requestId](const agentxx::agent::WireReply& r) {
+                return r.requestId == requestId;
             },
             3000
         );
@@ -413,7 +413,7 @@ asio::awaitable<void> test_rename_broadcast_to_other_clients() {
         return fx->ep->endpoint()->findSessionRuntime("root", "alpha") != nullptr;
     }));
 
-    // 发起方带 reqId: 收到带同一个 reqId 的应答
+    // 发起方带 requestId: 收到带同一个 requestId 的应答
     auto own = co_await fx->call(agentxx::agent::WireRenameSession{
         .agentId   = "root",
         .sessionId = "alpha",
@@ -426,7 +426,7 @@ asio::awaitable<void> test_rename_broadcast_to_other_clients() {
         XX_TEST_EXPECT_EQ(title.title, std::string{"多端同步会话"});
     }
 
-    // 另一条连接收到标题推送 (没有 reqId: 不是应答, 是会话级推送)
+    // 另一条连接收到标题推送 (没有 requestId: 不是应答, 是会话级推送)
     auto notice = co_await peer2->waitFor<agentxx::agent::WireSessionTitle>(
         [](const agentxx::agent::WireSessionTitle& t) {
             return t.sessionId == "alpha";

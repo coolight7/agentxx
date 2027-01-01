@@ -136,21 +136,21 @@ asio::awaitable<TestResult> run_plugin_tests() {
     // 两个成员都是异步操作约定 (受理即返回, 结果经完成回调): 测试里用阻塞形态,
     // 用例本来就在主程序 IO 线程上, 主程序内联完成, 不产生等待。
     try {
-        auto ifaceConfig = agentxx::plugin::queryInterface<PluginxxConfigIface>(
+        auto interfaceConfig = agentxx::plugin::queryInterface<PluginxxConfigInterface>(
             inst->hostView(),
-            PLUGINXX_IFACE_CONFIG
+            PLUGINXX_INTERFACE_CONFIG
         );
-        XX_TEST_EXPECT_TRUE(ifaceConfig != nullptr);
-        if (ifaceConfig) {
-            XX_TEST_EXPECT_EQ(ifaceConfig->version, PLUGINXX_IFACE_CONFIG_VERSION);
-            const auto caps   = agentxx::plugin::AgentIfaces::query(inst->hostView());
+        XX_TEST_EXPECT_TRUE(interfaceConfig != nullptr);
+        if (interfaceConfig) {
+            XX_TEST_EXPECT_EQ(interfaceConfig->version, PLUGINXX_INTERFACE_CONFIG_VERSION);
+            const auto caps   = agentxx::plugin::AgentInterfaces::query(inst->hostView());
             auto       langOf = [&]() {
                 return agentxx::test::tableOpWait(
                     inst->hostView(),
                     caps.cancel,
                     caps.scheduler,
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                        return ifaceConfig->get_language(inst->hostView(), cb, ud, err);
+                        return interfaceConfig->get_language(inst->hostView(), cb, ud, err);
                     }
                 );
             };
@@ -160,7 +160,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
                            caps.cancel,
                            caps.scheduler,
                            [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                               return ifaceConfig
+                               return interfaceConfig
                                    ->set_language(inst->hostView(), lang, cb, ud, err);
                            }
                 ).ok();
@@ -198,15 +198,15 @@ asio::awaitable<TestResult> run_plugin_tests() {
             return PluginxxStringView{s.data(), static_cast<uint64_t>(s.size())};
         };
 
-        auto ifaceSession = agentxx::plugin::queryInterface<AgentxxPluginSessionIface>(
+        auto interfaceSession = agentxx::plugin::queryInterface<AgentxxPluginSessionInterface>(
             inst->hostView(),
-            AGENTXX_PLUGIN_IFACE_AGENT_SESSION
+            AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION
         );
-        XX_TEST_EXPECT_TRUE(ifaceSession != nullptr);
-        if (ifaceSession) {
-            XX_TEST_EXPECT_EQ(ifaceSession->version, AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION);
-            XX_TEST_EXPECT_TRUE(ifaceSession->get_session_work_dir != nullptr);
-            XX_TEST_EXPECT_TRUE(ifaceSession->is_canceled != nullptr);
+        XX_TEST_EXPECT_TRUE(interfaceSession != nullptr);
+        if (interfaceSession) {
+            XX_TEST_EXPECT_EQ(interfaceSession->version, AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION_VERSION);
+            XX_TEST_EXPECT_TRUE(interfaceSession->get_session_work_dir != nullptr);
+            XX_TEST_EXPECT_TRUE(interfaceSession->is_canceled != nullptr);
 
             // 会话工作目录: 空 session_id = 默认会话工作目录 (经 AgentContext 解析)
             auto scopeRaw   = ref.raw();
@@ -214,16 +214,16 @@ asio::awaitable<TestResult> run_plugin_tests() {
             // 表成员是异步约定: 这里在测试线程上等结果 (测试线程不是主程序 IO 线程)
             auto workDirRes = agentxx::test::tableOpWait(
                 inst->hostView(),
-                agentxx::plugin::queryInterface<PluginxxCancelIface>(
+                agentxx::plugin::queryInterface<PluginxxCancelInterface>(
                     inst->hostView(),
-                    PLUGINXX_IFACE_CANCEL
+                    PLUGINXX_INTERFACE_CANCEL
                 ),
-                agentxx::plugin::queryInterface<PluginxxSchedulerIface>(
+                agentxx::plugin::queryInterface<PluginxxSchedulerInterface>(
                     inst->hostView(),
-                    PLUGINXX_IFACE_SCHEDULER
+                    PLUGINXX_INTERFACE_SCHEDULER
                 ),
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifaceSession->get_session_work_dir(
+                    return interfaceSession->get_session_work_dir(
                         inst->hostView(),
                         &scopeRaw,
                         &emptyKeySv,
@@ -247,21 +247,21 @@ asio::awaitable<TestResult> run_plugin_tests() {
             }
 
             // 追加成员 (v7): 会话临时目录 = 系统临时目录下的会话目录
-            XX_TEST_EXPECT_TRUE(ifaceSession->get_session_temp_dir != nullptr);
-            if (ifaceSession->get_session_temp_dir != nullptr) {
-                auto tempSidSv = makeSv("sess_plugin_iface");
+            XX_TEST_EXPECT_TRUE(interfaceSession->get_session_temp_dir != nullptr);
+            if (interfaceSession->get_session_temp_dir != nullptr) {
+                auto tempSidSv = makeSv("sess_plugin_interface");
                 auto tempDirRes = agentxx::test::tableOpWait(
                     inst->hostView(),
-                    agentxx::plugin::queryInterface<PluginxxCancelIface>(
+                    agentxx::plugin::queryInterface<PluginxxCancelInterface>(
                         inst->hostView(),
-                        PLUGINXX_IFACE_CANCEL
+                        PLUGINXX_INTERFACE_CANCEL
                     ),
-                    agentxx::plugin::queryInterface<PluginxxSchedulerIface>(
+                    agentxx::plugin::queryInterface<PluginxxSchedulerInterface>(
                         inst->hostView(),
-                        PLUGINXX_IFACE_SCHEDULER
+                        PLUGINXX_INTERFACE_SCHEDULER
                     ),
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                        return ifaceSession->get_session_temp_dir(
+                        return interfaceSession->get_session_temp_dir(
                             inst->hostView(),
                             &scopeRaw,
                             &tempSidSv,
@@ -275,25 +275,25 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 if (tempDirRes.ok()) {
                     XX_TEST_EXPECT_EQ(
                         std::string{tempDirRes.text()},
-                        agentxx::agent::AgentContext::sessionTempDir("sess_plugin_iface")
+                        agentxx::agent::AgentContext::sessionTempDir("sess_plugin_interface")
                     );
                 }
             }
 
             // 取消查询: 新会话未取消 = 0; 空引用按失败处理也是 0
             auto tidSv = makeSv("no_such_session");
-            XX_TEST_EXPECT_EQ(ifaceSession->is_canceled(inst->hostView(), &scopeRaw, &tidSv), 0);
-            XX_TEST_EXPECT_EQ(ifaceSession->is_canceled(inst->hostView(), nullptr, &tidSv), 0);
+            XX_TEST_EXPECT_EQ(interfaceSession->is_canceled(inst->hostView(), &scopeRaw, &tidSv), 0);
+            XX_TEST_EXPECT_EQ(interfaceSession->is_canceled(inst->hostView(), nullptr, &tidSv), 0);
         }
 
-        auto ifacePrompt = agentxx::plugin::queryInterface<AgentxxPluginPromptIface>(
+        auto interfacePrompt = agentxx::plugin::queryInterface<AgentxxPluginPromptInterface>(
             inst->hostView(),
-            AGENTXX_PLUGIN_IFACE_AGENT_PROMPT
+            AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT
         );
-        XX_TEST_EXPECT_TRUE(ifacePrompt != nullptr);
-        if (ifacePrompt) {
-            XX_TEST_EXPECT_EQ(ifacePrompt->version, AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_VERSION);
-            XX_TEST_EXPECT_TRUE(ifacePrompt->get_tool_prompt != nullptr);
+        XX_TEST_EXPECT_TRUE(interfacePrompt != nullptr);
+        if (interfacePrompt) {
+            XX_TEST_EXPECT_EQ(interfacePrompt->version, AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT_VERSION);
+            XX_TEST_EXPECT_TRUE(interfacePrompt->get_tool_prompt != nullptr);
             // 未配置的工具 → 完成回调给失败 (表成员是异步约定, 这里阻塞等结果)
             auto unknownSv = makeSv("no_such_tool");
             auto promptOp  = agentxx::test::tableOpWait(
@@ -301,7 +301,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 nullptr,
                 nullptr,
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifacePrompt->get_tool_prompt(inst->hostView(), &unknownSv, cb, ud, err);
+                    return interfacePrompt->get_tool_prompt(inst->hostView(), &unknownSv, cb, ud, err);
                 },
                 std::chrono::milliseconds{5000}
             );
@@ -2016,7 +2016,7 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_TRUE(inst30 != nullptr);
         if (inst30) {
             // 启用状态: publish 正常 (`pluginxx.broadcasts` 通用表)
-            const auto bc30 = agentxx::plugin::AgentIfaces::query(inst30->hostView()).broadcasts;
+            const auto bc30 = agentxx::plugin::AgentInterfaces::query(inst30->hostView()).broadcasts;
             XX_TEST_EXPECT_TRUE(bc30 != nullptr && bc30->publish_broadcast != nullptr);
             // 表成员是异步约定: 测试在主程序 IO 线程上, 用提交即返回的形态 (不需要等结果)
             agentxx::plugin::declarePluginBroadcastNoWait(
@@ -3704,15 +3704,15 @@ throw new Error("top-level rollback probe");
             );
 
             // 6. 非法声明被拒绝: 非本实例所有的工具 / 未知作用域取值
-            auto ifacePermission = agentxx::plugin::queryInterface<AgentxxPluginPermissionIface>(
+            auto interfacePermission = agentxx::plugin::queryInterface<AgentxxPluginPermissionInterface>(
                 fsInst->hostView(),
-                AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION
+                AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
             );
-            XX_TEST_EXPECT_TRUE(ifacePermission != nullptr);
-            if (ifacePermission) {
+            XX_TEST_EXPECT_TRUE(interfacePermission != nullptr);
+            if (interfacePermission) {
                 XX_TEST_EXPECT_EQ(
-                    ifacePermission->version,
-                    AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION
+                    interfacePermission->version,
+                    AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION
                 );
                 const auto permRef = scopeRefOf(*ctx->pluginManager);
                 auto       argSv   = agentxx::plugin::PluginStringView::fromCstr("path");
@@ -3730,7 +3730,7 @@ throw new Error("top-level rollback probe");
                         nullptr,
                         nullptr,
                         [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                            return ifacePermission->register_tool_permission(
+                            return interfacePermission->register_tool_permission(
                                 fsInst->hostView(),
                                 permRef.ptr(),
                                 &spec,
@@ -3906,14 +3906,14 @@ throw new Error("top-level rollback probe");
 
             // (5) C ABI: 批量路径查询 (三态; 不发起询问)
             {
-                auto ifacePermission
-                    = agentxx::plugin::queryInterface<AgentxxPluginPermissionIface>(
+                auto interfacePermission
+                    = agentxx::plugin::queryInterface<AgentxxPluginPermissionInterface>(
                         fsInst->hostView(),
-                        AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION
+                        AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
                     );
-                XX_TEST_EXPECT_TRUE(ifacePermission != nullptr);
-                if (ifacePermission) {
-                    XX_TEST_EXPECT_TRUE(ifacePermission->check_paths != nullptr);
+                XX_TEST_EXPECT_TRUE(interfacePermission != nullptr);
+                if (interfacePermission) {
+                    XX_TEST_EXPECT_TRUE(interfacePermission->check_paths != nullptr);
                     const std::vector<std::string> paths{
                         (root / "keep" / "ok.txt").generic_string(),
                         (root / "secret" / "hidden.txt").generic_string(),
@@ -3937,7 +3937,7 @@ throw new Error("top-level rollback probe");
                         nullptr,
                         nullptr,
                         [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                            return ifacePermission->check_paths(
+                            return interfacePermission->check_paths(
                                 fsInst->hostView(),
                                 pathRef.ptr(),
                                 &query,
@@ -3969,7 +3969,7 @@ throw new Error("top-level rollback probe");
                             nullptr,
                             nullptr,
                             [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                                return ifacePermission->check_paths(
+                                return interfacePermission->check_paths(
                                     fsInst->hostView(),
                                     pathRef.ptr(),
                                     &query,
@@ -4015,12 +4015,12 @@ throw new Error("top-level rollback probe");
                 }
             }
             {
-                auto ifacePermission
-                    = agentxx::plugin::queryInterface<AgentxxPluginPermissionIface>(
+                auto interfacePermission
+                    = agentxx::plugin::queryInterface<AgentxxPluginPermissionInterface>(
                         fsInst->hostView(),
-                        AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION
+                        AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
                     );
-                if (ifacePermission) {
+                if (interfacePermission) {
                     const std::vector<std::string>  paths{(root / "keep" / "ok.txt").string()};
                     std::vector<PluginxxStringView> views;
                     for (const auto& p : paths) {
@@ -4038,7 +4038,7 @@ throw new Error("top-level rollback probe");
                         nullptr,
                         nullptr,
                         [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                            return ifacePermission->check_paths(
+                            return interfacePermission->check_paths(
                                 fsInst->hostView(),
                                 pathRef.ptr(),
                                 &query,
@@ -4603,18 +4603,18 @@ throw new Error("top-level rollback probe");
         probe.attachHost(probeInst->hostView());
 
         // 1) 广播表可用
-        auto* bcIface = agentxx::plugin::queryInterface<PluginxxBroadcastsIface>(
+        auto* bcInterface = agentxx::plugin::queryInterface<PluginxxBroadcastsInterface>(
             probeInst->hostView(),
-            PLUGINXX_IFACE_BROADCASTS
+            PLUGINXX_INTERFACE_BROADCASTS
         );
-        XX_TEST_EXPECT_TRUE(bcIface != nullptr);
+        XX_TEST_EXPECT_TRUE(bcInterface != nullptr);
 
         // 2) round_start 值能经广播频道送达订阅者 (验证发布/订阅流程本身)
         std::atomic<int> hits{0};
         // 表成员是异步约定: 用例用 fixtures/table_op.h 的同步等待包一眼 (句柄经完成回调交回)
         auto* sub = agentxx::test::subscribeBroadcastWait(
             probeInst->hostView(),
-            bcIface,
+            bcInterface,
             nullptr,
             "agentxx.agent.round.start",
             [](const PluginxxStringView*, void* ud) {
@@ -4628,7 +4628,7 @@ throw new Error("top-level rollback probe");
         //    (create 事务里由 `onHostReady` 自动订阅; 这里直接订阅同一个处理器)
         auto* roundSub = agentxx::test::subscribeBroadcastWait(
             probeInst->hostView(),
-            bcIface,
+            bcInterface,
             nullptr,
             "agentxx.agent.round.start",
             &agentxx::plugin::PluginBase::onRoundStartEvent,

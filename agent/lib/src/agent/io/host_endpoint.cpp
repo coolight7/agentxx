@@ -45,8 +45,8 @@ constexpr size_t kMaxWatchPerConnection = 256;
 constexpr auto kUplinkWarnCooldown = std::chrono::seconds{30};
 
 /// 主程序约定事件 (host convention events)
-constexpr std::string_view kEvtClientAttached = agentxx::events::Topic::HostClientAttached;
-constexpr std::string_view kEvtServerPlugins  = agentxx::events::Topic::HostServerPlugins;
+constexpr std::string_view kEventClientAttached = agentxx::events::Topic::HostClientAttached;
+constexpr std::string_view kEventServerPlugins  = agentxx::events::Topic::HostServerPlugins;
 
 /// 线消息在 HostEndpoint 收包入口的分流级别
 /// - Host / Agent / Session 由 HostEndpoint 按表分发; Ignore 是客户端不该发的下行消息
@@ -276,8 +276,8 @@ void publishHostEvent(
 uint64_t wireReqIdOf(const WireMessage& msg) {
     return std::visit(
         [](const auto& m) -> uint64_t {
-            if constexpr (requires { m.reqId; }) {
-                return static_cast<uint64_t>(m.reqId);
+            if constexpr (requires { m.requestId; }) {
+                return static_cast<uint64_t>(m.requestId);
             } else {
                 return 0;
             }
@@ -290,15 +290,15 @@ uint64_t wireReqIdOf(const WireMessage& msg) {
 void replyServiceResult(
     HostEndpoint&                                host,
     const std::shared_ptr<AgentIOTransportBase>& sender,
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     ServiceResult                                result
 ) {
     if (result.ok) {
-        host.replyOk(sender, reqId, std::move(result.data));
+        host.replyOk(sender, requestId, std::move(result.data));
     } else {
         host.replyFail(
             sender,
-            reqId,
+            requestId,
             result.reason,
             std::move(result.error),
             std::move(result.data)
@@ -477,7 +477,7 @@ void AgentEndpoint::subscribeAgentEvents() {
     // 发布主程序约定事件 client_attached: 双端插件据此重发当前状态快照
     publishHostEvent(
         bus,
-        kEvtClientAttached,
+        kEventClientAttached,
         fmt::format(R"_({{"agentId":"{}"}})_", agentId_)
     );
 }
@@ -569,7 +569,7 @@ asio::awaitable<ServiceResult> AgentEndpoint::listSessions(
 void AgentEndpoint::handleListSessions(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireListSessions&                      req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
@@ -578,10 +578,10 @@ void AgentEndpoint::handleListSessions(
     auto self = shared_from_this();
     asio::co_spawn(
         ep->executor(),
-        [self, req, reqId, sender, ep]() -> asio::awaitable<void> {
+        [self, req, requestId, sender, ep]() -> asio::awaitable<void> {
             auto result
                 = co_await self->listSessions(req.keyword, req.beforeMs, req.beforeId, req.limit, req.kinds);
-            replyServiceResult(*ep, sender, reqId, std::move(result));
+            replyServiceResult(*ep, sender, requestId, std::move(result));
             co_return;
         },
         asio::detached
@@ -647,13 +647,13 @@ ServiceResult AgentEndpoint::renameSession(
 void AgentEndpoint::handleRenameSession(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireRenameSession&                     req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
-    replyServiceResult(*ep, sender, reqId, renameSession(req.sessionId, req.title));
+    replyServiceResult(*ep, sender, requestId, renameSession(req.sessionId, req.title));
 }
 
 ServiceResult AgentEndpoint::addModel(const ModelConfig& mc, const std::string& sessionId) {
@@ -662,7 +662,7 @@ ServiceResult AgentEndpoint::addModel(const ModelConfig& mc, const std::string& 
 void AgentEndpoint::handleModelAdd(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireModelAdd&                          req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
@@ -671,7 +671,7 @@ void AgentEndpoint::handleModelAdd(
     replyServiceResult(
         *ep,
         sender,
-        reqId,
+        requestId,
         addModel(io::modelConfigOfModelAdd(req), req.sessionId)
     );
 }
@@ -682,13 +682,13 @@ ServiceResult AgentEndpoint::removeModel(const std::string& name, const std::str
 void AgentEndpoint::handleModelRemove(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireModelRemove&                       req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
-    replyServiceResult(*ep, sender, reqId, removeModel(req.name, req.sessionId));
+    replyServiceResult(*ep, sender, requestId, removeModel(req.name, req.sessionId));
 }
 
 ServiceResult AgentEndpoint::setFullAuthorized(bool fullAuth) {
@@ -697,34 +697,34 @@ ServiceResult AgentEndpoint::setFullAuthorized(bool fullAuth) {
 void AgentEndpoint::handlePermissionSet(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WirePermissionSet&                     req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
-    replyServiceResult(*ep, sender, reqId, setFullAuthorized(req.fullAuth));
+    replyServiceResult(*ep, sender, requestId, setFullAuthorized(req.fullAuth));
     // 状态变更事件也会广播 (含本根的其他连接), 这里只保证发起方先拿到应答
 }
 
 void AgentEndpoint::handleHostToolRegister(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireHostToolRegister&                  req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
-    hostTools_.handleRegister(sender, req, reqId);
+    hostTools_.handleRegister(sender, req, requestId);
 }
 void AgentEndpoint::handleHostToolUnregister(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireHostToolUnregister&                req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
-    hostTools_.handleUnregister(sender, req, reqId);
+    hostTools_.handleUnregister(sender, req, requestId);
 }
 void AgentEndpoint::handleGetAppendComponentInfo(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireGetAppendComponentInfo&            /*req*/,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
@@ -732,14 +732,14 @@ void AgentEndpoint::handleGetAppendComponentInfo(
     }
     auto a = agent();
     if (!a) {
-        ep->replyFail(sender, reqId, WireReplyReason::InvalidState, "agent is not available");
+        ep->replyFail(sender, requestId, WireReplyReason::InvalidState, "agent is not available");
         return;
     }
     std::vector<AppendComponentNotification> notifications;
     a->collectAppendComponentInfo(notifications);
     ep->replyOk(
         sender,
-        reqId,
+        requestId,
         io::replyDataAppendComponentsToJson(
             WireDataAppendComponents{.notifications = std::move(notifications)}
         )
@@ -749,7 +749,7 @@ void AgentEndpoint::handleGetAppendComponentInfo(
 void AgentEndpoint::handlePluginDataUp(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WirePluginDataUp&                      req,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     auto ep = endpoint_.lock();
     if (!ep) {
@@ -765,7 +765,7 @@ void AgentEndpoint::handlePluginDataUp(
         );
         ep->replyFail(
             sender,
-            reqId,
+            requestId,
             WireReplyReason::InvalidArgs,
             fmt::format("topic `{}` must be `agentxx.client.*` ({})", req.topic, topicErr)
         );
@@ -776,7 +776,7 @@ void AgentEndpoint::handlePluginDataUp(
         XX_LOGW("[agent_endpoint] plugin_data_up dropped (no agent bus): {}", req.topic);
         ep->replyFail(
             sender,
-            reqId,
+            requestId,
             WireReplyReason::InvalidState,
             "agent bus is not available"
         );
@@ -808,7 +808,7 @@ void AgentEndpoint::handlePluginDataUp(
     auto data  = req.data;
     asio::co_spawn(
         bus->executor(),
-        [bus, topic, data, reqId, sender, ep]() -> asio::awaitable<void> {
+        [bus, topic, data, requestId, sender, ep]() -> asio::awaitable<void> {
             bool        ok = false;
             std::string errmsg;
             co_await agentxx::util::catchErrorAsync(
@@ -827,11 +827,11 @@ void AgentEndpoint::handlePluginDataUp(
                     co_return;
                 }
             );
-            asio::post(ep->executor(), [ep, sender, reqId, ok, errmsg] {
+            asio::post(ep->executor(), [ep, sender, requestId, ok, errmsg] {
                 if (ok) {
-                    ep->replyOk(sender, reqId, utilxx_base::Json::object());
+                    ep->replyOk(sender, requestId, utilxx_base::Json::object());
                 } else {
-                    ep->replyFail(sender, reqId, WireReplyReason::Internal, errmsg);
+                    ep->replyFail(sender, requestId, WireReplyReason::Internal, errmsg);
                 }
             });
         },
@@ -842,7 +842,7 @@ void AgentEndpoint::handlePluginDataUp(
 void AgentEndpoint::routeSessionMessage(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     WireMessage                                  msg,
-    uint64_t                                     reqId
+    uint64_t                                     requestId
 ) {
     std::visit(
         [&](auto&& m) {
@@ -856,7 +856,7 @@ void AgentEndpoint::routeSessionMessage(
                     if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
                             sender,
-                            reqId,
+                            requestId,
                             WireReplyReason::InvalidArgs,
                             "sessionId is required"
                         );
@@ -868,7 +868,7 @@ void AgentEndpoint::routeSessionMessage(
                     if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
                             sender,
-                            reqId,
+                            requestId,
                             WireReplyReason::InvalidState,
                             "session runtime is not available"
                         );
@@ -876,30 +876,30 @@ void AgentEndpoint::routeSessionMessage(
                     return;
                 }
                 if constexpr (std::is_same_v<T, WireUserInput>) {
-                    runtime->handleUserInput(sender, std::move(m), reqId);
+                    runtime->handleUserInput(sender, std::move(m), requestId);
                 } else if constexpr (std::is_same_v<T, WireCancel>) {
-                    runtime->handleCancel(sender, reqId);
+                    runtime->handleCancel(sender, requestId);
                 } else if constexpr (std::is_same_v<T, WireSelectModel>) {
-                    runtime->handleSelectModel(sender, m, reqId);
+                    runtime->handleSelectModel(sender, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireInterruptAndRunNext>) {
-                    runtime->handleInterruptAndRunNext(sender, reqId);
+                    runtime->handleInterruptAndRunNext(sender, requestId);
                 } else if constexpr (std::is_same_v<T, WireClearMessageQueue>) {
-                    runtime->handleClearMessageQueue(sender, reqId);
+                    runtime->handleClearMessageQueue(sender, requestId);
                 } else if constexpr (std::is_same_v<T, WireRemoveQueueItem>) {
-                    runtime->handleRemoveQueueItem(sender, m, reqId);
+                    runtime->handleRemoveQueueItem(sender, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireGetContext>) {
-                    runtime->handleGetContext(sender, m, reqId);
+                    runtime->handleGetContext(sender, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireCompactContext>) {
-                    runtime->handleCompactContext(sender, m, reqId);
+                    runtime->handleCompactContext(sender, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireGetViewMessages>) {
-                    runtime->handleGetViewMessages(sender, m, reqId);
+                    runtime->handleGetViewMessages(sender, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireListDir>) {
-                    runtime->handleListDir(sender, m, reqId);
+                    runtime->handleListDir(sender, m, requestId);
                 } else {
                     if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
                             sender,
-                            reqId,
+                            requestId,
                             WireReplyReason::Unsupported,
                             "unsupported session message"
                         );
@@ -1169,19 +1169,19 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
 }
 void HostEndpoint::replyOk(
     const std::shared_ptr<AgentIOTransportBase>& transport,
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     utilxx_base::Json                            data
 ) {
-    fanout_.replyOk(transport, reqId, std::move(data));
+    fanout_.replyOk(transport, requestId, std::move(data));
 }
 void HostEndpoint::replyFail(
     const std::shared_ptr<AgentIOTransportBase>& transport,
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     std::string_view                             reason,
     std::string                                  error,
     utilxx_base::Json                            data
 ) {
-    fanout_.replyFail(transport, reqId, reason, std::move(error), std::move(data));
+    fanout_.replyFail(transport, requestId, reason, std::move(error), std::move(data));
 }
 bool HostEndpoint::publishSession(
     const std::string& agentId,
@@ -1342,9 +1342,9 @@ void HostEndpoint::onConnectionMessage(
     // 握手完成前只接受 hello
     if (!handshaken && !std::holds_alternative<WireHello>(msg)) {
         XX_LOGW("[host_endpoint] reject business message before handshake");
-        const uint64_t reqId = wireReqIdOf(msg);
-        if (reqId != 0) {
-            replyFail(transport, reqId, WireReplyReason::InvalidState, "handshake not completed");
+        const uint64_t requestId = wireReqIdOf(msg);
+        if (requestId != 0) {
+            replyFail(transport, requestId, WireReplyReason::InvalidState, "handshake not completed");
         }
         sendConnectionError(
             transport,
@@ -1381,37 +1381,37 @@ void HostEndpoint::onConnectionMessage(
                 || WireRouteOf<T>::value == WireRoute::Session
             ) {
                 const std::string agentId = m.agentId;
-                const uint64_t    reqId   = m.reqId;
+                const uint64_t    requestId   = m.requestId;
                 auto              ep      = agentId.empty() ? nullptr : findAgentEndpoint(agentId);
                 if (!ep) {
                     replyFail(
                         transport,
-                        reqId,
+                        requestId,
                         WireReplyReason::AgentNotFound,
                         fmt::format("agent '{}' is not mounted", agentId)
                     );
                     return;
                 }
                 if constexpr (WireRouteOf<T>::value == WireRoute::Session) {
-                    ep->routeSessionMessage(transport, WireMessage{std::forward<T>(m)}, reqId);
+                    ep->routeSessionMessage(transport, WireMessage{std::forward<T>(m)}, requestId);
                 } else if constexpr (std::is_same_v<T, WireListSessions>) {
-                    ep->handleListSessions(transport, m, reqId);
+                    ep->handleListSessions(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireRenameSession>) {
-                    ep->handleRenameSession(transport, m, reqId);
+                    ep->handleRenameSession(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireModelAdd>) {
-                    ep->handleModelAdd(transport, m, reqId);
+                    ep->handleModelAdd(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireModelRemove>) {
-                    ep->handleModelRemove(transport, m, reqId);
+                    ep->handleModelRemove(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WirePermissionSet>) {
-                    ep->handlePermissionSet(transport, m, reqId);
+                    ep->handlePermissionSet(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireHostToolRegister>) {
-                    ep->handleHostToolRegister(transport, m, reqId);
+                    ep->handleHostToolRegister(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireHostToolUnregister>) {
-                    ep->handleHostToolUnregister(transport, m, reqId);
+                    ep->handleHostToolUnregister(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WireGetAppendComponentInfo>) {
-                    ep->handleGetAppendComponentInfo(transport, m, reqId);
+                    ep->handleGetAppendComponentInfo(transport, m, requestId);
                 } else if constexpr (std::is_same_v<T, WirePluginDataUp>) {
-                    ep->handlePluginDataUp(transport, m, reqId);
+                    ep->handlePluginDataUp(transport, m, requestId);
                 }
             } else {
                 // 客户端不该发的下行消息: 记日志丢弃
@@ -1488,10 +1488,10 @@ void HostEndpoint::handleHello(
             }
             publishHostEvent(
                 bus,
-                kEvtServerPlugins,
+                kEventServerPlugins,
                 utilxx_base::Json{{"plugins", pluginInfos}}.dump()
             );
-            publishHostEvent(bus, kEvtClientAttached, utilxx_base::Json::object().dump());
+            publishHostEvent(bus, kEventClientAttached, utilxx_base::Json::object().dump());
         }
     }
 }
@@ -1524,7 +1524,7 @@ void HostEndpoint::handleSessionFocus(
     if (req.agentId.empty() || req.sessionId.empty()) {
         replyFail(
             transport,
-            req.reqId,
+            req.requestId,
             WireReplyReason::InvalidArgs,
             "session_focus requires agentId and sessionId"
         );
@@ -1534,7 +1534,7 @@ void HostEndpoint::handleSessionFocus(
     if (!ep) {
         replyFail(
             transport,
-            req.reqId,
+            req.requestId,
             WireReplyReason::AgentNotFound,
             fmt::format("agent '{}' is not mounted", req.agentId)
         );
@@ -1545,7 +1545,7 @@ void HostEndpoint::handleSessionFocus(
 
     auto runtime = ep->getOrCreateSession(req.sessionId);
     if (!runtime) {
-        replyFail(transport, req.reqId, WireReplyReason::InvalidState, "session is not available");
+        replyFail(transport, req.requestId, WireReplyReason::InvalidState, "session is not available");
         return;
     }
     // 先回应答 (带 workDir 与标题), 再推该会话的状态
@@ -1554,7 +1554,7 @@ void HostEndpoint::handleSessionFocus(
     if (auto a = ep->agent(); a && a->agentContext) {
         data.workDir = a->agentContext->getSessionWorkDir(req.sessionId);
     }
-    replyOk(transport, req.reqId, io::replyDataFocusToJson(data));
+    replyOk(transport, req.requestId, io::replyDataFocusToJson(data));
     // 推状态前先等会话对象加载完: 展示历史还在从会话库读, 没读完就推会把空会话
     // 当成结果 (新建会话时本来就是空的, 照样回一份空同步让客户端清掉上一条会话)
     asio::co_spawn(
@@ -1579,13 +1579,13 @@ void HostEndpoint::handleSessionUnfocus(
     const WireSessionUnfocus&                    req
 ) {
     unfocusSession(transport, req.agentId, req.sessionId);
-    replyOk(transport, req.reqId);
+    replyOk(transport, req.requestId);
 }
 
 void HostEndpoint::handleHostToolReply(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const WireReply&                             reply
-) {    auto it = pendingHostToolAgent_.find(static_cast<int64_t>(reply.reqId));
+) {    auto it = pendingHostToolAgent_.find(static_cast<int64_t>(reply.requestId));
     if (it == pendingHostToolAgent_.end()) {
         return;
     }
@@ -1604,7 +1604,7 @@ void HostEndpoint::handleInterruptResponse(
 ) {
     auto host = host_.lock();
     if (!host) {
-        replyFail(transport, req.reqId, WireReplyReason::Internal, "agent host is gone");
+        replyFail(transport, req.requestId, WireReplyReason::Internal, "agent host is gone");
         return;
     }
     // 客户端发值对象 (控件 id → 值); 旧形态 {"values": {...}} 也展开成值对象
@@ -1625,7 +1625,7 @@ void HostEndpoint::handleInterruptResponse(
             req.canceled,
             &status
         )) {
-        replyOk(transport, req.reqId);
+        replyOk(transport, req.requestId);
         return;
     }
     // 已处理 / 已失效 / 不存在: 失败应答带上当前状态与最新全量列表
@@ -1634,7 +1634,7 @@ void HostEndpoint::handleInterruptResponse(
     data["pending"]        = io::toJson(host->interrupts().listMessage());
     replyFail(
         transport,
-        req.reqId,
+        req.requestId,
         WireReplyReason::InterruptNotFound,
         fmt::format(
             "interrupt #{} is {} (already handled or no longer pending)",
@@ -1650,15 +1650,15 @@ void HostEndpoint::handleInterruptResponse(
 // ---------------------------------------------------------------------------
 
 
-void HostEndpoint::submitLocalMessage(WireMessage msg, uint64_t reqId) {
+void HostEndpoint::submitLocalMessage(WireMessage msg, uint64_t requestId) {
     // 会话运行时只在容器 io 线程上访问: 调用方在其它线程时先投递过去，
     // 已在 io 线程上时当场执行
     if (ioCtx_ && !ioCtx_->get_executor().running_in_this_thread()) {
         auto self = shared_from_this();
         asio::post(
             ioCtx_->get_executor(),
-            [self, msg = std::move(msg), reqId]() mutable {
-                self->submitLocalMessage(std::move(msg), reqId);
+            [self, msg = std::move(msg), requestId]() mutable {
+                self->submitLocalMessage(std::move(msg), requestId);
             }
         );
         return;
@@ -1685,7 +1685,7 @@ void HostEndpoint::submitLocalMessage(WireMessage msg, uint64_t reqId) {
     if (!ep) {
         return;
     }
-    ep->routeSessionMessage(nullptr, std::move(msg), reqId);
+    ep->routeSessionMessage(nullptr, std::move(msg), requestId);
 }
 
 void HostEndpoint::shutdownSessions() {

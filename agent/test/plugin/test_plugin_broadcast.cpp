@@ -113,7 +113,7 @@ PluginxxScopeRef agentRefOf(const BroadcastFixture& f) {
 }
 
 /// 取插件侧看到的广播表
-const PluginxxBroadcastsIface* broadcastTableOf(PluginInstance* inst) {
+const PluginxxBroadcastsInterface* broadcastTableOf(PluginInstance* inst) {
     if (nullptr == inst) {
         return nullptr;
     }
@@ -121,9 +121,9 @@ const PluginxxBroadcastsIface* broadcastTableOf(PluginInstance* inst) {
     if (nullptr == host) {
         return nullptr;
     }
-    return agentxx::plugin::queryInterface<PluginxxBroadcastsIface>(
+    return agentxx::plugin::queryInterface<PluginxxBroadcastsInterface>(
         host,
-        PLUGINXX_IFACE_BROADCASTS
+        PLUGINXX_INTERFACE_BROADCASTS
     );
 }
 
@@ -136,11 +136,11 @@ const PluginxxBroadcastsIface* broadcastTableOf(PluginInstance* inst) {
 template<typename Fn>
 pluginxx::detail::TableOpResult broadcastOp(PluginInstance* inst, Fn&& start) {
     const auto* host   = inst->hostView();
-    const auto  ifaces = agentxx::plugin::AgentIfaces::query(host);
+    const auto  interfaces = agentxx::plugin::AgentInterfaces::query(host);
     return agentxx::test::tableOpWait(
         host,
-        ifaces.cancel,
-        ifaces.scheduler,
+        interfaces.cancel,
+        interfaces.scheduler,
         std::forward<Fn>(start)
     );
 }

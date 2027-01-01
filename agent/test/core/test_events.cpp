@@ -55,7 +55,7 @@ void test_events_structs_defaultconstruct() {
         XX_TEST_EXPECT_TRUE(e.toolName == "fs_read" && e.toolCallId == "call_1");
     }
     {
-        ReqPermission r{};
+        RequestPermission r{};
         r.category = "filesystem_read";
         r.target   = "/etc";
         RespPermission resp{};
@@ -63,7 +63,7 @@ void test_events_structs_defaultconstruct() {
         XX_TEST_EXPECT_TRUE(resp.decision == RespPermission::Decision::Allow);
     }
     {
-        ReqSubagentBatch r{};
+        RequestSubagentBatch r{};
         r.tasks.push_back(SubagentBatchItem{});
         r.tasks[0].agentType = "research";
         r.tasks[0].message      = "find foo";

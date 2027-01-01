@@ -6,10 +6,10 @@ namespace agentxx {
 namespace agent {
 
 void InterruptBroker::addCompactAck(
-    uint64_t                                     reqId,
+    uint64_t                                     requestId,
     const std::shared_ptr<AgentIOTransportBase>& sender
 ) {
-    pendingCompactAcks_.push_back(PendingCompactAck{reqId, sender});
+    pendingCompactAcks_.push_back(PendingCompactAck{requestId, sender});
 }
 
 std::optional<InterruptBroker::PendingCompactAck> InterruptBroker::popCompactAck() {
@@ -21,12 +21,12 @@ std::optional<InterruptBroker::PendingCompactAck> InterruptBroker::popCompactAck
     return front;
 }
 
-std::optional<InterruptBroker::PendingCompactAck> InterruptBroker::takeCompactAck(uint64_t reqId) {
+std::optional<InterruptBroker::PendingCompactAck> InterruptBroker::takeCompactAck(uint64_t requestId) {
     auto it = std::find_if(
         pendingCompactAcks_.begin(),
         pendingCompactAcks_.end(),
-        [reqId](const PendingCompactAck& ack) {
-            return ack.reqId == reqId;
+        [requestId](const PendingCompactAck& ack) {
+            return ack.requestId == requestId;
         }
     );
     if (it == pendingCompactAcks_.end()) {

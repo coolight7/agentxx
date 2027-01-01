@@ -23,7 +23,7 @@ using agentxx::test::findPluginDir;
 #include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/api/agentxx_point_ids.h"
-#include "agentxx/plugin/api/plugin_iface_meta.h"
+#include "agentxx/plugin/api/plugin_interface_meta.h"
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -289,8 +289,8 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
     // ================= 4. 功能埋点实现行只对登记它的 agent 生效 =================
     {
         const PluginxxHost* hostView = inst->hostView();
-        const auto*         caps     = static_cast<const PluginxxCapabilitiesIface*>(
-            queryTable(hostView, PLUGINXX_IFACE_CAPABILITIES)
+        const auto*         caps     = static_cast<const PluginxxCapabilitiesInterface*>(
+            queryTable(hostView, PLUGINXX_INTERFACE_CAPABILITIES)
         );
         XX_TEST_EXPECT_TRUE(caps != nullptr);
         if (caps != nullptr && caps->register_capability != nullptr
@@ -303,10 +303,10 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             spec.version     = PLUGINXX_API_VERSION;
             spec.struct_size = sizeof(PluginxxCapabilitySpec);
             spec.id          = pointId;
-            spec.impls       = PLUGINXX_CAPABILITY_IMPLS_MANY;
+            spec.impls       = PLUGINXX_CAPABILITY_IMPLEMENTATIONS_MANY;
             spec.merge       = PLUGINXX_CAPABILITY_MERGE_FIRST;
-            spec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPL;
-            spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPL;
+            spec.phases      = PLUGINXX_CAPABILITY_PHASE_MASK_IMPLEMENTATION;
+            spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPLEMENTATION;
             spec.run_start   = &probePointImpl;
             spec.user_data   = nullptr;
 
@@ -315,11 +315,11 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             auto refA = scopeRefOf("agent_a", seqA);
             const auto regOp = agentxx::test::tableOpWait(
                 hostView,
-                static_cast<const PluginxxCancelIface*>(
-                    queryTable(hostView, PLUGINXX_IFACE_CANCEL)
+                static_cast<const PluginxxCancelInterface*>(
+                    queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
                 ),
-                static_cast<const PluginxxSchedulerIface*>(
-                    queryTable(hostView, PLUGINXX_IFACE_SCHEDULER)
+                static_cast<const PluginxxSchedulerInterface*>(
+                    queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
                 ),
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                     return caps->register_capability(hostView, &refA, &spec, cb, ud, err);
@@ -338,11 +338,11 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             // 收尾: 注销后 A 上也拿不到结果 (证明上面拿到的结果确实来自这行)
             const auto unregOp = agentxx::test::tableOpWait(
                 hostView,
-                static_cast<const PluginxxCancelIface*>(
-                    queryTable(hostView, PLUGINXX_IFACE_CANCEL)
+                static_cast<const PluginxxCancelInterface*>(
+                    queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
                 ),
-                static_cast<const PluginxxSchedulerIface*>(
-                    queryTable(hostView, PLUGINXX_IFACE_SCHEDULER)
+                static_cast<const PluginxxSchedulerInterface*>(
+                    queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
                 ),
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                     return caps->unregister_capability(hostView, &pointId, nullptr, cb, ud, err);
@@ -439,8 +439,8 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
     {
         const PluginxxHost* hostView = inst->hostView();
         XX_TEST_EXPECT_TRUE(hostView != nullptr);
-        const auto* tools = static_cast<const AgentxxPluginToolsIface*>(
-            queryTable(hostView, AGENTXX_PLUGIN_IFACE_AGENT_TOOLS)
+        const auto* tools = static_cast<const AgentxxPluginToolsInterface*>(
+            queryTable(hostView, AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS)
         );
         XX_TEST_EXPECT_TRUE(tools != nullptr);
         if (tools != nullptr && tools->register_tool != nullptr) {
@@ -453,11 +453,11 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
 
             // 表成员是异步约定: 测试要在同一个栈上断言结果, 用阻塞形态等完成
             // (调用线程就是主程序 IO 线程时是内联完成, 不会真等)
-            const auto* cancelTbl = static_cast<const PluginxxCancelIface*>(
-                queryTable(hostView, PLUGINXX_IFACE_CANCEL)
+            const auto* cancelTbl = static_cast<const PluginxxCancelInterface*>(
+                queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
             );
-            const auto* schedTbl = static_cast<const PluginxxSchedulerIface*>(
-                queryTable(hostView, PLUGINXX_IFACE_SCHEDULER)
+            const auto* schedTbl = static_cast<const PluginxxSchedulerInterface*>(
+                queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
             );
             auto probeName = agentxx::plugin::PluginStringView::fromCstr("host_mount_probe");
             auto registerSync = [&](const PluginxxScopeRef* ref) {
@@ -529,28 +529,28 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
         XX_TEST_EXPECT_TRUE(PLUGINXX_API_VERSION >= 2); ///< 全局约定: 旧插件在加载期被拒
         XX_TEST_EXPECT_TRUE(PLUGINXX_MIN_API_VERSION >= 2);
 
-        AgentxxPluginToolsIface probe{};
+        AgentxxPluginToolsInterface probe{};
         probe.version     = 1;
-        probe.struct_size = sizeof(AgentxxPluginToolsIface);
+        probe.struct_size = sizeof(AgentxxPluginToolsInterface);
         XX_TEST_EXPECT_TRUE(
-            pluginxx::validateInterface<AgentxxPluginToolsIface>(&probe) == nullptr
+            pluginxx::validateInterface<AgentxxPluginToolsInterface>(&probe) == nullptr
         );
-        probe.version = AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION;
+        probe.version = AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION;
         XX_TEST_EXPECT_TRUE(
-            pluginxx::validateInterface<AgentxxPluginToolsIface>(&probe) != nullptr
+            pluginxx::validateInterface<AgentxxPluginToolsInterface>(&probe) != nullptr
         );
         // 基线字节数不足同样被拒
-        probe.struct_size = AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_BASELINE_SIZE - 1;
+        probe.struct_size = AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_BASELINE_SIZE - 1;
         XX_TEST_EXPECT_TRUE(
-            pluginxx::validateInterface<AgentxxPluginToolsIface>(&probe) == nullptr
+            pluginxx::validateInterface<AgentxxPluginToolsInterface>(&probe) == nullptr
         );
     }
 
     // ================= 14b. agent 类型模板登记 (agentxx.agent.agent_type) =================
     {
         const PluginxxHost* hostView = inst->hostView();
-        const auto*         typeTbl  = static_cast<const AgentxxPluginAgentTypeIface*>(
-            queryTable(hostView, AGENTXX_PLUGIN_IFACE_AGENT_TYPE)
+        const auto*         typeTbl  = static_cast<const AgentxxPluginAgentTypeInterface*>(
+            queryTable(hostView, AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE)
         );
         XX_TEST_EXPECT_TRUE(typeTbl != nullptr);
         XX_TEST_EXPECT_TRUE(
@@ -561,11 +561,11 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
         if (typeTbl != nullptr && typeTbl->register_agent_type != nullptr
             && typeTbl->unregister_agent_type != nullptr && agentA->agentTypes != nullptr
             && agentA->pluginMount != nullptr) {
-            const auto* cancelTbl = static_cast<const PluginxxCancelIface*>(
-                queryTable(hostView, PLUGINXX_IFACE_CANCEL)
+            const auto* cancelTbl = static_cast<const PluginxxCancelInterface*>(
+                queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
             );
-            const auto* schedTbl = static_cast<const PluginxxSchedulerIface*>(
-                queryTable(hostView, PLUGINXX_IFACE_SCHEDULER)
+            const auto* schedTbl = static_cast<const PluginxxSchedulerInterface*>(
+                queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
             );
             const auto ref = scopeRefOf("agent_a", agentA->pluginMount->mountSeq());
             auto       registerSync = [&](std::string_view name,
@@ -644,26 +644,26 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
         XX_TEST_EXPECT_EQ(plugin::PluginManager::kInterfaceTableCount, size_t{20});
         const PluginxxHost* hostView = inst->hostView();
         const char*         iids[]   = {
-            PLUGINXX_IFACE_LOG,
-            PLUGINXX_IFACE_JSON,
-            PLUGINXX_IFACE_CONFIG,
-            PLUGINXX_IFACE_PLUGINS,
-            PLUGINXX_IFACE_BROADCASTS,
-            PLUGINXX_IFACE_SCHEDULER,
-            PLUGINXX_IFACE_TASKS,
-            PLUGINXX_IFACE_CANCEL,
-            PLUGINXX_IFACE_CAPABILITIES,
-            AGENTXX_PLUGIN_IFACE_AGENT_TOOLS,
-            AGENTXX_PLUGIN_IFACE_AGENT_CONTROL,
-            AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION,
-            AGENTXX_PLUGIN_IFACE_AGENT_SESSION,
-            AGENTXX_PLUGIN_IFACE_AGENT_MODEL,
-            AGENTXX_PLUGIN_IFACE_AGENT_PROMPT,
-            AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES,
-            AGENTXX_PLUGIN_IFACE_AGENT_GRAPH,
-            AGENTXX_PLUGIN_IFACE_AGENT_TYPE,
-            AGENTXX_PLUGIN_IFACE_AGENT_MOUNT,
-            AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME,
+            PLUGINXX_INTERFACE_LOG,
+            PLUGINXX_INTERFACE_JSON,
+            PLUGINXX_INTERFACE_CONFIG,
+            PLUGINXX_INTERFACE_PLUGINS,
+            PLUGINXX_INTERFACE_BROADCASTS,
+            PLUGINXX_INTERFACE_SCHEDULER,
+            PLUGINXX_INTERFACE_TASKS,
+            PLUGINXX_INTERFACE_CANCEL,
+            PLUGINXX_INTERFACE_CAPABILITIES,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT,
+            AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME,
         };
         XX_TEST_EXPECT_EQ(sizeof(iids) / sizeof(iids[0]), plugin::PluginManager::kInterfaceTableCount);
         for (const char* iid : iids) {

@@ -62,13 +62,13 @@ _Static_assert(
 );
 _Static_assert(sizeof(AgentxxPluginToolSpec) % 8 == 0, "ToolSpec 必须 8 字节对齐");
 _Static_assert(sizeof(PluginxxCapabilitySpec) % 8 == 0, "CapabilitySpec 必须 8 字节对齐");
-_Static_assert(sizeof(AgentxxPluginToolsIface) % 8 == 0, "ToolsIface 必须 8 字节对齐");
-_Static_assert(sizeof(PluginxxBroadcastsIface) % 8 == 0, "BroadcastsIface 必须 8 字节对齐");
-_Static_assert(sizeof(PluginxxCapabilitiesIface) % 8 == 0, "CapabilitiesIface 必须 8 字节对齐");
-_Static_assert(sizeof(PluginxxSchedulerIface) % 8 == 0, "SchedulerIface 必须 8 字节对齐");
-_Static_assert(sizeof(PluginxxTasksIface) % 8 == 0, "TasksIface 必须 8 字节对齐");
-_Static_assert(sizeof(AgentxxPluginGraphIface) % 8 == 0, "GraphIface 必须 8 字节对齐");
-_Static_assert(sizeof(AgentxxClientUiIface) % 8 == 0, "ClientUiIface 必须 8 字节对齐");
+_Static_assert(sizeof(AgentxxPluginToolsInterface) % 8 == 0, "ToolsInterface 必须 8 字节对齐");
+_Static_assert(sizeof(PluginxxBroadcastsInterface) % 8 == 0, "BroadcastsInterface 必须 8 字节对齐");
+_Static_assert(sizeof(PluginxxCapabilitiesInterface) % 8 == 0, "CapabilitiesInterface 必须 8 字节对齐");
+_Static_assert(sizeof(PluginxxSchedulerInterface) % 8 == 0, "SchedulerInterface 必须 8 字节对齐");
+_Static_assert(sizeof(PluginxxTasksInterface) % 8 == 0, "TasksInterface 必须 8 字节对齐");
+_Static_assert(sizeof(AgentxxPluginGraphInterface) % 8 == 0, "GraphInterface 必须 8 字节对齐");
+_Static_assert(sizeof(AgentxxClientUiInterface) % 8 == 0, "ClientUiInterface 必须 8 字节对齐");
 
 /* ==================== 字符串视图 / 字符串 ==================== */
 
@@ -96,21 +96,21 @@ _Static_assert(
 
 /* ==================== 接口表首两字段固定 ==================== */
 
-_Static_assert(offsetof(AgentxxPluginToolsIface, version) == 0, "ToolsIface.version 首字段");
+_Static_assert(offsetof(AgentxxPluginToolsInterface, version) == 0, "ToolsInterface.version 首字段");
 _Static_assert(
-    offsetof(AgentxxPluginToolsIface, struct_size) == sizeof(int32_t),
-    "ToolsIface.struct_size 紧随 version"
+    offsetof(AgentxxPluginToolsInterface, struct_size) == sizeof(int32_t),
+    "ToolsInterface.struct_size 紧随 version"
 );
-_Static_assert(offsetof(PluginxxSchedulerIface, version) == 0, "SchedulerIface.version 首字段");
+_Static_assert(offsetof(PluginxxSchedulerInterface, version) == 0, "SchedulerInterface.version 首字段");
 _Static_assert(
-    offsetof(PluginxxSchedulerIface, struct_size) == sizeof(int32_t),
-    "SchedulerIface.struct_size 紧随 version"
+    offsetof(PluginxxSchedulerInterface, struct_size) == sizeof(int32_t),
+    "SchedulerInterface.struct_size 紧随 version"
 );
-_Static_assert(offsetof(PluginxxTasksIface, version) == 0, "TasksIface.version 首字段");
-_Static_assert(offsetof(AgentxxClientUiIface, version) == 0, "ClientUiIface.version 首字段");
+_Static_assert(offsetof(PluginxxTasksInterface, version) == 0, "TasksInterface.version 首字段");
+_Static_assert(offsetof(AgentxxClientUiInterface, version) == 0, "ClientUiInterface.version 首字段");
 _Static_assert(
-    offsetof(AgentxxClientUiIface, struct_size) == sizeof(int32_t),
-    "ClientUiIface.struct_size 紧随 version"
+    offsetof(AgentxxClientUiInterface, struct_size) == sizeof(int32_t),
+    "ClientUiInterface.struct_size 紧随 version"
 );
 
 /* ==================== 调用约定与入口函数类型可用 ==================== */
@@ -138,21 +138,21 @@ enum {
     AGENTXX_ABI_VALUE_TOOL_SPEC_START_OFFSET              = 7,
     AGENTXX_ABI_VALUE_CAPABILITY_SPEC_SIZE                = 8,
     AGENTXX_ABI_VALUE_NOTIFY_SIZE                         = 9,
-    AGENTXX_ABI_VALUE_TOOLS_IFACE_SIZE                    = 10,
-    AGENTXX_ABI_VALUE_TOOLS_IFACE_SIZE_OFFSET             = 11,
-    AGENTXX_ABI_VALUE_SCHEDULER_IFACE_SIZE                = 12,
-    AGENTXX_ABI_VALUE_TASKS_IFACE_SIZE                    = 13,
-    AGENTXX_ABI_VALUE_CLIENT_UI_IFACE_SIZE                = 14,
+    AGENTXX_ABI_VALUE_TOOLS_INTERFACE_SIZE                    = 10,
+    AGENTXX_ABI_VALUE_TOOLS_INTERFACE_SIZE_OFFSET             = 11,
+    AGENTXX_ABI_VALUE_SCHEDULER_INTERFACE_SIZE                = 12,
+    AGENTXX_ABI_VALUE_TASKS_INTERFACE_SIZE                    = 13,
+    AGENTXX_ABI_VALUE_CLIENT_UI_INTERFACE_SIZE                = 14,
     AGENTXX_ABI_VALUE_AGENT_API_VERSION                   = 15,
     AGENTXX_ABI_VALUE_CLIENT_API_VERSION                  = 16,
-    AGENTXX_ABI_VALUE_TOOLS_IFACE_VERSION                 = 17,
+    AGENTXX_ABI_VALUE_TOOLS_INTERFACE_VERSION                 = 17,
     AGENTXX_ABI_VALUE_SCHEDULER_DRIVER_OFFSET             = 18,
     AGENTXX_ABI_VALUE_SCHEDULER_DRIVER_CANCEL_OFFSET      = 19,
-    AGENTXX_ABI_VALUE_CAPABILITIES_IFACE_VERSION          = 20,
+    AGENTXX_ABI_VALUE_CAPABILITIES_INTERFACE_VERSION          = 20,
     AGENTXX_ABI_VALUE_PERMISSION_SPEC_SIZE                = 21,
     AGENTXX_ABI_VALUE_PERMISSION_SPEC_ARGS_OFFSET         = 22,
-    AGENTXX_ABI_VALUE_PERMISSION_IFACE_SIZE               = 23,
-    AGENTXX_ABI_VALUE_PERMISSION_IFACE_VERSION            = 24,
+    AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_SIZE               = 23,
+    AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_VERSION            = 24,
     AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_SIZE          = 25,
     AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_PATHS_OFFSET  = 26,
     AGENTXX_ABI_VALUE_PERMISSION_DECISION_ASK             = 27,
@@ -183,36 +183,36 @@ uint64_t agentxx_test_abi_value(int32_t id) {
             return (uint64_t)sizeof(PluginxxCapabilitySpec);
         case AGENTXX_ABI_VALUE_NOTIFY_SIZE:
             return (uint64_t)sizeof(PluginxxOperatorNotify);
-        case AGENTXX_ABI_VALUE_TOOLS_IFACE_SIZE:
-            return (uint64_t)sizeof(AgentxxPluginToolsIface);
-        case AGENTXX_ABI_VALUE_TOOLS_IFACE_SIZE_OFFSET:
-            return (uint64_t)offsetof(AgentxxPluginToolsIface, struct_size);
-        case AGENTXX_ABI_VALUE_SCHEDULER_IFACE_SIZE:
-            return (uint64_t)sizeof(PluginxxSchedulerIface);
-        case AGENTXX_ABI_VALUE_TASKS_IFACE_SIZE:
-            return (uint64_t)sizeof(PluginxxTasksIface);
-        case AGENTXX_ABI_VALUE_CLIENT_UI_IFACE_SIZE:
-            return (uint64_t)sizeof(AgentxxClientUiIface);
+        case AGENTXX_ABI_VALUE_TOOLS_INTERFACE_SIZE:
+            return (uint64_t)sizeof(AgentxxPluginToolsInterface);
+        case AGENTXX_ABI_VALUE_TOOLS_INTERFACE_SIZE_OFFSET:
+            return (uint64_t)offsetof(AgentxxPluginToolsInterface, struct_size);
+        case AGENTXX_ABI_VALUE_SCHEDULER_INTERFACE_SIZE:
+            return (uint64_t)sizeof(PluginxxSchedulerInterface);
+        case AGENTXX_ABI_VALUE_TASKS_INTERFACE_SIZE:
+            return (uint64_t)sizeof(PluginxxTasksInterface);
+        case AGENTXX_ABI_VALUE_CLIENT_UI_INTERFACE_SIZE:
+            return (uint64_t)sizeof(AgentxxClientUiInterface);
         case AGENTXX_ABI_VALUE_AGENT_API_VERSION:
             return (uint64_t)PLUGINXX_API_VERSION;
         case AGENTXX_ABI_VALUE_CLIENT_API_VERSION:
             return (uint64_t)AGENTXX_CLIENT_PLUGIN_API_VERSION;
-        case AGENTXX_ABI_VALUE_TOOLS_IFACE_VERSION:
-            return (uint64_t)AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION;
+        case AGENTXX_ABI_VALUE_TOOLS_INTERFACE_VERSION:
+            return (uint64_t)AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS_VERSION;
         case AGENTXX_ABI_VALUE_SCHEDULER_DRIVER_OFFSET:
-            return (uint64_t)offsetof(PluginxxSchedulerIface, request_driver);
+            return (uint64_t)offsetof(PluginxxSchedulerInterface, request_driver);
         case AGENTXX_ABI_VALUE_SCHEDULER_DRIVER_CANCEL_OFFSET:
-            return (uint64_t)offsetof(PluginxxSchedulerIface, cancel_driver);
-        case AGENTXX_ABI_VALUE_CAPABILITIES_IFACE_VERSION:
-            return (uint64_t)PLUGINXX_IFACE_CAPABILITIES_VERSION;
+            return (uint64_t)offsetof(PluginxxSchedulerInterface, cancel_driver);
+        case AGENTXX_ABI_VALUE_CAPABILITIES_INTERFACE_VERSION:
+            return (uint64_t)PLUGINXX_INTERFACE_CAPABILITIES_VERSION;
         case AGENTXX_ABI_VALUE_PERMISSION_SPEC_SIZE:
             return (uint64_t)sizeof(AgentxxPluginToolPermissionSpec);
         case AGENTXX_ABI_VALUE_PERMISSION_SPEC_ARGS_OFFSET:
             return (uint64_t)offsetof(AgentxxPluginToolPermissionSpec, target_arg);
-        case AGENTXX_ABI_VALUE_PERMISSION_IFACE_SIZE:
-            return (uint64_t)sizeof(AgentxxPluginPermissionIface);
-        case AGENTXX_ABI_VALUE_PERMISSION_IFACE_VERSION:
-            return (uint64_t)AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION;
+        case AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_SIZE:
+            return (uint64_t)sizeof(AgentxxPluginPermissionInterface);
+        case AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_VERSION:
+            return (uint64_t)AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION;
         case AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_SIZE:
             return (uint64_t)sizeof(AgentxxPluginPermissionPathQuery);
         case AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_PATHS_OFFSET:
@@ -247,11 +247,11 @@ int32_t agentxx_test_abi_c_probe(void) {
     }
     /* 协程驱动表: 版本/大小/函数指针齐备 */
     /* 工具权限声明: 结构体 8 字节对齐 + 版本 2 (v2 起全部成员带 agent 引用) */
-    if (AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION != 3) {
+    if (AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION != 3) {
         return 92;
     }
     if (sizeof(AgentxxPluginToolPermissionSpec) % 8 != 0
-        || sizeof(AgentxxPluginPermissionIface) % 8 != 0) {
+        || sizeof(AgentxxPluginPermissionInterface) % 8 != 0) {
         return 93;
     }
     if (AGENTXX_PLUGIN_PERMISSION_SCOPE_READ == AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE

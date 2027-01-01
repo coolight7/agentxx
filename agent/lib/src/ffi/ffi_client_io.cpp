@@ -17,10 +17,10 @@ namespace ffi {
 
 namespace {
 
-/// 去掉应答里的信封字段 (`type`) 与相关性字段 (`reqId`)
+/// 去掉应答里的信封字段 (`type`) 与相关性字段 (`requestId`)
 ///
-/// 应答里的 `result` 是"应答本体": 调用方已经在 `EVT_RESULT` 的信封上看到了
-/// op 与 reqId, 结果里再带一份没有意义。
+/// 应答里的 `result` 是"应答本体": 调用方已经在 `EVENT_RESULT` 的信封上看到了
+/// op 与 requestId, 结果里再带一份没有意义。
 utilxx_base::Json stripEnvelope(const utilxx_base::Json& j) {
     utilxx_base::Json out = utilxx_base::Json::object();
     if (!j.is_object()) {
@@ -28,7 +28,7 @@ utilxx_base::Json stripEnvelope(const utilxx_base::Json& j) {
     }
     for (const auto& [key, value] : j.items()) {
         const std::string_view k{key};
-        if (k == "type" || k == "reqId") {
+        if (k == "type" || k == "requestId") {
             continue;
         }
         out[key] = value;
@@ -85,7 +85,7 @@ void FfiClientAgentIO::notifyError(int code, std::string name, std::string messa
         j["code"]           = code;
         j["name"]           = name;
         j["message"]        = message;
-        emitEvent(AGENTXX_FFI_EVT_ERROR, dump(j));
+        emitEvent(AGENTXX_FFI_EVENT_ERROR, dump(j));
     });
 }
 
@@ -98,7 +98,7 @@ void FfiClientAgentIO::emitEvent(int32_t type, std::string json) {
 }
 
 void FfiClientAgentIO::emitCallResult(
-    uint64_t                 reqId,
+    uint64_t                 requestId,
     std::string_view         op,
     bool                     ok,
     int32_t                  code,
@@ -110,7 +110,7 @@ void FfiClientAgentIO::emitCallResult(
         return;
     }
     utilxx_base::Json j = utilxx_base::Json::object();
-    j["reqId"]           = reqId;
+    j["requestId"]           = requestId;
     j["op"]              = op;
     j["ok"]              = ok;
     if (ok) {
@@ -124,7 +124,7 @@ void FfiClientAgentIO::emitCallResult(
         }
         j["error"] = std::move(err);
     }
-    emitEvent(AGENTXX_FFI_EVT_RESULT, dump(j));
+    emitEvent(AGENTXX_FFI_EVENT_RESULT, dump(j));
 }
 
 // ---------------------------------------------------------------------------
@@ -142,7 +142,7 @@ void FfiClientAgentIO::failAllPendingInterrupts() {
             {"callId", id         },
             {"reason", "Canceled"},
         };
-        emitEvent(AGENTXX_FFI_EVT_HOST_TOOL_CANCELED, dump(j));
+        emitEvent(AGENTXX_FFI_EVENT_HOST_TOOL_CANCELED, dump(j));
     }
     pendingHostToolCalls_.clear();
 }
@@ -164,21 +164,21 @@ void FfiClientAgentIO::emitDeltaText(
         {"kind",  kind },
         {"text",  text },
     };
-    emitEvent(AGENTXX_FFI_EVT_DELTA_TEXT_BATCH, dump(j));
+    emitEvent(AGENTXX_FFI_EVENT_DELTA_TEXT_BATCH, dump(j));
 }
 
 void FfiClientAgentIO::emitDeltaEvent(const agent::WireDelta& delta) {
     if (!wantsEvents()) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVT_DELTA, dump(agent::io::toJson(delta)));
+    emitEvent(AGENTXX_FFI_EVENT_DELTA, dump(agent::io::toJson(delta)));
 }
 
 void FfiClientAgentIO::onSync(const agent::WireSyncPayload& payload) {
     if (!wantsEvents()) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVT_SYNC, dump(agent::io::syncToJson(payload)));
+    emitEvent(AGENTXX_FFI_EVENT_SYNC, dump(agent::io::syncToJson(payload)));
 }
 
 void FfiClientAgentIO::onTurnResult(const agent::WireTurnResult& result) {
@@ -186,7 +186,7 @@ void FfiClientAgentIO::onTurnResult(const agent::WireTurnResult& result) {
     if (!wantsEvents()) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVT_TURN_END, dump(agent::io::toJson(result)));
+    emitEvent(AGENTXX_FFI_EVENT_TURN_END, dump(agent::io::toJson(result)));
 }
 
 void FfiClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
@@ -196,12 +196,12 @@ void FfiClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
     if (stats.contextTokens == 0 && stats.maxContextTokens == 0 && stats.tps <= 0.0) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVT_CONTEXT_STATS, dump(agent::io::toJson(stats)));
+    emitEvent(AGENTXX_FFI_EVENT_CONTEXT_STATISTICS, dump(agent::io::toJson(stats)));
 }
 
 void FfiClientAgentIO::onServerReady() {
     // 就绪信号来自 agent io 线程: 切到 client io 线程, 与状态推送按同一顺序处理.
-    // EVT_READY 等首次 model_list 到达后再发: 模型状态是服务端在 focus 之后推送的,
+    // EVENT_READY 等首次 model_list 到达后再发: 模型状态是服务端在 focus 之后推送的,
     // 提前发会让嵌入方收到就绪后立刻调的 model.list 拿到空快照
     auto self = shared_from_this();
     postToClientThread([self]() {
@@ -217,32 +217,32 @@ void FfiClientAgentIO::maybeEmitReady() {
     readyEmitted_       = true;
     utilxx_base::Json j = utilxx_base::Json::object();
     j["sessionId"]      = sessionId();
-    emitEvent(AGENTXX_FFI_EVT_READY, dump(j));
+    emitEvent(AGENTXX_FFI_EVENT_READY, dump(j));
 }
 
 void FfiClientAgentIO::onRuntimeStopping() {
     // 基类: 失败挂起的中断 + 冲刷合批缓冲
     agent::EmbeddedClientAgentIO::onRuntimeStopping();
-    // 运行期: 把仍在等待的调用按取消收尾 (这些应答必须排在 EVT_STOPPED 之前)
+    // 运行期: 把仍在等待的调用按取消收尾 (这些应答必须排在 EVENT_STOPPED 之前)
     if (onStopping) {
         onStopping();
     }
 }
 
 void FfiClientAgentIO::dispatchReply(
-    uint64_t          reqId,
+    uint64_t          requestId,
     utilxx_base::Json json,
     bool              ok,
     std::string       reason,
     std::string       message
 ) {
-    if (reqId == 0) {
-        // reqId == 0: 不是应答 (别的客户端的请求结果 / 服务端主动广播)
-        XX_LOGD("[ffi] reply without reqId ignored (type=`{}`)", json.value("type", std::string{}));
+    if (requestId == 0) {
+        // requestId == 0: 不是应答 (别的客户端的请求结果 / 服务端主动广播)
+        XX_LOGD("[ffi] reply without requestId ignored (type=`{}`)", json.value("type", std::string{}));
         return;
     }
     if (onCallReply) {
-        onCallReply(reqId, std::move(json), ok, std::move(reason), std::move(message));
+        onCallReply(requestId, std::move(json), ok, std::move(reason), std::move(message));
     }
 }
 
@@ -256,7 +256,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 if (!m.data.is_null()) {
                     data = m.data;
                 }
-                dispatchReply(m.reqId, std::move(data), m.ok, m.reason, m.error);
+                dispatchReply(m.requestId, std::move(data), m.ok, m.reason, m.error);
             } else if constexpr (std::is_same_v<T, agent::WirePendingInterrupts>) {
                 // 待处理中断全量列表: 基类对比新旧后回调本类
                 handlePendingInterrupts(m);
@@ -265,7 +265,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 capabilities_      = m.capabilities;
                 modelListReceived_ = true;
                 if (wantsEvents()) {
-                    emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(agent::io::toJson(m)));
+                    emitEvent(AGENTXX_FFI_EVENT_MODEL_INFO, dump(agent::io::toJson(m)));
                 }
                 maybeEmitReady();
             } else if constexpr (std::is_same_v<T, agent::WireModelInfo>) {
@@ -273,23 +273,23 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 if (!wantsEvents()) {
                     return;
                 }
-                emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(agent::io::toJson(m)));
+                emitEvent(AGENTXX_FFI_EVENT_MODEL_INFO, dump(agent::io::toJson(m)));
             } else if constexpr (std::is_same_v<T, agent::WirePermissionState>) {
                 fullAuth_            = m.fullAuth;
                 utilxx_base::Json ev = utilxx_base::Json::object();
                 ev["agentId"]        = m.agentId;
                 ev["fullAuth"]       = m.fullAuth;
-                emitEvent(AGENTXX_FFI_EVT_PERMISSION_STATE, dump(ev));
+                emitEvent(AGENTXX_FFI_EVENT_PERMISSION_STATE, dump(ev));
             } else if constexpr (std::is_same_v<T, agent::WireMessageQueueUpdate>) {
                 if (!wantsEvents()) {
                     return;
                 }
-                emitEvent(AGENTXX_FFI_EVT_MESSAGE_QUEUE, dump(agent::io::toJson(m)));
+                emitEvent(AGENTXX_FFI_EVENT_MESSAGE_QUEUE, dump(agent::io::toJson(m)));
             } else if constexpr (std::is_same_v<T, agent::WirePluginData>) {
                 if (!wantsEvents()) {
                     return;
                 }
-                emitEvent(AGENTXX_FFI_EVT_PLUGIN_DATA, dump(agent::io::toJson(m)));
+                emitEvent(AGENTXX_FFI_EVENT_PLUGIN_DATA, dump(agent::io::toJson(m)));
             } else if constexpr (std::is_same_v<T, agent::WireError>) {
                 if (!wantsEvents()) {
                     return;
@@ -297,21 +297,21 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 utilxx_base::Json j = utilxx_base::Json::object();
                 j["code"]           = m.code;
                 j["message"]        = m.message;
-                emitEvent(AGENTXX_FFI_EVT_ERROR, dump(j));
+                emitEvent(AGENTXX_FFI_EVENT_ERROR, dump(j));
             } else if constexpr (std::is_same_v<T, agent::WireHostToolCall>) {
-                pendingHostToolCalls_.insert(static_cast<int64_t>(m.reqId));
+                pendingHostToolCalls_.insert(static_cast<int64_t>(m.requestId));
                 if (!wantsEvents()) {
                     return;
                 }
                 utilxx_base::Json j = {
-                    {"callId",     m.reqId    },
+                    {"callId",     m.requestId    },
                     {"name",       m.name     },
                     {"argsJson",   m.argsJson },
                     {"agentId",    m.agentId  },
                     {"sessionId",  m.sessionId},
                     {"timeoutSec", m.timeoutSec},
                 };
-                emitEvent(AGENTXX_FFI_EVT_HOST_TOOL_CALL, dump(j));
+                emitEvent(AGENTXX_FFI_EVENT_HOST_TOOL_CALL, dump(j));
             } else {
                 agent::ClientAgentIOBase::onPeerMessage(agent::WireMessage{std::move(m)});
             }
@@ -355,7 +355,7 @@ void FfiClientAgentIO::onInterruptAppeared(const agent::WirePendingInterrupt& it
     j["argJson"]        = item.argJson;
     j["createdAtMs"]    = item.createdAtMs;
     j["deadlineMs"]     = item.deadlineMs;
-    emitEvent(AGENTXX_FFI_EVT_INTERRUPT_REQ, dump(j));
+    emitEvent(AGENTXX_FFI_EVENT_INTERRUPT_REQUEST, dump(j));
 
     // 挂起等待嵌入方程序 `interrupt.respond`
     auto self = shared_from_this();
@@ -373,7 +373,7 @@ void FfiClientAgentIO::onInterruptDisappeared(const agent::WirePendingInterrupt&
     expireInterrupt(id);
     utilxx_base::Json j = utilxx_base::Json::object();
     j["interruptId"]    = id;
-    emitEvent(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED, dump(j));
+    emitEvent(AGENTXX_FFI_EVENT_INTERRUPT_EXPIRED, dump(j));
 }
 
 std::string FfiClientAgentIO::currentModel(const std::string& sessionId) const {

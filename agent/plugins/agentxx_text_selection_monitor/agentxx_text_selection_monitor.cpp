@@ -114,7 +114,7 @@ struct CdpSubWait {
     bool                          abandoned = false;
     PluginxxSubscription*         sub       = nullptr;
     const PluginxxHost*           host      = nullptr;
-    const PluginxxBroadcastsIface* broadcasts = nullptr;
+    const PluginxxBroadcastsInterface* broadcasts = nullptr;
 };
 
 /// 订阅完成回调的上下文 (**回调自己释放**)

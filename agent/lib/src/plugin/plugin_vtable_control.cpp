@@ -249,16 +249,16 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
     });
 }
 
-static const AgentxxPluginControlIface g_ifaceControl = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginControlIface),
+static const AgentxxPluginControlInterface g_interfaceControl = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginControlInterface),
     /* register_command */ xx_control_register_command,
     /* unregister_command */ xx_control_unregister_command,
     /* call_command */ xx_control_call_command,
 };
 
-const AgentxxPluginControlIface* vtableControlIface() {
-    return &g_ifaceControl;
+const AgentxxPluginControlInterface* vtableControlInterface() {
+    return &g_interfaceControl;
 }
 
 } // namespace plugin

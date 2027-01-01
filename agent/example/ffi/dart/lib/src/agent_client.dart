@@ -4,14 +4,14 @@
 /// - 事件经 `NativeCallable.listener` 接收: 回调在嵌入方 isolate 上执行, payload 是库分配的一块堆内存
 ///   (结构体 + 正文), 归回调所有 —— 取完正文后 `agentxx_ffi_free(payload)` 释放整块。
 ///   因为结构体本身也在那块内存上, 回调延后执行不会悬垂
-/// - **所有业务操作都是 `call(op, args)`**: 提交即返回 reqId, 结果经 `EVT_RESULT`
-///   送到嵌入方; 本类维护 `reqId → Completer` 表, 把应答还原成 `Future`
+/// - **所有业务操作都是 `call(op, args)`**: 提交即返回 requestId, 结果经 `EVENT_RESULT`
+///   送到嵌入方; 本类维护 `requestId → Completer` 表, 把应答还原成 `Future`
 /// - 调用线程上没有任何跨线程等待: 回调里也可以继续调 [call] / [cancelCall]
 /// - 同一句柄可以同时有任意多个未完成调用; 需要"前一步生效再发下一步"就
 ///   `await` 前一步的 Future
-/// - `stop()` 受理即返回, 收尾完成后 `EVT_STOPPED` 到达 (本类以 [stopped] 暴露);
+/// - `stop()` 受理即返回, 收尾完成后 `EVENT_STOPPED` 到达 (本类以 [stopped] 暴露);
 ///   `destroy` 是纯释放, 只在 Created / Stopped 成功 —— 所以 [dispose] 一定
-///   先等 `EVT_STOPPED` 再 destroy
+///   先等 `EVENT_STOPPED` 再 destroy
 library;
 
 import 'dart:async';
@@ -28,15 +28,15 @@ import 'events.dart';
 class AgentxxException implements Exception {
   const AgentxxException(this.code, [this.name = 'failed', this.detail = '']);
 
-  /// `AGENTXX_FFI_ERR_*` (同步失败) 或应答里的 `error.code`
+  /// `AGENTXX_FFI_ERROR_*` (同步失败) 或应答里的 `error.code`
   final int code;
 
   /// 稳定名字: `invalid_argument` / `timeout` / `canceled` / `rejected` ...
   final String name;
   final String detail;
 
-  bool get isCanceled => name == 'canceled' || code == bind.AGENTXX_FFI_ERR_CANCELED;
-  bool get isTimeout => name == 'timeout' || code == bind.AGENTXX_FFI_ERR_TIMEOUT;
+  bool get isCanceled => name == 'canceled' || code == bind.AGENTXX_FFI_ERROR_CANCELED;
+  bool get isTimeout => name == 'timeout' || code == bind.AGENTXX_FFI_ERROR_TIMEOUT;
 
   @override
   String toString() =>
@@ -46,7 +46,7 @@ class AgentxxException implements Exception {
 /// 本次调用被取消 (由 [AgentxxCancelToken] 或 `call_cancel` 触发)
 class AgentxxCanceledException extends AgentxxException {
   const AgentxxCanceledException([String detail = 'canceled by caller'])
-      : super(bind.AGENTXX_FFI_ERR_CANCELED, 'canceled', detail);
+      : super(bind.AGENTXX_FFI_ERROR_CANCELED, 'canceled', detail);
 }
 
 /// 取消令牌: 绑到一次或多次 [AgentClient.call] 上, [cancel] 时把它们全部取消
@@ -69,18 +69,18 @@ class AgentxxCancelToken {
     }
   }
 
-  /// 登记一个 reqId (内部使用; 令牌已取消时立刻执行 [hook])
-  void attach(int reqId, void Function() hook) {
+  /// 登记一个 requestId (内部使用; 令牌已取消时立刻执行 [hook])
+  void attach(int requestId, void Function() hook) {
     if (_canceled) {
       hook();
       return;
     }
-    _hooks[reqId] = hook;
+    _hooks[requestId] = hook;
   }
 
   /// 撤销登记 (调用完成时内部使用)
-  void detach(int reqId) {
-    _hooks.remove(reqId);
+  void detach(int requestId) {
+    _hooks.remove(requestId);
   }
 }
 
@@ -114,7 +114,7 @@ class AgentClient {
   final _readyCompleter = Completer<void>();
   final _stoppedCompleter = Completer<void>();
 
-  /// reqId → 应答等待者
+  /// requestId → 应答等待者
   final Map<int, Completer<ResultEvent>> _pending =
       <int, Completer<ResultEvent>>{};
 
@@ -125,10 +125,10 @@ class AgentClient {
   /// 解析后的 agent 事件流 (广播; 多订阅者互不影响)
   Stream<AgentEvent> get events => _eventsController.stream;
 
-  /// 首次就绪 (EVT_READY) 的 Future
+  /// 首次就绪 (EVENT_READY) 的 Future
   Future<void> get ready => _readyCompleter.future;
 
-  /// 收尾完成 (EVT_STOPPED) 的 Future; 未 stop 时永不完成
+  /// 收尾完成 (EVENT_STOPPED) 的 Future; 未 stop 时永不完成
   Future<void> get stopped => _stoppedCompleter.future;
 
   /// 当前会话 sessionId (READY 后有效)
@@ -187,7 +187,7 @@ class AgentClient {
       final (handle, log) = created;
       if (handle == nullptr) {
         throw AgentxxException(
-          bind.AGENTXX_FFI_ERR_INIT,
+          bind.AGENTXX_FFI_ERROR_INIT,
           'init_failed',
           log ?? 'create 失败 (未返回句柄)',
         );
@@ -245,7 +245,7 @@ class AgentClient {
       if (log != null) {
         // destroy 只在 Created / Stopped 成功; 失败说明收尾没走完
         throw AgentxxException(
-            bind.AGENTXX_FFI_ERR_STATE, 'destroy_failed', log);
+            bind.AGENTXX_FFI_ERROR_STATE, 'destroy_failed', log);
       }
     }
     _callable?.close();
@@ -275,10 +275,10 @@ class AgentClient {
     Duration? timeout,
     AgentxxCancelToken? cancel,
   }) async {
-    final reqId = _submit(op, args, timeout);
+    final requestId = _submit(op, args, timeout);
     final completer = Completer<ResultEvent>();
-    _pending[reqId] = completer;
-    cancel?.attach(reqId, () => _cancelQuietly(reqId));
+    _pending[requestId] = completer;
+    cancel?.attach(requestId, () => _cancelQuietly(requestId));
 
     final ResultEvent result;
     try {
@@ -288,29 +288,29 @@ class AgentClient {
           : completer.future.timeout(
               timeout + const Duration(seconds: 10),
               onTimeout: () {
-                _cancelQuietly(reqId);
+                _cancelQuietly(requestId);
                 throw AgentxxException(
-                  bind.AGENTXX_FFI_ERR_TIMEOUT,
+                  bind.AGENTXX_FFI_ERROR_TIMEOUT,
                   'timeout',
                   '$op 未在 ${timeout.inMilliseconds} ms 内拿到应答',
                 );
               },
             ));
     } finally {
-      _pending.remove(reqId);
-      cancel?.detach(reqId);
+      _pending.remove(requestId);
+      cancel?.detach(requestId);
     }
 
     if (!result.ok) {
       final err = result.error;
       // 取消是"正常的提前结束": 给一个可单独 catch 的子类, 调用方不必自己比错误名
       if (err != null
-          && (err.name == 'canceled' || err.code == bind.AGENTXX_FFI_ERR_CANCELED)) {
+          && (err.name == 'canceled' || err.code == bind.AGENTXX_FFI_ERROR_CANCELED)) {
         throw AgentxxCanceledException(
             err.message.isEmpty ? 'canceled by caller' : err.message);
       }
       throw AgentxxException(
-        err?.code ?? bind.AGENTXX_FFI_ERR_REJECTED,
+        err?.code ?? bind.AGENTXX_FFI_ERROR_REJECTED,
         err?.name ?? 'rejected',
         err?.message ?? '',
       );
@@ -318,7 +318,7 @@ class AgentClient {
     return result.result;
   }
 
-  /// 只提交不等应答; 返回 reqId (应答仍会经 [events] 的 [ResultEvent] 到达)
+  /// 只提交不等应答; 返回 requestId (应答仍会经 [events] 的 [ResultEvent] 到达)
   int callNoWait(
     String op, {
     Map<String, Object?> args = const <String, Object?>{},
@@ -327,17 +327,17 @@ class AgentClient {
       _submit(op, args, timeout);
 
   /// 取消一次仍在等待的调用 (幂等: 已完成时静默返回)
-  void cancelCall(int reqId) {
+  void cancelCall(int requestId) {
     if (_handle == nullptr) {
       return;
     }
-    _withLog((logPtr) => _bind.agentxx_ffi_call_cancel(_handle, reqId, logPtr));
+    _withLog((logPtr) => _bind.agentxx_ffi_call_cancel(_handle, requestId, logPtr));
   }
 
   /// 能力清单: `{apiVersion, libraryVersion, ops[], features[]}`
   Future<Map<String, dynamic>> capabilities() async {
     if (_handle == nullptr) {
-      throw const AgentxxException(bind.AGENTXX_FFI_ERR_STATE, 'not_started');
+      throw const AgentxxException(bind.AGENTXX_FFI_ERROR_STATE, 'not_started');
     }
     final out = calloc<bind.AgentxxString>();
     try {
@@ -593,7 +593,7 @@ class AgentClient {
   Future<Map<String, dynamic>> enableDeltaBatch({int maxDelayMs = 24}) =>
       call('delta.set_batch', args: <String, Object?>{'maxDelayMs': maxDelayMs});
 
-  /// 关闭增量合批 (逐条 `EVT_DELTA_TEXT_BATCH` / `EVT_DELTA` 到达)
+  /// 关闭增量合批 (逐条 `EVENT_DELTA_TEXT_BATCH` / `EVENT_DELTA` 到达)
   Future<Map<String, dynamic>> disableDeltaBatch() =>
       call('delta.set_batch', args: <String, Object?>{'maxDelayMs': 0});
 
@@ -604,7 +604,7 @@ class AgentClient {
   int _submit(String op, Map<String, Object?> args, Duration? timeout) {
     if (_handle == nullptr) {
       throw const AgentxxException(
-          bind.AGENTXX_FFI_ERR_STATE, 'not_started', 'AgentClient 未启动或已销毁');
+          bind.AGENTXX_FFI_ERROR_STATE, 'not_started', 'AgentClient 未启动或已销毁');
     }
     final request = jsonEncode(<String, Object?>{
       'op': op,
@@ -613,31 +613,31 @@ class AgentClient {
         'timeoutMs': timeout.inMilliseconds,
     });
 
-    final reqIdOut = calloc<Uint64>();
+    final requestIdOut = calloc<Uint64>();
     try {
       final (rc, log) = _Utf8View.withAll([request], (views) {
         return _withLog(
-          (logPtr) => _bind.agentxx_ffi_call(_handle, views[0], reqIdOut, logPtr),
+          (logPtr) => _bind.agentxx_ffi_call(_handle, views[0], requestIdOut, logPtr),
         );
       });
       if (rc != bind.AGENTXX_FFI_OK) {
         // 同步失败: 不会有应答, 也不用登记等待
         throw AgentxxException(rc, 'submit_failed', log ?? '$op 提交失败');
       }
-      final reqId = reqIdOut.value;
-      if (reqId == 0) {
+      final requestId = requestIdOut.value;
+      if (requestId == 0) {
         throw AgentxxException(
-            bind.AGENTXX_FFI_ERR_INTERNAL, 'submit_failed', '$op 未返回 reqId');
+            bind.AGENTXX_FFI_ERROR_INTERNAL, 'submit_failed', '$op 未返回 requestId');
       }
-      return reqId;
+      return requestId;
     } finally {
-      calloc.free(reqIdOut);
+      calloc.free(requestIdOut);
     }
   }
 
-  void _cancelQuietly(int reqId) {
+  void _cancelQuietly(int requestId) {
     try {
-      cancelCall(reqId);
+      cancelCall(requestId);
     } catch (_) {
       // 取消失败不影响调用方: 应答仍会到 (或被本地超时兜底)
     }
@@ -711,7 +711,7 @@ class AgentClient {
         // 收尾时未完成的调用已由原生侧按 canceled 收尾; 这里只做兜底
         _failPending(const AgentxxCanceledException('runtime stopped'));
       case ResultEvent():
-        final waiter = _pending.remove(event.reqId);
+        final waiter = _pending.remove(event.requestId);
         if (waiter != null && !waiter.isCompleted) {
           waiter.complete(event);
         }

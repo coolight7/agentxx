@@ -917,7 +917,7 @@ void PluginManager::onInstanceEnabledChanged(PluginInstance& inst, bool enabled)
 /// 实例加载完成: 解析插件侧的挂载/卸载入口 (`agentxx_agent_plugin_{mount,unmount}`)
 ///
 /// - 两个符号都是**可选能力**: 缺失说明本插件不提供 agent 侧能力,
-///   它的 `start` 里也不应该注册任何 agent 级实体 (会被 `ERR_NO_AGENT` 拒);
+///   它的 `start` 里也不应该注册任何 agent 级实体 (会被 `ERROR_NO_AGENT` 拒);
 /// - 内置插件由框架下发的 `PluginxxBuiltinInfo` 直接给出函数指针
 ///   (合并编译时符号已改名, 不能按名查找)。
 void PluginManager::onInstanceLoaded(PluginInstance& inst) {

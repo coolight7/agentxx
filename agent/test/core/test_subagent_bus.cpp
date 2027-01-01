@@ -26,7 +26,7 @@ int g_sb_failed = 0;
 namespace agentxx {
 namespace test {
 
-/// 验证: bus.request<ReqSubagentBatch, RespSubagentBatch> 请求-响应 (统一批量)
+/// 验证: bus.request<RequestSubagentBatch, RespSubagentBatch> 请求-响应 (统一批量)
 /// - 注册一个模拟 server, 验证请求参数传递与响应写回
 asio::awaitable<void> test_subagent_bus_request_response() {
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
@@ -34,11 +34,11 @@ asio::awaitable<void> test_subagent_bus_request_response() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
     // 注册模拟 server
-    auto& rr = agentContext->bus->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
+    auto& rr = agentContext->bus->getRR<events::RequestSubagentBatch, events::RespSubagentBatch>(
         events::Topic::Subagent
     );
     rr.registerServer(
-        [](const events::ReqSubagentBatch& req,
+        [](const events::RequestSubagentBatch& req,
            size_t                          corrId) -> asio::awaitable<events::RespSubagentBatch> {
             XX_TEST_EXPECT_TRUE(corrId > 0);
             XX_TEST_EXPECT_EQ(req.tasks.size(), size_t{1});
@@ -57,7 +57,7 @@ asio::awaitable<void> test_subagent_bus_request_response() {
     );
 
     // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:841)
-    events::ReqSubagentBatch req{
+    events::RequestSubagentBatch req{
         .parentAgentName = "parent",
         .parentSessionId  = "t1",
         .cancelToken     = nullptr,
@@ -71,7 +71,7 @@ asio::awaitable<void> test_subagent_bus_request_response() {
         },
     };
     auto resp
-        = co_await agentContext->bus->request<events::ReqSubagentBatch, events::RespSubagentBatch>(
+        = co_await agentContext->bus->request<events::RequestSubagentBatch, events::RespSubagentBatch>(
             events::Topic::Subagent,
             req,
             std::chrono::seconds(5)
@@ -141,11 +141,11 @@ asio::awaitable<void> test_subagent_bus_timeout() {
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
 
     // 注册一个永不响应的 server
-    auto& rr = agentContext->bus->getRR<events::ReqSubagentBatch, events::RespSubagentBatch>(
+    auto& rr = agentContext->bus->getRR<events::RequestSubagentBatch, events::RespSubagentBatch>(
         events::Topic::Subagent
     );
     rr.registerServer(
-        [](const events::ReqSubagentBatch&, size_t) -> asio::awaitable<events::RespSubagentBatch> {
+        [](const events::RequestSubagentBatch&, size_t) -> asio::awaitable<events::RespSubagentBatch> {
             auto timer
                 = asio::steady_timer(co_await asio::this_coro::executor, std::chrono::seconds(1));
             co_await timer.async_wait(asio::use_awaitable);
@@ -156,7 +156,7 @@ asio::awaitable<void> test_subagent_bus_timeout() {
     );
 
     // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE (gimplify.cc:841)
-    events::ReqSubagentBatch req{
+    events::RequestSubagentBatch req{
         .parentAgentName = "p",
         .parentSessionId  = "t",
         .cancelToken     = nullptr,
@@ -170,7 +170,7 @@ asio::awaitable<void> test_subagent_bus_timeout() {
         },
     };
     auto resp
-        = co_await agentContext->bus->request<events::ReqSubagentBatch, events::RespSubagentBatch>(
+        = co_await agentContext->bus->request<events::RequestSubagentBatch, events::RespSubagentBatch>(
             events::Topic::Subagent,
             req,
             std::chrono::milliseconds(200)

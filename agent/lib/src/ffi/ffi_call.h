@@ -24,7 +24,7 @@ struct FfiOpDef;
 /// 一次调用的结局 (成功结果 / 失败码与原因)
 struct CallOutcome {
     bool ok = false;
-    /// 失败码 (`AGENTXX_FFI_ERR_*`); 0 = 未指定, 由 op 定义里登记的失败码补齐
+    /// 失败码 (`AGENTXX_FFI_ERROR_*`); 0 = 未指定, 由 op 定义里登记的失败码补齐
     int32_t code = 0;
     /// 失败的稳定名字 (`invalid_argument` / `timeout` / `canceled` / `rejected` ...)
     std::string errorName;
@@ -51,7 +51,7 @@ struct CallOutcome {
 /// - 应答由注入的 [EmitFn] 投递, 调用方自己决定在哪个线程真正回调 (本类不假设线程)
 ///
 /// 保证:
-/// - 每个受理成功的 reqId **恰好一条应答**: 服务端应答、取消、超时、收尾都走
+/// - 每个受理成功的 requestId **恰好一条应答**: 服务端应答、取消、超时、收尾都走
 ///   [settle]; 谁先到谁赢, 后到的返回 false 并丢弃
 /// - "同步参数校验失败" 不进表 (见 [abort]), 因此也不会有应答
 /// - "停止受理" 与 "整表结算" 在同一把锁里做: 两者之间进来的 `begin` 不会漏网
@@ -59,25 +59,25 @@ struct CallOutcome {
 class CallRegistry : public std::enable_shared_from_this<CallRegistry> {
 public:
 
-    /// 应答投递: `(reqId, op 名, 结局)`; op 名在表里查不到时为空串
-    using EmitFn = std::function<void(uint64_t reqId, std::string_view op, const CallOutcome&)>;
+    /// 应答投递: `(requestId, op 名, 结局)`; op 名在表里查不到时为空串
+    using EmitFn = std::function<void(uint64_t requestId, std::string_view op, const CallOutcome&)>;
 
-    /// 对外请求号分配: 返回本次调用的 reqId (> 0)。空 = 直接用记账里的内部号.
+    /// 对外请求号分配: 返回本次调用的 requestId (> 0)。空 = 直接用记账里的内部号.
     /// 给了就和连接上的其它请求共用一套号, 服务端按它回对应答
-    using ReqIdAllocFn = std::function<uint64_t()>;
+    using RequestIdAllocFn = std::function<uint64_t()>;
 
     /// - [args]:
     ///     - [ioCtx] 超时定时器与 [EmitFn] 的执行器 (运行期的 client io)
     ///     - [emit]  应答投递 (由运行期提供)
-    ///     - [allocReqId] 对外请求号分配 (见 [ReqIdAllocFn])
-    CallRegistry(asio::io_context& ioCtx, EmitFn emit, ReqIdAllocFn allocReqId = {});
+    ///     - [allocReqId] 对外请求号分配 (见 [RequestIdAllocFn])
+    CallRegistry(asio::io_context& ioCtx, EmitFn emit, RequestIdAllocFn allocReqId = {});
 
     ~CallRegistry();
 
     CallRegistry(const CallRegistry&)            = delete;
     CallRegistry& operator=(const CallRegistry&) = delete;
 
-    /// 登记一次调用, 返回 reqId
+    /// 登记一次调用, 返回 requestId
     /// - `timeoutMs > 0` 才登记超时 (`0` = 不限; 本地 op 传 0)
     /// - 返回 `0` = 收尾已经开始 ([stop] 之后), 本次**未登记**; 调用方按状态错误
     ///   返回且不发应答 (登记与收尾判定在同一把锁里做, 避免"收尾清完表之后才登记"
@@ -88,14 +88,14 @@ public:
     bool isStopping() const;
 
     /// 撤销登记 (同步失败: 不发应答)
-    void abort(uint64_t reqId);
+    void abort(uint64_t requestId);
 
     /// 结算一次调用
     /// - 返回 true = 由本次负责应答 (failureCode 已按 op 定义补齐); false = 早已结算
-    bool settle(uint64_t reqId, CallOutcome outcome);
+    bool settle(uint64_t requestId, CallOutcome outcome);
 
-    /// 按"调用方取消"结算; 返回 false 表示 reqId 不在表里 (已完成/从未发出)
-    bool cancel(uint64_t reqId);
+    /// 按"调用方取消"结算; 返回 false 表示 requestId 不在表里 (已完成/从未发出)
+    bool cancel(uint64_t requestId);
 
     /// 收尾: 把仍在等待的调用全部按取消结算, 返回处理条数
     size_t failAll(int32_t code, std::string_view errorName, std::string message);
@@ -114,7 +114,7 @@ private:
     /// 把一条已从记账里取出的请求按结局发出去
     /// - 失败且没给错误名时补 `rejected`; 没给失败码时按 op 定义补
     void emitOutcome(
-        uint64_t                            reqId,
+        uint64_t                            requestId,
         const pluginxx::ffi::RequestEntry&  entry,
         CallOutcome                         outcome
     );
@@ -142,12 +142,12 @@ private:
 
     asio::io_context& ioCtx_;
     EmitFn            emit_;
-    ReqIdAllocFn      allocReqId_;
+    RequestIdAllocFn      allocReqId_;
 
-    /// 待完成调用的记账 (reqId / 到期时刻 / 恰好一条结果)
+    /// 待完成调用的记账 (requestId / 到期时刻 / 恰好一条结果)
     pluginxx::ffi::RequestRegistry registry_;
 
-    /// 对外请求号 ↔ 记账内部号 (两边都靠它在 settle 时还原需要投递的 reqId)
+    /// 对外请求号 ↔ 记账内部号 (两边都靠它在 settle 时还原需要投递的 requestId)
     mutable std::mutex          idMutex_;
     std::map<uint64_t, int64_t> outerToInner_;
     std::map<int64_t, uint64_t> innerToOuter_;

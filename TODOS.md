@@ -7,7 +7,6 @@
 - 压缩提示词中的 目标 分段明确用户目标意图，强化自行实施任务
 - tui增加显示 client端初始化进度
 - 排查启动耗时很长的原因
-- AGENTXX_FFI_EVT_* 重构为 AGENTXX_FFI_EVENT_*
 - PluginTool 不保存 parametersJson_
 - 配置 languageExplicit 疑似无用
 - 增加 bun 探测

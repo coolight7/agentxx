@@ -835,17 +835,17 @@ asio::awaitable<void> test_interrupt_responders() {
         std::optional<agentxx::events::RespPermission> permResp;
         std::optional<agentxx::events::RespInterrupt>  intResp;
         XX_TEST_EXPECT_TRUE(runOnIo(io, [&]() -> asio::awaitable<bool> {
-            auto p = co_await bus->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+            auto p = co_await bus->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                 agentxx::events::Topic::Permission,
-                agentxx::events::ReqPermission{.toolName = "t"},
+                agentxx::events::RequestPermission{.toolName = "t"},
                 std::chrono::milliseconds{2000}
             );
             if (p.has_value()) {
                 permResp = *p;
             }
-            auto i = co_await bus->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+            auto i = co_await bus->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                 agentxx::events::Topic::Interrupt,
-                agentxx::events::ReqInterrupt{.interruptNode = "ask"},
+                agentxx::events::RequestInterrupt{.interruptNode = "ask"},
                 std::chrono::milliseconds{2000}
             );
             if (i.has_value()) {
@@ -881,17 +881,17 @@ asio::awaitable<void> test_interrupt_responders() {
         std::optional<agentxx::events::RespPermission> permResp;
         std::optional<agentxx::events::RespInterrupt>  intResp;
         XX_TEST_EXPECT_TRUE(runOnIo(io, [&]() -> asio::awaitable<bool> {
-            auto p = co_await bus->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+            auto p = co_await bus->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                 agentxx::events::Topic::Permission,
-                agentxx::events::ReqPermission{.toolName = "t"},
+                agentxx::events::RequestPermission{.toolName = "t"},
                 std::chrono::milliseconds{2000}
             );
             if (p.has_value()) {
                 permResp = *p;
             }
-            auto i = co_await bus->request<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+            auto i = co_await bus->request<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
                 agentxx::events::Topic::Interrupt,
-                agentxx::events::ReqInterrupt{.interruptNode = "ask"},
+                agentxx::events::RequestInterrupt{.interruptNode = "ask"},
                 std::chrono::milliseconds{2000}
             );
             if (i.has_value()) {
@@ -922,9 +922,9 @@ asio::awaitable<void> test_interrupt_responders() {
             agentxx::agent::AsyncInterruptPolicy::Bubble
         );
         XX_TEST_EXPECT_TRUE(runOnIo(io, [&]() -> asio::awaitable<bool> {
-            auto p = co_await bus->request<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+            auto p = co_await bus->request<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
                 agentxx::events::Topic::Permission,
-                agentxx::events::ReqPermission{.toolName = "t"},
+                agentxx::events::RequestPermission{.toolName = "t"},
                 std::chrono::milliseconds{500}
             );
             noServerOk = !p.has_value();

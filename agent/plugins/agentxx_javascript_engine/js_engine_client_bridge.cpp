@@ -18,7 +18,7 @@ JSValue JsEngine::clientBridgeCall(
         return JS_ThrowInternalError(ctx, "agentxx bridge: plugin context invalid");
     }
     // COM 风格接口表查询 (client 侧的通用表同样由主程序提供)
-    const agentxx::plugin::ClientIfaces iface = agentxx::plugin::ClientIfaces::query(host);
+    const agentxx::plugin::ClientInterfaces iface = agentxx::plugin::ClientInterfaces::query(host);
 
     /// 标记"JS 线程正在调用主程序": client io 线程的同步渲染回调据此直接失败
     /// (两边互等: io 线程等 JS 线程, JS 线程等 io 线程处理它的表调用)
@@ -117,9 +117,9 @@ JSValue JsEngine::clientBridgeCall(
             return JsEngine::capabilityProvideValue(
                 ctx,
                 pctx,
-                agentxx::plugin::queryInterface<PluginxxCapabilitiesIface>(
+                agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_IFACE_CAPABILITIES
+                    PLUGINXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv,
@@ -131,9 +131,9 @@ JSValue JsEngine::clientBridgeCall(
             return JsEngine::capabilityUnprovideValue(
                 ctx,
                 pctx,
-                agentxx::plugin::queryInterface<PluginxxCapabilitiesIface>(
+                agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_IFACE_CAPABILITIES
+                    PLUGINXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv
@@ -143,9 +143,9 @@ JSValue JsEngine::clientBridgeCall(
             return JsEngine::capabilityListValue(
                 ctx,
                 pctx,
-                agentxx::plugin::queryInterface<PluginxxCapabilitiesIface>(
+                agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_IFACE_CAPABILITIES
+                    PLUGINXX_INTERFACE_CAPABILITIES
                 )
             );
 
@@ -153,9 +153,9 @@ JSValue JsEngine::clientBridgeCall(
             return JsEngine::capabilityInfoValue(
                 ctx,
                 pctx,
-                agentxx::plugin::queryInterface<PluginxxCapabilitiesIface>(
+                agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_IFACE_CAPABILITIES
+                    PLUGINXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv
@@ -165,9 +165,9 @@ JSValue JsEngine::clientBridgeCall(
             return JsEngine::capabilityInvokeValue(
                 ctx,
                 pctx,
-                agentxx::plugin::queryInterface<PluginxxCapabilitiesIface>(
+                agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_IFACE_CAPABILITIES
+                    PLUGINXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv

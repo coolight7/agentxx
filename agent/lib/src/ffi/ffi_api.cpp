@@ -47,11 +47,11 @@ int32_t parseAttachments(
         parsed = utilxx_base::Json::parse(text);
     } catch (...) {
         err = "input.attachments_json 不是合法 JSON";
-        return AGENTXX_FFI_ERR_JSON;
+        return AGENTXX_FFI_ERROR_JSON;
     }
     if (!parsed.is_array()) {
         err = "input.attachments_json 必须是 JSON 数组";
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     for (const auto& item : parsed) {
         out.push_back(agentxx::agent::MediaAttachment::fromJson(item));
@@ -87,7 +87,7 @@ void AGENTXX_FFI_CALL agentxx_ffi_string_free(AgentxxString* str) {
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_strdup_n(const AgentxxStringView* s, AgentxxString* out) {
     if (out == nullptr) {
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     out->data = nullptr;
     out->size = 0;
@@ -99,7 +99,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_strdup_n(const AgentxxStringView* s, Agentx
     const uint64_t size = s->size;
     auto*          p    = static_cast<char*>(agentxx_ffi_malloc(size + 1));
     if (p == nullptr) {
-        return AGENTXX_FFI_ERR_OOM;
+        return AGENTXX_FFI_ERROR_OOM;
     }
     std::memcpy(p, s->data, static_cast<size_t>(size));
     p[size]   = '\0';
@@ -114,7 +114,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_api_version(void) {
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_library_version(AgentxxStringView* out) {
     if (out == nullptr) {
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     out->data = agentxx::kVersion.data();
     out->size = static_cast<uint64_t>(agentxx::kVersion.size());
@@ -123,44 +123,44 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_library_version(AgentxxStringView* out) {
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_strerror(int32_t code, AgentxxStringView* out) {
     if (out == nullptr) {
-        return AGENTXX_FFI_ERR_INVALID;
+        return AGENTXX_FFI_ERROR_INVALID;
     }
     const char* str = nullptr;
     switch (code) {
         case AGENTXX_FFI_OK:
             str = "success";
             break;
-        case AGENTXX_FFI_ERR_INVALID:
+        case AGENTXX_FFI_ERROR_INVALID:
             str = "invalid argument";
             break;
-        case AGENTXX_FFI_ERR_STATE:
+        case AGENTXX_FFI_ERROR_STATE:
             str = "invalid state";
             break;
-        case AGENTXX_FFI_ERR_JSON:
+        case AGENTXX_FFI_ERROR_JSON:
             str = "JSON parse failed";
             break;
-        case AGENTXX_FFI_ERR_CONFIG:
+        case AGENTXX_FFI_ERROR_CONFIG:
             str = "invalid configuration";
             break;
-        case AGENTXX_FFI_ERR_INIT:
+        case AGENTXX_FFI_ERROR_INIT:
             str = "agent init failed";
             break;
-        case AGENTXX_FFI_ERR_INTERRUPT:
+        case AGENTXX_FFI_ERROR_INTERRUPT:
             str = "interrupt id invalid/expired";
             break;
-        case AGENTXX_FFI_ERR_TIMEOUT:
+        case AGENTXX_FFI_ERROR_TIMEOUT:
             str = "call timeout";
             break;
-        case AGENTXX_FFI_ERR_OOM:
+        case AGENTXX_FFI_ERROR_OOM:
             str = "out of memory";
             break;
-        case AGENTXX_FFI_ERR_CANCELED:
+        case AGENTXX_FFI_ERROR_CANCELED:
             str = "call canceled";
             break;
-        case AGENTXX_FFI_ERR_REJECTED:
+        case AGENTXX_FFI_ERROR_REJECTED:
             str = "rejected by server";
             break;
-        case AGENTXX_FFI_ERR_INTERNAL:
+        case AGENTXX_FFI_ERROR_INTERNAL:
             str = "internal error";
             break;
         default:
@@ -184,7 +184,7 @@ int32_t AGENTXX_FFI_CALL
         fillString(out, agentxx::ffi::capabilitiesJson());
         return AGENTXX_FFI_OK;
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -201,7 +201,7 @@ AgentxxFFIAgent* AGENTXX_FFI_CALL agentxx_ffi_create(
     std::string err;
     try {
         if (!callbacksValid(cb, err)) {
-            ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+            ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
             return nullptr;
         }
         // 失败只回 NULL: C 面没有错误码出口, 原因写在 log 里 (错误码只用于有返回值的调用)
@@ -210,20 +210,20 @@ AgentxxFFIAgent* AGENTXX_FFI_CALL agentxx_ffi_create(
         agentxx::plugin::installAgentxxUiDefinition();
         auto rt = FfiAgentRuntime::create(config_json, model_json, cb, err);
         if (!rt) {
-            ffiFail(AGENTXX_FFI_ERR_CONFIG, err, log);
+            ffiFail(AGENTXX_FFI_ERROR_CONFIG, err, log);
             return nullptr;
         }
         auto* handle = new (std::nothrow) AgentxxFFIAgent();
         if (handle == nullptr) {
             err = "out of memory";
-            ffiFail(AGENTXX_FFI_ERR_OOM, err, log);
+            ffiFail(AGENTXX_FFI_ERROR_OOM, err, log);
             return nullptr;
         }
         handle->impl = std::move(rt);
         ffiOk(log);
         return handle;
     } catch (...) {
-        ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
         return nullptr;
     }
 }
@@ -237,7 +237,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_start(AgentxxFFIAgent* a, AgentxxString* lo
         const int rc = a->impl->start(err);
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -250,13 +250,13 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_stop(AgentxxFFIAgent* a, AgentxxString* log
         const int rc = a->impl->stop(err);
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* log) {
     if (a == nullptr) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "null handle", log);
     }
     int         rc = AGENTXX_FFI_OK;
     std::string err;
@@ -264,12 +264,12 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* 
         if (a->impl) {
             rc = a->impl->destroy(err);
             if (rc != AGENTXX_FFI_OK) {
-                // 状态不允许: 不释放句柄 (调用方还要用, 先 stop 再等 EVT_STOPPED)
+                // 状态不允许: 不释放句柄 (调用方还要用, 先 stop 再等 EVENT_STOPPED)
                 return ffiFinish(rc, err, log);
             }
         }
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
     delete a; // 释放句柄 (impl 引用计数随之递减)
     return ffiOk(log);
@@ -282,42 +282,42 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_call(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* request_json,
-    uint64_t*                out_req_id,
+    uint64_t*                out_request_id,
     AgentxxString*           log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     if (request_json == nullptr || request_json->data == nullptr || request_json->size == 0) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null or empty request_json", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "null or empty request_json", log);
     }
     std::string err;
     try {
-        const int rc = a->impl->call(toSv(request_json), out_req_id, err);
+        const int rc = a->impl->call(toSv(request_json), out_request_id, err);
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL
-    agentxx_ffi_call_cancel(AgentxxFFIAgent* a, uint64_t req_id, AgentxxString* log) {
+    agentxx_ffi_call_cancel(AgentxxFFIAgent* a, uint64_t request_id, AgentxxString* log) {
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     std::string err;
     try {
-        const int rc = a->impl->callCancel(req_id, err);
+        const int rc = a->impl->callCancel(request_id, err);
         if (rc == AGENTXX_FFI_OK) {
             // 正常取消时 err 为空; 幂等命中 (已完成) 时带一条说明
             return err.empty() ? ffiOk(log) : ffiOkWithInfo(err, log);
         }
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -328,19 +328,19 @@ int32_t AGENTXX_FFI_CALL
 int32_t AGENTXX_FFI_CALL agentxx_ffi_cli_exec(
     AgentxxFFIAgent*           a,
     const AgentxxFFICliRequest* request,
-    uint64_t*                  out_req_id,
+    uint64_t*                  out_request_id,
     AgentxxString*             log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     std::string err;
     if (!inputStructValid(request, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     const auto cmd = svText(request->cmd);
     if (cmd.empty()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "cli.cmd 不能为空", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "cli.cmd 不能为空", log);
     }
     utilxx_base::Json args = utilxx_base::Json::object();
     const auto        argsText = svText(request->args_json);
@@ -348,10 +348,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_cli_exec(
         try {
             args = utilxx_base::Json::parse(argsText);
         } catch (...) {
-            return ffiFail(AGENTXX_FFI_ERR_JSON, "cli.args_json 不是合法 JSON", log);
+            return ffiFail(AGENTXX_FFI_ERROR_JSON, "cli.args_json 不是合法 JSON", log);
         }
         if (!args.is_object()) {
-            return ffiFail(AGENTXX_FFI_ERR_INVALID, "cli.args_json 必须是 JSON 对象", log);
+            return ffiFail(AGENTXX_FFI_ERROR_INVALID, "cli.args_json 必须是 JSON 对象", log);
         }
     }
     auto sessionId = svText(request->session_id);
@@ -372,27 +372,27 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_cli_exec(
             "cli.exec",
             std::move(opArgs),
             request->timeout_ms,
-            out_req_id,
+            out_request_id,
             err
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_input_send(
     AgentxxFFIAgent*           a,
     const AgentxxFFIInputSend* request,
-    uint64_t*                  out_req_id,
+    uint64_t*                  out_request_id,
     AgentxxString*             log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     std::string err;
     if (!inputStructValid(request, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     // 附件是可变形状, C 面给 JSON 数组文本 (唯一还要解析的部分)
     std::vector<agentxx::agent::MediaAttachment> attachments;
@@ -411,7 +411,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_input_send(
         std::move(attachments)
     );
     if (!input.has_value()) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, input.error().message, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, input.error().message, log);
     }
     if (const int32_t rc = checkHandle(a, log); rc != AGENTXX_FFI_OK) {
         return rc;
@@ -423,31 +423,31 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_input_send(
         const int rc = a->impl->submitBody(
             "input.send",
             request->timeout_ms,
-            out_req_id,
+            out_request_id,
             err,
             std::move(body)
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_host_tool_respond(
     AgentxxFFIAgent*                a,
     const AgentxxFFIHostToolResult* request,
-    uint64_t*                       out_req_id,
+    uint64_t*                       out_request_id,
     AgentxxString*                  log
 ) {
-    if (const int32_t rc = beginRequestCall(out_req_id, log); rc != AGENTXX_FFI_OK) {
+    if (const int32_t rc = beginRequestCall(out_request_id, log); rc != AGENTXX_FFI_OK) {
         return rc;
     }
     std::string err;
     if (!inputStructValid(request, err)) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, err, log);
     }
     if (request->call_id == 0) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "hosttool.call_id 不能为 0", log);
+        return ffiFail(AGENTXX_FFI_ERROR_INVALID, "hosttool.call_id 不能为 0", log);
     }
     const bool ok = request->ok != 0;
     // 结果文本里的 JSON 能解析时: 字符串取原文, 对象/数组转紧凑 JSON (与 op 一致);
@@ -488,13 +488,13 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_host_tool_respond(
         const int rc = a->impl->submitBody(
             "hosttool.respond",
             request->timeout_ms,
-            out_req_id,
+            out_request_id,
             err,
             std::move(body)
         );
         return ffiFinish(rc, err, log);
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
 }
 
@@ -511,7 +511,7 @@ int32_t AGENTXX_FFI_CALL
     try {
         res = a->impl->drainLogs();
     } catch (...) {
-        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+        return ffiFail(AGENTXX_FFI_ERROR_INTERNAL, cxxErrText(), log);
     }
     fillString(out, res);
     return ffiOk(log);

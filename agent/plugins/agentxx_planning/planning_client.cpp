@@ -20,12 +20,12 @@ using namespace agentxx::plugin;
 ///      里定下, 生成函数给出折叠头 (todos 摘要) 与展开体 (状态图 + 待办 + 备忘)。
 ///      历史回溯路径走这里 —— 重启恢复/重连/切换会话后, 工具消息由 Sync 回放,
 ///      没有 update_tool_decor 推送, 依赖这份内容才能特化渲染
-///   ② 运行时装饰 (update_tool_decor): 订阅 EVT_DELTA, 工具行插入/更新时
+///   ② 运行时装饰 (update_tool_decor): 订阅 EVENT_DELTA, 工具行插入/更新时
 ///      推送装饰 (显示名 + 折叠内容 + 展开体 items)
 /// - Info 栏段落 "Plan" (插槽 `info` 上的内容, 在 client start 事务里注册):
-///   EVT_PLUGIN_DATA planning 事件驱动, 展示最近一次规划概览;
+///   EVENT_PLUGIN_DATA planning 事件驱动, 展示最近一次规划概览;
 ///   client_attached 重发快照自愈
-/// - EVT_SESSION_SWITCH → 清理装饰与段落
+/// - 广播 `client.session_switch` → 清理装饰与段落
 /// =====================================================================
 
 /// client 侧每实例上下文 (多实例约定: 状态挂本实例, 回调经 ud 恢复)
@@ -35,7 +35,7 @@ using namespace agentxx::plugin;
 struct ClientCtx : agentxx::plugin::ClientPluginBase {
     /// "agentxx.client.ui" 展示接口表 (Info 段落/工具装饰/action/overlay;
     /// CLI 等不支持时成员 NULL 降级: planning 仍推送内容, 只是按钮不可点)
-    const AgentxxClientUiIface* ui = nullptr;
+    const AgentxxClientUiInterface* ui = nullptr;
     std::string                 last_plan_json;    ///< 最近一次规划内容缓存 (Info 段落)
     /// Info 栏段落 "Plan" (插槽 `info` 上的内容; 主程序不支持时保持 NULL)
     std::shared_ptr<agentxx::plugin::Content> section;
@@ -481,7 +481,7 @@ extern "C" PLUGINXX_EXPORT int32_t PLUGINXX_CALL agentxx_client_plugin_get_info(
 ///
 /// - 工具行内容 (按 tool_name 注册): 由工具参数/结果直接推导折叠内容与展开体,
 ///   **重启恢复/重连/切换会话后由 Sync 回放的历史工具消息同样特化渲染**
-///   (这些消息没有 EVT_DELTA 装饰推送)
+///   (这些消息没有 EVENT_DELTA 装饰推送)
 /// - Info 段落内容 (插槽 `info`): 之后由 [refreshPlanSection] 推文档
 ///
 /// 主程序无消息渲染面 (cli) 或未加载 ui 表时拿到空句柄 → 仅记日志,

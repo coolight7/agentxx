@@ -18,8 +18,8 @@ void main() {
 
 ## 调用模型 (API v4)
 
-所有业务操作都走一个入口: 提交 `{"op":..,"args":..}` 拿回 `reqId`, 结果经
-`on_event` 的 `AGENTXX_FFI_EVT_RESULT` (`{reqId, op, ok, result?|error?}`) 回来。
+所有业务操作都走一个入口: 提交 `{"op":..,"args":..}` 拿回 `requestId`, 结果经
+`on_event` 的 `AGENTXX_FFI_EVENT_RESULT` (`{requestId, op, ok, result?|error?}`) 回来。
 事件 payload 归回调所有: 结构体与正文是库分配的**一块**堆内存, 取完正文后用
 `agentxx_ffi_free(payload)` 释放整块，`agentxx_ffi_string_free` 只用于出参式接口的字符串内容。
 因为结构体也在那块内存上, 用 `NativeCallable.listener` 把回调延后到调用方 isolate 处理也不会悬垂。

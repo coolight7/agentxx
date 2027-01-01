@@ -162,7 +162,7 @@ void SessionInbox::clearAll() {
     for (auto& entry : pending) {
         host_.replyUserInput(
             entry.sender,
-            entry.reqId,
+            entry.requestId,
             InputDelivery::Collect,
             InputStatus::Rejected,
             InputRejectReason::QueueCleared,
@@ -215,14 +215,14 @@ void SessionInbox::flushCollectWindow() {
         // 否则重启恢复后的待确认输入会丢模型选择与附件
         host_.persistInputAdmitted(
             queue.back(),
-            pending.empty() ? 0 : pending.front().reqId
+            pending.empty() ? 0 : pending.front().requestId
         );
     }
 
     for (auto& entry : pending) {
         host_.replyUserInput(
             entry.sender,
-            entry.reqId,
+            entry.requestId,
             InputDelivery::Collect,
             startsNow ? InputStatus::Started : InputStatus::Queued,
             {},

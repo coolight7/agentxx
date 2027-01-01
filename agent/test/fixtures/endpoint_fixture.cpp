@@ -224,24 +224,24 @@ uint64_t EndpointFixture::focus(
     agent::WireSessionFocus f;
     f.agentId      = "root";
     f.sessionId    = sessionId;
-    f.reqId        = nextReqId();
+    f.requestId        = nextReqId();
     f.historyTail  = historyTail;
     f.language     = std::move(language);
     f.lastSeq      = lastSeq;
     f.afterViewSeq = afterViewSeq;
-    const uint64_t reqId = f.reqId;
+    const uint64_t requestId = f.requestId;
     send(agent::WireMessage{std::move(f)});
-    return reqId;
+    return requestId;
 }
 
 uint64_t EndpointFixture::unfocus(const std::string& sessionId) {
     agent::WireSessionUnfocus u;
     u.agentId   = "root";
     u.sessionId = sessionId;
-    u.reqId     = nextReqId();
-    const uint64_t reqId = u.reqId;
+    u.requestId     = nextReqId();
+    const uint64_t requestId = u.requestId;
     send(agent::WireMessage{std::move(u)});
-    return reqId;
+    return requestId;
 }
 
 uint64_t EndpointFixture::sendInput(
@@ -254,20 +254,20 @@ uint64_t EndpointFixture::sendInput(
     in.sessionId = sessionId;
     in.text      = std::move(text);
     in.model     = std::move(model);
-    in.reqId     = nextReqId();
-    const uint64_t reqId = in.reqId;
+    in.requestId     = nextReqId();
+    const uint64_t requestId = in.requestId;
     send(agent::WireMessage{std::move(in)});
-    return reqId;
+    return requestId;
 }
 
 uint64_t EndpointFixture::cancel(const std::string& sessionId) {
     agent::WireCancel c;
     c.agentId   = "root";
     c.sessionId = sessionId;
-    c.reqId     = nextReqId();
-    const uint64_t reqId = c.reqId;
+    c.requestId     = nextReqId();
+    const uint64_t requestId = c.requestId;
     send(agent::WireMessage{std::move(c)});
-    return reqId;
+    return requestId;
 }
 
 std::optional<agent::WireMessage> EndpointFixture::take() {

@@ -17,15 +17,15 @@
 /// - `>= 基线` = 接受; 读追加字段前必须用 [specHas] 判定;
 /// - `< 基线` = 拒绝 (连基线字段都缺, 无法定义语义)。
 ///
-/// 接口表 (Iface) 的判定是另一套 (IID + 版本对 + 基线), 见
-/// `pluginxx/api/iface_meta.h` 与 `agentxx/plugin/api/plugin_iface_meta.h`;
+/// 接口表 (Interface) 的判定是另一套 (IID + 版本对 + 基线), 见
+/// `pluginxx/api/interface_meta.h` 与 `agentxx/plugin/api/plugin_interface_meta.h`;
 /// 结构体不是接口表, 因此没有 IID / `MIN_VERSION` 这些项。
 #ifndef AGENTXX_PLUGIN_API_PLUGIN_SPEC_H
 #define AGENTXX_PLUGIN_API_PLUGIN_SPEC_H
 
 #include "agentxx/plugin/api/client_plugin_api.h"
 #include "agentxx/plugin/api/plugin_api.h"
-#include "pluginxx/api/iface_meta.h"
+#include "pluginxx/api/interface_meta.h"
 
 #include <cstdint>
 
@@ -54,7 +54,7 @@ constexpr bool specSizeOk(uint32_t struct_size) noexcept {
 
 /// 追加字段可读判定 (读取方): 对方给的长度是否覆盖该字段
 ///
-/// - 与接口表的 `pluginxx::ifaceHas` 同一思路, 区别只在"长度由对方给"而不是"我方看表";
+/// - 与接口表的 `pluginxx::interfaceHas` 同一思路, 区别只在"长度由对方给"而不是"我方看表";
 /// - 基线以内的字段不需要它 (长度门槛已保证);
 /// - 用法: `specHas(&AgentxxOverlaySpec::options_json, spec->struct_size)`
 ///   (`Spec` 由成员指针自动推出)。

@@ -393,7 +393,7 @@ asio::awaitable<void> test_graph_definition_slot() {
                 R"({"name":"plugin-graph-b","nodes":{},"edges":[]})"
             )
         ),
-        AGENTXX_RESULT_ERR_NOT_OWNER
+        AGENTXX_RESULT_ERROR_NOT_OWNER
     );
     XX_TEST_EXPECT_EQ(f.mgr->graphDefinitionOwner(), std::string{"example_plugin"});
     XX_TEST_EXPECT_TRUE(f.ctx->pluginMount->getGraphJson().find("plugin-graph-b") == std::string::npos);

@@ -44,10 +44,10 @@ void installAsyncInterruptResponders(
     }
     const bool allow = policy == AsyncInterruptPolicy::Allow;
     // 权限询问: 按策略直接作答, 不让询问流向前台界面 (后台任务不一定有界面)
-    bus->getRR<agentxx::events::ReqPermission, agentxx::events::RespPermission>(
+    bus->getRR<agentxx::events::RequestPermission, agentxx::events::RespPermission>(
            agentxx::events::Topic::Permission
     )
-        .registerServer([allow](const agentxx::events::ReqPermission&, size_t)
+        .registerServer([allow](const agentxx::events::RequestPermission&, size_t)
                             -> asio::awaitable<agentxx::events::RespPermission> {
             co_return agentxx::events::RespPermission{
                 .reason   = allow ? "async work: interrupt_policy=allow (auto approved)"
@@ -59,23 +59,23 @@ void installAsyncInterruptResponders(
             };
         });
     // 其他 HIL 中断: allow 用空结果恢复, deny 按取消收尾
-    bus->getRR<agentxx::events::ReqInterrupt, agentxx::events::RespInterrupt>(
+    bus->getRR<agentxx::events::RequestInterrupt, agentxx::events::RespInterrupt>(
            agentxx::events::Topic::Interrupt
     )
-        .registerServer([allow](const agentxx::events::ReqInterrupt& req, size_t)
+        .registerServer([allow](const agentxx::events::RequestInterrupt& req, size_t)
                             -> asio::awaitable<agentxx::events::RespInterrupt> {
             if (allow) {
                 co_return agentxx::events::RespInterrupt{
                     .handled    = true,
                     .resultJson = "{}",
-                    .reqId      = req.reqId,
+                    .requestId      = req.requestId,
                     .epoch      = req.epoch,
                 };
             }
             co_return agentxx::events::RespInterrupt{
                 .handled    = false,
                 .resultJson = R"_({"__Canceled__":true})_",
-                .reqId      = req.reqId,
+                .requestId      = req.requestId,
                 .epoch      = req.epoch,
             };
         });

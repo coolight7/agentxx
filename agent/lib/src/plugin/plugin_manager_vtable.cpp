@@ -44,44 +44,44 @@ const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const Pluginxx
     // 通用表 (log/json/config/plugins/events/scheduler/tasks/
     // cancel/capabilities) 由 cxx_pluginxx 提供 (见 pluginxx/host/tables_impl.h),
     // 主程序侧的业务表在下面逐个分发。
-    if (const void* generic = pluginxx::queryGenericPluginIface<PluginInstance, PluginManager>(n)) {
+    if (const void* generic = pluginxx::queryGenericPluginInterface<PluginInstance, PluginManager>(n)) {
         return generic;
     }
-    if (n == PLUGINXX_IFACE_NET) {
-        return vtableNetIface();
+    if (n == PLUGINXX_INTERFACE_NET) {
+        return vtableNetInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_TOOLS) {
-        return vtableToolsIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS) {
+        return vtableToolsInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION) {
-        return vtablePermissionIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION) {
+        return vtablePermissionInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_SESSION) {
-        return vtableSessionIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION) {
+        return vtableSessionInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_PROMPT) {
-        return vtablePromptIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT) {
+        return vtablePromptInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES) {
-        return vtableResourcesIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES) {
+        return vtableResourcesInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_MODEL) {
-        return vtableModelIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL) {
+        return vtableModelInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_GRAPH) {
-        return vtableGraphIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH) {
+        return vtableGraphInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_TYPE) {
-        return vtableAgentTypeIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE) {
+        return vtableAgentTypeInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_MOUNT) {
-        return vtableMountIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT) {
+        return vtableMountInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME) {
-        return vtableRuntimeIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME) {
+        return vtableRuntimeInterface();
     }
-    if (n == AGENTXX_PLUGIN_IFACE_AGENT_CONTROL) {
-        return vtableControlIface();
+    if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL) {
+        return vtableControlInterface();
     }
     return nullptr;
 }

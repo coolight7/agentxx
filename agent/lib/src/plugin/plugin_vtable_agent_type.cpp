@@ -106,15 +106,15 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_unregister_agent_type(
     });
 }
 
-static const AgentxxPluginAgentTypeIface g_ifaceAgentType = {
-    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_TYPE_VERSION,
-    /* struct_size */ sizeof(AgentxxPluginAgentTypeIface),
+static const AgentxxPluginAgentTypeInterface g_interfaceAgentType = {
+    /* version */ AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginAgentTypeInterface),
     /* register_agent_type */ xx_register_agent_type,
     /* unregister_agent_type */ xx_unregister_agent_type,
 };
 
-const AgentxxPluginAgentTypeIface* vtableAgentTypeIface() {
-    return &g_ifaceAgentType;
+const AgentxxPluginAgentTypeInterface* vtableAgentTypeInterface() {
+    return &g_interfaceAgentType;
 }
 
 } // namespace plugin

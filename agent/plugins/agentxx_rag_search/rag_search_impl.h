@@ -668,8 +668,8 @@ protected:
 /// - `timeoutMs` 与原实现的 `readChunkTimeout = 15s` 一致 (整条请求上限)。
 inline EmbedFn makeHttpEmbedder(
     const PluginxxHost*           host,
-    const PluginxxNetIface*       net,
-    const PluginxxSchedulerIface* scheduler,
+    const PluginxxNetInterface*       net,
+    const PluginxxSchedulerInterface* scheduler,
     std::string                   baseUrl,
     std::string                   model
 ) {

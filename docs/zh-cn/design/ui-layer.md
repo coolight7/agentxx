@@ -623,7 +623,7 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 
 - 挂载点创建时调 `agentxx_ffi_client_ui_activate`（按插槽，带上作用域 `args` / `values` 与只
   关心的内容）：这次给这个挂载点自己的整份条目（按它的作用域求值），之后只收
-  `AGENTXX_FFI_EVT_CLIENT_PLUGIN` 的 `slot_changed` 增量（带 `handle`，变了的条目与删掉的
+  `AGENTXX_FFI_EVENT_CLIENT_PLUGIN` 的 `slot_changed` 增量（带 `handle`，变了的条目与删掉的
   条目）；销毁时 `_deactivate`；同一个插槽可以同时挂多个挂载点，各自一份条目与文档，
   互不覆盖；
   作用域两段在求值后的文档里也读得到（`scope:agentxx.slot.args` 是 args，`values` 里的

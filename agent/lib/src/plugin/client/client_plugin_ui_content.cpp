@@ -115,13 +115,13 @@ std::string shortUiIdOf(std::string_view pluginId, std::string_view full) {
 /// 表成员的业务失败原因 (插件看到的就是这段文本)
 const char* uiReasonOf(int32_t rc) {
     switch (rc) {
-        case PLUGINXX_RESULT_ERR_ARG:
+        case PLUGINXX_RESULT_ERROR_ARG:
             return "arg";
-        case PLUGINXX_RESULT_ERR_PERMISSION:
+        case PLUGINXX_RESULT_ERROR_PERMISSION:
             return "namespace";
-        case PLUGINXX_RESULT_ERR_NOT_DECLARED:
+        case PLUGINXX_RESULT_ERROR_NOT_DECLARED:
             return "unknown_slot";
-        case PLUGINXX_RESULT_ERR_NOT_FOUND:
+        case PLUGINXX_RESULT_ERROR_NOT_FOUND:
             return "not_found";
         default:
             return "state";
@@ -663,21 +663,21 @@ int32_t ClientUiContentController::registerUiEntry(
     const PluginxxUiEntrySpec* spec
 ) {
     if (!inst || !spec) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string_view pluginId = uiInstancePluginId(inst->name);
     const std::string      type     = uiSlotCatalog_.fullName(viewToStr(spec->type));
     if (!uiSlotCatalog_.contains(type)) {
         XX_LOGW("[client_plugin] `{}` register_entry: unknown slot `{}`", inst->name, type);
-        return PLUGINXX_RESULT_ERR_NOT_DECLARED;
+        return PLUGINXX_RESULT_ERROR_NOT_DECLARED;
     }
     const std::string fullId = fullUiIdOf(pluginId, viewToStr(spec->item_id));
     if (fullId.empty()) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     const std::string dataJson = viewToStr(spec->data_json);
     if (!dataJson.empty() && !parseSafe(dataJson).is_object()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string shortId = shortUiIdOf(pluginId, fullId);
     auto              it      = uiContent_.entries().find(fullId);
@@ -711,14 +711,14 @@ int32_t ClientUiContentController::unregisterUiEntry(
     std::string_view      itemId
 ) {
     if (!inst || itemId.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string fullId = fullUiIdOf(uiInstancePluginId(inst->name), itemId);
     if (fullId.empty()) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     if (uiContent_.entries().erase(fullId) == 0) {
-        return PLUGINXX_RESULT_ERR_NOT_FOUND;
+        return PLUGINXX_RESULT_ERROR_NOT_FOUND;
     }
     publishUiContentSnapshot();
     return PLUGINXX_RESULT_OK;
@@ -736,23 +736,23 @@ int32_t ClientUiContentController::registerUiContent(
     ClientPluginInstance*        inst,
     const PluginxxUiContentSpec* spec
 ) {    if (!inst || !spec || !spec->generate) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string_view pluginId = uiInstancePluginId(inst->name);
     const std::string      id       = viewToStr(spec->id);
     if (id.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string fullId = fullUiIdOf(pluginId, id);
     if (fullId.empty()) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     // 插槽: 目录里的, 或插件自己声明过的
     std::string slot = uiSlotCatalog_.fullName(viewToStr(spec->slot));
     if (!uiSlotCatalog_.contains(slot)
         && uiContent_.pluginSlots().find(slot) == uiContent_.pluginSlots().end()) {
         XX_LOGW("[client_plugin] `{}` register_content: unknown slot `{}`", inst->name, slot);
-        return PLUGINXX_RESULT_ERR_NOT_DECLARED;
+        return PLUGINXX_RESULT_ERROR_NOT_DECLARED;
     }
     // 注册期公共校验与字段拷贝 (与 musicxx 共用同一份规则)
     pluginxx::host::UiContent content;
@@ -763,7 +763,7 @@ int32_t ClientUiContentController::registerUiContent(
             inst->name,
             specError
         );
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     // 依赖: 生成时要读的广播 id（框架的 `deps_json`）。
     // 对端 / 本端插件可能稍后才声明这条广播，因此"登记表里还没有"只记一条警告，
@@ -812,15 +812,15 @@ int32_t ClientUiContentController::unregisterUiContent(
     std::string_view      id
 ) {
     if (!inst || id.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     std::string fullId = fullUiIdOf(uiInstancePluginId(inst->name), id);
     if (fullId.empty()) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     const auto* content = uiContent_.findContent(fullId);
     if (content == nullptr) {
-        return PLUGINXX_RESULT_ERR_NOT_FOUND;
+        return PLUGINXX_RESULT_ERROR_NOT_FOUND;
     }
     const std::string slot    = content->slot;
     const std::string shortId = content->id;
@@ -841,25 +841,25 @@ int32_t ClientUiContentController::pushUiContent(
     std::string_view      contentJson
 ) {
     if (!inst || id.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string fullId = fullUiIdOf(uiInstancePluginId(inst->name), id);
     if (fullId.empty()) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     if (uiContent_.findContent(fullId) == nullptr) {
-        return PLUGINXX_RESULT_ERR_NOT_FOUND;
+        return PLUGINXX_RESULT_ERROR_NOT_FOUND;
     }
     if (!acceptUiJsonSize(contentJson, "push_content", inst->name)) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const Json body = parseSafe(contentJson);
     if (!body.is_object()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     // 写结果并交给运行时（快照里的文档从运行时的缓存出，否则推一次之后快照还是上一次的结果）
     if (!uiHost().pushContent(fullId, contentJson)) {
-        return PLUGINXX_RESULT_ERR_NOT_FOUND;
+        return PLUGINXX_RESULT_ERROR_NOT_FOUND;
     }
     if (auto* content = uiContent_.findContent(fullId)) {
         refreshContentTopics(*content);
@@ -883,14 +883,14 @@ int32_t ClientUiContentController::updateUiSlot(
     std::string_view      idsJson
 ) {
     if (!inst || slotRaw.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string slot = uiSlotCatalog_.fullName(slotRaw);
     std::vector<std::string> wanted;
     if (!idsJson.empty()) {
         const Json parsed = parseSafe(idsJson);
         if (!parsed.is_array()) {
-            return PLUGINXX_RESULT_ERR_ARG;
+            return PLUGINXX_RESULT_ERROR_ARG;
         }
         for (const auto& item : parsed) {
             if (item.is_string()) {
@@ -933,22 +933,22 @@ int32_t ClientUiContentController::defineUiSlot(
     const PluginxxUiSlotSpec* spec
 ) {
     if (!inst || !spec) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string_view pluginId = uiInstancePluginId(inst->name);
     const std::string      id       = viewToStr(spec->id);
     const std::string      own      = "plugin." + std::string{pluginId} + ".ui.";
     if (id.rfind(own, 0) != 0 || id.size() == own.size()) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     const std::string kind = viewToStr(spec->kind);
     if (kind != "insert" && kind != "replace") {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     auto it = uiContent_.pluginSlots().find(id);
     if (it != uiContent_.pluginSlots().end()) {
         if (it->second.pluginId != pluginId) {
-            return PLUGINXX_RESULT_ERR_PERMISSION;
+            return PLUGINXX_RESULT_ERROR_PERMISSION;
         }
         if (it->second.kind != kind) {
             it->second.kind = kind;
@@ -974,14 +974,14 @@ int32_t ClientUiContentController::undefineUiSlot(
     std::string_view      slot
 ) {
     if (!inst || slot.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     auto it = uiContent_.pluginSlots().find(slot);
     if (it == uiContent_.pluginSlots().end()) {
-        return PLUGINXX_RESULT_ERR_NOT_FOUND;
+        return PLUGINXX_RESULT_ERROR_NOT_FOUND;
     }
     if (it->second.pluginId != uiInstancePluginId(inst->name)) {
-        return PLUGINXX_RESULT_ERR_PERMISSION;
+        return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     const std::string id = it->second.id;
     uiContent_.pluginSlots().erase(it);
@@ -1906,11 +1906,11 @@ int ClientUiContentController::registerBuiltinToolContent(
     ClientToolRowContent content
 ) {
     if (toolName.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string fullId = fullUiIdOf(kBuiltinRendererOwner, toolName);
     if (fullId.empty()) {
-        return PLUGINXX_RESULT_ERR_ARG;
+        return PLUGINXX_RESULT_ERROR_ARG;
     }
     const std::string title
         = displayName.empty() ? std::string{toolName} : std::string{displayName};
@@ -2105,11 +2105,11 @@ int32_t ClientPluginManager::toolContentRender(
     if (binding == nullptr || binding->manager == nullptr || binding->generate == nullptr
         || !binding->active.load(std::memory_order_acquire)) {
         pluginxx::setTableOpError(error_out, "tool content renderer is not registered");
-        return AGENTXX_RESULT_ERR_STATE;
+        return AGENTXX_RESULT_ERROR_STATE;
     }
     if (input == nullptr || notify == nullptr || notify->done == nullptr) {
         pluginxx::setTableOpError(error_out, "tool content renderer needs input and notify");
-        return AGENTXX_RESULT_ERR_ARG;
+        return AGENTXX_RESULT_ERROR_ARG;
     }
     ClientUiToolScope scope;
     scope.toolCallId = std::string{input->toolCallId};
@@ -2139,13 +2139,13 @@ int32_t ClientPluginManager::toolContentRender(
         if (!called->load(std::memory_order_acquire)) {
             releaseToolContentState(state.get());
         }
-        return AGENTXX_RESULT_ERR_INTERNAL;
+        return AGENTXX_RESULT_ERROR_INTERNAL;
     } catch (...) {
         pluginxx::setTableOpError(error_out, "the generate function threw");
         if (!called->load(std::memory_order_acquire)) {
             releaseToolContentState(state.get());
         }
-        return AGENTXX_RESULT_ERR_INTERNAL;
+        return AGENTXX_RESULT_ERROR_INTERNAL;
     }
     if (error.data != nullptr) {
         const std::string reason{error.data, static_cast<size_t>(error.size)};
@@ -2154,7 +2154,7 @@ int32_t ClientPluginManager::toolContentRender(
         if (!called->load(std::memory_order_acquire)) {
             releaseToolContentState(state.get());
         }
-        return AGENTXX_RESULT_ERR_INTERNAL;
+        return AGENTXX_RESULT_ERROR_INTERNAL;
     }
     return PLUGINXX_RESULT_OK;
 }

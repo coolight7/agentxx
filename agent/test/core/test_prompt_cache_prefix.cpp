@@ -296,7 +296,7 @@ asio::awaitable<void> run_prefix_body(
     if (auto rootCtx = agent->agentContext; rootCtx && rootCtx->sessions->sessionStore) {
         auto store      = rootCtx->sessions->sessionStore;
         auto beforeRows = store->recentUsage(sessionId, 20).size();
-        auto autoReq    = agentxx::events::ReqSubagentBatch{
+        auto autoReq    = agentxx::events::RequestSubagentBatch{
                .parentSessionId = sessionId,
         };
         autoReq.tasks.push_back(agentxx::events::SubagentBatchItem{

@@ -30,7 +30,7 @@ public:
         const std::shared_ptr<SessionStore>& store,
         const std::shared_ptr<Session>&      session,
         const MessageQueueItem&              item,
-        uint64_t                             reqId,
+        uint64_t                             requestId,
         int64_t                              admittedSeq
     );
 
