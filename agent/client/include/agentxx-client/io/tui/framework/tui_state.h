@@ -161,6 +161,18 @@ struct TUIRenderState : TUISyncKeptState {
 
     std::string currentNodeName;
 
+    /// 正在接收文本增量的已定稿行 id (空 = 没有这样的行)
+    ///
+    /// 正常情况下流式文本落在尾部流式项 (直播槽) 上; 但中断后重试、中断段定稿这类
+    /// 路径上, 流式段已经先定稿成行, 后续 token 按 id 追加到那一行
+    /// (见 ViewReplica::appendToken)。这一行虽然在展示历史里, 输出还没结束 ——
+    /// 界面据此在行头部继续显示加载动画, 而不是变回静止的已定稿行
+    /// (思考行尤其明显: 否则点阵会消失, 只看到文本在长)。
+    ///
+    /// 生命周期: 文本落进已定稿行时置位; 新流开始 (StreamBegin)、进入生成等待
+    /// (GenStatus)、节点/轮次结束时清空。只在客户端内存里, 不进协议、不写入磁盘。
+    std::string liveRowId;
+
     /// 是否还有未加载的更早历史 (窗口上方非空; 判定在 [HistoryWindow] 内)
     bool hasMoreHistory() const noexcept {
         return history.hasMore();

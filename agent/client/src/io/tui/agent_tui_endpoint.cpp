@@ -854,10 +854,15 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
             st.genPhase = agentxx::agent::WireDelta::GenPhase::Done;
             st.genToolName.clear();
         };
+        // 输出段落不再继续 (新流开始/进入等待/节点或轮次结束): 不再有行在接收文本
+        auto clearLiveRow = [&st]() {
+            st.liveRowId.clear();
+        };
         switch (delta.type) {
             // ---- 消息级 op: 一律交给副本按 id 应用, 本端不判断消息边界 ----
             case Type::StreamBegin: {
                 clearGenPlaceholder();
+                clearLiveRow();
                 // 新的一段流: 上一流的思考折叠覆盖态随之失效
                 if (st.replica.stream().id != delta.msgId) {
                     st.streamThinkOverride = -1;
@@ -869,6 +874,15 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
             case Type::ThinkToken: {
                 clearGenPlaceholder();
                 st.replica.applyDelta(delta);
+                // 文本落进已定稿的行 (重试前流式段已定稿, 后续 token 按 id 追加到
+                // 那一行): 记下这一行, 界面在它头部继续显示加载动画; 落在流式项上
+                // 时清空, 加载状态回到流式项
+                if (!delta.msgId.empty() && st.replica.stream().id != delta.msgId
+                    && st.replica.rowById(delta.msgId) != nullptr) {
+                    st.liveRowId = delta.msgId;
+                } else {
+                    clearLiveRow();
+                }
                 st.isStreaming = true;
             } break;
             case Type::InsertMessage: {
@@ -920,6 +934,7 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
                 // 节点结束即该节点的生成结束: 补充清除占位提示 (正常已由首个
                 // 正文/思考 token 或历史行清除; agent 侧同时会下发 GenStatus::Done)
                 clearGenPlaceholder();
+                clearLiveRow();
                 if (st.currentNodeName == delta.nodeName) {
                     st.currentNodeName.clear();
                 }
@@ -933,16 +948,20 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
                 st.genToolName = delta.genPhase == agentxx::agent::WireDelta::GenPhase::ToolCall
                                      ? delta.toolName
                                      : std::string{};
+                // 新一轮生成开始等待 (重试也是): 上一步没有行在接收文本了
+                clearLiveRow();
                 if (delta.genPhase != agentxx::agent::WireDelta::GenPhase::Done) {
                     st.isStreaming = true;
                 }
             } break;
             case Type::TurnStart: {
                 clearGenPlaceholder();
+                clearLiveRow();
                 st.isStreaming = true;
             } break;
             case Type::TurnEnd: {
                 clearGenPlaceholder();
+                clearLiveRow();
                 st.currentNodeName.clear();
                 st.streamThinkOverride = -1;
                 st.isStreaming         = false;
@@ -1102,7 +1121,8 @@ void TUIClientAgentIO::onTurnResult(const agentxx::agent::WireTurnResult& /*resu
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
-        st.isStreaming = false;
+        st.isStreaming                 = false;
+        st.liveRowId.clear();
     }
     postRedraw();
 }

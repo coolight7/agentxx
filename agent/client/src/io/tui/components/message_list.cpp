@@ -73,6 +73,14 @@ bool isBlankMessage(const TUIMessage& msg) {
     return false;
 }
 
+/// 该行是否正在接收文本增量 (已定稿但 token 还在往它里面追加)
+/// - 中断/重试等场景下流式段先定稿成行, 后续 token 按 id 追加到那一行
+///   (见 ViewReplica::appendToken 与 TUIRenderState::liveRowId)
+/// - 界面据此在行头部继续显示加载动画, 而不是变回静止的已定稿行
+bool isLiveRow(const TUIRenderState& st, const TUIMessage& msg) {
+    return !st.liveRowId.empty() && st.liveRowId == msg.id;
+}
+
 /// 查找工具调用装饰 (client 插件经 update_tool_decor 推送的语义层渲染声明;
 /// 每帧快照 pluginRegistry, 无锁读取; 无插件管理器/无装饰返回空)
 /// - TUI 不关心任何具体工具: 装饰内容 (显示名/摘要/items) 完全由插件定义
@@ -944,6 +952,11 @@ bool MessageListComponent::hasRunningMessage() const {
         if (m->role == TUIMessage::Role::Tip && m->tip && m->tip->running) {
             return true;
         }
+        // 正在接收文本增量的已定稿思考行 (重试后 token 继续追加到那一行):
+        // 头部同样是加载动画, 点阵需要帧循环推进
+        if (m->role == TUIMessage::Role::Think && isLiveRow(st, *m)) {
+            return true;
+        }
     }
     return false;
 }
@@ -1039,6 +1052,9 @@ uint64_t MessageListComponent::itemKey(size_t index) {
             h = combine(h, static_cast<uint64_t>(TUISettings::instance().tailThinkingMode()));
             const bool isTailMsg = (index + 1 == st.messages().size() && !hasStreamingToken(st));
             h                    = combine(h, isTailMsg ? 1 : 0);
+            // 正在接收文本增量的行: 头部是加载动画, 预览取末行 (形态与已结束的
+            // 思考行不同, 状态切换时缓存必须失效重建)
+            h = combine(h, isLiveRow(st, m) ? 1ULL : 0ULL);
         }
         // Tool/Think 消息头部可能使用加载动画 (动画等级 >= High), 计入动画标志:
         // 运行期间热切换动画等级时使缓存失效重建 (静态 +/- ↔ spinner 点阵),
@@ -1501,7 +1517,13 @@ LazyBuiltItem MessageListComponent::buildMessageItem(const TUIMessage& msg, size
     // 运行中的提示消息 (如正在压缩上下文) 头部同样使用加载动画, 因同一原因不可缓存
     const bool runTipAnimating = msg.role == TUIMessage::Role::Tip && msg.tip && msg.tip->running
                                  && runSpinner_->animationEnabled();
-    out.cacheable = !runToolAnimating && !runTipAnimating && !hasDecorHits && !hasAttachmentHits;
+    // 正在接收文本增量的已定稿思考行 (重试后 token 继续追加到那一行): 头部同样
+    // 是加载动画, 因同一原因不可缓存
+    const bool liveThinkAnimating = msg.role == TUIMessage::Role::Think && ctx_.frameState
+                                    && isLiveRow(*ctx_.frameState, msg)
+                                    && runSpinner_->animationEnabled();
+    out.cacheable = !runToolAnimating && !runTipAnimating && !liveThinkAnimating && !hasDecorHits
+                    && !hasAttachmentHits;
     // markdown DomBuilder 生命周期与 Element 绑定
     // (Element 内 reflect 的链接 Box 指向 builder 内部容器)
     for (auto& b : builders) {
@@ -2107,15 +2129,22 @@ Element MessageListComponent::buildMessageBlock(
             return vbox(std::move(lines));
         }
         case TUIMessage::Role::Think: {
-            const bool expanded = !msg.collapsed;
-            Elements   lines;
-            Elements   header;
+            const bool  expanded = !msg.collapsed;
+            const auto& st       = *ctx_.frameState;
+            // 正在接收文本增量的行 (流式段定稿后 token 继续追加到它): 头部沿用
+            // 加载动画, 也不显示耗时 (本次输出还没完, 耗时定稿后才有最终值)
+            const bool  live = isLiveRow(st, msg);
+            Elements    lines;
+            Elements    header;
             // 时长文本先计算, 供头部渲染与预览列宽预算共用
             std::string durationText;
-            if (msg.durationMs > 0) {
+            if (msg.durationMs > 0 && !live) {
                 durationText = utilxx_base::formatDurationMilliseconds(msg.durationMs);
             }
-            header.push_back(text(expanded ? "-" : "+") | color(theme.thinkingColor));
+            header.push_back(
+                (live ? runningHeaderMark(expanded) : text(expanded ? "-" : "+"))
+                | color(theme.thinkingColor)
+            );
             header.push_back(text(tr("msg.roleThink")) | color(theme.thinkingColor));
             if (!durationText.empty()) {
                 header.push_back(text(durationText) | color(theme.thinkingColor));
@@ -2133,12 +2162,16 @@ Element MessageListComponent::buildMessageBlock(
                 const int   budget = collapsedPreviewBudget(maxWidth, prefixCols);
                 std::string previewText;
                 if (!msg.text.empty()) {
-                    const auto& st = *ctx_.frameState;
-                    const bool  isTailMsg
+                    const bool isTailMsg
                         = (msgIndex + 1 == st.messages().size() && !hasStreamingToken(st));
-                    if (isTailMsg
-                        && TUISettings::instance().tailThinkingMode()
-                               == TailThinkingMode::SingleLine) {
+                    // 末行预览: 末尾的思考行 (按设置)、或正在接收文本增量的行 ——
+                    // 后者的文字还在往后长, 预览跟末行才能看出输出在进行
+                    const bool wantTailLine
+                        = live
+                          || (isTailMsg
+                              && TUISettings::instance().tailThinkingMode()
+                                     == TailThinkingMode::SingleLine);
+                    if (wantTailLine) {
                         previewText = tailLinePreview(
                             lastNonBlankLine(msg.text),
                             static_cast<size_t>(budget)

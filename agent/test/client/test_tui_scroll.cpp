@@ -3488,6 +3488,39 @@ TestResult testTuiScroll() {
             XX_TEST_EXPECT_TRUE(frame.find("⠋ [Tool]") == std::string::npos);
         }
 
+        // 19e: 中断重试后 token 继续追加到已定稿的思考行 (liveRowId): 行头部
+        // 继续用 spinner (不再变回静态标识), 且不显示耗时 (本次输出还没完);
+        // 折叠预览取末行 (文本还在往后长)。输出结束后回到静态标记与耗时、首行预览
+        settings.setAnimationLevel(AnimationLevel::High);
+        {
+            ScrollFixture f;
+            f.sharedState.mutate([&](TUIRenderState& st) {
+                auto m        = std::make_shared<TUIMessage>();
+                m->role       = TUIMessage::Role::Think;
+                m->collapsed  = true;
+                m->durationMs = 1200;
+                m->text       = "thinking THK19E_HEAD\ntail THK19E_TAIL";
+                pushRow(st, std::move(*m));
+                // onDelta 在重试的 think_token 指向已定稿行时记下这一行
+                st.liveRowId = st.messages().back()->id;
+            });
+            std::string liveFrame = f.render();
+            XX_TEST_EXPECT_TRUE(liveFrame.find("⠋ [Think]") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(liveFrame.find("+ [Think]") == std::string::npos);
+            // 耗时尚未定下来, 不显示
+            XX_TEST_EXPECT_TRUE(liveFrame.find("1.2s") == std::string::npos);
+            // 预览跟末行, 能看出文本还在长
+            XX_TEST_EXPECT_TRUE(liveFrame.find("THK19E_TAIL") != std::string::npos);
+
+            // 输出结束 (节点/轮次结束清掉 liveRowId): 静态标记 + 耗时 + 首行预览
+            f.sharedState.mutate([&](TUIRenderState& st) { st.liveRowId.clear(); });
+            std::string doneFrame = f.render();
+            XX_TEST_EXPECT_TRUE(doneFrame.find("+ [Think]") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(doneFrame.find("⠋ [Think]") == std::string::npos);
+            XX_TEST_EXPECT_TRUE(doneFrame.find("1.2s") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(doneFrame.find("THK19E_TAIL") == std::string::npos);
+        }
+
         // 恢复原始设置
         settings.setAnimationLevel(origAnim);
     }

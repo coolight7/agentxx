@@ -1244,6 +1244,113 @@ void testTuiStreamScenario20(asio::io_context& ioCtx) {
     );
 }
 
+// 场景 21: 中断重试后 token 追加到已定稿的行 —— 行还在接收文本。
+// 流式段被重试提示定稿成行后, 重试的 token 按 id 追加到那一行, 直播槽是空的:
+//   - 客户端把那一行记为 liveRowId (界面据此在它头部继续显示加载动画)
+//   - 新流开始 / 进入生成等待 / 节点或轮次结束 后不再有行在接收文本, liveRowId 清空
+void testTuiStreamScenario21(asio::io_context& ioCtx) {
+    TestTUIClientIO client(ioCtx);
+
+    client.testOnDelta(insertRow(userRow("msg_1", "hi")));
+    // 第 1 次尝试: 思考流式输出 (文本在直播槽里, 不算"追加到已定稿行")
+    client.testOnDelta(streamBegin("msg_2", ViewMessage::Role::Think));
+    client.testOnDelta(thinkToken("msg_2", "thinking part 1"));
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_TRUE(snap->replica.hasStream());
+        XX_TEST_EXPECT_TRUE(snap->liveRowId.empty());
+    }
+
+    // 网络错误: 流式段被定稿成行 (同 id 的 insert_message), 随后是重试提示行
+    client.testOnDelta(
+        insertRow(streamRow("msg_2", ViewMessage::Role::Think, "thinking part 1", 1000, 1200))
+    );
+    {
+        ViewMessage tip = streamRow(
+            "msg_3",
+            ViewMessage::Role::Tip,
+            "LLM API 请求失败, 1 秒后自动重试 (1/5)"
+        );
+        tip.tip = ViewMessage::TipData{.tipLevel = ViewMessage::TipLevel::Warning};
+        client.testOnDelta(insertRow(std::move(tip)));
+    }
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_FALSE(snap->replica.hasStream());
+        XX_TEST_EXPECT_TRUE(snap->liveRowId.empty());
+    }
+
+    // 重试开始: 生成占位提示 (等待响应) 出现时没有行在接收文本
+    {
+        WireDelta d;
+        d.type     = WireDelta::Type::GenStatus;
+        d.genPhase = WireDelta::GenPhase::Waiting;
+        client.testOnDelta(d);
+        XX_TEST_EXPECT_TRUE(client.sharedState().snapshot()->liveRowId.empty());
+    }
+
+    // 重试后的思考 token: 追加到已定稿的那一行 (同 id), 该行变为"输出中"
+    client.testOnDelta(thinkToken("msg_2", " thinking part 2"));
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_FALSE(snap->replica.hasStream());
+        XX_TEST_EXPECT_EQ(snap->liveRowId, std::string{"msg_2"});
+        XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{3});
+        XX_TEST_EXPECT_EQ(snap->messages()[1]->id, std::string{"msg_2"});
+        XX_TEST_EXPECT_EQ(
+            snap->messages()[1]->text,
+            std::string{"thinking part 1 thinking part 2"}
+        );
+        // 占位提示已被真实输出清除
+        XX_TEST_EXPECT_TRUE(snap->genPhase == WireDelta::GenPhase::Done);
+    }
+
+    // 后续 token 仍指向同一行 (liveRowId 不变), 文本继续长
+    client.testOnDelta(thinkToken("msg_2", " part 3"));
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_EQ(snap->liveRowId, std::string{"msg_2"});
+        XX_TEST_EXPECT_EQ(
+            snap->messages()[1]->text,
+            std::string{"thinking part 1 thinking part 2 part 3"}
+        );
+    }
+
+    // 新流 (正文段) 开始: 加载状态回到流式项, 不再记行
+    client.testOnDelta(streamBegin("msg_4", ViewMessage::Role::Assistant));
+    XX_TEST_EXPECT_TRUE(client.sharedState().snapshot()->liveRowId.empty());
+    client.testOnDelta(textToken("msg_4", "answer"));
+    XX_TEST_EXPECT_TRUE(client.sharedState().snapshot()->liveRowId.empty());
+    client.testOnDelta(insertRow(streamRow("msg_4", ViewMessage::Role::Assistant, "answer")));
+
+    // 重试又失败: 正文段定稿后重试的正文 token 追加到已定稿的正文行, 同样记为输出中
+    client.testOnDelta(textToken("msg_4", " again"));
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_EQ(snap->liveRowId, std::string{"msg_4"});
+        XX_TEST_EXPECT_EQ(snap->messages()[3]->text, std::string{"answer again"});
+    }
+
+    // 节点结束: 本步骤没有行在接收文本了
+    {
+        WireDelta d;
+        d.type     = WireDelta::Type::NodeEnd;
+        d.nodeName = "llm";
+        client.testOnDelta(d);
+        XX_TEST_EXPECT_TRUE(client.sharedState().snapshot()->liveRowId.empty());
+    }
+
+    // 轮次结束/轮次终态: 同样清空
+    client.testOnDelta(thinkToken("msg_2", " tail"));
+    XX_TEST_EXPECT_EQ(client.sharedState().snapshot()->liveRowId, std::string{"msg_2"});
+    client.testOnDelta(turnEnd());
+    {
+        auto snap = client.sharedState().snapshot();
+        XX_TEST_EXPECT_TRUE(snap->liveRowId.empty());
+        XX_TEST_EXPECT_FALSE(snap->isStreaming);
+    }
+}
+
 TestResult testTuiStream() {
     g_tui_stream_passed = 0;
     g_tui_stream_failed = 0;
@@ -1270,6 +1377,7 @@ TestResult testTuiStream() {
     testTuiStreamScenario18(ioCtx);
     testTuiStreamScenario19(ioCtx);
     testTuiStreamScenario20(ioCtx);
+    testTuiStreamScenario21(ioCtx);
 
     return TestResult{g_tui_stream_passed, g_tui_stream_failed};
 }
