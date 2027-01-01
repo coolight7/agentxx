@@ -2829,8 +2829,8 @@ agent/
 │           └── test_tui_tool_header.h         # TUI 工具消息头部渲染测试
 │
 ├── benchmark/                    # 性能与资源基准 (一般仅 release 编译)
-│   ├── bench_resource*.cpp/h     # 资源基准场景: 同进程 CLI/TUI, 真实两进程, 真实 TUI,
-│   │                             #   server 单独运行, PTY 驱动 TUI 子进程, 插件边际内存
+│   ├── bench_resource*.cpp/h     # 资源基准场景: 六个真实轮次长上下文模块 (tui/stdio ×
+│   │                             #   channel/ws、only_server、ffi), 见 design/benchmark.md
 │   ├── bench_mem_probe.h         # 进程内存细项 (RSS/PSS/峰值/堆/碎片/可回收) 与
 │   │                             #   smaps 模块级分解、分阶段增量追踪
 │   ├── bench_mem_logical.h       # 逻辑内存统计 (会话消息/中间件/TUI 状态/持久化文件)
