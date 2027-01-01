@@ -1975,7 +1975,7 @@ void checkPlatformMacros(const fs::path& root, Violations& v, size_t& scanned) {
 /// 规则 19: FFI 导出与绑定一致
 /// - ffi_api.h 的导出符号、ffi_symbols.map、ffigen.yaml 的 functions 清单与
 ///   Dart 绑定里查找的符号名字必须是同一组 33 个
-/// - 基准程序 `FfiBenchLib` 解析的符号也要与白名单同一组
+/// - 基准程序的 FFI 动态库封装 (`FfiLib` in bench_resource_ctx_local.cpp) 解析的符号也要与白名单同一组
 /// - ffi_api.h 的 AGENTXX_FFI_API_VERSION 与 Dart 绑定里的常量相同
 /// - ffigen.yaml 不写死本机路径 (绝对路径的列表项一律拒绝)
 void checkFfiBindings(const fs::path& root, Violations& v) {
@@ -1983,7 +1983,7 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
     const auto mapPath    = root / "lib" / "ffi_symbols.map";
     const auto yamlPath   = root / "ffi" / "dart" / "ffigen.yaml";
     const auto dartPath   = root / "ffi" / "dart" / "lib" / "agentxx_ffi_bindings.dart";
-    const auto benchPath  = root / "benchmark" / "bench_resource.cpp";
+    const auto benchPath  = root / "benchmark" / "bench_resource_ctx_local.cpp";
 
     const auto header = readTextFile(headerPath);
     const auto mapText = readTextFile(mapPath);
@@ -2069,10 +2069,10 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
         }
     }
 
-    // 基准程序 FfiBenchLib 解析的符号: 必须与白名单同一组 (不多不少)
+    // 基准程序 FfiLib 解析的符号: 必须与白名单同一组 (不多不少)
     {
         static const std::regex kBench{
-            R"re(FFI_BENCH_RESOLVE\(\s*\w+\s*,\s*"(agentxx_ffi_[A-Za-z0-9_]+)"\s*\))re"
+            R"re(BENCH_FFI_RESOLVE\(\s*\w+\s*,\s*"(agentxx_ffi_[A-Za-z0-9_]+)"\s*\))re"
         };
         std::set<std::string, std::less<>> benchSymbols;
         for (auto it = std::sregex_iterator(bench.begin(), bench.end(), kBench);
@@ -2082,13 +2082,14 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
         }
         for (const auto& name : headerSymbols) {
             if (!benchSymbols.contains(name)) {
-                v.push_back("benchmark/bench_resource.cpp 缺少解析导出符号: " + name);
+                v.push_back("benchmark/bench_resource_ctx_local.cpp 缺少解析导出符号: " + name);
             }
         }
         for (const auto& name : benchSymbols) {
             if (!headerSymbols.contains(name)) {
                 v.push_back(
-                    "benchmark/bench_resource.cpp 多出 ffi_api.h 没有的导出符号: " + name
+                    "benchmark/bench_resource_ctx_local.cpp 多出 ffi_api.h 没有的导出符号: "
+                    + name
                 );
             }
         }

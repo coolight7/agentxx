@@ -4,7 +4,7 @@
 // - resource_ffi                  : dlopen libagentxx_shared, C ABI 驱动
 //
 // 三个形态都在基准进程内跑完整运行时 (与本地 tui / stdio 模式、FFI 嵌入一致),
-// 驱动与采样口径见 bench_resource_ctx.h
+// 驱动与采样见 bench_resource_ctx.h
 
 #include "bench_resource_ctx.h"
 

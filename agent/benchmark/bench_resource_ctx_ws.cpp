@@ -4,7 +4,7 @@
 // - resource_only_server      : 仅 agentxx server 子进程 (WS 协议端点驱动, 无界面)
 //
 // server 侧是真实程序 (agentxx server 读生成的配置), 客户端一侧走与远程 tui / stdio
-// 模式一致的握手、会话关注与接收循环; 驱动与采样口径见 bench_resource_ctx.h
+// 模式一致的握手、会话关注与接收循环; 驱动与采样见 bench_resource_ctx.h
 
 #include "bench_resource_ctx.h"
 

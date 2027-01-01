@@ -4,7 +4,7 @@
 // - 形态接口 (CtxShape) 与驱动 (CtxDriver): 逐轮驱动、按档位采样、汇总输出
 //
 // 六个场景 (tui_channel_server / tui_ws_server / only_server / stdio_channel_server /
-// stdio_ws_server / ffi) 各实现一份 CtxShape, 驱动与采样口径全部在这里统一.
+// stdio_ws_server / ffi) 各实现一份 CtxShape, 驱动与采样都由这里统一.
 
 #pragma once
 
