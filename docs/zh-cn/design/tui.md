@@ -968,6 +968,9 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   是点阵)、不显示耗时 (本次输出还没完, 耗时定稿后才有最终值)、折叠预览取末行 (文本还在
   往后长), 并计入 `hasRunningMessage` (点阵的帧循环才推进)。新流开始 (`stream_begin`)、
   进入生成等待 (`gen_status`)、节点或轮次结束 (以及 `onTurnResult`) 清空。
+  - 正文 (展开态) 走与流式区同一套增量 markdown 渲染器 (`liveRowStream`, 按行 id 复用,
+    只喂新增的字节): 已闭合的块用缓存的 Element, 每帧只重建末尾那一块 —— 否则每条 token
+    都要对整行重新解析一次。这类行因此不缓存 (`buildMessageItem` 的 `cacheable`)。
   - 为什么需要: 加载状态只绑在直播槽上, 流式段一定稿就消失。表现为网络错误提示行
     出现后思考行的加载状态没了、文本却还在往上加 (直播槽是空的, 界面没有可转的条目)。
   - 失败发生在首个 token 之前时本步骤还没有行, 重试输出走 `beginStream` 开新直播槽,
@@ -992,8 +995,9 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   正文在前、思考在后, 而 LLM 上下文里思考在正文之前 —— 文字内容一致, 只是块顺序不同。
 - 相关测试: `agentxx_test tui_stream` (场景 17 交错 → 一条 Think + 一条 Assistant; 场景 21
   重试后的 token 追加到已定稿行 → `liveRowId`), `tui_scroll` (场景 19e live 行的头部加载
-  动画与耗时隐藏), `view_replica` (token 落到已定稿行的语义)、`event_bridge` (归组、定稿对账、
-  `test_eventbridge_interleaved_segments`), `markdown_block` (软换行并回一行、空行才是新段)。
+  动画与耗时隐藏; 19f 展开的 live 行走增量渲染), `view_replica` (token 落到已定稿行的语义)、
+  `event_bridge` (归组、定稿对账、`test_eventbridge_interleaved_segments`、定稿后再追加
+  另起一段), `markdown_block` (软换行并回一行、空行才是新段)。
 
 ---
 
