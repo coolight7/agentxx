@@ -126,6 +126,7 @@ size_t parseResourceResultsFromJson(std::string_view text, std::vector<ResourceR
             r.llmCount      = static_cast<size_t>(jsonNumber(item, "llmCount"));
             r.llmBytes      = static_cast<size_t>(jsonNumber(item, "llmBytes"));
             r.tokens        = static_cast<size_t>(jsonNumber(item, "tokens"));
+            r.contextTokens = static_cast<size_t>(jsonNumber(item, "contextTokens"));
             r.pluginsAgent  = static_cast<size_t>(jsonNumber(item, "pluginsAgent"));
             r.pluginsClient = static_cast<size_t>(jsonNumber(item, "pluginsClient"));
             r.frames        = static_cast<uint64_t>(jsonNumber(item, "frames"));
@@ -604,6 +605,7 @@ std::string BenchReporter::buildJson(const std::string& timestamp) const {
             item["llmCount"]          = r.llmCount;
             item["llmBytes"]          = r.llmBytes;
             item["tokens"]            = r.tokens;
+            item["contextTokens"]     = r.contextTokens;
             item["pluginsAgent"]      = r.pluginsAgent;
             item["pluginsClient"]     = r.pluginsClient;
             item["trimReclaimableMB"] = roundTo(r.trimReclaimableMB, 2);
@@ -725,12 +727,12 @@ std::string BenchReporter::buildMarkdown(const std::string& timestamp) const {
     // ---- 总览 ----
     md << "\n## 1. 总览 (各模式 × 采样点)\n\n";
     md << "| 模式 | 侧 | 采样点 | RSS | PSS | 私脏 | 匿名 | 峰值RSS | 堆在用 | 堆空闲 | "
-          "线程 | fd | CPU空闲% | CPU繁忙% | tokens | view/llm | 备注 |\n";
-    md << "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+          "线程 | fd | CPU空闲% | CPU繁忙% | tokens | 上下文tok | view/llm | 备注 |\n";
+    md << "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (const auto& r : resourceResults_) {
         md << fmt::format(
             "| {} | {} | {} | {:.2f} | {:.2f} | {:.2f} | {:.2f} | {:.2f} | {} | {} | "
-            "{} | {} | {:.1f} | {:.1f} | {} | {}/{} | {} |\n",
+            "{} | {} | {:.1f} | {:.1f} | {} | {} | {}/{} | {} |\n",
             r.mode,
             r.side,
             r.point,
@@ -746,6 +748,7 @@ std::string BenchReporter::buildMarkdown(const std::string& timestamp) const {
             r.cpuIdlePct,
             r.cpuBusyPct,
             r.tokens,
+            r.contextTokens,
             r.viewCount,
             r.llmCount,
             escapeMd(r.note)

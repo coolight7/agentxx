@@ -75,8 +75,9 @@ int main(int argn, char** argv) {
                 << "  malloc_trim/HeapCompact 可回收量、smaps 模块级分解 (插件/库/堆/匿名)、\n"
                 << "  逻辑内存 (消息容器/TUI 状态/工具 schema)、分阶段增量、CPU 用户/内核时间;\n"
                 << "  报告同时输出 JSON (机器对比) 与 Markdown (人工阅读)。\n"
-                << "环境变量: AGENTXX_BENCH_OUTPUT_DIR (报告目录) / AGENTXX_BENCH_SCALE\n"
-                << "          (真实两进程场景的负载缩放系数, 默认 1.0)\n"
+                << "环境变量: AGENTXX_BENCH_OUTPUT_DIR (报告目录) / AGENTXX_BENCH_CHILD_TIMEOUT_MS\n"
+                << "          (聚合运行时单个场景子进程超时) / AGENTXX_CTX_* (长上下文场景档位与\n"
+                << "          流式/压缩标准, 见 docs/zh-cn/design/benchmark.md)\n"
                 << "\n"
                 << "When no module is specified, all benchmarks will be run.\n";
             return 0;
@@ -100,7 +101,7 @@ int main(int argn, char** argv) {
         {"verify_runtime",
          "Benchmark verify module runtime checks (call-site gate, model transitions)", agentxx::bench::benchVerifyRuntime},
         {"resource",
-         "Benchmark memory and CPU across all resource scenes (startup/100K/200K)", agentxx::bench::benchResourceAll},
+         "Benchmark memory and CPU across all resource scenes (real long-context turns)", agentxx::bench::benchResourceAll},
     };
     // 资源场景子模块由同一张清单表生成 (与聚合运行、子进程分发共用)
     for (const auto& scene : agentxx::bench::resourceScenes()) {

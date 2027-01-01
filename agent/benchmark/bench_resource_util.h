@@ -815,176 +815,7 @@ inline std::string findAgentxxExePath() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. 真实进程 (agentxx) 的 yaml 配置生成
-// ---------------------------------------------------------------------------
-
-struct RealRunConfigOptions {
-    std::string dataDir;    ///< 数据目录 (sqlite 会话库/全局设置)
-    std::string workDir;    ///< 会话工作目录
-    std::string llmBaseUrl; ///< mock LLM 地址 (http://127.0.0.1:<port>/v1)
-    std::string modelName       = "bench-sim";
-    size_t      contextMaxToken = 8 << 20; ///< 极大上限, 避免触发上下文压缩
-    bool        enableSubagent  = false;
-    bool        enableWorktree  = false;
-    std::vector<std::string> pluginDirs; ///< 空 = 5 常用插件 (目录名)
-};
-
-/// 插件条目的 yaml 路径 (支持内置名/绝对目录/任意路径)
-inline std::string
-    resolvePluginPathForYaml(const std::string& entry, std::string_view pluginsRoot) {
-    if (entry.rfind("builtin://", 0) == 0 || entry.rfind("/", 0) == 0
-        || entry.find(':') != std::string::npos) {
-        return entry; // 已是内置名或绝对路径
-    }
-    if (!pluginsRoot.empty()) {
-        return std::string{pluginsRoot} + "/" + entry;
-    }
-    return resolveBenchPluginDir(entry);
-}
-
-/// 生成 agent (server 模式) 配置文件内容 (列表段使用新结构 `list:` / `use:`)
-inline std::string
-    buildAgentYamlConfig(const RealRunConfigOptions& opt, std::string_view pluginsRootDir = {}) {
-    std::ostringstream ofs;
-    ofs << "# 由 agentxx_benchmark 生成的资源基准测试配置 (server)\n";
-    ofs << "data_dir: " << opt.dataDir << "\n";
-    ofs << "work_dir: " << opt.workDir << "\n";
-    ofs << "permission:\n  mode: pass\n";
-    ofs << "subagent:\n  enable: " << (opt.enableSubagent ? "true" : "false") << "\n";
-    ofs << "worktree:\n  enable: " << (opt.enableWorktree ? "true" : "false") << "\n";
-    ofs << "model:\n  list:\n";
-    ofs << "    - name: " << opt.modelName << "\n";
-    ofs << "      type: openai\n";
-    ofs << "      base_url: " << opt.llmBaseUrl << "\n";
-    ofs << "      api_key: EMPTY\n";
-    ofs << "      model_name: " << opt.modelName << "\n";
-    ofs << "      model_context_max_token: " << opt.contextMaxToken << "\n";
-    ofs << "  use:\n";
-    ofs << "    default: " << opt.modelName << "\n";
-    ofs << "plugin:\n  list:\n";
-    const auto names = opt.pluginDirs.empty() ? getBench5PluginNames() : opt.pluginDirs;
-    for (const auto& name : names) {
-        ofs << "    - path: " << resolvePluginPathForYaml(name, pluginsRootDir)
-            << "\n      enabled: true\n";
-    }
-    return ofs.str();
-}
-
-/// 生成 client (tui/cli 模式) 配置文件内容:
-/// - 远程模式只需数据目录/插件 (模型由 server 提供); 仍附带模型段以便本地运行
-inline std::string
-    buildClientYamlConfig(const RealRunConfigOptions& opt, std::string_view pluginsRootDir = {}) {
-    std::ostringstream ofs;
-    ofs << "# 由 agentxx_benchmark 生成的资源基准测试配置 (client)\n";
-    ofs << "data_dir: " << opt.dataDir << "\n";
-    ofs << "work_dir: " << opt.workDir << "\n";
-    ofs << "permission:\n  mode: pass\n";
-    if (!opt.llmBaseUrl.empty()) {
-        ofs << "model:\n  list:\n";
-        ofs << "    - name: " << opt.modelName << "\n";
-        ofs << "      type: openai\n";
-        ofs << "      base_url: " << opt.llmBaseUrl << "\n";
-        ofs << "      api_key: EMPTY\n";
-        ofs << "      model_name: " << opt.modelName << "\n";
-        ofs << "      model_context_max_token: " << opt.contextMaxToken << "\n";
-        ofs << "  use:\n";
-        ofs << "    default: " << opt.modelName << "\n";
-    }
-    ofs << "plugin:\n  list:\n";
-    const auto names = opt.pluginDirs.empty() ? getBench5PluginNames() : opt.pluginDirs;
-    for (const auto& name : names) {
-        ofs << "    - path: " << resolvePluginPathForYaml(name, pluginsRootDir)
-            << "\n      enabled: true\n";
-    }
-    return ofs.str();
-}
-
-// ---------------------------------------------------------------------------
-// 5. 固定消息模板 (user / assistant / tool 交替, 跨模式内容固定)
-// ---------------------------------------------------------------------------
-
-inline std::string getFixedToolResultPayload() {
-    // 构造固定 3000B 包含中文与 ASCII 的载荷 (使单组约 2000 tokens, 50 组≈100K, 100 组≈200K)
-    static const std::string kUnit
-        = "RES-BENCH tool result fixed payload line: The quick brown fox jumps over the lazy dog. "
-          "资源占用固定载荷，覆盖 unicode 折算分支与 ascii 折算分支。 "
-          "Standard test vectors for memory and cpu benchmark verification. "
-          "Fixed payload padding to reach deterministic byte length for reproducible measurements. "
-          "1234567890!@#$%^&*()_+-=[]{}|;:,.<>?/`~ ";
-    std::string out;
-    out.reserve(3000);
-    while (out.size() + kUnit.size() <= 3000) {
-        out += kUnit;
-    }
-    if (out.size() < 3000) {
-        out.append(3000 - out.size(), '=');
-    }
-    return out;
-}
-
-struct FixedGroup {
-    neograph::ChatMessage userMsg;
-    neograph::ChatMessage assistMsg;
-    neograph::ChatMessage toolMsg;
-
-    agent::ViewMessage viewUser;
-    agent::ViewMessage viewTool;
-    agent::ViewMessage viewAssist;
-};
-
-inline FixedGroup makeFixedGroup(size_t index) {
-    FixedGroup  g;
-    std::string idxStr      = fmt::format("{:06d}", index);
-    std::string userContent = fmt::format(
-        "RES-BENCH user turn {} | The quick brown fox jumps over the lazy dog. 请列出当前目录并读取 README 前 40 行。 #FIXED-9f3a",
-        idxStr
-    );
-    std::string callId   = fmt::format("call-{}", idxStr);
-    std::string toolArgs = "{\"path\":\"README.md\",\"offset\":0,\"limit\":40}";
-    std::string toolContent
-        = fmt::format("RES-BENCH tool result {} | {}", idxStr, getFixedToolResultPayload());
-    std::string assistSummary = fmt::format(
-        "RES-BENCH assist summary {} | 已成功读取 README.md 前 40 行内容，并完成分析任务。",
-        idxStr
-    );
-
-    // 1. LLM 消息
-    g.userMsg.role    = "user";
-    g.userMsg.content = userContent;
-
-    g.assistMsg.role    = "assistant";
-    g.assistMsg.content = "";
-    neograph::ToolCall tc;
-    tc.id        = callId;
-    tc.name      = "agentxx_filesystem_read";
-    tc.arguments = toolArgs;
-    g.assistMsg.tool_calls.push_back(std::move(tc));
-
-    g.toolMsg.role         = "tool";
-    g.toolMsg.tool_call_id = callId;
-    g.toolMsg.tool_name    = "agentxx_filesystem_read";
-    g.toolMsg.content      = toolContent;
-
-    // 2. View 消息
-    g.viewUser = agent::ViewMessage::makeText(agent::ViewMessage::Role::User, userContent);
-
-    g.viewTool.role = agent::ViewMessage::Role::Tool;
-    g.viewTool.text = toolArgs;
-    agent::ViewMessage::ToolData td;
-    td.toolName          = "agentxx_filesystem_read";
-    td.toolCallId        = callId;
-    td.toolResult        = toolContent;
-    td.toolFinished      = true;
-    g.viewTool.tool      = td;
-    g.viewTool.collapsed = true;
-
-    g.viewAssist = agent::ViewMessage::makeText(agent::ViewMessage::Role::Assistant, assistSummary);
-
-    return g;
-}
-
-// ---------------------------------------------------------------------------
-// 6. Token 计算与 100K/200K 组数校准
+// 4. Token 计算
 // ---------------------------------------------------------------------------
 
 inline size_t countLlmTokens(const std::vector<neograph::ChatMessage>& msgs) {
@@ -994,77 +825,8 @@ inline size_t countLlmTokens(const std::vector<neograph::ChatMessage>& msgs) {
     return handle.countTokens({}, msgs, false);
 }
 
-struct CalibratedCounts {
-    size_t n100            = 0;
-    size_t n200            = 0;
-    size_t actualTokens100 = 0;
-    size_t actualTokens200 = 0;
-    size_t groupTokens     = 0;
-};
-
-/// 校准 100K/200K 上下文各需要多少组固定消息 (每次调用重新计算)
-inline CalibratedCounts computeCalibratedCounts() {
-    return []() {
-        CalibratedCounts                   c;
-        auto                               g1       = makeFixedGroup(1);
-        std::vector<neograph::ChatMessage> oneGroup = {g1.userMsg, g1.assistMsg, g1.toolMsg};
-        c.groupTokens                               = countLlmTokens(oneGroup);
-        if (c.groupTokens == 0) {
-            c.groupTokens = 450; // 防除零
-        }
-
-        // 粗算组数
-        size_t n1 = 100000 / c.groupTokens;
-        size_t n2 = 200000 / c.groupTokens;
-
-        // 微调 n100
-        std::vector<neograph::ChatMessage> msgs100;
-        msgs100.reserve(n1 * 3);
-        for (size_t i = 0; i < n1; ++i) {
-            auto g = makeFixedGroup(i + 1);
-            msgs100.push_back(std::move(g.userMsg));
-            msgs100.push_back(std::move(g.assistMsg));
-            msgs100.push_back(std::move(g.toolMsg));
-        }
-        size_t tok1 = countLlmTokens(msgs100);
-        while (tok1 < 98000) {
-            ++n1;
-            auto g = makeFixedGroup(n1);
-            msgs100.push_back(std::move(g.userMsg));
-            msgs100.push_back(std::move(g.assistMsg));
-            msgs100.push_back(std::move(g.toolMsg));
-            tok1 = countLlmTokens(msgs100);
-        }
-        c.n100            = n1;
-        c.actualTokens100 = tok1;
-
-        // 微调 n200
-        std::vector<neograph::ChatMessage> msgs200 = msgs100;
-        msgs200.reserve(n2 * 3);
-        for (size_t i = n1; i < n2; ++i) {
-            auto g = makeFixedGroup(i + 1);
-            msgs200.push_back(std::move(g.userMsg));
-            msgs200.push_back(std::move(g.assistMsg));
-            msgs200.push_back(std::move(g.toolMsg));
-        }
-        size_t tok2 = countLlmTokens(msgs200);
-        while (tok2 < 198000) {
-            ++n2;
-            auto g = makeFixedGroup(n2);
-            msgs200.push_back(std::move(g.userMsg));
-            msgs200.push_back(std::move(g.assistMsg));
-            msgs200.push_back(std::move(g.toolMsg));
-            tok2 = countLlmTokens(msgs200);
-        }
-        c.n200            = n2;
-        c.actualTokens200 = tok2;
-
-        return c;
-    }();
-}
-
 // ---------------------------------------------------------------------------
-// 7. 容器字节估算
+// 5. 内存细项填充
 // ---------------------------------------------------------------------------
 
 /// 采样并填充 ResourceResult 的内存细项 (rssMB/privateMB 兼容字段同步更新)/// - includeModules:
@@ -1091,22 +853,8 @@ inline void fillResourceMemDetail(
     }
 }
 
-inline size_t estimateLlmMessagesBytes(const neograph::json& llmMsgs) {
-    if (!llmMsgs.is_array()) {
-        return 0;
-    }
-    return llmMsgs.dump().size();
-}
-
-inline size_t estimateLlmMessagesBytes(const utilxx_base::Json& llmMsgs) {
-    if (!llmMsgs.is_array()) {
-        return 0;
-    }
-    return llmMsgs.dump().size();
-}
-
 // ---------------------------------------------------------------------------
-// 8. 插件配置 / 主机信息 / 负载缩放
+// 6. 插件配置 / 主机信息
 // ---------------------------------------------------------------------------
 
 /// 5 常用插件的 agent 侧配置 (path 为探测到的插件目录)
@@ -1160,22 +908,8 @@ inline HostInfo collectHostInfo() {
     return info;
 }
 
-/// 负载缩放系数 (环境变量 AGENTXX_BENCH_SCALE):
-/// - 真实进程场景 (WS 轮次/伪终端打字) 每轮开销远大于进程内注入, 完整 100K/200K
-///   需要数千轮, 故允许按比例缩小负载; 报告 note 会标注实际使用的缩放系数
-/// - <1 时仅缩小"注入的固定组数", token 数同比例缩小 (便于横向对比相对增长)
-inline double benchLoadScale() {
-    if (auto v = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_SCALE")) {
-        double parsed = std::atof(v->c_str());
-        if (parsed > 0.01 && parsed <= 1.0) {
-            return parsed;
-        }
-    }
-    return 1.0;
-}
-
 // ---------------------------------------------------------------------------
-// 8. 会话 id / 临时目录
+// 7. 会话 id / 临时目录
 // ---------------------------------------------------------------------------
 
 inline std::string generateBenchSessionId() {
@@ -1215,14 +949,6 @@ inline std::filesystem::path createBenchTempDir(const std::string& prefix) {
         }
     }
 
-    // 在临时目录下写入 README.md, 内容即固定 512B tool 结果载荷,
-    // 保证后续 agentxx_filesystem_read 工具真实执行时结果与固定模板一致
-    std::ofstream ofs(dir / "README.md", std::ios::binary | std::ios::trunc);
-    if (ofs.is_open()) {
-        auto payload = getFixedToolResultPayload();
-        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-        ofs.close();
-    }
     return dir;
 }
 

@@ -161,7 +161,8 @@ struct ResourceResult {
     size_t      viewBytes     = 0;    ///< view 消息近似字节数
     size_t      llmCount      = 0;    ///< llm 消息条数
     size_t      llmBytes      = 0;    ///< llm 消息近似字节数
-    size_t      tokens        = 0;    ///< 估算 token 数量
+    size_t      tokens        = 0;    ///< 累计 token 消耗 (长上下文档位场景) 或估算 token 数量
+    size_t      contextTokens = 0;    ///< 活上下文 token 数 (长上下文场景采样点)
     size_t      pluginsAgent  = 0;    ///< agent 侧成功加载插件数
     size_t      pluginsClient = 0;    ///< client 侧成功加载插件数
     std::string note;                 ///< 备注 (headless/允差/降级说明等)

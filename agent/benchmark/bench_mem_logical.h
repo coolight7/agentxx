@@ -96,8 +96,9 @@ inline size_t estimateViewMessageBytes(const agentxx::agent::ViewMessage& m) {
         n += m.tool->toolName.size() + m.tool->toolCallId.size() + m.tool->toolResult.size()
              + m.tool->diff.size();
     }
-    if (m.interrupt.has_value()) {
-        n += m.interrupt->interruptResult.size() + m.interrupt->ui.dump().size();
+    if (m.tip.has_value() && m.tip->interrupt.has_value()) {
+        const auto& in = *m.tip->interrupt;
+        n += in.node.size() + in.handle.size() + in.resultText.size();
     }
     for (const auto& att : m.attachments) {
         n += static_cast<size_t>(agentxx::agent::estimateAttachmentSizeBytes(att));
