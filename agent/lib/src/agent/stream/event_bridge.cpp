@@ -268,7 +268,15 @@ void EventBridge::appendToStepRow(
         return;
     }
     ViewMessage updated = *current;
-    updated.text.append(text);
+    // 这一行的正文刚被定稿消息 (messages 通道写入) 改写: 之后追加的文本属于下一条
+    // 消息 (中断回退消息带 `[Exception aborted]` 之类后重试), 先另起一段,
+    // 否则会接在提示后面同一行
+    std::string appended{text};
+    if (stepRows_.takeMessageBoundary(row.msgId) && !updated.text.empty()
+        && updated.text.back() != '\n') {
+        appended.insert(0, "\n\n");
+    }
+    updated.text.append(appended);
     // 耗时按"该角色从第一段到本次追加"的跨度重算 (交错的各段合起来是一段)
     if (updated.startTimeMs > 0) {
         updated.durationMs = std::max<int64_t>(0, nowMs() - updated.startTimeMs);
@@ -276,7 +284,7 @@ void EventBridge::appendToStepRow(
     // 文本追加已经有下面的 token 增量，不再另发整条 UpdateMessage
     session_->updateViewMessage(std::move(updated), /*announceDelta=*/false);
     emitDelta(WireDelta{
-        .text  = std::string{text},
+        .text  = std::move(appended),
         .msgId = row.msgId,
         .type  = thinking ? agentxx::agent::WireDelta::Type::ThinkToken
                           : agentxx::agent::WireDelta::Type::TextToken,
@@ -543,6 +551,11 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                     }
                     commitStreamRow(std::move(row), false);
                     return;
+                }
+                // 这一行的正文已经落成定稿消息的文本: 之后追加的流式文本属于下一条
+                // 消息 (中断后重试), 追加时另起一段 (见 appendToStepRow)
+                if (!finalText.empty()) {
+                    stepRows_.markMessageBoundary(segs.back()->msgId);
                 }
                 if (segs.size() > 1) {
                     XX_LOGD(

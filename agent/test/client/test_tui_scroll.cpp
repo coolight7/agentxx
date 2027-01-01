@@ -3521,6 +3521,44 @@ TestResult testTuiScroll() {
             XX_TEST_EXPECT_TRUE(doneFrame.find("THK19E_TAIL") == std::string::npos);
         }
 
+        // 19f: 展开的 live 行正文走增量 markdown 渲染 (与流式区同一套):
+        // 多块文本都画出来, 追加 token 后只吃新增部分 (不重复整段), 结束后回到整条解析
+        {
+            ScrollFixture f;
+            f.sharedState.mutate([&](TUIRenderState& st) {
+                auto m       = std::make_shared<TUIMessage>();
+                m->role      = TUIMessage::Role::Think;
+                m->collapsed = false;
+                m->text      = "LIVE19F_TITLE\n\n- item LIVE19F_A\n- item LIVE19F_B";
+                pushRow(st, std::move(*m));
+                st.liveRowId = st.messages().back()->id;
+            });
+            std::string frame = f.render();
+            XX_TEST_EXPECT_TRUE(frame.find("LIVE19F_TITLE") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(frame.find("LIVE19F_A") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(frame.find("LIVE19F_B") != std::string::npos);
+
+            // 追加一段新文本 (token 追加): 新内容出现, 旧内容仍只出现一次
+            f.sharedState.mutate([&](TUIRenderState& st) {
+                auto nm  = std::make_shared<TUIMessage>(*st.messages().back());
+                nm->text += "\n\nLIVE19F_TAIL";
+                st.replica.replaceRow(st.messages().size() - 1, std::move(nm));
+            });
+            std::string grown = f.render();
+            XX_TEST_EXPECT_TRUE(grown.find("LIVE19F_TITLE") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(grown.find("LIVE19F_TAIL") != std::string::npos);
+            // 只出现一次 (增量喂入按已喂长度追加, 整段不会重复)
+            XX_TEST_EXPECT_TRUE(grown.find("LIVE19F_TITLE") == grown.rfind("LIVE19F_TITLE"));
+            XX_TEST_EXPECT_TRUE(grown.find("LIVE19F_A") == grown.rfind("LIVE19F_A"));
+
+            // 输出结束 (不再是 live 行): 回到整条解析, 文本一致
+            f.sharedState.mutate([&](TUIRenderState& st) { st.liveRowId.clear(); });
+            std::string done = f.render();
+            XX_TEST_EXPECT_TRUE(done.find("LIVE19F_TITLE") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(done.find("LIVE19F_A") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(done.find("LIVE19F_TAIL") != std::string::npos);
+        }
+
         // 恢复原始设置
         settings.setAnimationLevel(origAnim);
     }

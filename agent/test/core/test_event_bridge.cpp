@@ -1667,6 +1667,66 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
         XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"abc"});
     }
 
+    // ---- 流程 5: 回退消息(带异常提示)落定后重试的 token 另起一段 ----
+    // 回退消息的正文是 "已输出正文 + 空行 + 提示", 重试的文本属于下一条消息:
+    // 不另起一段的话内容会接在提示后面同一行 (markdown 里看不到提示单独成行)
+    {
+        Flow  f;
+        f = makeFlow();
+        auto cb = f.bridge->makeCallback();
+        cb(neograph::graph::GraphEvent{ET::NODE_START, "llm", neograph::json::object()});
+        cb(neograph::graph::GraphEvent{
+            ET::LLM_TOKEN,
+            "llm",
+            makeChunk(neograph::ChatStreamChunk::TYPE_CONTENT, "part-1")
+        });
+        // 中断: 回退消息经 messages 通道写入 (已输出正文 + 空行 + 异常提示)
+        cb(neograph::graph::GraphEvent{
+            ET::CHANNEL_WRITE,
+            "llm",
+            neograph::json{
+                {"channel", "messages"},
+                {"value",
+                 neograph::json::array({
+                     neograph::json{
+                         {"role", "assistant"},
+                         {"content", "part-1\n\n[Exception aborted]"},
+                     },
+                 })},
+            }
+        });
+        XX_TEST_EXPECT_EQ(rowText(f, 0), std::string{"part-1\n\n[Exception aborted]"});
+        // 重试的 token: 另起一段, 空行接在提示后面
+        cb(neograph::graph::GraphEvent{
+            ET::LLM_TOKEN,
+            "llm",
+            makeChunk(neograph::ChatStreamChunk::TYPE_CONTENT, "part-2")
+        });
+        XX_TEST_EXPECT_EQ(
+            rowText(f, 0),
+            std::string{"part-1\n\n[Exception aborted]\n\npart-2"}
+        );
+        // 后续 token 不再重复加空行
+        cb(neograph::graph::GraphEvent{
+            ET::LLM_TOKEN,
+            "llm",
+            makeChunk(neograph::ChatStreamChunk::TYPE_CONTENT, " part-3")
+        });
+        XX_TEST_EXPECT_EQ(
+            rowText(f, 0),
+            std::string{"part-1\n\n[Exception aborted]\n\npart-2 part-3"}
+        );
+        // 追加到这一行的 token 增量跟着带上那一段空行 (客户端按增量拼起来与行一致)
+        bool hasSeparatorDelta = false;
+        for (const auto& d : f.io->deltas) {
+            if (d.type == agentxx::agent::WireDelta::Type::TextToken
+                && d.text == std::string{"\n\npart-2"}) {
+                hasSeparatorDelta = true;
+            }
+        }
+        XX_TEST_EXPECT_TRUE(hasSeparatorDelta);
+    }
+
     co_return;
 }
 

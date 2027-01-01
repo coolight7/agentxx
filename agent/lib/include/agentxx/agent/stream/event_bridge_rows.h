@@ -16,6 +16,10 @@ struct StepRow {
     agentxx::agent::ViewMessage::Role role = agentxx::agent::ViewMessage::Role::Assistant;
     /// 行的消息 id (展示历史窗口化后不再记下标: 淘汰会让下标失效)
     std::string msgId;
+    /// 行的正文已经落成定稿消息的文本 (messages 通道写入的定稿对账):
+    /// 之后再往这一行追加的流式文本属于下一条消息 (如中断回退后的重试),
+    /// 追加前要另起一段, 否则会接在提示 `[Exception aborted]` 后面同一行
+    bool messageBoundary = false;
 };
 
 /// 一个步骤 (节点) 内定稿的段行表: 按角色查找与追加
@@ -43,6 +47,26 @@ public:
     /// 按定稿顺序的全部行
     const std::vector<StepRow>& rows() const noexcept {
         return rows_;
+    }
+
+    /// 标记某行的正文已落成定稿消息的文本 (按 msgId, 找不到时忽略)
+    void markMessageBoundary(std::string_view msgId) {
+        for (auto& row : rows_) {
+            if (row.msgId == msgId) {
+                row.messageBoundary = true;
+            }
+        }
+    }
+
+    /// 取走并清掉某行的消息边界标记; 没有标记时返回 false
+    bool takeMessageBoundary(std::string_view msgId) {
+        for (auto& row : rows_) {
+            if (row.msgId == msgId && row.messageBoundary) {
+                row.messageBoundary = false;
+                return true;
+            }
+        }
+        return false;
     }
 
 private:

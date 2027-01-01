@@ -465,6 +465,9 @@ void MessageListComponent::invalidateCache() {
     if (streamRenderer_) {
         streamRenderer_->invalidateCache();
     }
+    if (liveRowRenderer_) {
+        liveRowRenderer_->invalidateCache();
+    }
 }
 
 Element MessageListComponent::OnRender() {
@@ -491,6 +494,16 @@ Element MessageListComponent::OnRender() {
         // 必须在此处重置: 无 token 时 itemCount 不调用 syncStream,
         // OnRender 是每帧必经路径
         clearStreamThinkOverride();
+    }
+
+    // live 行 (正在接收文本的已定稿行) 没了: 释放它的增量渲染器缓存,
+    // 下一次 live 行从头开始
+    if (ctx_.frameState && ctx_.frameState->liveRowId.empty()) {
+        if (liveRowRenderer_ && !liveRowRenderer_->text().empty()) {
+            liveRowRenderer_->reset();
+        }
+        liveRowRendererId_.clear();
+        liveRowFedLen_ = 0;
     }
 
     // 由上一帧 viewport 可见区域反推可折叠消息的鼠标命中区域。
@@ -1517,12 +1530,11 @@ LazyBuiltItem MessageListComponent::buildMessageItem(const TUIMessage& msg, size
     // 运行中的提示消息 (如正在压缩上下文) 头部同样使用加载动画, 因同一原因不可缓存
     const bool runTipAnimating = msg.role == TUIMessage::Role::Tip && msg.tip && msg.tip->running
                                  && runSpinner_->animationEnabled();
-    // 正在接收文本增量的已定稿思考行 (重试后 token 继续追加到那一行): 头部同样
-    // 是加载动画, 因同一原因不可缓存
-    const bool liveThinkAnimating = msg.role == TUIMessage::Role::Think && ctx_.frameState
-                                    && isLiveRow(*ctx_.frameState, msg)
-                                    && runSpinner_->animationEnabled();
-    out.cacheable = !runToolAnimating && !runTipAnimating && !liveThinkAnimating && !hasDecorHits
+    // 正在接收文本的已定稿行 (重试后 token 继续追加到那一行): 头部是加载动画,
+    // 正文走增量渲染器 (块 Element 由渲染器持有) —— 缓存命中的旧快照会过期,
+    // 因此这类行不缓存
+    const bool liveRow = ctx_.frameState && isLiveRow(*ctx_.frameState, msg);
+    out.cacheable = !runToolAnimating && !runTipAnimating && !liveRow && !hasDecorHits
                     && !hasAttachmentHits;
     // markdown DomBuilder 生命周期与 Element 绑定
     // (Element 内 reflect 的链接 Box 指向 builder 内部容器)
@@ -1863,6 +1875,76 @@ void MessageListComponent::appendAttachmentList(
     }
 }
 
+markdown::IncrementalRenderer*
+    MessageListComponent::liveRowStream(const TUIRenderState& st, const TUIMessage& msg) {
+    if (!isLiveRow(st, msg)) {
+        return nullptr;
+    }
+    if (!liveRowRenderer_) {
+        liveRowRenderer_ = std::make_unique<markdown::IncrementalRenderer>();
+    }
+    if (liveRowRendererId_ != msg.id) {
+        // 换了一行: 整段重喂
+        liveRowRenderer_->reset();
+        liveRowRendererId_ = msg.id;
+        liveRowFedLen_     = 0;
+    }
+    if (msg.text.size() < liveRowFedLen_) {
+        // 文本变短: 这一行被整条覆盖过, 已喂内容作废, 重新喂
+        liveRowRenderer_->reset();
+        liveRowFedLen_ = 0;
+    }
+    if (msg.text.size() > liveRowFedLen_) {
+        liveRowRenderer_->append(std::string_view{msg.text}.substr(liveRowFedLen_));
+        liveRowFedLen_ = msg.text.size();
+    }
+    return liveRowRenderer_.get();
+}
+
+Element MessageListComponent::renderRowMarkdown(
+    const TUIMessage&                                   msg,
+    Color                                               rowColor,
+    int                                                 maxWidth,
+    std::vector<std::unique_ptr<markdown::DomBuilder>>& mdBuilders
+) {
+    const auto& theme = *ctx_.theme;
+    if (msg.text.empty()) {
+        return text("");
+    }
+    if (auto* inc = liveRowStream(*ctx_.frameState, msg); inc != nullptr) {
+        // 增量渲染: 已闭合的块直接用缓存的 Element (只建一次), 末尾仍在增长的
+        // 块每帧重建一块
+        Elements parts;
+        for (size_t i = 0; i < inc->stableBlockCount(); ++i) {
+            parts.push_back(inc->stableBlockElement(i, theme.markdownTheme, maxWidth));
+        }
+        std::unique_ptr<markdown::DomBuilder> frontierBuilder;
+        if (auto frontier = inc->renderFrontier(theme.markdownTheme, maxWidth, frontierBuilder);
+            frontier) {
+            parts.push_back(std::move(frontier));
+        }
+        if (frontierBuilder) {
+            mdBuilders.push_back(std::move(frontierBuilder));
+        }
+        Elements rows;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i > 0) {
+                rows.push_back(text("")); // 块间空行 (与整篇解析一致)
+            }
+            rows.push_back(std::move(parts[i]) | color(rowColor));
+        }
+        if (rows.empty()) {
+            return text("");
+        }
+        return vbox(std::move(rows));
+    }
+    auto [el, builder] = renderMarkdown(msg.text, rowColor, theme.markdownTheme, maxWidth);
+    if (builder) {
+        mdBuilders.push_back(std::move(builder));
+    }
+    return el;
+}
+
 Element MessageListComponent::buildMessageBlock(
     const TUIMessage&                                   msg,
     size_t                                              msgIndex,
@@ -1968,11 +2050,7 @@ Element MessageListComponent::buildMessageBlock(
             return vbox(std::move(lines));
         }
         case TUIMessage::Role::Assistant: {
-            auto [el, builder]
-                = renderMarkdown(msg.text, theme.assistantColor, theme.markdownTheme, maxWidth);
-            if (builder) {
-                mdBuilders.push_back(std::move(builder));
-            }
+            auto el = renderRowMarkdown(msg, theme.assistantColor, maxWidth, mdBuilders);
             if (msg.attachments.empty()) {
                 return el;
             }
@@ -2195,16 +2273,9 @@ Element MessageListComponent::buildMessageBlock(
             lines.push_back(hbox(std::move(header)));
             if (expanded) {
                 if (!msg.text.empty()) {
-                    auto [el, builder] = renderMarkdown(
-                        msg.text,
-                        theme.thinkingColor,
-                        theme.markdownTheme,
-                        maxWidth
+                    lines.push_back(
+                        renderRowMarkdown(msg, theme.thinkingColor, maxWidth, mdBuilders)
                     );
-                    if (builder) {
-                        mdBuilders.push_back(std::move(builder));
-                    }
-                    lines.push_back(std::move(el));
                 } else {
                     std::string infoText;
                     if (msg.think && msg.think->reasoningTokens > 0) {

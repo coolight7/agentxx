@@ -382,6 +382,22 @@ private:
         std::vector<std::unique_ptr<markdown::DomBuilder>>& mdBuilders
     );
 
+    /// 渲染一行正文 markdown (Assistant / Think): live 行走增量渲染器, 其余整条解析
+    /// - live 行 (正在接收文本的已定稿行): 每条 token 都对整行做一次完整 markdown
+    ///   解析是 O(n) 每条, 与流式区同一套增量渲染后只重建末尾仍在增长的块
+    /// - 调用方把 `mdBuilders` 收上去与 Element 同生命期存放 (链接命中区指向其中)
+    ftxui::Element renderRowMarkdown(
+        const TUIMessage&                                   msg,
+        ftxui::Color                                        rowColor,
+        int                                                 maxWidth,
+        std::vector<std::unique_ptr<markdown::DomBuilder>>& mdBuilders
+    );
+
+    /// 取 live 行的增量渲染器 (按行 id 复用; 文本只喂新增的部分)
+    /// - 该行不是 live 行时返回空指针 (调用方走整条解析)
+    markdown::IncrementalRenderer*
+        liveRowStream(const TUIRenderState& st, const TUIMessage& msg);
+
     /// 展开态消息末尾的附件列表 (所有消息角色共用):
     /// - 首行 `|- n个附件（点击打开）`, 其下每条附件一行 `|- 类型: 文件名 大小`
     /// - 每行绑定自己的命中区 (`attachmentHits_`, 点击在文件管理器中定位)
@@ -486,6 +502,16 @@ private:
     std::string streamId_;
     /// 流式代次: 每重建一次渲染器递增, 用于流式子项 key 防跨流串用缓存
     uint64_t streamGen_ = 0;
+
+    // ---- live 行 (正在接收文本的已定稿行) 的增量 markdown 渲染器 ----
+    // 中断重试后 token 继续追加到已定稿的那一行 (见 TUIRenderState::liveRowId),
+    // 整条重解析会随文本变长变成每条 token 一次全量解析。用与流式区同一套
+    // 增量渲染器: 已闭合的块按块缓存 (Element 只建一次), 每帧只重建末尾那一块。
+    std::unique_ptr<markdown::IncrementalRenderer> liveRowRenderer_;
+    /// 渲染器当前对应的行 id (换行时重置后整段重喂)
+    std::string liveRowRendererId_;
+    /// 已喂给渲染器的字节数 (只追加新来的部分)
+    size_t liveRowFedLen_ = 0;
 
     /// 增量模式的流式区子项数 = 头部 + 稳定块 + (尾部块存在 ? 1 : 0)
     size_t streamItemCount() const;
