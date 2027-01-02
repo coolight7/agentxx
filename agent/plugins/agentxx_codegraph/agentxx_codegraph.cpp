@@ -145,19 +145,14 @@ static ToolPrompt defaultToolPrompt(std::string_view name) {
     return p;
 }
 
-/// 启用时注入的 system prompt 附加提示词 —— 强调符号定义/引用查找优先使用 CodeGraph
+/// 启用时注入的 system prompt 附加提示词 —— 只保留“优先用 CodeGraph”这一条规则,
+/// 五个工具的用途写在各自的工具描述里
 constexpr std::string_view kSystemCodegraphPrompt = R"_(
 ## CodeGraph
 
-You have access to CodeGraph code analysis tools for precise, index-based code navigation. **When you need to locate symbol definitions or find references / call relationships, prefer CodeGraph tools over text search (`agentxx_filesystem_grep`/`glob`)**:
+**When you need to locate symbol definitions or find references / call relationships, prefer the CodeGraph tools (`agentxx_codegraph_*`) over text search (`agentxx_filesystem_grep`/`glob`).**
 
-- `agentxx_codegraph_search` — search symbols by name (partial match) to locate definitions quickly
-- `agentxx_codegraph_context` — rich context for a symbol: definition, callers, callees, methods and edges
-- `agentxx_codegraph_callers` — reverse call-graph: find all functions that call a given symbol
-- `agentxx_codegraph_callees` — forward call-graph: find all functions that a given symbol calls
-- `agentxx_codegraph_path` — call-chain path between two symbols
-
-Workflow: use `search` to resolve the exact symbol name, then `context`/`callers`/`callees`/`path` as needed. Use these for tasks like "where is X defined", "who calls X", "what does X call", "what depends on X", "is it safe to modify X" before falling back to grep/glob. Results may be incomplete while indexing is in progress (tool output will warn).
+Workflow: start with `agentxx_codegraph_search` to resolve the exact symbol name, then use `agentxx_codegraph_context` / `callers` / `callees` / `path` as needed — for "where is X defined", "who calls X", "what does X call", "what depends on X", "is it safe to modify X". Fall back to grep/glob when CodeGraph has no answer. Results may be incomplete while indexing is in progress (tool output will warn).
 )_";
 
 /// 注入系统提示词段 (**协程形态**: 调用即提交, 结果里才知道写没写成)
