@@ -16,7 +16,7 @@
 
 ## 状态
 
-- 已完成（2027-01-02）：7 个代码提交 + 记录提交，详见 [work.md](work.md)
+- 已完成（2027-01-02）：7 个代码提交 + 报错文本 1 个提交 + 记录提交，详见 [work.md](work.md)
 
 ## 范围
 
@@ -46,6 +46,7 @@
 - 改了提示词文本与技能清单的输出格式，没改代码行为与对外接口；文档只写到段落归属，不用同步
 - 验证：`windows_debug_build.bat --quick` 通过，改动插件单独编译 3/3 通过；
   `boundaries` / `prompt_stability` / `prompt_sources` / `prompt_cache_prefix` /
-  `async_work` / `async_tools` / `filesystem` / `command` 全过（817 项）；
+  `async_work` / `async_tools` / `filesystem` / `command` / `agent_host` 全过；
   `plugins` 模块 511 项通过，2 项失败在 section 38 的并发压测（高负载下计时超时，与本次改动无关）
-- 遗留：`agentxx_async_run` 拒绝时的报错文本仍带 `synchronous_only` 字段名（测试断言了这个词，本次未动）
+- 后续：`agentxx_async_run` 拒绝时的报错文本也去掉了 `synchronous_only` 字段名，
+  `test_async_tools` 断言跟着改

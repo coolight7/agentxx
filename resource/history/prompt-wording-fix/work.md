@@ -10,6 +10,7 @@
 - [x] 第六步：技能使用说明与技能清单空字段，2027-01-02
 - [x] 第七步：PowerShell 描述措辞，2027-01-02
 - [x] 第八步：构建、测试与收尾，2027-01-02
+- [x] 第九步：后台启动被拒的报错不再写内部字段名，2027-01-02
 
 ## 第一步：人设与运行时说明
 
@@ -83,8 +84,16 @@
     两次运行分别只完成 1 个和 72 个。当时机器 CPU 占用 59%（本程序与别的进程在跑），
     ASan debug 构建下这条计时用例超时；与本次只改提示词文本、技能清单格式无关
 
+## 第九步：后台启动被拒的报错不再写内部字段名
+
+- 文件 `agent/lib/src/tools/async_tools.cpp`、`agent/test/core/test_async_tools.cpp`
+- `AsyncRunTool` 拒绝只能直接调用的工具时，报错从
+  `` `{}` can only be called directly (`synchronous_only`) and cannot be started in the background ``
+  改成 `` `{}` can only be called directly and cannot be started in the background; call it directly instead ``
+- `test_async_tools` 的两处断言跟着改成断言 `can only be called directly`；`extra["launchMode"]`
+  的值断言不变（那是内部字段，不是给模型看的）
+- 验证：`windows_debug_build.bat --quick` 通过；`async_tools` 207/0、`agent_host` 412/0
+
 ## 遗留事项
 
-- `agent/lib/src/tools/async_tools.cpp:452` 的报错文本仍对模型说
-  ``(`synchronous_only`)``，测试 `test_async_tools` 断言了这个词；本次只改了提示词，没动它
 - `plugins` 模块 section 38 的并发压测在高负载下会超时，需要时可在空闲机器上复跑确认
