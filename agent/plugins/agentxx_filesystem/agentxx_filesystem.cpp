@@ -73,26 +73,23 @@ Missing parent directories of `dst` are created; an existing `dst` is refused un
 constexpr std::string_view kDepictRemove = R"_(Delete a file or directory.
 A directory (together with everything inside) is deleted only when `recursive` is `true`; a symlink is removed without following it.)_";
 
-constexpr std::string_view kPathDesc
-    = R"_(Path to a file or directory. Relative paths are resolved against the current working directory; `~` expands to the home directory.)_";
-constexpr std::string_view kPathDescMedia
-    = R"_(Path to the media file (image, audio, or video). Relative paths are resolved against the current working directory; `~` expands to the home directory.)_";
+/// 路径参数的描述只写"是什么路径": 相对路径按会话工作目录解析、`~` 展开为家目录由
+/// 系统提示词的 `## Working Directory` 段统一说明, 不在每个参数里重复
+constexpr std::string_view kPathDesc = "Path to a file or directory.";
+constexpr std::string_view kPathDescMedia = "Path to the media file (image, audio, or video).";
 constexpr std::string_view kPathDescList
-    = R"_(Path to a file or directory. Relative paths are resolved against the current working directory; `~` expands to the home directory.
+    = R"_(Path to a file or directory.
 Shell wildcards are supported (`*`, `?`, `[...]`, and `**` for any directory depth), e.g. `src/*.cpp`; matching entries are listed instead of expanding their contents.)_";
 constexpr std::string_view kTimeoutDesc
     = R"_(Default `60` seconds. Execution timeout in seconds. Set `0` for no limit.)_";
 
-constexpr std::string_view kMoveSrcDesc
-    = R"_(Path to the file or directory to move. Relative paths are resolved against the current working directory; `~` expands to the home directory.)_";
+constexpr std::string_view kMoveSrcDesc = "Path to the file or directory to move.";
 constexpr std::string_view kMoveDstDesc
-    = R"_(New path of the file or directory. Relative paths are resolved against the current working directory; `~` expands to the home directory. Missing parent directories are created.)_";
-constexpr std::string_view kCopySrcDesc
-    = R"_(Path to the file or directory to copy. Relative paths are resolved against the current working directory; `~` expands to the home directory.)_";
+    = "New path of the file or directory. Missing parent directories are created.";
+constexpr std::string_view kCopySrcDesc = "Path to the file or directory to copy.";
 constexpr std::string_view kCopyDstDesc
-    = R"_(Path to copy to. Relative paths are resolved against the current working directory; `~` expands to the home directory. Missing parent directories are created.)_";
-constexpr std::string_view kRemovePathDesc
-    = R"_(Path to the file or directory to delete. Relative paths are resolved against the current working directory; `~` expands to the home directory.)_";
+    = "Path to copy to. Missing parent directories are created.";
+constexpr std::string_view kRemovePathDesc = "Path to the file or directory to delete.";
 constexpr std::string_view kReplaceOverwriteDesc
     = R"_(Default `false`. With `false` the call fails when the target path already exists; with `true` the existing target (a file, or a directory with everything inside) is deleted first.)_";
 constexpr std::string_view kRemoveRecursiveDesc
@@ -106,17 +103,8 @@ constexpr std::string_view kWriteOverwriteDesc
 
 /// glob/grep 共用的通配符表 (两者的示例路径不同, 因此各自一份常量)
 constexpr std::string_view kGlobFilePatternsDesc
-    = R"_(Path with glob patterns to match. Relative paths are resolved against the current working directory; `~` expands to the home directory.
-
-| Wildcard | Matches | Example |
-|----------|---------|---------|
-| `*` | Any characters | `*.txt` matches all .txt files |
-| `**` | Any directory recursively | `src/**/*.h` matches all .h files under src/ |
-| `?` | Exactly one character | `file?.log` matches file1.log, fileA.log |
-| `[ABC]` | One char from set | `[ABC]*.cpp` matches files starting with A, B, or C |
-| `[A-Z]` | One char from range | `[A-Z]*` matches files starting with uppercase |
-| `[!ABC]` | One char NOT in set | `[!ABC]*` matches files not starting with A, B, or C |
-
+    = R"_(Path with glob patterns to match.
+Wildcards: `*` any characters, `**` any directory depth, `?` one character, `[ABC]` / `[A-Z]` one character from a set or range, `[!ABC]` one character not in the set.
 Examples: `/upload/**/*.txt`, `/src/*[0-9].cpp`, `/usr/include/nc*.h`, `/output/file[0-9].*`.)_";
 constexpr std::string_view kGlobTypeDesc
     = R"_(Filter results by file type. Valid values: `file`, `dir`, `symlink`, `other`, `any`.
@@ -134,17 +122,8 @@ Results are always deduplicated regardless of this setting.)_";
 constexpr std::string_view kGlobMaxFilesDesc
     = R"_(Default `1000`. Maximum number of matched paths; when more paths match, the walk stops there and the paths found so far are returned with a leading `[Note]` (`0` = no limit).)_";
 constexpr std::string_view kGrepFilePatternsDesc
-    = R"_(Path with glob patterns to select which files to search. Relative paths are resolved against the current working directory; `~` expands to the home directory.
-
-| Wildcard | Matches | Example |
-|----------|---------|---------|
-| `*` | Any characters | `*.cpp` matches all .cpp files |
-| `**` | Any directory recursively | `src/**/*.h` matches all .h files under src/ |
-| `?` | Exactly one character | `file?.log` matches file1.log, fileA.log |
-| `[ABC]` | One char from set | `[ABC]*.cpp` matches files starting with A, B, or C |
-| `[A-Z]` | One char from range | `[A-Z]*` matches files starting with uppercase |
-| `[!ABC]` | One char NOT in set | `[!ABC]*` matches files not starting with A, B, or C |
-
+    = R"_(Path with glob patterns to select which files to search.
+Wildcards: `*` any characters, `**` any directory depth, `?` one character, `[ABC]` / `[A-Z]` one character from a set or range, `[!ABC]` one character not in the set.
 Examples: `/src/**/*.cpp`, `/project/*.h`, `/logs/**/*.log`.)_";
 constexpr std::string_view kGrepTextPatternsDesc
     = R"_(One or more literal text patterns (NOT regular expressions). A match is found if ANY pattern occurs.
@@ -685,7 +664,7 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         = (co_await schemaOfAsync(ctx, kNameWrite))
               .string(
                   "path",
-                  "Path to the target file. Relative paths are resolved against the current working directory; `~` expands to the home directory.",
+                  "Path to the target file.",
                   /*required=*/true
               )
               .string("content", "Content to write into the file.", /*required=*/true)
@@ -787,7 +766,7 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         = (co_await schemaOfAsync(ctx, kNameEdit))
               .string(
                   "path",
-                  "Path to the text file. Relative paths are resolved against the current working directory; `~` expands to the home directory.",
+                  "Path to the text file.",
                   /*required=*/true
               )
               .objectArray(
