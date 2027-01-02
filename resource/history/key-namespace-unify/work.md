@@ -10,7 +10,7 @@
 - [x] 3.6 内置 id 改 snake_case（提交 `b8f71dab`）
 - [x] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`（提交 `4d6dfc15`）
 - [x] 3.8 放松插件 id 归属检查（提交 `0f0aae0b`，子模块 `476bfb1`）
-- [ ] 3.9 文档、注释、示例
+- [x] 3.9 文档、注释、示例（提交 `169b3c36`）
 - [ ] 3.10 生成物、构建与测试
 
 ## 3.1 保留段 `agentxx.protect.*`（已完成）
@@ -222,6 +222,25 @@
 验证：`windows_debug_build.bat --quick` 通过；`client_plugins`(1437)、`plugin_runtime`(853)、
 `plugin_sdk`(166)、`plugin_host_mount`(172)、`boundaries`(26)、`plugins`(765) 全过。
 
+## 3.9 文档、注释、示例（已完成）
+
+改了这些位置：
+
+- `example_js_execute_command/plugin.js`：只保留一个别名 `agentxx_execute_javascript`，
+  删掉重复的 `agentxx_execute_js`；`test_plugins.cpp` 第 4.6 段同步
+- `client_plugin_kit.h` 工具行例子里的旧工具名 `agentxx_fs_read` → `agentxx_filesystem_read`
+- `test_event_hub.cpp:405` 的注释 `agentxx.agent.async.*` → `agentxx.protect.event.async.*`
+- `AGENTS.md` 接口表一段的旧表名 `agentxx.ui` → `agentxx.client.ui_content`
+
+查过无残留（排除 build / third_party / history）：`kReservedEventSegments`、
+`agentxx.agent.event.{turn,tool.end,timer}`、`agentxx.agent.async.`、`core-runtime` /
+`core-workdir` / `core-behavior` / `core:memory` / `core:skills` / `core:turn`、
+`agentxx.session.id` / `agentxx.model.name` / `agentxx.ui.theme`、`agentxx.agent.point.`、
+`agentxx_fs_read`。测试自己的 `core:test:*` / `core:alpha` 数据保留。
+
+验证：`windows_debug_build.bat --quick` 通过；`plugins`(761，比之前少 4 条：删了重复别名的断言)
+全过。
+
 ## 遗留事项
 
 - 已确认（2027-01-02）：
@@ -231,5 +250,8 @@
 - MCP 命名空间带点会进工具名（`agentxx.my_mcp_<tool>`）：OpenAI 一类接口对工具名字符集有
   要求时可能被上游拒；目前主程序不对工具名做字符替换，如遇到再加
 - `agentxx_test plugins` 第 38 段并发压力用例在机器忙时可能不过（5s 窗口内 1000 并发没完成）
+- `resource/release-src/agentxx-config*.yaml` 注释里的插件路径还写着 `plugins/agentxx_execute_javascript`
+  （实际目录是 `example_js_execute_command`），不是本次范围，未改
+- `agentxx.ui.item` / `agentxx.client.components` 两条能力名未在本次确认名单里，未改
 - `test_prompt_stability.cpp` 里的 `later` / `legacy-key` 是 JSON 往返用例（直写 `setAppendSection`
   与 `mergeFromJson`，不走插件入口），没有改
