@@ -53,7 +53,8 @@ struct CtxPoint {
 ///
 /// 环境变量统一用前缀 `AGENTXX_CTX_`, 默认值就是统一标准:
 /// 单条 user 输入 8 KB、每步 assistant 输出 4 KB (工具调用 + 思考 90% + 正文 10%),
-/// 一条 user 消息最多 500 次工具调用循环、48 帧 SSE、帧间隔 7 ms (约 3,000 tps)、
+/// 一条 user 消息最多 500 次工具调用循环、12 帧 SSE、帧间隔 18 ms (每步约 1,024 token:
+/// 工具调用步 11 个文本帧 × 18 ms ≈ 5,170 tps, 最终回复步 12 帧 ≈ 4,740 tps)、
 /// 500K token 压缩 (模型上限 = 500K × 4/3 = 682,666)。
 struct CtxOptions {
     std::string           mode; ///< 报告里的 mode (场景名, 不带 `resource_` 前缀)
@@ -64,8 +65,8 @@ struct CtxOptions {
     size_t msgBytes       = 8192;
     size_t compactAt      = 500 * 1024;
     size_t modelMax       = 0;
-    size_t chunks         = 48;
-    int    chunkDelayMs   = 7;
+    size_t chunks         = 12;
+    int    chunkDelayMs   = 18;
     size_t replyBytes     = 4096;
     size_t loopSteps      = 500; ///< 一条 user 消息最多几次 assistant 工具调用循环
     bool   usePlugins     = true;
