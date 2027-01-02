@@ -97,8 +97,8 @@ Lean 里已证明的性质，见 `Tool.lean`：
   `Deny`）；会话覆盖与继承解析在权限组里做，不在模型内；
 - 运行时核对：改根默认后比对模型里的授权策略（`verifyPolicyAccess`）；路径核对
   （`verifyPathVerdict`）传入会话的有效授权策略调 `check_path`；
-- `checkToolPermission` 允许时调 `decide(Allow)`，判定与策略代次绑定，不再写
-  `approvedTargets_`；
+- 工具改为运行时自己查权限后，调用前的统一判定不再存在：`Policy.decide` 与
+  `Policy.checkDecisionGen` 不再有调用点（登记在 `kNotWired`），模型内容不变；
 - 模型不再有 `fullAuth` / `resolvedAsk` 与 `resolve_ask` / `set_full_auth` /
   `disable_full_auth` 操作，改为 `access` 字段与 `set_access`；删掉 `inheritRuntimeStateFrom`
   的规则复制（派生共享权限组，不再重放规则）；
@@ -323,9 +323,10 @@ Lean 里已证明的性质，见 `Tool.lean`：
   每个模型操作至少一条规范定理，未登记豁免的操作正好一条，豁免操作是一组；豁免清单
   `kSpecExempt` 与 Lean 侧 `specExemptions` 对应，目前只有 `Tool.cancel`。
 - `testVerifyCoverage`：扫描 `agent/lib/{src,include}`，跳过 `verify/`，找每个模型操作的
-  调用点。找不到的必须列在 `kNotWired` 显式清单里，清单与扫描结果必须一致。现在全部
-  模型操作都已接入，清单为空，类型是 `std::array<NotWiredDecl, 0>`；新增模型操作先接入，
-  接入前登记在这里并写明原因。
+  调用点。找不到的必须列在 `kNotWired` 显式清单里，清单与扫描结果必须一致。现有 3 项
+  未接入（`std::array<NotWiredDecl, 3>`）：`Tool.resolveAsk`（工具调用前的统一权限判定已去掉，
+  工具在运行时自己查权限）、`Policy.decide` 与 `Policy.checkDecisionGen`（判定结论不再在调用前
+  记录与核对），每项都写着原因；新增模型操作先接入，接入前登记在这里并写明原因。
 
 ## 3. 运行时检查
 
@@ -538,8 +539,9 @@ cancel | ok 0:0:1:abortedBefore
   规范；每个模块的可达状态不变量、第二组不变量、单调性、不可达结论与反例，在 `Reach.lean`。
 - **模型与 C++ 的对照**：`schema.txt` 与 C++ 声明表的双向检查由 `testVerifySchema` 完成，
   检查判定码、枚举项、结构字段与顺序、字段默认值、操作名与规范定理覆盖；模型操作在
-  C++ 里的调用点覆盖检查由 `testVerifyCoverage` 完成，未接入项进 `kNotWired` 清单，现在
-  为空；第 5.1 节的向量回放，以及第 5.1 节的多种子扫描，做到 Lean 模型、C++ 实现与向量
+  C++ 里的调用点覆盖检查由 `testVerifyCoverage` 完成，未接入项进 `kNotWired` 清单，现有
+  3 项（`Tool.resolveAsk`、`Policy.decide`、`Policy.checkDecisionGen`，原因见第 2.2.1 节
+  与测试里的登记）；第 5.1 节的向量回放，以及第 5.1 节的多种子扫描，做到 Lean 模型、C++ 实现与向量
   三方一致。
 - **未被证明的**：C++ 实现本身、编译器与工具链、libagentxx 的其余模块、插件、操作系统、
   模型。C++ 与模型的一致性靠第 4 节的对应约定、第 5.1 节的向量回放测试、第 3 节的运行时

@@ -108,8 +108,9 @@ most 256:
 - runtime checks: after a root default change the model access policy is compared
   (`verifyPolicyAccess`); path verification (`verifyPathVerdict`) passes the session effective
   access policy to `check_path`;
-- `checkToolPermission` calls `decide(Allow)` when it allows (the decision is bound to the
-  policy generation); it no longer writes `approvedTargets_`;
+- tools check permission themselves at run time, so the unified pre-call decision is gone:
+  `Policy.decide` and `Policy.checkDecisionGen` have no call site any more (listed in
+  `kNotWired`), the model itself is unchanged;
 - the model no longer has `fullAuth` / `resolvedAsk` or the `resolve_ask` / `set_full_auth` /
   `disable_full_auth` operations; they became the `access` field and `set_access`; the rule
   replay in `inheritRuntimeStateFrom` is removed (derived agents share the permission group);
@@ -374,9 +375,11 @@ Model schema and call-site coverage tests (`agentxx_test state_machine`):
   (which corresponds to `specExemptions` on the Lean side; currently only `Tool.cancel`);
 - `testVerifyCoverage`: scans `agent/lib/{src,include}` (skipping `verify/`) for a call site
   of every model operation; operations without one must be listed in the explicit `kNotWired`
-  list, and the list must match the scan result exactly. All eight items are connected now, so
-  the list is empty (`std::array<NotWiredDecl, 0>`); a new model operation is connected first,
-  or registered here with a reason before it is connected.
+  list, and the list must match the scan result exactly. The list now has 3 entries
+  (`std::array<NotWiredDecl, 3>`): `Tool.resolveAsk` (the unified pre-call permission decision
+  was removed; tools check permission at run time), `Policy.decide` and `Policy.checkDecisionGen`
+  (the decision is no longer recorded and checked before a call), each with a reason; a new
+  model operation is connected first, or registered here with a reason before it is connected.
 
 ## 3. Runtime checks
 
@@ -627,7 +630,9 @@ the copy of the rules for a bounded number of steps and does not replace the Lea
   (`testVerifySchema`: result codes, enum items, struct fields and their order, field
   defaults, operation names, specification theorem coverage), the call-site coverage check of
   model operations in C++ (`testVerifyCoverage`, operations without a call site go into the
-  `kNotWired` list, which is empty now), plus the vector replay of section 5.1 and the
+  `kNotWired` list, which currently has 3 entries: `Tool.resolveAsk`, `Policy.decide` and
+  `Policy.checkDecisionGen`; reasons are in section 2.2.1 and in the test registry), plus the
+  vector replay of section 5.1 and the
   multi-seed scan of section 5.1 (Lean model, C++ implementation and vectors agree).
 - **Not proved**: the C++ implementations themselves, the compiler and toolchain, the rest of
   libagentxx, plugins, the operating system, the models. The C++ implementation is consistent

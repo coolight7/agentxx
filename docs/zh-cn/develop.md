@@ -61,7 +61,7 @@
   可取 `onAgentcallStart/End`、`onModelcallStart/Run/End`、`onToolcallStart/End`，未指定的阶段天然不执行；
   在 `BaseAgent::initMiddleware` / `CodeAgent::initMiddleware` 中按栈顺序注册；中间件的 toolcalls 由
   `initMiddlewareTools` 自动收集进工具列表
-- **权限**：文件系统权限经 `PermissionMiddlewareHandle` 做最长前缀匹配，匹配器是 `utilxx::XXRouter`，默认规则由 `permission.mode` 决定；权限状态按根共享在 `PermissionGroupState`，授权策略 (`AccessPolicy`: `ask` / `allow` / `deny`) 按会话解析并沿创建者继承；需要询问时先问功能埋点 `agentxx.agent.interrupt`，再走 `service.permission` 主题。插件工具的工具权限限制由插件自己在注册工具后声明，接口表为 `agentxx.agent.permission`，声明内容含作用域与目标参数；未声明的工具不参与权限判定
+- **权限**：文件系统权限经 `PermissionMiddlewareHandle` 做最长前缀匹配，匹配器是 `utilxx::XXRouter`，默认规则由 `permission.mode` 决定；权限状态按根共享在 `PermissionGroupState`，授权策略 (`AccessPolicy`: `ask` / `allow` / `deny`) 按会话解析并沿创建者继承；需要询问时先问功能埋点 `agentxx.agent.interrupt`，再走 `service.permission` 主题。插件工具在访问路径前自己查权限，接口表为 `agentxx.agent.permission`（`check_paths` 三态查询 / `ask_paths` 询问）；主程序不在调用前预检，也不保存声明表
 - **工具结果**：工具返回 `agentxx::util::ToolResult{text, status}`，成败只看 `status`。
   参数检查失败抛 `std::invalid_argument`，运行期错误抛 `std::runtime_error`，或直接返回
   `ToolResult::fail(...)`；执行层 `nodes/toolcall.cpp` 会把失败结果排版成 `[Error: ...]`。

@@ -180,7 +180,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 
 | 中间件 | 功能 |
 |--------|------|
-| **PermissionMiddleware** | 工具调用权限控制 (授权策略、权限组归属与会话继承见下一节)，经事件总线向用户请求授权 (HIL)。**工具权限限制由工具来源方声明**: 插件在注册工具后经 `agentxx_agent_permission` 接口表声明 (作用域 读/写、目标参数名、目标类型 路径/文本/无, 见 [plugins.md](plugins.md) §8)，未声明的工具不参与权限判定 (直接放行)；中间件内不再硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归权限组所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
+| **PermissionMiddleware** | 工具调用权限控制 (授权策略、权限组归属与会话继承见下一节)，经事件总线向用户请求授权 (HIL)。**工具在运行时自己查权限**: 工具在访问路径前自己调 `agentxx_agent_permission` 接口表的 `ask_paths` / `check_paths` (作用域 读/写, 见 [plugins.md](plugins.md) §8)，主程序不在调用前预检，也不保存声明表；中间件内不硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归权限组所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
@@ -214,6 +214,12 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 销毁、根卸载、一次性派生会话结束、训练评估会话清理) 时清掉该会话在权限组里的覆盖、创建者关系、
 隔离边界与判定代次。旧的 `AsyncInterruptPolicy`、固定应答器 `installAsyncInterruptResponders`
 与配置键 `async_work.interrupt_policy` 已删除。
+
+权限询问可以一次带多个目标: `RequestPermission.targets` (单目标仍用 `target`)。插件接口
+`agentxx_agent_permission` 的 `ask_paths` 把一次工具调用枚举出的未获批准路径去重后合并成
+一次询问 (一张权限卡片列出这批目标, 最多逐条显示 20 条), 应答覆盖整批: 允许的记允许,
+拒绝或无人应答都按拒绝; `remember` 给每个目标各注册一条规则。文件系统 `list` / `glob` /
+`grep` 的条目就是这样问的: 先 `check_paths` 三态判定, 未获批准的再交给 `ask_paths` 问一次。
 
 ### 事件系统
 
@@ -2570,7 +2576,7 @@ agent/
 │   │   │   │   │                     #   spawn/PluginBaseT/...), 另有广播 / 网络便捷入口、生命周期入口公共实现
 │   │   │   │   │                     #   (createCtxEntry / destroyCtxEntry) 与 agentxx::ui 别名
 │   │   │   │   ├── agent_plugin_kit.h # SDK agent 侧 header-only: AgentInterfaces、tool (kit 协程体/同步体/asio
-│   │   │   │   │                     #   协程体)、ToolSchemaBuilder、providePoint、图节点、工具权限声明、
+│   │   │   │   │                     #   协程体)、ToolSchemaBuilder、providePoint、图节点、路径权限查询与询问、
 │   │   │   │   │                     #   call_tool、会话运行时 / 后台任务、PluginBase、AGENTXX_AGENT_PLUGIN_*_EXPORT
 │   │   │   │   ├── client_plugin_kit.h # SDK client 侧 header-only: ClientInterfaces、client 六张表调用、
 │   │   │   │   │                     #   界面组件、ClientPluginBase、ActionController、AGENTXX_CLIENT_PLUGIN_*_EXPORT

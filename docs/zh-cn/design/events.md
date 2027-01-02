@@ -474,9 +474,9 @@ status: value
   插件与动态注册的工具在 `AgentContext::toolRegistry` 里，用 shared_ptr 保活。两处都没有时
   运行期按失败收尾。参数原样转交，执行层补 `sessionId` / `tool_call_id` 与 `async_work_id`；
   前两个与前台调用一致，下游工具会读它们，`async_work_id` 是内部键，工具取取消令牌时
-  据此改用任务自己的令牌。**权限在提交时按目标工具问一次**，走 `Topic::ToolPermissionCheck`
-  这套与前台相同的中间件 —— 否则模型只要拿到 `agentxx_async_run` 的调用权就能绕过目标工具
-  自己的限制；后台执行期间不再问人。
+  据此改用任务自己的令牌。**提交时不做权限预检**：目标工具在自己的执行体里查权限
+  （与其他调用路径一样调权限中间件），模型拿到 `agentxx_async_run` 的调用权也绕不过
+  目标工具自己的检查；被拒绝时该次后台任务按工具执行失败收尾。
   **取消范围是任务自己**：`getSessionCancelToken` 在后台任务里返回任务令牌，而不是
   创建者会话的轮次令牌。因此打断轮次, 例如取消正在等的 `agentxx_async_await`, 只停止
   前台等待，后台任务继续跑；`agentxx_async_manager {opt:"cancel"}` / 运行超时 / 关停

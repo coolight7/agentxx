@@ -32,9 +32,9 @@ A plugin is native C++ code loaded into the **same process** as a dynamic librar
   as agentxx itself;
 - a plugin can read any file, open any network connection and start any process; the permission
   middleware cannot stop it;
-- the permission declaration a plugin registers for its own tools (`agentxx.agent.permission`
-  interface table) is only a **convention** for "which arguments are constrained targets": declared
-  tools go through the permission check, undeclared tools are allowed directly;
+- a tool only goes through the permission check if it asks for permission itself at run time
+  (`agentxx.agent.permission` interface table, `ask_paths` / `check_paths`); the host does not
+  check before a tool call, so a tool that never asks runs directly;
 - plugin paths must therefore come **only** from explicit user configuration (`plugin.list[].path`).
   Do not load dynamic libraries from untrusted sources.
 
@@ -89,46 +89,52 @@ rule and target. Logs and denial text share the same explanation (a denial looks
 `[Permission denied] blocked by configuration deny rule [target: ...]`), so the same path is not
 explained differently in two places.
 
-**Target re-check before execution** (`service.permission.reverify`): during the decision the
-middleware records the approved target set per (tool name, `tool_call_id`). Before the tool body
-starts, the final arguments are resolved again with the same rules and compared; a mismatch refuses
-execution (`[Permission denied] permission target changed between check and execution (...)`). This
-is a pure check and does not ask the user again; it guarantees "what was approved is what runs".
-
 ### 2.2 Known Coverage Boundaries
 
 | Boundary | Current state | Note |
 |---|---|---|
 | Symbolic links | Link targets are not resolved | Decisions use the lexically normalized path; a link inside an allowed directory that points to a denied directory is followed on access. There is a TODO in the code; see "future plans" in roadmap. |
-| Command execution | No path targets declared | `agentxx_execute_bash_command` / `agentxx_execute_windows_command` do not ask for permission (a command cannot be mapped reliably to a single path target). A command can read and write files, use the network and start any process. |
+| Command execution | No permission ask | `agentxx_execute_bash_command` / `agentxx_execute_windows_command` do not ask for permission (a command cannot be mapped reliably to a single path target). A command can read and write files, use the network and start any process. |
 | Outbound network | No unified policy | There is no outbound category and no blocking of private networks; plugins (websearch, MCP, RAG) connect to addresses from their own configuration. Treat URLs in configuration as trusted input. |
-| Device capture | No target declaration | Screen capture / desktop control plugins run as soon as they are called. |
+| Device capture | No permission ask | Screen capture / desktop control plugins run as soon as they are called. |
 | Attachments | URLs are not fetched proactively | The application only reads **local path** attachments (with size limits); `http(s)://` URLs are passed to the model provider unchanged and fetched by the provider. |
 | Plugins | No restriction at all | See §1.2. |
 
-### 2.3 Current Tool Permission Declarations
+### 2.3 Tool Permission Self-Check at Run Time
 
-Tools that declare permission targets (and therefore go through the check):
+Tools ask the permission middleware before accessing a path (`ask_paths` / `check_paths` of the
+`agentxx_agent_permission` table); the host does not check before a tool call and keeps no
+"tool → target arguments" declaration table. Whether a tool goes through the permission check is
+thus decided by the tool implementation; the host only makes the decisions:
 
-- the 9 tools of the `agentxx_filesystem` plugin (path targets):
-  - read scope: `list` / `read` (target `path`), `glob` / `grep` (target `file_patterns`; the
-    declared target is the pattern argument, and the resulting paths are checked one by one before
-    reading)
-  - write scope: `write` / `edit` / `remove` (target `path`), `move` / `copy` (target `src`; the other
-    target `dst` is checked one by one in read-only mode inside the tool before anything moves)
+- the 9 tools of `agentxx_filesystem` check before access, all path targets:
+  - read scope: `list` / `read` / `read_media` check `path`; `glob` / `grep` first check the scan
+    pattern argument (`file_patterns`), then check every path the pattern expanded to
+  - write scope: `write` / `edit` / `remove` check `path`; `move` / `copy` check `src` and `dst`
+    together
+- `agentxx_paddle_ocr` checks read permission of the image; `agentxx_ggml` checks read permission
+  of input files and write permission of output paths; `agentxx_mediaxx` checks read permission
+  of input files and write permission of the output directory
 
-Tools without a declaration (allowed directly):
+Tools that do not ask:
 
 - `agentxx_execute_command` (command execution, see the table above);
-- `agentxx_websearch`, `agentxx_rag_search` (no text target declared);
+- `agentxx_websearch`, `agentxx_rag_search`;
 - device plugins such as screen capture / desktop control / system monitor;
-- other third-party plugin tools.
+- other third-party plugin tools (unless they ask themselves).
 
 Batched queries across the boundary: plugin tools with pattern or prefix arguments (glob / grep /
-list, ...) can call `check_paths` of `agentxx.agent.permission` to check the **enumerated actual
+list, ...) call `check_paths` of `agentxx.agent.permission` to check the **enumerated actual
 paths** one by one with three states (`DENY` / `ALLOW` / `ASK`), keeping only paths that are
-explicitly allowed or already approved. This prevents patterns such as `**` from bypassing deny rules
+explicitly allowed. This prevents patterns such as `**` from bypassing deny rules
 on nested directories.
+
+Unapproved (`ASK`) entries are asked with `ask_paths` of the same table: all `ASK` entries of one
+tool call are merged into **one** permission ask (one permission card lists the batch, showing at
+most 20 entries and the remaining count on the last line). The entries are kept only when the user
+allows them; on deny or no answer they are filtered out as unapproved (fail-closed). The scan
+start (`path` / `file_patterns` argument) is asked the same way before scanning: when denied, the
+whole call fails without starting the scan.
 
 ## 3. Semantics of Security-Related Configuration
 
