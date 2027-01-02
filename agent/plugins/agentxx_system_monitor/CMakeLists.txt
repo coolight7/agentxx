@@ -7,7 +7,7 @@
 #   (Windows: pdh/dxgi; macOS: IOKit/CoreFoundation framework)
 # - 从 libagentxx src/expand/get_cpu_gpu_use 拆分独立:
 #   - 工具 agentxx_get_system_core_info (原内置工具迁移, 同名同行为)
-#   - 能力 agentxx.system_usage (方法 query): 主程序 TUI 系统资源展示路径
+#   - 能力 agentxx.agent.system_usage / agentxx.client.system_usage (方法 query): 主程序 TUI 系统资源展示路径
 #     (WireGetSystemUsage) 经能力调用获取使用率 JSON
 set(PLUGIN_NAME agentxx_system_monitor)
 

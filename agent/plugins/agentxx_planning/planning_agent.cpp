@@ -425,7 +425,7 @@ extern "C" PLUGINXX_EXPORT void* PLUGINXX_CALL agentxx_agent_plugin_mount(
                 agentxx::plugin::PluginString::set(
                     ctx->host,
                     error_out,
-                    "agentxx_planning mount: host has no pluginxx.tasks (spawn unavailable)"
+                    "agentxx_planning mount: host has no agentxx.tasks (spawn unavailable)"
                 );
                 return nullptr;
             }

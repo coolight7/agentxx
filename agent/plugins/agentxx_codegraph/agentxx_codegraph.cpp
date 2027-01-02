@@ -1033,7 +1033,7 @@ static void* codegraphAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_codegraph mount: host has no pluginxx.tasks (spawn unavailable)"
+                "agentxx_codegraph mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;

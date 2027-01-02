@@ -1380,7 +1380,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     try {
         auto interfaceNet = agentxx::plugin::queryInterface<PluginxxNetInterface>(
             inst->hostView(),
-            PLUGINXX_INTERFACE_NET
+            AGENTXX_INTERFACE_NET
         );
         XX_TEST_EXPECT_TRUE(interfaceNet != nullptr);
         if (interfaceNet) {
@@ -2077,9 +2077,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(stateJson.find("agentxx.client.command") != std::string::npos);
         XX_TEST_EXPECT_TRUE(stateJson.find("agentxx.client.msg_decor") != std::string::npos);
         // 本次实现的能力 (定时器/快捷键) 由 Mock 适配器声明, 应出现在清单里
-        // (接口名就是表 IID: 下划线形式 `<应用名>_client_<表名>`)
-        XX_TEST_EXPECT_TRUE(stateJson.find("agentxx_client_timer") != std::string::npos);
-        XX_TEST_EXPECT_TRUE(stateJson.find("agentxx_client_keybind") != std::string::npos);
+        // (接口名就是表 IID: 点分形式 `agentxx.client.<表名>`)
+        XX_TEST_EXPECT_TRUE(stateJson.find("agentxx.client.timer") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(stateJson.find("agentxx.client.keybind") != std::string::npos);
 
         // 11.1b 区域尺寸快照: 上报后进入 client_state.regions, 值未变化不重复记录
         XX_TEST_EXPECT_TRUE(mgr->regionSizes().empty());
@@ -2402,7 +2402,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     }
 
     // ---- 13. agentxx_system_monitor client 插件: CPU/内存/GPU 资源监控渲染 ----
-    // 同时校验官方能力 agentxx.system_usage 的 client 侧实现行 (load 后有, 卸载后无)
+    // 同时校验官方能力 agentxx.client.system_usage 的 client 侧实现行 (load 后有, 卸载后无)
     // 插件平台支持情况: windows/linux/android/macos 有真实实现 (iOS 无产物), 其余跳过
 #if XX_IS_WIN_D || XX_IS_LINUX_D || XX_IS_ANDROID_D || XX_IS_MACOS_D
     {
@@ -2410,14 +2410,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto smInst = co_await mgr->loadNativeAsync(smPath);
         XX_TEST_EXPECT_TRUE(smInst != nullptr);
         if (smInst) {
-            // 官方能力 agentxx.system_usage: client 主程序构造时同样声明它, 插件的 client
+            // 官方能力 agentxx.client.system_usage: client 主程序构造时同样声明它, 插件的 client
             // 入口也登记一份实现行 (界面进程里的脚本与其他插件能直接读当前机器负担)
-            XX_TEST_EXPECT_TRUE(mgr->hasCapability("agentxx.system_usage") > 0);
+            XX_TEST_EXPECT_TRUE(mgr->hasCapability("agentxx.client.system_usage") > 0);
             {
                 const auto usageCall = co_await invokeCapability(
                     mgr,
                     smInst.get(),
-                    "agentxx.system_usage"
+                    "agentxx.client.system_usage"
                 );
                 XX_TEST_EXPECT_TRUE(usageCall.accepted);
                 XX_TEST_EXPECT_TRUE(usageCall.done);
@@ -2502,8 +2502,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
             co_await mgr->unloadAsync("agentxx_system_monitor");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_system_monitor") == nullptr);
-            // 卸载带走实现行: 能力表里不再有可用的 agentxx.system_usage
-            XX_TEST_EXPECT_EQ(mgr->hasCapability("agentxx.system_usage"), 0);
+            // 卸载带走实现行: 能力表里不再有可用的 agentxx.client.system_usage
+            XX_TEST_EXPECT_EQ(mgr->hasCapability("agentxx.client.system_usage"), 0);
         }
     }
 #endif // XX_IS_WIN_D || XX_IS_LINUX_D || XX_IS_ANDROID_D || XX_IS_MACOS_D
@@ -4612,7 +4612,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(oldHost->vtable != nullptr);
             auto ui = agentxx::plugin::queryInterface<PluginxxUiInterface>(
                 oldHost,
-                PLUGINXX_INTERFACE_UI
+                AGENTXX_INTERFACE_UI
             );
             XX_TEST_EXPECT_TRUE(ui != nullptr);
             if (ui) {
@@ -5793,7 +5793,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(instCap != nullptr);
         auto* interfaceUi = agentxx::plugin::queryInterface<PluginxxUiInterface>(
             instCap->hostView(),
-            PLUGINXX_INTERFACE_UI
+            AGENTXX_INTERFACE_UI
         );
         XX_TEST_EXPECT_TRUE(interfaceUi != nullptr);
         if (instCap && interfaceUi) {

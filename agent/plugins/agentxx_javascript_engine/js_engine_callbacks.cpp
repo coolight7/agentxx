@@ -593,7 +593,7 @@ void PLUGINXX_CALL JsEngine::uiActionFire(const AgentxxUiActionContext* ctx, voi
     }
     try {
         const auto* jsonInterface
-            = pluginxx::queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
+            = pluginxx::queryInterface<PluginxxJsonInterface>(host, AGENTXX_INTERFACE_JSON);
         const std::string owner{agentxx::plugin::PluginStringView::str(ctx->owner_id)};
         const std::string action{agentxx::plugin::PluginStringView::str(ctx->action_id)};
         std::string       args{agentxx::plugin::PluginStringView::str(ctx->action_args)};
@@ -631,7 +631,7 @@ void PLUGINXX_CALL JsEngine::keybindFire(void* ud) {
     }
     try {
         const auto* jsonInterface
-            = pluginxx::queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
+            = pluginxx::queryInterface<PluginxxJsonInterface>(host, AGENTXX_INTERFACE_JSON);
         const std::string payload = fmt::format(
             "{{\"keys\":{}}}",
             agentxx::plugin::jsonEscape(host, jsonInterface, cb->label)

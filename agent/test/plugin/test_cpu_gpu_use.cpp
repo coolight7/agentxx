@@ -154,9 +154,9 @@ asio::awaitable<TestResult>
         }
     }
 
-    // ---- 4. 能力 agentxx.system_usage (agent 侧周期采集 publish 的数据源) ----
+    // ---- 4. 能力 agentxx.agent.system_usage (agent 侧周期采集 publish 的数据源) ----
     {
-        XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability("agentxx.system_usage"));
+        XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability("agentxx.agent.system_usage"));
         PluginxxString err{nullptr, 0};
         int            opStatus = -1;
         std::string    payload;
@@ -167,7 +167,7 @@ asio::awaitable<TestResult>
         auto* op = ctx->pluginManager->invokeCapabilityAsync(
             inst.get(), ///< 能力调用必须携带 caller 实例 (租约保护)
             nullptr,    ///< 调用方不在 agent 上下文 (测试进程级调用)
-            "agentxx.system_usage",
+            "agentxx.agent.system_usage",
             "{}", ///< 参数: 能力没有独立的方法名, 读一份当前快照
             0,    ///< phase = 0: 走完整链 (before → impl → after)
             -1,   ///< timeoutMs < 0: 用声明里的值

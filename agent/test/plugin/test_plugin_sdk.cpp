@@ -449,19 +449,19 @@ const void* PLUGINXX_CALL fakeQueryInterface(const PluginxxHost*, const Pluginxx
     if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS) {
         return &g_fakeTools;
     }
-    if (name == PLUGINXX_INTERFACE_CAPABILITIES) {
+    if (name == AGENTXX_INTERFACE_CAPABILITIES) {
         return &g_fakeCapabilities;
     }
     if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH) {
         return &g_fakeGraph;
     }
-    if (name == PLUGINXX_INTERFACE_SCHEDULER) {
+    if (name == AGENTXX_INTERFACE_SCHEDULER) {
         return &g_fakeScheduler;
     }
     if (name == AGENTXX_INTERFACE_CLIENT_UI) {
         return &g_fakeClientUi;
     }
-    if (name == PLUGINXX_INTERFACE_UI) {
+    if (name == AGENTXX_INTERFACE_UI) {
         return &g_fakeUi;
     }
     return nullptr;
@@ -476,12 +476,12 @@ const void* PLUGINXX_CALL
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == AGENTXX_INTERFACE_CLIENT_UI || name == PLUGINXX_INTERFACE_UI
+    if (name == AGENTXX_INTERFACE_CLIENT_UI || name == AGENTXX_INTERFACE_UI
         || name == AGENTXX_INTERFACE_CLIENT_SESSION
         || name == AGENTXX_INTERFACE_CLIENT_WIRE || name == AGENTXX_INTERFACE_CLIENT_SELF
         || name == AGENTXX_INTERFACE_CLIENT_TIMER || name == AGENTXX_INTERFACE_CLIENT_KEYBIND
-        || name == PLUGINXX_INTERFACE_LOG || name == PLUGINXX_INTERFACE_JSON
-        || name == PLUGINXX_INTERFACE_BROADCASTS) {
+        || name == AGENTXX_INTERFACE_LOG || name == AGENTXX_INTERFACE_JSON
+        || name == AGENTXX_INTERFACE_BROADCASTS) {
         return nullptr;
     }
     return fakeQueryInterface(host, iid);

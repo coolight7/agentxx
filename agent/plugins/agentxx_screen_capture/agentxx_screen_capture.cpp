@@ -364,7 +364,7 @@ static void* screenCaptureAgentMount(
         agentxx::plugin::PluginString::set(
             ctx.host,
             err,
-            "screen_capture mount: host has no pluginxx.tasks (spawn unavailable)"
+            "screen_capture mount: host has no agentxx.tasks (spawn unavailable)"
         );
         return nullptr;
     }

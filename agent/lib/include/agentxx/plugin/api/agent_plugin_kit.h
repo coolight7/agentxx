@@ -30,24 +30,27 @@ using agentxx::util::ToolStatus;
 
 /// agent 侧接口表聚合 (一次查询; 成员为 NULL 表示主程序未实现该接口)
 struct AgentInterfaces {
+    /// 通用表与形态表的 IID 集合 (插件框架通用表分发与 kit 兜底日志按它取)
+    using TableIds = agentxx::plugin::TableIds;
+
     const AgentxxPluginToolsInterface*      tools      = nullptr; ///< "agentxx.agent.tools"
     const AgentxxPluginPermissionInterface* permission = nullptr; ///< "agentxx.agent.permission"
-    const PluginxxCapabilitiesInterface* capabilities = nullptr; ///< "pluginxx.capabilities"
-    const PluginxxSchedulerInterface*    scheduler    = nullptr; ///< "pluginxx.scheduler"
+    const PluginxxCapabilitiesInterface* capabilities = nullptr; ///< "agentxx.capabilities"
+    const PluginxxSchedulerInterface*    scheduler    = nullptr; ///< "agentxx.scheduler"
     /// "agentxx.agent.session": 会话共享存储 / 工作目录 / 取消查询 / 消息读写
     const AgentxxPluginSessionInterface* session = nullptr; ///< "agentxx.agent.session"
-    const PluginxxPluginsInterface*        plugins   = nullptr; ///< "pluginxx.plugins"
-    const PluginxxConfigInterface*         config    = nullptr; ///< "pluginxx.config"
+    const PluginxxPluginsInterface*        plugins   = nullptr; ///< "agentxx.plugins"
+    const PluginxxConfigInterface*         config    = nullptr; ///< "agentxx.config"
     const AgentxxPluginPromptInterface*    prompt    = nullptr; ///< "agentxx.agent.prompt"
-    const PluginxxJsonInterface*           json      = nullptr; ///< "pluginxx.json"
-    const PluginxxLogInterface*            log       = nullptr; ///< "pluginxx.log"
+    const PluginxxJsonInterface*           json      = nullptr; ///< "agentxx.json"
+    const PluginxxLogInterface*            log       = nullptr; ///< "agentxx.log"
     const AgentxxPluginResourcesInterface* resources = nullptr; ///< "agentxx.agent.resources"
     const AgentxxPluginModelInterface*     model     = nullptr; ///< "agentxx.agent.model"
-    const PluginxxCancelInterface*         cancel    = nullptr; ///< "pluginxx.cancel"
+    const PluginxxCancelInterface*         cancel    = nullptr; ///< "agentxx.cancel"
     const AgentxxPluginGraphInterface*     graph     = nullptr; ///< "agentxx.agent.graph"
     /// "agentxx.agent.agent_type": agent 类型模板 (登记 / 注销 `plugin.<段>.<名字>`)
     const AgentxxPluginAgentTypeInterface* agentType = nullptr;
-    const PluginxxTasksInterface*          tasks     = nullptr; ///< "pluginxx.tasks"
+    const PluginxxTasksInterface*          tasks     = nullptr; ///< "agentxx.tasks"
     /// "agentxx.agent.mount": 挂载查询 (诊断与自查)
     const AgentxxPluginMountInterface* mount = nullptr;
     /// "agentxx.agent.runtime": 会话运行时 (挂自己的根 / 开会话通道 / 事件驱动)
@@ -73,29 +76,29 @@ struct AgentInterfaces {
             AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
         );
         f.broadcasts
-            = queryInterface<PluginxxBroadcastsInterface>(host, PLUGINXX_INTERFACE_BROADCASTS);
-        f.net = queryInterface<PluginxxNetInterface>(host, PLUGINXX_INTERFACE_NET);
+            = queryInterface<PluginxxBroadcastsInterface>(host, AGENTXX_INTERFACE_BROADCASTS);
+        f.net = queryInterface<PluginxxNetInterface>(host, AGENTXX_INTERFACE_NET);
         f.capabilities
-            = queryInterface<PluginxxCapabilitiesInterface>(host, PLUGINXX_INTERFACE_CAPABILITIES);
-        f.scheduler = queryInterface<PluginxxSchedulerInterface>(host, PLUGINXX_INTERFACE_SCHEDULER);
+            = queryInterface<PluginxxCapabilitiesInterface>(host, AGENTXX_INTERFACE_CAPABILITIES);
+        f.scheduler = queryInterface<PluginxxSchedulerInterface>(host, AGENTXX_INTERFACE_SCHEDULER);
         f.session
             = queryInterface<AgentxxPluginSessionInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_SESSION);
-        f.plugins = queryInterface<PluginxxPluginsInterface>(host, PLUGINXX_INTERFACE_PLUGINS);
-        f.config  = queryInterface<PluginxxConfigInterface>(host, PLUGINXX_INTERFACE_CONFIG);
+        f.plugins = queryInterface<PluginxxPluginsInterface>(host, AGENTXX_INTERFACE_PLUGINS);
+        f.config  = queryInterface<PluginxxConfigInterface>(host, AGENTXX_INTERFACE_CONFIG);
         f.prompt
             = queryInterface<AgentxxPluginPromptInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_PROMPT);
-        f.json      = queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
-        f.log       = queryInterface<PluginxxLogInterface>(host, PLUGINXX_INTERFACE_LOG);
+        f.json      = queryInterface<PluginxxJsonInterface>(host, AGENTXX_INTERFACE_JSON);
+        f.log       = queryInterface<PluginxxLogInterface>(host, AGENTXX_INTERFACE_LOG);
         f.resources = queryInterface<AgentxxPluginResourcesInterface>(
             host,
             AGENTXX_PLUGIN_INTERFACE_AGENT_RESOURCES
         );
         f.model  = queryInterface<AgentxxPluginModelInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_MODEL);
-        f.cancel = queryInterface<PluginxxCancelInterface>(host, PLUGINXX_INTERFACE_CANCEL);
+        f.cancel = queryInterface<PluginxxCancelInterface>(host, AGENTXX_INTERFACE_CANCEL);
         f.graph  = queryInterface<AgentxxPluginGraphInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_GRAPH);
         f.agentType
             = queryInterface<AgentxxPluginAgentTypeInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE);
-        f.tasks = queryInterface<PluginxxTasksInterface>(host, PLUGINXX_INTERFACE_TASKS);
+        f.tasks = queryInterface<PluginxxTasksInterface>(host, AGENTXX_INTERFACE_TASKS);
         f.mount = queryInterface<AgentxxPluginMountInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_MOUNT);
         f.runtime
             = queryInterface<AgentxxPluginRuntimeInterface>(host, AGENTXX_PLUGIN_INTERFACE_AGENT_RUNTIME);

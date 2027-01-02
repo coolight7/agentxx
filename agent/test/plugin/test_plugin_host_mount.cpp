@@ -290,7 +290,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
     {
         const PluginxxHost* hostView = inst->hostView();
         const auto*         caps     = static_cast<const PluginxxCapabilitiesInterface*>(
-            queryTable(hostView, PLUGINXX_INTERFACE_CAPABILITIES)
+            queryTable(hostView, AGENTXX_INTERFACE_CAPABILITIES)
         );
         XX_TEST_EXPECT_TRUE(caps != nullptr);
         if (caps != nullptr && caps->register_capability != nullptr
@@ -316,10 +316,10 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             const auto regOp = agentxx::test::tableOpWait(
                 hostView,
                 static_cast<const PluginxxCancelInterface*>(
-                    queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
+                    queryTable(hostView, AGENTXX_INTERFACE_CANCEL)
                 ),
                 static_cast<const PluginxxSchedulerInterface*>(
-                    queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
+                    queryTable(hostView, AGENTXX_INTERFACE_SCHEDULER)
                 ),
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                     return caps->register_capability(hostView, &refA, &spec, cb, ud, err);
@@ -339,10 +339,10 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             const auto unregOp = agentxx::test::tableOpWait(
                 hostView,
                 static_cast<const PluginxxCancelInterface*>(
-                    queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
+                    queryTable(hostView, AGENTXX_INTERFACE_CANCEL)
                 ),
                 static_cast<const PluginxxSchedulerInterface*>(
-                    queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
+                    queryTable(hostView, AGENTXX_INTERFACE_SCHEDULER)
                 ),
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                     return caps->unregister_capability(hostView, &pointId, nullptr, cb, ud, err);
@@ -454,10 +454,10 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             // 表成员是异步约定: 测试要在同一个栈上断言结果, 用阻塞形态等完成
             // (调用线程就是主程序 IO 线程时是内联完成, 不会真等)
             const auto* cancelTbl = static_cast<const PluginxxCancelInterface*>(
-                queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
+                queryTable(hostView, AGENTXX_INTERFACE_CANCEL)
             );
             const auto* schedTbl = static_cast<const PluginxxSchedulerInterface*>(
-                queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
+                queryTable(hostView, AGENTXX_INTERFACE_SCHEDULER)
             );
             auto probeName = agentxx::plugin::PluginStringView::fromCstr("host_mount_probe");
             auto registerSync = [&](const PluginxxScopeRef* ref) {
@@ -562,10 +562,10 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             && typeTbl->unregister_agent_type != nullptr && agentA->agentTypes != nullptr
             && agentA->pluginMount != nullptr) {
             const auto* cancelTbl = static_cast<const PluginxxCancelInterface*>(
-                queryTable(hostView, PLUGINXX_INTERFACE_CANCEL)
+                queryTable(hostView, AGENTXX_INTERFACE_CANCEL)
             );
             const auto* schedTbl = static_cast<const PluginxxSchedulerInterface*>(
-                queryTable(hostView, PLUGINXX_INTERFACE_SCHEDULER)
+                queryTable(hostView, AGENTXX_INTERFACE_SCHEDULER)
             );
             const auto ref = scopeRefOf("agent_a", agentA->pluginMount->mountSeq());
             auto       registerSync = [&](std::string_view name,
@@ -644,15 +644,15 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
         XX_TEST_EXPECT_EQ(plugin::PluginManager::kInterfaceTableCount, size_t{20});
         const PluginxxHost* hostView = inst->hostView();
         const char*         iids[]   = {
-            PLUGINXX_INTERFACE_LOG,
-            PLUGINXX_INTERFACE_JSON,
-            PLUGINXX_INTERFACE_CONFIG,
-            PLUGINXX_INTERFACE_PLUGINS,
-            PLUGINXX_INTERFACE_BROADCASTS,
-            PLUGINXX_INTERFACE_SCHEDULER,
-            PLUGINXX_INTERFACE_TASKS,
-            PLUGINXX_INTERFACE_CANCEL,
-            PLUGINXX_INTERFACE_CAPABILITIES,
+            AGENTXX_INTERFACE_LOG,
+            AGENTXX_INTERFACE_JSON,
+            AGENTXX_INTERFACE_CONFIG,
+            AGENTXX_INTERFACE_PLUGINS,
+            AGENTXX_INTERFACE_BROADCASTS,
+            AGENTXX_INTERFACE_SCHEDULER,
+            AGENTXX_INTERFACE_TASKS,
+            AGENTXX_INTERFACE_CANCEL,
+            AGENTXX_INTERFACE_CAPABILITIES,
             AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS,
             AGENTXX_PLUGIN_INTERFACE_AGENT_CONTROL,
             AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION,

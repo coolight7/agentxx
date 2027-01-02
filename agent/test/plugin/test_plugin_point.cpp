@@ -201,7 +201,7 @@ asio::awaitable<void> test_point_value_has_no_channel() {
 // ===========================================================================
 asio::awaitable<void> test_app_capability_declarations() {
     auto f = co_await makeFixture();
-    for (const auto id : appcaps::kAppCapabilities) {
+    for (const auto id : appcaps::kAgentAppCapabilities) {
         const std::string key{id};
         XX_TEST_EXPECT_TRUE(f.mgr->capabilities()->declares(key));
         // 只声明、没人实现: `has` 看的是实现行, 因此这里必须为假

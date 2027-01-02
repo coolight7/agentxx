@@ -182,7 +182,7 @@ static void* uncensoredAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_llm_uncensored mount: host has no pluginxx.tasks (spawn unavailable)"
+                "agentxx_llm_uncensored mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;

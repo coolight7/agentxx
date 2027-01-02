@@ -524,7 +524,7 @@ static void jsStartAdvance(JsStartState* st) {
         return; ///< 结论在 jsStartStepDone 里交回
     }
     // 最后一步: 登记形态 `js` (接管框架预置的脚本形态)
-    auto* kinds = pluginxx::queryInterface<PluginxxKindInterface>(host, PLUGINXX_INTERFACE_KIND);
+    auto* kinds = pluginxx::queryInterface<PluginxxKindInterface>(host, AGENTXX_INTERFACE_KIND);
     if (kinds == nullptr || kinds->register_kind == nullptr) {
         fail(st, "interpreter.js start: host does not implement the plugin kind table");
         return;
@@ -784,7 +784,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_destroy(
     const PluginxxHost*     ownHost = engine ? engine->host() : nullptr;
     const PluginxxLogInterface* ownLog  = nullptr;
     if (ownHost && ownHost->vtable && ownHost->vtable->query_interface) {
-        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
+        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(AGENTXX_INTERFACE_LOG);
         ownLog
             = static_cast<const PluginxxLogInterface*>(ownHost->vtable->query_interface(ownHost, &iidSv)
             );
@@ -863,7 +863,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_client_plugin_create(
         const ::PluginxxCapabilitiesInterface*  caps
             = pluginxx::queryInterface<::PluginxxCapabilitiesInterface>(
                 host,
-                PLUGINXX_INTERFACE_CAPABILITIES
+                AGENTXX_INTERFACE_CAPABILITIES
             );
         if (!s_if.log || !s_if.json || !caps) {
             engine->guardLog("interpreter.js create: host lacks log/json/capabilities interface");
@@ -898,7 +898,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_client_plugin_destroy(
     const PluginxxHost*     ownHost = engine ? engine->host() : nullptr;
     const PluginxxLogInterface* ownLog  = nullptr;
     if (ownHost && ownHost->vtable && ownHost->vtable->query_interface) {
-        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
+        auto iidSv = agentxx::plugin::PluginStringView::fromCstr(AGENTXX_INTERFACE_LOG);
         ownLog
             = static_cast<const PluginxxLogInterface*>(ownHost->vtable->query_interface(ownHost, &iidSv)
             );

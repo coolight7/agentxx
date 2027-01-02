@@ -202,7 +202,7 @@ static void* resAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "example_resources mount: host has no pluginxx.tasks (spawn unavailable)"
+                "example_resources mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;

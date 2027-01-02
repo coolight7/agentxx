@@ -175,6 +175,8 @@ PluginManager::PluginManager(
     // 通用表 (capabilities / broadcasts / scheduler / tasks 等) 需要主程序数据的入口
     // 经本类取数 (见 pluginxx/host/domain_services.h): 在任何 vtable 入口被调用之前注入。
     setDomainServices(this);
+    // 官方能力 / 广播 id 的前缀由本端管理器定: agent 侧用 `agentxx.agent.`
+    setOfficialPrefix("agentxx.agent.");
     // 插件形态表: 预置 `native` 与 `js` (后者只是位置, 由引擎插件接管)
     setKindRegistry(pluginxx::PluginxxKindRegistry(buildAgentxxKindSpecs(), PLUGINXX_API_VERSION));
     // 内置广播频道: 插件加载 (start) 时就会订阅, 早于事件中心创建

@@ -1343,7 +1343,7 @@ void startEntry(TavPluginCtx& ctx, const PluginxxOperatorNotify* notify, Pluginx
     }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         if (error) {
-            PluginString::set(ctx.host, error, "agentxx_ggml start: host has no pluginxx.tasks");
+            PluginString::set(ctx.host, error, "agentxx_ggml start: host has no agentxx.tasks");
         }
         return;
     }
@@ -1374,7 +1374,7 @@ void* mountEntry(
     }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         if (error) {
-            PluginString::set(ctx.host, error, "agentxx_ggml mount: host has no pluginxx.tasks");
+            PluginString::set(ctx.host, error, "agentxx_ggml mount: host has no agentxx.tasks");
         }
         return nullptr;
     }

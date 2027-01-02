@@ -418,7 +418,7 @@ static void startEntry(
             PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_paddle_ocr start: host has no pluginxx.tasks"
+                "agentxx_paddle_ocr start: host has no agentxx.tasks"
             );
         }
         return;
@@ -460,7 +460,7 @@ static void* mountEntry(
             PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_paddle_ocr mount: host has no pluginxx.tasks"
+                "agentxx_paddle_ocr mount: host has no agentxx.tasks"
             );
         }
         return nullptr;
@@ -546,7 +546,7 @@ static void paddleOcrClientStart(
             PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_paddle_ocr client start: host has no pluginxx.tasks"
+                "agentxx_paddle_ocr client start: host has no agentxx.tasks"
             );
         }
         return;

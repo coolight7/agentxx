@@ -507,7 +507,7 @@ static void* exampleAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "example_plugin mount: host has no pluginxx.tasks (spawn unavailable)"
+                "example_plugin mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;

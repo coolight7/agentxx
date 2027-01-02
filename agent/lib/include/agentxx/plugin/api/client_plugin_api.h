@@ -78,6 +78,7 @@
 #include "pluginxx/api/ui.h"
 
 #include "agentxx/plugin/api/agentxx_result.h"
+#include "agentxx/plugin/api/agentxx_table_ids.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -211,10 +212,9 @@ typedef struct AgentxxOverlaySpec {
 /// 声明式界面 (`agentxx.client.ui_content`): 声明项 / 内容 / 插件自建插槽 / 通知
 ///
 /// 这张表就是插件框架的 `PluginxxUiInterface`，见 `pluginxx/api/ui.h`: 与 agentxx 以外
-/// 的应用同一份 C 结构，IID 也用同一个拼法 `PLUGINXX_APP_ID("client.ui_content")`。声明式界面的
+/// 的应用同一份 C 结构，IID 由 agentxx 定义在 `agentxx_table_ids.h` (`AGENTXX_INTERFACE_UI`)。声明式界面的
 /// 成员一起从前面的 `agentxx.client.ui` 表里移出来了，那边从 v6 起只有命令、toast、
 /// 工具装饰、动作回调与 overlay。
-#define AGENTXX_INTERFACE_UI                PLUGINXX_INTERFACE_UI
 #define AGENTXX_INTERFACE_UI_VERSION        PLUGINXX_INTERFACE_UI_VERSION
 #define AGENTXX_INTERFACE_UI_MIN_VERSION    PLUGINXX_INTERFACE_UI_MIN_VERSION
 #define AGENTXX_INTERFACE_UI_BASELINE_SIZE  PLUGINXX_INTERFACE_UI_BASELINE_SIZE
@@ -223,7 +223,7 @@ typedef PluginxxUiInterface AgentxxUiInterface;
 
 /* ==================== 接口表: 展示/命令/toast (agentxx.client.ui) ==================== */
 
-#define AGENTXX_INTERFACE_CLIENT_UI             AGENTXX_TABLE_ID("client_ui")
+#define AGENTXX_INTERFACE_CLIENT_UI             "agentxx.client.ui"
 /* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回), 见文件头 */
 /* v3: 追加声明式界面 (声明项 / 内容 / 插件自建插槽), 与共享 UI 表同一形状 */
 /* v4: 删掉工具行回调 (register_tool_renderer / unregister_tool_renderer): 工具行只走
@@ -367,7 +367,7 @@ typedef struct AgentxxClientUiInterface {
 
 /* ==================== 接口表: 会话上下文与操作 (agentxx.client.session) ==================== */
 
-#define AGENTXX_INTERFACE_CLIENT_SESSION             AGENTXX_TABLE_ID("client_session")
+#define AGENTXX_INTERFACE_CLIENT_SESSION             "agentxx.client.session"
 /* v2: 全部成员改成异步操作约定 (查询结果经完成回调 payload 交回) */
 #define AGENTXX_INTERFACE_CLIENT_SESSION_VERSION     2
 #define AGENTXX_INTERFACE_CLIENT_SESSION_MIN_VERSION 2
@@ -420,7 +420,7 @@ typedef struct AgentxxClientSessionInterface {
 
 /* ==================== 接口表: 跨端数据通道 (agentxx.client.wire) ==================== */
 
-#define AGENTXX_INTERFACE_CLIENT_WIRE             AGENTXX_TABLE_ID("client_wire")
+#define AGENTXX_INTERFACE_CLIENT_WIRE             "agentxx.client.wire"
 /* v2: 全部成员改成异步操作约定 */
 #define AGENTXX_INTERFACE_CLIENT_WIRE_VERSION     2
 #define AGENTXX_INTERFACE_CLIENT_WIRE_MIN_VERSION 2
@@ -449,7 +449,7 @@ typedef struct AgentxxClientWireInterface {
 
 /* ==================== 接口表: 自描述/配置 (agentxx.client.self) ==================== */
 
-#define AGENTXX_INTERFACE_CLIENT_SELF             AGENTXX_TABLE_ID("client_self")
+#define AGENTXX_INTERFACE_CLIENT_SELF             "agentxx.client.self"
 /* v2: 全部成员改成异步操作约定 (查询结果经完成回调 payload 交回) */
 #define AGENTXX_INTERFACE_CLIENT_SELF_VERSION     2
 #define AGENTXX_INTERFACE_CLIENT_SELF_MIN_VERSION 2
@@ -505,7 +505,7 @@ typedef struct AgentxxClientSelfInterface {
 
 /* ==================== 接口表: 定时器 (agentxx.client.timer) ==================== */
 
-#define AGENTXX_INTERFACE_CLIENT_TIMER             AGENTXX_TABLE_ID("client_timer")
+#define AGENTXX_INTERFACE_CLIENT_TIMER             "agentxx.client.timer"
 /* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回) */
 #define AGENTXX_INTERFACE_CLIENT_TIMER_VERSION     2
 #define AGENTXX_INTERFACE_CLIENT_TIMER_MIN_VERSION 2
@@ -578,7 +578,7 @@ typedef struct AgentxxClientTimerInterface {
 
 /* ==================== 接口表: 全局快捷键 (agentxx.client.keybind) ==================== */
 
-#define AGENTXX_INTERFACE_CLIENT_KEYBIND             AGENTXX_TABLE_ID("client_keybind")
+#define AGENTXX_INTERFACE_CLIENT_KEYBIND             "agentxx.client.keybind"
 /* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回) */
 #define AGENTXX_INTERFACE_CLIENT_KEYBIND_VERSION     2
 #define AGENTXX_INTERFACE_CLIENT_KEYBIND_MIN_VERSION 2

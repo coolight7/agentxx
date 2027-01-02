@@ -119,7 +119,7 @@ JSValue JsEngine::clientBridgeCall(
                 pctx,
                 agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_INTERFACE_CAPABILITIES
+                    AGENTXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv,
@@ -133,7 +133,7 @@ JSValue JsEngine::clientBridgeCall(
                 pctx,
                 agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_INTERFACE_CAPABILITIES
+                    AGENTXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv
@@ -145,7 +145,7 @@ JSValue JsEngine::clientBridgeCall(
                 pctx,
                 agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_INTERFACE_CAPABILITIES
+                    AGENTXX_INTERFACE_CAPABILITIES
                 )
             );
 
@@ -155,7 +155,7 @@ JSValue JsEngine::clientBridgeCall(
                 pctx,
                 agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_INTERFACE_CAPABILITIES
+                    AGENTXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv
@@ -167,7 +167,7 @@ JSValue JsEngine::clientBridgeCall(
                 pctx,
                 agentxx::plugin::queryInterface<PluginxxCapabilitiesInterface>(
                     host,
-                    PLUGINXX_INTERFACE_CAPABILITIES
+                    AGENTXX_INTERFACE_CAPABILITIES
                 ),
                 argc,
                 argv

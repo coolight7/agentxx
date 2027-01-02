@@ -129,7 +129,7 @@ static void* stringMount(
     }
     auto later = finishLater(notify);
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
-        later.failed("agentxx_string mount: host has no pluginxx.tasks (spawn unavailable)");
+        later.failed("agentxx_string mount: host has no agentxx.tasks (spawn unavailable)");
         return later.provider();
     }
     const AgentRef agentRef(*spec);

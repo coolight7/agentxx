@@ -41,7 +41,7 @@ const String broadcastIdsOut =
 /* ==================== 模型 ==================== */
 
 class _IdDecl {
-  _IdDecl({required this.name, required this.id, required this.doc});
+  _IdDecl({required this.name, required this.id, required this.doc, this.side = ''});
 
   /// C++ 常量名
   final String name;
@@ -51,6 +51,9 @@ class _IdDecl {
 
   /// 逐行的文档注释（不带 `///`）
   final List<String> doc;
+
+  /// 能力条目所属的端: `agent` / `client`; 其它 id 列表为空
+  final String side;
 }
 
 class _Ids {
@@ -71,7 +74,7 @@ class _Ids {
 
 /* ==================== 读取与校验 ==================== */
 
-List<_IdDecl> _readList(Object? raw, String where) {
+List<_IdDecl> _readList(Object? raw, String where, {bool capabilitySide = false}) {
   if (raw is! List) {
     throw StateError('$where: 需要数组');
   }
@@ -85,6 +88,7 @@ List<_IdDecl> _readList(Object? raw, String where) {
     final Object? name = item['name'];
     final Object? id = item['id'];
     final Object? doc = item['doc'];
+    final Object? side = item['side'];
     if (name is! String || name.isEmpty) {
       throw StateError('$where: 缺少 name');
     }
@@ -96,6 +100,16 @@ List<_IdDecl> _readList(Object? raw, String where) {
     }
     if (!ids.add(id)) {
       throw StateError('$where: id `$id` 重复');
+    }
+    String sideText = '';
+    if (side != null) {
+      if (side is! String || (side != 'agent' && side != 'client')) {
+        throw StateError('$where: `$name` 的 side 只能是 agent 或 client');
+      }
+      sideText = side;
+    }
+    if (capabilitySide && sideText.isEmpty) {
+      throw StateError('$where: `$name` 缺少 side (agent 或 client)');
     }
     final List<String> docLines = <String>[];
     if (doc != null) {
@@ -109,7 +123,7 @@ List<_IdDecl> _readList(Object? raw, String where) {
         docLines.add(line);
       }
     }
-    out.add(_IdDecl(name: name, id: id, doc: docLines));
+    out.add(_IdDecl(name: name, id: id, doc: docLines, side: sideText));
   }
   return out;
 }
@@ -126,7 +140,7 @@ _Ids loadIds({String path = idsDefPath}) {
     throw StateError('points: 需要对象（notify / value 两段）');
   }
   final _Ids ids = _Ids(
-    capabilities: _readList(def['capabilities'], 'capabilities'),
+    capabilities: _readList(def['capabilities'], 'capabilities', capabilitySide: true),
     notifyPoints: _readList(points['notify'], 'points.notify'),
     valuePoints: _readList(points['value'], 'points.value'),
     broadcasts: _readList(def['broadcasts'], 'broadcasts'),
@@ -183,10 +197,11 @@ String generateCapabilityIds(_Ids ids) {
     )
     ..writeln('///')
     ..writeln('/// 能力分两类, 声明方不同:')
-    ..writeln('/// - **应用声明的能力** (本头): id 落在 `<应用名>.` 段下, 由主程序在启动阶段声明')
-    ..writeln('///   (几个实现、结果怎么合并、开放哪些阶段)。插件不能自己声明这类 id, 只能给它登记')
-    ..writeln('///   实现行; 没声明就登记会被主程序拒绝 (`... is not declared by the application`)。')
-    ..writeln('///   这样"有哪些官方能力"只在一处说了算, 插件之间的调用点不必各自记名字。')
+    ..writeln('/// - **应用声明的能力** (本头): id 带端前缀 (`agentxx.agent.*` / `agentxx.client.*`),')
+    ..writeln('///   由对应端的主程序在启动阶段声明 (几个实现、结果怎么合并、开放哪些阶段)。')
+    ..writeln('///   插件不能自己声明这类 id, 只能给它登记实现行; 没声明就登记会被主程序拒绝')
+    ..writeln('///   (`... is not declared by the application`)。这样"有哪些官方能力"只在一处说了算,')
+    ..writeln('///   插件之间的调用点不必各自记名字。')
     ..writeln('/// - **插件自己的能力**: id 写短名, 主程序补成 `plugin.<插件 id>.<短名>`,')
     ..writeln('///   声明与实现都由插件自己给。')
     ..writeln('///')
@@ -204,8 +219,20 @@ String generateCapabilityIds(_Ids ids) {
   _writeConstants(sb, ids.capabilities);
   sb
     ..writeln()
-    ..writeln('/// 全部应用声明的能力 (主程序声明表与测试按它清点)');
-  _writeArray(sb, 'kAppCapabilities', ids.capabilities);
+    ..writeln('/// agent 端主程序声明的能力 (声明表与测试按它清点)');
+  _writeArray(
+    sb,
+    'kAgentAppCapabilities',
+    ids.capabilities.where((_IdDecl d) => d.side == 'agent').toList(),
+  );
+  sb
+    ..writeln()
+    ..writeln('/// client 端主程序声明的能力 (声明表与测试按它清点)');
+  _writeArray(
+    sb,
+    'kClientAppCapabilities',
+    ids.capabilities.where((_IdDecl d) => d.side == 'client').toList(),
+  );
   sb
     ..writeln()
     ..writeln('} // namespace capabilities')

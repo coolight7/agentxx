@@ -71,7 +71,7 @@ const void* queryInterface(const PluginxxHost* host, const char* iid) {
 /// - 声明与发布的载荷由主程序当场复制, 因此这里的字面量/栈缓冲只在调用期间有效
 void report(const PluginxxHost* host, const char* step, bool ok) {
     const auto* broadcasts
-        = static_cast<const PluginxxBroadcastsInterface*>(queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS));
+        = static_cast<const PluginxxBroadcastsInterface*>(queryInterface(host, AGENTXX_INTERFACE_BROADCASTS));
     if (!broadcasts || !broadcasts->publish_broadcast) {
         return;
     }
@@ -263,7 +263,7 @@ void runMountStep(MountJob* job) {
     }
     case 2: { // 广播订阅 (频道必须先声明再订阅)
         const auto* broadcasts = static_cast<const PluginxxBroadcastsInterface*>(
-            queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS)
+            queryInterface(host, AGENTXX_INTERFACE_BROADCASTS)
         );
         if (!broadcasts || !broadcasts->subscribe_broadcast) {
             finishMountFail(job, "broadcasts_interface", "broadcasts interface is unavailable");
@@ -305,7 +305,7 @@ void runMountStep(MountJob* job) {
     }
     case 4: { // 订阅通知型功能埋点 (频道由主程序声明, 这里只订阅)
         const auto* broadcasts = static_cast<const PluginxxBroadcastsInterface*>(
-            queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS)
+            queryInterface(host, AGENTXX_INTERFACE_BROADCASTS)
         );
         if (!broadcasts || !broadcasts->subscribe_broadcast) {
             finishMountFail(job, "broadcasts_interface", "broadcasts interface is unavailable");
@@ -327,7 +327,7 @@ void runMountStep(MountJob* job) {
     }
     case 5: { // 能力注册
         const auto* capabilities = static_cast<const PluginxxCapabilitiesInterface*>(
-            queryInterface(host, PLUGINXX_INTERFACE_CAPABILITIES)
+            queryInterface(host, AGENTXX_INTERFACE_CAPABILITIES)
         );
         if (!capabilities || !capabilities->register_capability) {
             finishMountFail(job, "capabilities_interface", "capabilities interface is unavailable");

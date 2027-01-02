@@ -189,7 +189,7 @@ static void* computerUseAgentMount(
         agentxx::plugin::PluginString::set(
             ctx.host,
             err,
-            "computer_use mount: host has no pluginxx.tasks (spawn unavailable)"
+            "computer_use mount: host has no agentxx.tasks (spawn unavailable)"
         );
         return nullptr;
     }

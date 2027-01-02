@@ -163,7 +163,7 @@ static void* multiMountForAgent(
         agentxx::plugin::PluginString::set(
             ctx.host,
             error,
-            "example_multi_mount mount: host has no pluginxx.tasks (spawn unavailable)"
+            "example_multi_mount mount: host has no agentxx.tasks (spawn unavailable)"
         );
         return nullptr;
     }

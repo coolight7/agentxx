@@ -9,6 +9,7 @@
 ///   执行线程** (`agentxx-client-plugin`, 首次加载插件时自动起); 结果可立即交回或稍后交回
 /// - UI 线程从不直接调用插件代码: 命令/点击经 postCommandInvocation / 派发投递
 #include "agentxx/plugin/client/client_plugin_manager.h"
+#include "agentxx/plugin/plugin_table_ids.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "client_plugin_ui_binding.h"
 #include "client_plugin_services.h"
@@ -346,6 +347,8 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     // 通用表 (log/json/config/plugins/broadcasts/...) 需要主程序数据时经这里取
     // (必须在任何 vtable 入口被调用之前注入)
     setDomainServices(this);
+    // 官方能力 / 广播 id 的前缀由本端管理器定: client 侧用 `agentxx.client.`
+    setOfficialPrefix("agentxx.client.");
     // 插件形态表: 预置 `native` 与 `js` (后者只是位置, 由引擎插件接手)
     setKindRegistry(
         pluginxx::PluginxxKindRegistry(buildClientKindSpecs(), AGENTXX_CLIENT_PLUGIN_API_VERSION)
@@ -365,7 +368,7 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     }
     // 客户端频道: 插件在 start 里就会订阅, 因此管理器构造时就声明好 (幂等)
     declareClientChannels();
-    // 官方能力 (`agentxx.*`): 插件只能登记实现行, 声明由主程序持有
+    // 官方能力 (`agentxx.client.*`): 插件只能登记实现行, 声明由主程序持有
     declareAppCapabilities();
     // 会话状态与区域尺寸先发一次初值: 绑定 / 生成函数一上线就读到当前值,
     // 不用等第一次变化（广播不重放）。构造期间没有 shared_from_this，这里直接发。
@@ -1694,7 +1697,7 @@ const void* PLUGINXX_CALL
     // 通用表 (log/json/config/plugins/broadcasts/scheduler/tasks/
     // cancel/capabilities) 由 cxx_pluginxx 提供 (见 pluginxx/host/tables_impl.h),
     // 主程序侧的业务表在下面逐个分发。
-    if (const void* generic = pluginxx::queryGenericPluginInterface<ClientPluginInstance, ClientPluginManager>(n)) {
+    if (const void* generic = pluginxx::queryGenericPluginInterface<ClientPluginInstance, ClientPluginManager, TableIds>(n)) {
         return generic;
     }
     if (n == AGENTXX_INTERFACE_CLIENT_UI) {
@@ -1718,7 +1721,7 @@ const void* PLUGINXX_CALL
     if (n == AGENTXX_INTERFACE_CLIENT_KEYBIND) {
         return &g_clientInterfaceKeybind;
     }
-    if (n == PLUGINXX_INTERFACE_NET) {
+    if (n == AGENTXX_INTERFACE_NET) {
         return &g_clientInterfaceNet;
     }
     return nullptr;

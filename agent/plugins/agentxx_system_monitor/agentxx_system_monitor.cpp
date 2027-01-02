@@ -271,7 +271,7 @@ static asio::awaitable<void> sysMonMountSetupAsync(SysMonCtx& ctx, ScopeRef ref)
 
 /// 进程级启动工作: 能力、事件订阅与后台采样任务 (与挂载数无关, **协程形态**)
 static asio::awaitable<void> sysMonStartSetup(SysMonCtx& ctx) {
-    // 2. 能力: agentxx.system_usage —— 读取当前系统负担 (cpu/gpu 占用、内存与显存占用)
+    // 2. 能力: agentxx.agent.system_usage —— 读取当前系统负担 (cpu/gpu 占用、内存与显存占用)
     //    - 这个 id 由主程序声明 (agentxx/plugin/api/agentxx_capability_ids.h),
     //      插件只登记实现行
     //    - 其他插件经 `agentxx.capabilities` 的 invoke (kit: invoke_cap /
@@ -283,7 +283,7 @@ static asio::awaitable<void> sysMonStartSetup(SysMonCtx& ctx) {
     //      异步返回: 调用方可以随时调用, 不会占住主程序 IO 线程
     co_await capabilityAsync(
         ctx,
-        agentxx::plugin::capabilities::SystemUsage,
+        agentxx::plugin::capabilities::AgentSystemUsage,
         [](SysMonCtx& c, const PluginxxHost*, std::string_view, std::string_view)
             -> asio::awaitable<std::string> {
             auto usage = co_await offloadAsync(c, [&c](const PluginxxCancelToken*) {
@@ -396,7 +396,7 @@ static void sysMonStart(
             PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_system_monitor start: host has no pluginxx.tasks (spawn unavailable)"
+                "agentxx_system_monitor start: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return;
@@ -430,7 +430,7 @@ static void* sysMonMount(
     }
     auto later = finishLater(notify);
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
-        later.failed("agentxx_system_monitor mount: host has no pluginxx.tasks (spawn unavailable)");
+        later.failed("agentxx_system_monitor mount: host has no agentxx.tasks (spawn unavailable)");
         return later.provider();
     }
     const AgentRef agentRef(*spec);
@@ -469,8 +469,8 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
     SysMonCtx,
     "agentxx_system_monitor",
     "1.2.0",
-    "System resource monitor: CPU/memory/GPU usage tool; capability agentxx.system_usage "
-    "returns the current system load (usage + memory/vram total and available)",
+    "System resource monitor: CPU/memory/GPU usage tool; capability agentxx.agent.system_usage / "
+    "agentxx.client.system_usage returns the current system load (usage + memory/vram total and available)",
     sysMonStart,
     sysMonStop,
     sysMonMount,
@@ -483,7 +483,8 @@ struct SysMonClientCtx : public ClientPluginBase {
     std::atomic<bool>        usage_enabled{true};
     bool                     has_usage = false;
     CpuGpuUsage              last_usage;
-    /// 系统负担能力 (`agentxx.system_usage`) 的数据源 (与 agent 侧同一套查询)
+    /// 系统负担能力 (`agentxx.agent.system_usage` / `agentxx.client.system_usage`) 的数据源
+    /// (与 agent 侧同一套查询)
     CpuGpuMonitor monitor;
     std::mutex    queryMutex;
 
@@ -628,13 +629,13 @@ static void refreshUsageDisplay(SysMonClientCtx& ctx) {
 static asio::awaitable<void> sysMonClientSetupAsync(SysMonClientCtx& ctx) {
     const PluginxxHost* host = ctx.host;
 
-    // 能力: agentxx.system_usage —— 与 agent 侧同一份官方能力 (client 主程序也声明它);
+    // 能力: agentxx.client.system_usage —— client 侧的官方能力 id (client 主程序声明它);
     // client 插件与脚本在自己进程里也能读到当前机器负担。登记在 UI 判断之前:
     // 没有界面能力的主程序 (如 cli) 也能调用它。
     if (ctx.iface.capabilities && ctx.iface.capabilities->register_capability) {
         co_await capabilityAsync(
             ctx,
-            agentxx::plugin::capabilities::SystemUsage,
+            agentxx::plugin::capabilities::ClientSystemUsage,
             [](SysMonClientCtx& c, const PluginxxHost*, std::string_view, std::string_view)
                 -> asio::awaitable<std::string> {
                 auto usage = co_await offloadAsync(c, [&c](const PluginxxCancelToken*) {

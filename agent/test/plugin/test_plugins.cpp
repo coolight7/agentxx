@@ -141,7 +141,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
     try {
         auto interfaceConfig = agentxx::plugin::queryInterface<PluginxxConfigInterface>(
             inst->hostView(),
-            PLUGINXX_INTERFACE_CONFIG
+            AGENTXX_INTERFACE_CONFIG
         );
         XX_TEST_EXPECT_TRUE(interfaceConfig != nullptr);
         if (interfaceConfig) {
@@ -219,11 +219,11 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 inst->hostView(),
                 agentxx::plugin::queryInterface<PluginxxCancelInterface>(
                     inst->hostView(),
-                    PLUGINXX_INTERFACE_CANCEL
+                    AGENTXX_INTERFACE_CANCEL
                 ),
                 agentxx::plugin::queryInterface<PluginxxSchedulerInterface>(
                     inst->hostView(),
-                    PLUGINXX_INTERFACE_SCHEDULER
+                    AGENTXX_INTERFACE_SCHEDULER
                 ),
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                     return interfaceSession->get_session_work_dir(
@@ -257,11 +257,11 @@ asio::awaitable<TestResult> run_plugin_tests() {
                     inst->hostView(),
                     agentxx::plugin::queryInterface<PluginxxCancelInterface>(
                         inst->hostView(),
-                        PLUGINXX_INTERFACE_CANCEL
+                        AGENTXX_INTERFACE_CANCEL
                     ),
                     agentxx::plugin::queryInterface<PluginxxSchedulerInterface>(
                         inst->hostView(),
-                        PLUGINXX_INTERFACE_SCHEDULER
+                        AGENTXX_INTERFACE_SCHEDULER
                     ),
                     [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                         return interfaceSession->get_session_temp_dir(
@@ -2185,7 +2185,7 @@ throw new Error("top-level rollback probe");
         auto inst30 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst30 != nullptr);
         if (inst30) {
-            // 启用状态: publish 正常 (`pluginxx.broadcasts` 通用表)
+            // 启用状态: publish 正常 (`agentxx.broadcasts` 通用表)
             const auto bc30 = agentxx::plugin::AgentInterfaces::query(inst30->hostView()).broadcasts;
             XX_TEST_EXPECT_TRUE(bc30 != nullptr && bc30->publish_broadcast != nullptr);
             // 表成员是异步约定: 测试在主程序 IO 线程上, 用提交即返回的形态 (不需要等结果)
@@ -4961,7 +4961,7 @@ throw new Error("top-level rollback probe");
         // 1) 广播表可用
         auto* bcInterface = agentxx::plugin::queryInterface<PluginxxBroadcastsInterface>(
             probeInst->hostView(),
-            PLUGINXX_INTERFACE_BROADCASTS
+            AGENTXX_INTERFACE_BROADCASTS
         );
         XX_TEST_EXPECT_TRUE(bcInterface != nullptr);
 

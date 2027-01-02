@@ -500,7 +500,7 @@ static void* textSelectionAgentMount(
         agentxx::plugin::PluginString::set(
             ctx.host,
             err,
-            "text_selection_monitor mount: host has no pluginxx.tasks (spawn unavailable)"
+            "text_selection_monitor mount: host has no agentxx.tasks (spawn unavailable)"
         );
         return nullptr;
     }

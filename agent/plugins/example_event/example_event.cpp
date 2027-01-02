@@ -270,7 +270,7 @@ static void* eventAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "example_event mount: host has no pluginxx.tasks (spawn unavailable)"
+                "example_event mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;

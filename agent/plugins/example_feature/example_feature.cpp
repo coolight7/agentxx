@@ -375,7 +375,7 @@ static void* featureAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "example_feature mount: host has no pluginxx.tasks (spawn unavailable)"
+                "example_feature mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;
