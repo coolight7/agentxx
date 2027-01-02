@@ -887,7 +887,7 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
 - 默认折叠: `ViewMessage::makeText(Role::Event, ...)` 自动 `collapsed = true`
 - 渲染 ([MessageListComponent::buildMessageBlock](/agent/client/src/io/tui/components/message_list.cpp)
   的 `Role::Event` 分支): 头部 `+ [事件] <事件名> · <内容预览>`
-  (i18n 键 `msg.eventPrefix` = ` [事件] `, 事件名单独渲染); 折叠态其后接 ` · ` 与
+  (i18n 键 `msg.eventPrefix` = `[事件]`, 两侧空格由头部拼接处添加, 事件名单独渲染); 折叠态其后接 ` · ` 与
   单行预览, 展开态下一行显示全文
   - 配色: 折叠标记与 `[事件]` 前缀用高亮色 `theme.accentColor`; 事件名折叠态叠加
     `theme.dim()` (展开态保持高亮), 分隔符与内容预览同样 dim; 正文用 `theme.toolColor`
@@ -1253,6 +1253,7 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
 ### 3.4 文案与样式
 
 - 界面文案一律经 `tr()/trf()` 取; 技术字段 (color/args 等) 不翻译。
+- 翻译表条目只写文字本身, 不带首尾空格; 缩进与相邻文字之间的分隔空格由使用处添加。
 - 弹窗一律用 `tuiSurfacePopup/tuiSurfaceFrame/tuiSurfaceToast` 创建; 不要自行拼边框。
 - `bgcolor(ftxui::Color::Default)` 会把单元格背景重置为终端默认色 (抹掉父级背景),
   需要"不着色"时用 `UiActionStyle` 的默认值语义 (框架内部已跳过 Default)。
