@@ -2315,16 +2315,12 @@ private:
             def("removeMemoryFile", B_REMOVE_MEMORY_FILE, 1);
             def("addMcpServer", B_ADD_MCP_SERVER, 1);
             def("removeMcpServer", B_REMOVE_MCP_SERVER, 1);
-            // 与 C++ 插件 SDK 同名同义的查询/声明接口
+            // 与 C++ 插件 SDK 同名同义的查询接口
             def("scope", B_SCOPE, 0);
             def("getConfig", B_GET_CONFIG, 0);
             def("getPluginArgs", B_GET_PLUGIN_ARGS, 0);
             def("getLanguage", B_GET_LANGUAGE, 0);
             def("setLanguage", B_SET_LANGUAGE, 1);
-            def("registerToolPermission", B_REGISTER_TOOL_PERMISSION, 1);
-            def("unregisterToolPermission", B_UNREGISTER_TOOL_PERMISSION, 1);
-            def("registerReadPathPermission", B_REGISTER_READ_PATH_PERMISSION, 2);
-            def("registerWritePathPermission", B_REGISTER_WRITE_PATH_PERMISSION, 2);
             // 网络 (`agentxx.net`): 与 C++ 插件 SDK 同名; 结果对象里 `ok` 是业务结论
             // - netCall / netFetch / netDownload / netHttpServe / netInfo 返回 Promise
             // - netWsConnect / netWsSend / netWsClose / netHttpRespond 提交即返回
@@ -2396,11 +2392,12 @@ private:
             def("addShareStore", B_ADD_SHARE_STORE, 2);
             def("getOwnResources", B_GET_OWN_RESOURCES, 0);
             def("getModelConfig", B_GET_MODEL_CONFIG, 0);
-            // 自身信息 / 配置文件路径 / 路径权限三态查询 (与 C++ 插件 SDK 同名)
+            // 自身信息 / 配置文件路径 / 路径权限查询与询问 (与 C++ 插件 SDK 同名)
             def("getOwnInfo", B_GET_OWN_INFO, 0);
             def("getPluginConfigPath", B_GET_CONFIG_PATH, 0);
             def("checkPaths", B_CHECK_PATHS, 3);
             def("filterPaths", B_FILTER_PATHS, 3);
+            def("askPaths", B_ASK_PATHS, 5);
             // 能力表: 登记实现行 (功能埋点实现行也是它) / 注销 / 自省 / 调用
             def("provideCapability", B_PROVIDE_CAPABILITY, 1);
             def("unprovideCapability", B_UNPROVIDE_CAPABILITY, 2);

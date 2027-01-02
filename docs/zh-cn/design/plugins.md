@@ -166,7 +166,7 @@ auto b64 = utilxx_base::base64Encode(data);
   - 纯虚: `selfRef()` (管理器自引用, 因插件框架不能自己继承 `enable_shared_from_this`,
       否则与主程序管理器的同名基类形成多基类歧义)、`createInstance(name)` (生成业务实例)、
       `hostVtable()` (交给自己插件的 vtable);
-  - 可选覆写: `detachDomainRegistrations` (移除业务注册: 工具/权限/图/提示词 或
+  - 可选覆写: `detachDomainRegistrations` (移除业务注册: 工具/图/提示词 或
       client 侧 UI 注册表)、`clearDomainRegistrations`、`detachDomainOwnedResources`、
       `applyDeclaredResources`、`releaseInstanceResources`、`onInstanceEnabledChanged`、
       `onInstanceLoaded`/`onInstanceUnloaded`、`cascadeUnloadEnabledOnly`、`logTag`。
@@ -192,7 +192,7 @@ auto b64 = utilxx_base::base64Encode(data);
   分成三个头 (`agentxx/plugin/api/`)：`plugin_kit.h` 两端共用 (框架名引入、广播 / 网络便捷入口、
   生命周期入口公共实现 `createCtxEntry` / `destroyCtxEntry`、`agentxx::ui` 别名)、
   `agent_plugin_kit.h` (工具注册 `toolAsync`，体一律是 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池、
-  `ToolSchemaBuilder`、`providePoint`、图节点、agent 类型模板 (`registerAgentTypeAsync`)、工具权限声明、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`) 与
+  `ToolSchemaBuilder`、`providePoint`、图节点、agent 类型模板 (`registerAgentTypeAsync`)、路径权限查询与询问、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`) 与
   `client_plugin_kit.h` (client 六张表调用、界面组件、`ClientPluginBase`)；三者都把通用名以逐条
   `using` 引入 `agentxx::plugin`，双端插件两个端头都包含。`plugin_guard.h` 是边界异常守卫；
   通用基类 `pluginxx::PluginBaseT<InterfacesT>` 以主程序接口表聚合为模板实参，agentxx 侧
@@ -249,7 +249,7 @@ client 侧插件包含 `client_plugin_kit.h`，双端插件两个都包含 (两�
 |---|---|---|
 | 通用 (与主程序业务无关) | `pluginxx/kit/kit.h`、`pluginxx/kit/guard.h` | `PluginStringView`/`PluginString`、通用接口表查询与聚合 `PluginInterfaceCore`、`Logger`、asio 协程驱动桥 (`PollOneBridge`/`PolledRoot`)、`CancelRegistry`/`OpCtl`/`ArgReader`、后台任务 `spawn`、实例上下文基类 `PluginBaseT<InterfacesT>`、通用导出宏、边界异常守卫 |
 | agentxx 业务 (两端共用) | `agentxx/plugin/api/plugin_kit.h` | 框架通用名引入、阻塞工作 `offloadAsync`、广播 / 网络便捷入口、生命周期入口公共实现 (`createCtxEntry` / `destroyCtxEntry`)、`agentxx::ui` 别名 |
-| agentxx 业务 (agent 侧) | `agentxx/plugin/api/agent_plugin_kit.h` | 接口表聚合 `AgentInterfaces`、工具注册 `toolAsync`，体一律是 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池、`ToolSchemaBuilder`、`providePoint`、图节点、工具权限声明、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`、`AGENTXX_AGENT_PLUGIN_*_EXPORT` |
+| agentxx 业务 (agent 侧) | `agentxx/plugin/api/agent_plugin_kit.h` | 接口表聚合 `AgentInterfaces`、工具注册 `toolAsync`，体一律是 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池、`ToolSchemaBuilder`、`providePoint`、图节点、路径权限查询与询问、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`、`AGENTXX_AGENT_PLUGIN_*_EXPORT` |
 | agentxx 业务 (client 侧) | `agentxx/plugin/api/client_plugin_kit.h` + `plugin_guard.h` | 接口表聚合 `ClientInterfaces`、client 六张表调用、界面组件与 `ClientPluginBase`、`ActionController`、工具行内容 (`clientRegisterToolRowAsync` / `ToolRow`)、`AGENTXX_CLIENT_PLUGIN_*_EXPORT` |
 
 `agentxx::plugin::PluginBase` 即 `pluginxx::PluginBaseT<AgentInterfaces>` 的 agentxx 派生类
@@ -441,7 +441,7 @@ co_await toolAsync(
      两端都允许，挂载所有端。写成标量或写了不认识的取值时记警告并忽略。配置不含本端或
      清单不含本端时，这一端直接跳过，不再打开动态库。
    - **双端插件**：一份动态库写两套入口，两端各用自己的上下文，注册也分开做 —— agent 侧
-     只在 agent 入口 `start` / `mount` 里注册工具、权限、提示词、埋点、订阅与能力；
+     只在 agent 入口 `start` / `mount` 里注册工具、提示词、埋点、订阅与能力；
      client 侧只在 client 入口 `create` 里注册界面内容、命令、装饰、动作、定时器与快捷键。
      两端注册的是同名的两份独立实例，互不串用；跨端通信统一走广播频道与 Wire：`PluginData` 由 agent 发往 client，`PluginDataUp` 由 client 发往 agent，见 §20。
    - **两端登记的能力**：能力本身就是“能力名 + JSON 载荷”的本地 RPC，与端无关的适合两端都用，
@@ -581,7 +581,7 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 |-----|------|------|
 | `agentxx_agent_tools` | 5 | `register_tool/unregister_tool`, `call_tool` (插件互调, cb 保证 IO 线程 post; 取消统一用 `agentxx.cancel.op_cancel`); v3 = 工具成败只由最终通知的状态位表达，结果文本不带 `[Error]` 前缀; v4 = 工具结果改成**两段上报** (正文原样字节 + 元数据 JSON), 完成通知器换成 `AgentxxPluginToolNotify`, 互调回调换成 `AgentxxPluginToolCallback` (见 §8.4); v5 = `register_tool`/`unregister_tool` 改成异步操作约定，`call_tool_async` 更名为 `call_tool` (见 §8.0) |
 | `agentxx_agent_control` | 1 | 命令表 (给脚本/命令行/MCP/别的插件调): `register_command` (在挂载的 agent 上注册一条命令, 对外全名 `plugin.<插件 id>.<短名>`; 注册内容追加 `timeout_ms`: 0 = 主程序默认等待上限, <0 = 不限, 声明与执行体迟迟不回答按 `timeout` 失败) + `unregister_command` (只能注销自己注册的) + `call_command` (调任何命令, 含内置与别的插件注册的; 来源记 `plugin.<插件 id>`, `fromLocal=false`, 嵌套深度取发起插件当前处理深度加一, 上限 8, 重入自身回 `permission_denied`; 请求的 `timeout_ms` 为 0 时用目标命令的 `defaultTimeoutMs`)。安全级别 `remote_safe` / `local` (`local` 只接受本机用户, 默认拒绝插件调用), 出口位 http/mcp/ffi/plugin, `mcp_tool` 非 0 且 `remote_safe` 时在 MCP 里单独成一个工具; 停用/卸载/拆挂载时按插件批量注销其命令。详见 §8.1.2 |
-| `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (工具权限限制由工具来源方声明) + `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明)。v3 = 全部成员改成异步操作约定 (见 §8.0) |
+| `agentxx_agent_permission` | 5 | `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明) + `ask_paths` (未获批准的路径合并成一次询问, 应答覆盖整批; 见下方说明)。工具在运行时自己查权限, 主程序不预检。v5 = 删掉 `register_tool_permission` / `unregister_tool_permission` 与 `AgentxxPluginToolPermissionSpec`, 基线与最低版本重置 (v5 之前编译的插件需重编); v4 = 表尾追加 `ask_paths`; v3 = 全部成员改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。v7 = 表尾追加 `get_session_temp_dir(agent, session_id)` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`, 只拼路径不建目录), 基线改为 `offsetof` 该成员, 旧插件照常加载。v8 = 表尾追加会话控制七项: `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (会话列表与类型筛选、关注、投递输入、取消一轮、查状态、建或续跑 agent 会话), 详见 §8.1.1; `MIN_VERSION` 与基线不变, 旧插件按 `struct_size` 不读新成员, 读取须用 `interfaceHas`。当前 IID 是 `agentxx_agent_session3` (v1 重置, 现 v3): 共享存储只属于会话, 删参数属于改签名, 按规则换 IID 并重置四件套, 旧插件需按新 IID 重编 |
 | `agentxx_agent_model` | 3 | `get_config(agent)` (该 agent 的主模型及关联配置 JSON, 经 `payload` 交回)。v3 = 改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_prompt` | 4 | `get_prompt/set_prompt` (主程序提示词读写) + `get_tool_prompt(tool_name)` (工具提示词配置 JSON `{depict, args}`, 主程序级配置; v3 从插件框架通用表迁入)。v4 = 全部成员改成异步操作约定 (见 §8.0) |
@@ -928,46 +928,59 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 `both`。JS 插件的 `registerTool` 认 `synchronousOnly` / `asynchronousOnly` 两个属性, 置位后
 落到同一对标志位。
 
-### 工具权限声明的语义 (agentxx_agent_permission)
+### 工具权限由工具在运行时自己查 (agentxx_agent_permission)
 
-工具权限限制**由工具来源方 (插件) 声明**, 主程序权限中间件只负责按声明执行统一判定:
+主程序不保存"工具 → 目标参数"的权限声明表, 也不在工具调用前做权限预检: 工具在真正
+访问路径前, 自己把要访问的路径交给权限中间件判定。具体判定 (白/黑名单、
+`permission.mode` 默认规则、用户"记住本次选择"、工作区隔离、会话有效授权策略) 仍由
+权限中间件执行, 规则表按根 agent 共享 (派生 agent 共用创建者的权限组), 插件只报路径。
 
-- **声明内容** (`AgentxxPluginToolPermissionSpec`): 工具名 (须为本实例已注册的工具)、
-  作用域 (读/写, 各自一套规则)、目标来源 (`无` / `路径` / `文本`)、目标参数名
-  (工具 args 中的字段名; 目标值按**参数实际 JSON 类型**处理 —— 字符串为单目标,
-  数组 (如 `file_patterns`) 自动逐项判定) 与可选的权限分类文本 (权限询问卡片显示,
-  留空按作用域生成)
-- **声明如何生效**: 主程序把声明交给权限中间件 (工具名 → 声明表)。工具调用时中间件按声明
-  从 args 解析目标 (路径目标按会话生效工作目录规范化为绝对路径), 再按既有规则判定
-  (白/黑名单、`permission.mode` 默认规则、用户"记住本次选择"、工作区隔离、会话有效授权策略);
-  权限状态与规则表按根 agent 共享 (派生 agent 共用创建者的权限组), 插件不参与判定
-- **未声明的工具不参与权限判定** (直接放行): 权限限制随工具来源走, 与仅加载部分插件
-  的场景一致
-- **生命周期**: 工具注销、插件禁用/卸载时主程序自动撤销对应声明 (重新 start 时按新声明
-  恢复); 声明属于附加能力, 主程序未加载权限中间件时注册返回非 0, 插件可忽略
-- **失败拒绝**: 非本实例所有的工具名、未知作用域/目标来源取值都会被拒绝并记日志
+- **工具怎么查**: 单路径工具 (如 `agentxx_filesystem` 的 read / write / edit / remove /
+  read_media、`agentxx_paddle_ocr` 的图片、`agentxx_ggml` 的输入输出文件) 在访问前对目标
+  路径调一次 `ask_paths`; 有两个目标的工具 (move / copy) 把 `{src, dst}` 一起交过去
+  (未获批准的合并成一张卡片)。结果里有任一 `DENY` 时工具返回失败 (状态位 `failed`,
+  正文说明哪条路径被拒), 并提示模型换一条规则允许的路径或请用户先允许
+- **路径规范化由主程序做**: 相对路径按会话生效工作目录转成绝对路径, 目录路径带尾斜杠,
+  Windows 转小写; 工具只报它实际要访问的路径
+- **权限表不可用时跳过检查**: 主程序未加载权限中间件 (或调用失败) 时 `ask_paths` /
+  `check_paths` 返回空数组, 工具跳过检查保持原行为
 - **模式/前缀参数工具的分工** (`agentxx_filesystem` 的 `glob` / `grep` / `list`):
-  声明式目标 (如 `file_patterns`、可为通配模式的 `path`) 决定"是否询问用户一次"
-  (目标是模式表达的扫描起点); 模式/遍历实际产生出的每条路径必须在工具内用
-  `check_paths` 逐项复核后再访问或输出 —— 否则 `**` 之类模式会绕过"针对子目录的
-  拒绝规则"(允许 `/x/a/*` 但拒绝 `/x/a/b/c` 时, 只检查扫描起点 `/x/a` 会放行 `b/c`
-  下的文件)。`list` 采用**待处理缓冲 + 满批复核**: 条目先缓冲 (256 条/批), 批量查询
-  后只输出"已明确允许"的条目, 因此 `limit` 只统计真正输出的条目 (被拒条目不会
-  占掉额度), 且不会退化成"每个条目一次跨线程查询"
+  扫描起点 (参数 `file_patterns` 或 `path`) 由工具在扫描前调 `ask_paths` 问一次;
+  模式/遍历实际产生出的每条路径必须在工具内用 `check_paths` 逐项复核后再访问或输出 ——
+  否则 `**` 之类模式会绕过"针对子目录的拒绝规则"(允许 `/x/a/*` 但拒绝 `/x/a/b/c` 时,
+  只检查扫描起点 `/x/a` 会放行 `b/c` 下的文件)。`list` 采用**待处理缓冲 + 满批复核**:
+  条目先缓冲 (256 条/批), 批量查询后只输出"已明确允许"的条目, 因此 `limit` 只统计真正
+  输出的条目 (被拒条目不会占掉额度), 且不会退化成"每个条目一次跨线程查询"。未获批准
+  (`ASK`) 的条目交给 `ask_paths` 合并成一次询问 (见下), 用户允许后才输出
 - **`check_paths` 语义**: 批量入参 (路径数组 + 作用域 + 会话), 出参三态
-  (`DENY` 已明确拒绝 / `ALLOW` 已明确允许 / `ASK` 未获批准); 判定规则与工具调用
-  权限检查一致 (工作区隔离 → 配置拒绝 → 会话有效授权策略 `allow` → 规则表 → `noRuleOperator`;
+  (`DENY` 已明确拒绝 / `ALLOW` 已明确允许 / `ASK` 未获批准); 判定规则与权限询问一致
+  (工作区隔离 → 配置拒绝 → 会话有效授权策略 `allow` → 规则表 → `noRuleOperator`;
   需要询问且会话有效授权策略为 `deny` 时改判拒绝),
   区别仅在于 `ASK` 不发起询问。工具侧约定: `DENY` 丢弃, `ASK` 同样不作为
   (未获批准的范围不进入结果); 空路径/规范化失败按 `ASK` 返回 (不按已批准处理)。
   任意线程可调用 (非 io 线程由主程序投递到 io 线程同步等待), 单次批量建议 ≤ 512 项
   (主程序在 io 线程执行), 主程序上限 16384; 主程序未加载权限中间件时返回非 0, 工具应
   跳过过滤 (保持原行为) 而不是把所有路径当成拒绝
-- **kit 便捷层**: 声明侧 `registerReadPathPermission(ctx, tool, "path")` /
-  `registerWritePathPermission(...)` (最常用的"路径参数 + 读/写"形态) 与通用
-  `registerToolPermission(ctx, ToolPermissionSpec{...})`; 查询侧
-  `filterPathPermissions` (分批 + 同路径去重, 返回等长允许标记) /
-  `checkPathDecisions` (原始三态) / `checkPathDecision` (单路径)
+- **一次性询问多条路径 (`ask_paths`)**: 与 `check_paths` 同一套判定,
+  区别是 `ASK` 的路径不再丢掉, 而是去重后合并成**一次**权限询问 (一张权限卡片
+  列出这批目标; 卡片最多逐条显示 20 条, 超出写 `… (+N)`, 请求本身带全部目标),
+  用户应答覆盖整批: 允许的记 `ALLOW`, 拒绝或无人应答都记 `DENY` (返回里不再有
+  `ASK`)。应答的 `remember` 给每个目标各注册一条规则, `allowAll` 把根默认授权
+  策略切成 allow。入参 `AgentxxPluginPermissionAskPathsQuery` 比 `check_paths` 多
+  `tool_name` / `arguments_json` (随询问下发, 卡片头行与中断处理链看它们)。
+  单路径工具直接用它; 枚举类工具先 `check_paths` 拿三态, 再把 `ASK` 的交给
+  `ask_paths` 一起问
+- **询问次数**: 已命中规则的路径直接出结论, 不弹卡片; 未获批准的路径去重后合并成一次
+  询问 (一次工具调用里问了哪些路径由工具自己决定, 主程序不预检)
+- **`agentxx_async_run` 提交时不再预检**: 目标工具在自己的执行体里查权限, 拒绝时该次
+  后台任务按工具执行失败收尾
+- **kit 便捷层**: `checkPathDecisionsAsync` (原始三态) /
+  `filterPathPermissionsAsync` (分批 + 同路径去重, 返回等长允许标记) /
+  `askPathPermissionsAsync` (未获批准的合并成一次询问; 权限表不可用或调用失败时
+  返回空数组, 调用方按原行为跳过检查), 作用域取值 `PermissionScope::Read` /
+  `PermissionScope::Write`。v5 起删掉声明侧 `registerReadPathPermission` /
+  `registerWritePathPermission` / `registerToolPermission`；JS SDK 同组的
+  `checkPaths` / `filterPaths` / `askPaths` 见 §12
 
 ### 工具结果状态与参数检查约定 (状态位 + 正文)
 
@@ -1742,13 +1755,17 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
     - **参数写错仍同步抛异常** (`TypeError` 一类): 那是脚本写错了, 不是调用失败
     - 纯本地函数保持**同步**: `log` / `jsonEscape` / `jsonGetString` / `scope()` / `setTimeout` / `clearTimeout`, client 侧另有 `showToast` / `closeOverlay` / `requestCancel`
     - 需要“当场给内容”的回调仍然同步: 内容生成函数 (`generate`)、client 命令的 `execute` (要延后取结果就在里面 `.then` 后 `showToast`)
-- **JS SDK 与 C++ 插件 SDK 同名同义**：`registerTool` / `unregisterTool` / `callTool`、`subscribe` / `unsubscribe` / `publish`、`addSkillDir` / `addMemoryFile` / `addMcpServer` (含 remove)、`registerToolPermission` / `registerReadPathPermission` / `registerWritePathPermission` / `unregisterToolPermission`、`getConfig` / `getPluginArgs` / `getLanguage` / `setLanguage`、`log`、`scope()` (返回 `{agentId, mountSeq}`，等同 C++ 侧的 `PluginxxScopeRef`)、`setTimeout` / `clearTimeout`、`jsonEscape(text)` / `jsonGetString(jsonText, key)` (对应 `pluginxx.json` 的两个成员；`jsonEscape` 与 C++ kit 一样返回**带引号**的 JSON 字符串字面量)。注册工具时与 C++ 侧 `toolAsync` 同一组可选项：`timeoutMs`（次调用的默认超时，0 = 不限）、`autoSummary` / `parallelSafe` / `repeatCallCheck`（对应 `AGENTXX_PLUGIN_TOOL_FLAG_*`）。工具回调的 `ctx` 是 `{sessionId, toolCallId, isCanceled()}`：**协作式取消**与 C++ SDK 同语义，主程序取消（会话取消 / 超时 / 后台任务取消）只置标记，脚本在回调里轮询 `ctx.isCanceled()` 才看得到，不看就一直跑到结束（那次的终态是 `canceled`，结果不再被采用）。
+- **JS SDK 与 C++ 插件 SDK 同名同义**：`registerTool` / `unregisterTool` / `callTool`、`subscribe` / `unsubscribe` / `publish`、`addSkillDir` / `addMemoryFile` / `addMcpServer` (含 remove)、`getConfig` / `getPluginArgs` / `getLanguage` / `setLanguage`、`log`、`scope()` (返回 `{agentId, mountSeq}`，等同 C++ 侧的 `PluginxxScopeRef`)、`setTimeout` / `clearTimeout`、`jsonEscape(text)` / `jsonGetString(jsonText, key)` (对应 `pluginxx.json` 的两个成员；`jsonEscape` 与 C++ kit 一样返回**带引号**的 JSON 字符串字面量)。注册工具时与 C++ 侧 `toolAsync` 同一组可选项：`timeoutMs`（次调用的默认超时，0 = 不限）、`autoSummary` / `parallelSafe` / `repeatCallCheck`（对应 `AGENTXX_PLUGIN_TOOL_FLAG_*`）。工具回调的 `ctx` 是 `{sessionId, toolCallId, isCanceled()}`：**协作式取消**与 C++ SDK 同语义，主程序取消（会话取消 / 超时 / 后台任务取消）只置标记，脚本在回调里轮询 `ctx.isCanceled()` 才看得到，不看就一直跑到结束（那次的终态是 `canceled`，结果不再被采用）。
 - **网络 (`agentxx_plugin_net`) 已提供**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName)` / `netHttpServe(options)` / `netInfo()` 返回 **Promise**（总是 resolve 成结果对象，业务结论看 `ok`：连不上、超时都是 `ok:false` + `error`，不是异常）；`netWsConnect(urlOrOptions)` / `netWsSend(id, text)` / `netWsClose(id, code, reason)` / `netHttpRespond(options)` 提交即返回 `{ok:true, requestId}`（`ok` 只表示已提交，业务结果看 `ws.open` / `ws.close` 这类事件）；`netCancel(requestId)` 是表里的同步成员。同引擎里的脚本共享一份网络资源（归属是引擎这个插件实例，见 §22），连接 id 请自己带脚本名前缀；命令/渲染这类**同步回调**里拿不到 Promise 结果，请改成“先回一句 + `.then` 里再 `showToast`”
 - **后台任务已提供**：`submitAsyncWork(options)` (返回 `asyncId`，被拒时为空串) / `cancelAsyncWork(id)` / `getAsyncWork(id)` / `listAsyncWork(sessionId?)`，只能操作本实例提交的任务；`options.onEvent(phase, payload)` 的 `phase` 取 `queued` / `started` / `finished` / `canceled`，payload 是解析后的对象。主程序在容器 io 线程发事件，引擎转投 JS 线程后才调脚本回调，脚本侧无需考虑线程
 - **查询接口已提供**：`getPrompt()` / `setPrompt(objOrString)` / `getToolPrompt(name)` (提示词贡献与工具提示词)、`getSessionWorkDir(sessionId?)` / `isCanceled(sessionId?)`、`getMessages(sessionId)` / `messagesCount(sessionId)`、`getGraphJson()` / `getGraphName()` / `setGraphJson(objOrString)`、`listMounts()` / `getMount(agentId?)` (缺省查本实例所属 agent)、`addShareStore(sessionId, content, scope?, ns?)` (返回条目 id, 后两个省略即 `session` / `tool`)、`getShareStore(sessionId, id, scope?, ns?)` (返回正文或 `null`)、`getOwnResources()`、`getModelConfig()`
 - **能力行与功能埋点已提供**（`agentxx.capabilities`，脚本侧只开 agent 侧）：`provideCapability({id, handler, ownerTag?, priority?, timeoutMs?, impls?, merge?, phases?})` 登记一行实现（返回 `Promise<boolean>`）、`unprovideCapability(id, ownerTag?)`、`providePoint(pointId, handler, {priority?, timeoutMs?, ownerTag?})`（与 kit 的 `providePoint` 同一形状：`impls: many` + `merge: first` + 只开 `impl` 阶段，回答按 `pointAnswer` 规范化）、`listCapabilities()` / `capabilityInfo(id)`（自省，后者未声明时给 `null`）、`invokeCapability(id, args?, {phase?, timeoutMs?})`（**始终返回 Promise**，resolve 成 `{ok, status, value|error}`；失败也 resolve，结论看 `ok`）。行为约定：脚本回调跑在 JS 线程（登记的是**异步处理器**，返回 token 稍后 `notify->done`），`providePoint` 是能参与功能埋点取值链的**唯一**脚本途径（只是想知道点被触发就订阅同名频道）；行归属于**脚本所在插件**（不是引擎实例），随挂载/脚本卸载自动撤销，重复登记同一 `(id, ownerTag)` 后登记者覆盖。`invokeCapability` 不要写成同步等待（同引擎里 A 脚本调 B 脚本会自锁）。
 - **执行图节点类型已提供**（`agentxx_agent_graph`）：`registerNodeType({type, run, configSchema?})`（返回 `true`，被拒抛异常）、`unregisterNodeType(type)`（不存在的类型什么也不做）。`run(input)` 收到 `{nodeName, type, config, state, threadId}`（`config` 是该节点在图定义里的配置对象、`state` 是当前图状态快照，解析不了就原样给字符串），返回节点输出对象 `{writes: [{channel, value, mode}], command: {goto_node, updates}, sends: [{target_node, input}]}`；返回 `undefined` / `null` 视为“这个节点什么也不写”，返回别的类型按失败收尾（图引擎只接受对象）。节点执行同样是**异步操作约定**（`run_start` 拿 op 句柄、结果经 `notify->done` 回来），所以 `run` 可以是 `async` / 返回 Promise，脚本回调始终跑在 JS 线程，主程序 io 线程不等 JS。类型名必须在**建图之前**登记才生效：请在脚本初始化（顶层）阶段登记，运行中登记只影响之后重建的图。类型归属于脚本所在插件、随挂载/脚本卸载自动撤销；同一实例重复登记同名类型按覆盖处理（后登记者生效），与其他插件已登记的类型重名会被拒。时机细节：脚本实例是挂载时投递到 JS 线程建立的，顶层的登记因此发生在 `mount` 回调之后；而主程序的初始化顺序是 `plugin_mount` 之后紧接着 `engine_build`，这次登记会与建图并行 —— 要让类型**一定**进入首次建图，请写 C++ 插件在 mount 回调里同步登记（示例 `example_graph_node`）；脚本登记适合“之后重建图才用到”或主程序在建图前已留出初始化窗口的场景。
-- **路径权限三态查询已提供**：`checkPaths(paths, scope?, sessionId?)` → `["allow"|"deny"|"ask"]`（对应 `permission.check_paths`，只读判定、不发起询问，按 512 项分批）；`filterPaths(...)` → 允许的子集。主程序没装权限中间件时两者都给 `null`，脚本按“不过滤”处理（与 kit 的 `filterPathPermissions` 同语义）。
+- **路径权限查询与询问已提供**（与 C++ kit 的 `checkPathDecisions` / `filterPathPermissions` / `askPathPermissions` 同一组）：
+  - `checkPaths(paths, scope?, sessionId?)` → `["allow"|"deny"|"ask"]`（对应 `permission.check_paths`，只读判定、不发起询问，按 512 项分批）；
+  - `filterPaths(paths, scope?, sessionId?)` → 允许的子集（按 fail-closed 丢弃非允许项）；
+  - `askPaths(paths, scope?, sessionId?, toolName?, argumentsJson?)` → `["allow"|"deny"]`（对应 `permission.ask_paths`：未获批准的路径去重后合并成一次权限询问，应答覆盖整批；`argumentsJson` 给对象时自动转成 JSON 文本，缺省 `{}`）。脚本工具访问路径前自查权限就写它，得到的判定全是 `allow` 才访问；
+  - 主程序没装权限中间件（或权限表不可用、询问超过 16384 项）时三者都给 `null`，脚本按“跳过检查”处理（与 kit 返回空数组同语义）。
 - **自身信息与配置路径已提供**：`getOwnInfo()`（`plugins.get_own_info`，含 `name`/`version`/`tools`/`capabilities` 等）、`getPluginConfigPath()`（`config.get_plugin_config_path`，未配置为空串）。
 - **脚本侧不做的事**（确实不需要，不是遗漏）：`scheduler.*`（脚本没有线程概念，定时用 `setTimeout`、`offload` 只能跑 C++ 函数）、`cancel.op_cancel`（脚本侧没有通用 op 句柄：网络有 `netCancel`、通道有 `cancelChannel`、后台任务有 `cancelAsyncWork`、能力调用与工具自带 `timeoutMs`）、`tasks.*`（后台工作走 `submitAsyncWork`）、`coroutine_runtime.*`（脚本无协程）。`graph.register_node_type` 原先列在这里（理由是“图引擎同步调节点、脚本只能在 JS 线程跑”），后来发现节点执行本身就是异步操作约定（`run_start` + `notify->done`），与能力行走同一条跨线程记账即可，已按上面的“执行图节点类型”实现；`json.*` 也已上桥。
 - **会话运行时 (`agentxx_agent_runtime`) 已提供**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
@@ -2000,7 +2017,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 **人设根能用哪些工具**：由 `personas[].mount` 决定 —— `none` 只有 `chatbot_*` 工具；
 `listed` + `list: [插件名, …]` 只挂这几个（chatbot 自己会自动补进名单）；`all` 与实际加载的
 全部插件一致（与内置主会话相同）。被挂插件在根上有自己的实例与 args（`mount.args` 里按插件名
-覆盖），登记的工具/权限/订阅都只对这个根生效。权限沿用主配置的 `permission` 段；群里没人点
+覆盖），登记的工具/订阅都只对这个根生效。权限沿用主配置的 `permission` 段；群里没人点
 弹窗，需要批准的操作按 `behavior.humanInLoop`（`auto-allow` / `auto-deny`）自动处理。
 
 **已知限制**：当前只实现 QQ（`accounts[].type = "qq"`）与内存假平台（`"fake"`，测试与本地
@@ -2324,7 +2341,7 @@ Closing → CloseFailed → Closing (可重试)
 
 **注册可逆（贡献集合与重算）**：插件向主程序贡献的注册项分三类，撤销方式都只有一处实现：
 
-- **叠加型**（工具 / 权限声明 / 图节点类型 / 事件订阅（含通知型功能埋点频道） / 能力 / 清单资源 skill·memory·mcp）：
+- **叠加型**（工具 / 图节点类型 / 事件订阅（含通知型功能埋点频道） / 能力 / 清单资源 skill·memory·mcp）：
   注册时按 owner 记账，禁用时"摘生效、留记录"，启用时由插件 `start` 事务重新声明，
   卸载时全部移除（`AgentResourceApplier::removeAllOwned`）。禁用/卸载后**不会**再把
   某个旧值"还原写回" —— 移除即不再存在，避免把别人后来的贡献覆盖掉。
@@ -2735,13 +2752,13 @@ AgentHost（进程级容器, 一份; FFI 每个句柄一份）
 └── PluginManager（插件管理器, 进程一份）
      ├── 实例表: 每个插件一条 (dlopen + create + start 各一次)
      └── 挂载表: 每个 agent 一条 PluginMount
-          ├── 记录: 本挂载上该实例注册了什么 (工具/权限/提示词/功能埋点/图/资源/订阅)
+          ├── 记录: 本挂载上该实例注册了什么 (工具/提示词/功能埋点/图/资源/订阅)
           └── 该 agent 的实体: 工具注册表项 / 中间件链上的派发器 / 提示词贡献 …
 ```
 
 - **进程级 (在 `start` 里做)**: 起线程、建连接、订阅主程序总线、声明能力
   (`register_capability`)。能力是进程级的, 同一实例重复声明按幂等成功;
-- **agent 级 (在 `mount` 里做)**: 工具、工具权限、提示词贡献、功能埋点、广播订阅、
+- **agent 级 (在 `mount` 里做)**: 工具、提示词贡献、功能埋点、广播订阅、
   图节点类型、图定义、声明式资源 (skill/memory/mcp)。**在 `start` 里做这些会被拒绝**
   (`AGENTXX_RESULT_ERROR_NO_AGENT`, 无副作用);
 - 拆挂载只撤销该 agent 的实体, 插件实例与它的线程/连接留在进程里给别的 agent 用。
@@ -3255,8 +3272,9 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 中断处理链 `agentxx.agent.interrupt` 的载荷要点 (字段全表见 `agentxx/feature/points_interrupt.h`):
 
 - 只在会话有效授权策略为 `ask` 且权限询问或中断询问即将发给界面时求值; 请求不分询问种类,
-  公共字段是 `sessionId` / `agentName`, 权限询问带 `toolName` / `category` / `target` /
-  `argumentsJson`, 中断询问带 `interruptNode` / `interruptValue` / `handleName` /
+  公共字段是 `sessionId` / `agentName`, 权限询问带 `toolName` / `category` / `target`
+  (多个目标合并成一次询问时 `target` 为空、目标列表放 `targets`) / `argumentsJson`,
+  中断询问带 `interruptNode` / `interruptValue` / `handleName` /
   `interruptArgsJson` / `resultId` (空字段不写);
 - 回答 `{"decision":"allow","reason":"…"}` 或 `{"decision":"deny"}`: `allow` 时权限询问
   按允许、中断询问按已处理空结果 `{}`; `deny` 时权限询问按拒绝、中断询问按取消
@@ -3466,7 +3484,7 @@ stable-diffusion.cpp 同理：它的补丁版 ggml 加了 `ggml-ext.h`（注册�
   图片 / 视频生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口，OCR 引擎在主机算子里看取消标记。
 - 工具：`ggml_status`、`llm_generate`、`image_generate`、`video_generate`、
   `audio_transcribe`、`audio_speak`；能力：`plugin.agentxx_ggml.paddle_ocr`（供 `agentxx_paddle_ocr`
-  调 OCR）与 `plugin.agentxx_ggml.queue_workers`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
+  调 OCR）与 `plugin.agentxx_ggml.queue_workers`。读写本地路径的工具在运行时自己查权限，由主程序权限中间件判定。
 - 模型种类：`text` / `image` / `video` / `asr` / `tts` / `ocr`。stable-diffusion-cpp 不写 `kind`
   时看 `args.task`（`vid_gen` / `t2v` / `i2v` / `t2av` / `ref2va` / `fl2va` …）与是否带
   `video_frames` / `fps` / `audio_vae_path`，带了就是视频，否则是图片；`paddle-ocr` 引擎

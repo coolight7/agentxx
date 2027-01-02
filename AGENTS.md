@@ -159,8 +159,8 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - 接口表只允许在表尾追加成员：基线不动、`VERSION` +1、读取用 `interfaceHas`；重排、改签名、
   删成员要换 IID。每张表有四件套：IID / `struct_size` / `VERSION`+`MIN_VERSION` /
   `BASELINE_SIZE`，这四项与成员顺序由 `boundaries` 校验。
-- 工具权限由插件声明，接口表为 `agentxx_agent_permission`，域内名 `agentxx.agent.permission`，
-  主程序不硬编码工具名；带模式或前缀参数的工具还要用 `check_paths` 逐路径复核。
+- 工具在访问路径前自己查权限，接口表为 `agentxx_agent_permission`，域内名 `agentxx.agent.permission`，
+  主程序不硬编码工具名也不在调用前预检；带模式或前缀参数的工具还要用 `check_paths` 逐路径复核。
 - 插件数据目录统一经 `ctx.dataDirAsync()`，不要自己拼 `data_dir`。
 
 完整规则见 [plugins.md](docs/zh-cn/design/plugins.md)。
@@ -229,7 +229,8 @@ agentxx.client.* 的 ui / session / wire / self / timer / keybind。增删接口
   `kFieldDefaultSkips`；每个模型操作要有规范定理，一组定理给规范的操作登记
   `specExemptions` 与 `kSpecExempt`，目前只有 `Tool.cancel`；模型操作在产品里找不到
   调用点时要列进 `test_state_machine.cpp` 的 `kNotWired`，`testVerifyCoverage` 会检查，
-  现在为空；
+  现在有 3 项（`Tool.resolveAsk`、`Policy.decide`、`Policy.checkDecisionGen`，工具改为运行时
+  自查权限后不再有调用前判定）；
 - 运行时核对：中等级在转移后核对涉及的那条记录，高等级遍历记录表，包括事件表、任务表、
   工具位置表、宽限到点的订阅表与插件挂载表。累计计数在诊断包的 `## verify checks` 段，
   来自 `verify::runtimeStats()`，含按模块分列。测试可用环境变量

@@ -547,6 +547,11 @@ if (SIDE === "client") {
       out.filterPathsCount = Array.isArray(allowed) ? allowed.length : -1;
       const writeDecisions = await agentxx.checkPaths(["/js-parity-probe/not-allowed"], "write");
       out.writeDecision = Array.isArray(writeDecisions) && writeDecisions.length === 1 ? writeDecisions[0] : null;
+      // 询问接口 askPaths: 与 checkPaths 同组 (对应 permission.ask_paths); 没有权限
+      // 中间件时也给 null (调用方按跳过检查处理)
+      const asked = await agentxx.askPaths(probePaths, "write", "", "js_parity_probe", { probe: 1 });
+      out.askPathsKind = kindOf(asked);
+      out.askPathDecision = Array.isArray(asked) && asked.length === 1 ? asked[0] : null;
 
       // 3) 能力行: 登记 → 调用 → 自省 → 注销 → 再调用 (应当失败)
       const capName = "js.selftest";
@@ -621,6 +626,38 @@ if (SIDE === "client") {
       out.jsonEscape = agentxx.jsonEscape('a"b\\c');
       out.jsonGetString = agentxx.jsonGetString('{"k":"v","n":1}', "k");
       return out;
+    },
+  });
+
+  // ---- 工具: 路径权限询问 (askPaths, 对应 permission.ask_paths) ----
+  // 工具运行时自查权限的写法: 访问路径前把要访问的路径交给 askPaths, 未获批准的
+  // 路径由主程序合并成一张权限卡片; 返回 null 表示权限表不可用 (跳过检查)
+  await agentxx.registerTool({
+    name: "js_ask_paths_probe",
+    description: "JS plugin demo: ask path permissions for a batch of paths via agentxx.askPaths.",
+    parameters: {
+      paths: { type: "array", description: "paths to ask for" },
+      scope: { type: "string", description: "\"read\" or \"write\"" },
+      sessionId: { type: "string", description: "session id" },
+      toolName: { type: "string", description: "tool name shown on the permission card" },
+      argumentsJson: { type: "string", description: "tool arguments JSON" },
+    },
+    execute: async (args, ctx) => {
+      const paths = Array.isArray(args && args.paths) ? args.paths : [];
+      const sessionId =
+        args && typeof args.sessionId === "string" && args.sessionId
+          ? args.sessionId
+          : ctx && typeof ctx.sessionId === "string"
+            ? ctx.sessionId
+            : "";
+      const decisions = await agentxx.askPaths(
+        paths,
+        args && args.scope ? args.scope : "read",
+        sessionId,
+        args && typeof args.toolName === "string" ? args.toolName : "js_ask_paths_probe",
+        args && args.argumentsJson !== undefined ? args.argumentsJson : "{}",
+      );
+      return { decisions: decisions, isNull: decisions === null };
     },
   });
 

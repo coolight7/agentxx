@@ -4,7 +4,6 @@
 #include "agentxx/base/media_attachment.h"
 #include "agentxx/base/subagent_task.h"
 #include "agentxx/util/tool_result.h"
-#include "agentxx/verify/tool_module.h"
 #include "neograph/graph/cancel.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
@@ -72,11 +71,6 @@ struct Topic {
     /// - 任一 agent (含 subagent) 可向指定 agentName 发起查询
     /// - 目标 agent 的持有者 (AgentHost) 应答
     inline static constexpr std::string_view CrossAgent{"agentxx.agent.service.crossagent"};
-
-    /// 工具执行权限检查: RequestToolPermissionCheck / RespToolPermissionCheck
-    inline static constexpr std::string_view ToolPermissionCheck{
-        "agentxx.agent.service.permission.check"
-    };
 
     /// 每会话文件系统隔离边界设置/清除 (单向事件): EventSetSessionIsolation /
     /// EventClearSessionIsolation
@@ -288,6 +282,9 @@ struct RequestPermission {
     std::string target;
     /// tool 调用参数 json
     std::string argumentsJson;
+    /// 批量询问的目标: 把多个目标合并成一次询问时填写 (此时 `target` 为空);
+    /// 单个目标的询问留空, 只用 `target`
+    std::vector<std::string> targets;
 };
 
 struct RespPermission {
@@ -302,6 +299,7 @@ struct RespPermission {
     /// 用户是否选择"记住本次选择" (权限询问卡片的 remember 勾选项):
     /// - true 时由请求方 ([PermissionMiddlewareHandle]) 按本次 target 为其子树
     ///   注册允许/拒绝规则, 后续同目标访问直接按规则处理, 不再询问
+    /// - 批量询问 (targets) 时给每个目标各注册一条规则
     /// - 应答者只回传用户意图, 不参与规则注册 (规则表归权限中间件所有);
     ///   取消/未提交 (结果无 values) 时应答者需保持为 false
     bool remember = false;
@@ -481,24 +479,7 @@ struct RespAgentQuery {
     utilxx_base::Json data = utilxx_base::Json::object();
 };
 
-/// ===== 权限检查与规则设置 =====
-
-/// 工具执行权限检查 (service.permission.check)
-struct RequestToolPermissionCheck {
-    std::string       agentName;
-    std::string       sessionId;
-    std::string       toolName;
-    utilxx_base::Json arguments;
-};
-
-struct RespToolPermissionCheck {
-    bool        allow = true;
-    std::string reason;
-    /// 判定过程是否向用户发过询问（需要询问时才会问）
-    bool        asked = false;
-    /// 询问的结果（`asked` 为真时有效；受检工具模块的询问结果就用它）
-    verify::AskOutcome askOutcome = verify::AskOutcome::Unavailable;
-};
+/// ===== 权限规则设置 =====
 
 /// 会话文件系统隔离设置 (service.permission.set_isolation)
 struct EventSetSessionIsolation {

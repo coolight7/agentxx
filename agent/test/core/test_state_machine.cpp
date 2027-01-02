@@ -2236,9 +2236,19 @@ const SpecExemptDecl kSpecExempt[] = {
 };
 
 /// 模型有、产品代码里还没有调用点的操作，原因写清楚；接上之后要从这里删掉
-/// - 现在为空：所有模型操作都在产品代码里有调用点；新增模型操作先接入，
-///   接入前必须登记在这里并写明原因，覆盖检查要求清单与扫描结果完全一致
-const std::array<NotWiredDecl, 0> kNotWired{};
+/// - 新增模型操作先接入，接入前必须登记在这里并写明原因，覆盖检查要求清单与
+///   扫描结果完全一致
+constexpr std::array<NotWiredDecl, 3> kNotWired{{
+    {"Tool",
+     "resolveAsk",
+     "工具调用前的统一权限判定已去掉（工具在运行时自己查权限），询问结果不再经过受检工具模块"},
+    {"Policy",
+     "decide",
+     "判定结论改由工具运行时的路径判定给出，产品代码不再在调用前记录判定"},
+    {"Policy",
+     "checkDecisionGen",
+     "判定代次的记录与核对随工具调用前判定一起去掉"},
+}};
 
 constexpr const char* kSessionReceivers
     = "sessionModule_.,model_.,sessionModel.,model.,sessionModule().";

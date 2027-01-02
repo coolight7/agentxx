@@ -8,8 +8,10 @@ using agentxx::test::findPluginDir;
 #include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/session_io.h"
 #include "agentxx/agent/resource_applier.h"
 #include "agentxx/event/event_bus.h"
+#include "agentxx/middlewares/interrupt_handle_arg.h"
 #include "agentxx/middlewares/memory_file.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/permission.h"
@@ -21,6 +23,7 @@ using agentxx::test::findPluginDir;
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -1092,6 +1095,21 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 } else {
                     XX_TEST_EXPECT_TRUE(writeDecision.is_null());
                 }
+                // askPaths (`permission.ask_paths`): 与 checkPaths 同组; 没有权限中间件时
+                // 主程序不支持询问, 桥给 null (调用方按跳过检查处理)
+                XX_TEST_EXPECT_TRUE(j["askPathsKind"].is_string());
+                const std::string askKind = j["askPathsKind"].get<std::string>();
+                XX_TEST_EXPECT_TRUE(askKind == "null" || askKind == "array");
+                const auto askDecision = j["askPathDecision"];
+                if (askKind == "array") {
+                    XX_TEST_EXPECT_TRUE(askDecision.is_string());
+                    if (askDecision.is_string()) {
+                        const std::string d = askDecision.get<std::string>();
+                        XX_TEST_EXPECT_TRUE(d == "allow" || d == "deny");
+                    }
+                } else {
+                    XX_TEST_EXPECT_TRUE(askDecision.is_null());
+                }
                 // 能力行: 登记 → 调用 (值回来) → 自省 → 注销 → 再调用失败
                 XX_TEST_EXPECT_TRUE(j["provided"].is_boolean());
                 XX_TEST_EXPECT_TRUE(j["provided"].get<bool>());
@@ -1143,6 +1161,169 @@ asio::awaitable<TestResult> run_plugin_tests() {
         } catch (...) {
             ++g_plugin_failed;
             TEST_FAIL << "[plugins] section 16b2. threw an unknown exception" << std::endl;
+        }
+
+        // ---- 16b3. JS 路径权限询问 (askPaths → permission.ask_paths) ----
+        // 与 C++ kit 的 askPathPermissions 同语义: 未获批准的路径合并成一次询问,
+        // 应答覆盖整批; 已命中规则的路径直接给结论, 不弹卡片
+        try {
+            auto askTool = ctx->toolRegistry->find("js_ask_paths_probe");
+            XX_TEST_EXPECT_TRUE(askTool != nullptr);
+            if (askTool) {
+                struct JsAskIo : public agentxx::agent::SessionIO {
+                    bool        allow          = true;
+                    int         interruptCalls = 0;
+                    std::string lastArgJson;
+                    std::string lastValue;
+                    bool publish(agentxx::agent::WireMessage) override {
+                        return true;
+                    }
+                    asio::awaitable<utilxx_base::Json> requestInterrupt(
+                        std::string_view /*sessionId*/,
+                        std::string_view interruptNode,
+                        std::string_view interruptValue,
+                        std::string_view interruptArgJson
+                    ) override {
+                        ++interruptCalls;
+                        lastValue   = std::string{interruptValue};
+                        lastArgJson = std::string{interruptArgJson};
+                        if (interruptNode == "permission") {
+                            co_return agentxx::middleware::makeInterruptResult(
+                                utilxx_base::Json{
+                                    {"decision", allow ? "true" : "false"},
+                                    {"remember", false                    },
+                                    {"allowAll", false                    },
+                                }
+                            );
+                        }
+                        co_return agentxx::middleware::makeInterruptResult(
+                            utilxx_base::Json{{"allow", "true"}}
+                        );
+                    }
+                };
+
+                using Mw        = agentxx::middleware::PermissionMiddlewareHandle;
+                auto permission = std::make_shared<Mw>(ctx);
+                ctx->middlewareHandleContext->handles.push_back(permission);
+                permission->group().noRuleOperator
+                    = agentxx::middleware::PermissionOperator::INTERRUPT;
+                auto sessionBus = std::make_shared<agentxx::events::EventBus>(
+                    co_await asio::this_coro::executor
+                );
+                auto io = std::make_shared<JsAskIo>();
+                io->registerSessionBus(sessionBus);
+                auto askSession = ctx->getSession("js_ask_paths_e2e");
+                askSession->bus = sessionBus;
+
+                auto callJs = [&](const std::vector<std::string>& paths)
+                    -> asio::awaitable<utilxx_base::Json> {
+                    utilxx_base::Json arr = utilxx_base::Json::array();
+                    for (const auto& p : paths) {
+                        arr.push_back(p);
+                    }
+                    auto res = co_await askTool->execute_async(utilxx_base::Json{
+                        {"paths",         std::move(arr)   },
+                        {"scope",         "write"          },
+                        {"sessionId",     "js_ask_paths_e2e"},
+                        {"toolName",      "js_ask_paths_probe"},
+                        {"argumentsJson", R"({"probe":"js"})"},
+                    });
+                    XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                    co_return utilxx_base::Json::parse(res.text);
+                };
+
+                // 1. 允许: 两条未获批准路径合并成一次询问, 应答覆盖整批
+                auto j1 = co_await callJs({"/data/js_ask/a.txt", "/data/js_ask/b.txt"});
+                XX_TEST_EXPECT_EQ(io->interruptCalls, 1);
+                XX_TEST_EXPECT_FALSE(j1["isNull"].get<bool>());
+                XX_TEST_EXPECT_EQ(j1["decisions"].size(), size_t{2});
+                if (j1["decisions"].size() == 2) {
+                    XX_TEST_EXPECT_EQ(
+                        j1["decisions"][0].get<std::string>(),
+                        std::string{"allow"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        j1["decisions"][1].get<std::string>(),
+                        std::string{"allow"}
+                    );
+                }
+                // 询问参数: 分类按作用域生成, 工具名进卡片头行, 参数 JSON 随询问下发
+                {
+                    XX_TEST_EXPECT_EQ(io->lastValue, std::string{R"({"probe":"js"})"});
+                    auto argOpt = agentxx::middleware::InterruptHandleArg::fromJson(
+                        utilxx_base::Json::parse(io->lastArgJson)
+                    );
+                    XX_TEST_EXPECT_TRUE(argOpt.has_value());
+                    if (argOpt.has_value()) {
+                        XX_TEST_EXPECT_EQ(
+                            argOpt->arg.value("category", std::string{}),
+                            std::string{"filesystem_write"}
+                        );
+                        auto targets = utilxx_base::jsonGetStringArray(
+                            argOpt->arg,
+                            "targets"
+                        );
+                        XX_TEST_EXPECT_EQ(targets.size(), size_t{2});
+                        bool toolInHeader = false;
+                        for (const auto& seg : argOpt->ui.header.segments) {
+                            if (seg.text == "js_ask_paths_probe") {
+                                toolInHeader = true;
+                            }
+                        }
+                        XX_TEST_EXPECT_TRUE(toolInHeader);
+                    }
+                }
+                // 2. 拒绝: 整批记 deny, 仍然只问一次
+                io->allow = false;
+                auto j2   = co_await callJs({"/data/js_ask/c.txt", "/data/js_ask/d.txt"});
+                XX_TEST_EXPECT_EQ(io->interruptCalls, 2);
+                XX_TEST_EXPECT_FALSE(j2["isNull"].get<bool>());
+                XX_TEST_EXPECT_EQ(j2["decisions"].size(), size_t{2});
+                if (j2["decisions"].size() == 2) {
+                    XX_TEST_EXPECT_EQ(
+                        j2["decisions"][0].get<std::string>(),
+                        std::string{"deny"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        j2["decisions"][1].get<std::string>(),
+                        std::string{"deny"}
+                    );
+                }
+                // 3. 已命中规则的路径直接给结论, 不弹卡片
+                permission->setFilesystemPermission(
+                    "/data/js_ask/ok.txt",
+                    agentxx::middleware::PermissionOperator::ALLOW,
+                    Mw::FilesystemPermissionWRITE
+                );
+                permission->setFilesystemPermission(
+                    "/data/js_ask/no.txt",
+                    agentxx::middleware::PermissionOperator::DENY,
+                    Mw::FilesystemPermissionWRITE
+                );
+                auto j3 = co_await callJs({"/data/js_ask/ok.txt", "/data/js_ask/no.txt"});
+                XX_TEST_EXPECT_EQ(io->interruptCalls, 2);
+                XX_TEST_EXPECT_EQ(j3["decisions"].size(), size_t{2});
+                if (j3["decisions"].size() == 2) {
+                    XX_TEST_EXPECT_EQ(
+                        j3["decisions"][0].get<std::string>(),
+                        std::string{"allow"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        j3["decisions"][1].get<std::string>(),
+                        std::string{"deny"}
+                    );
+                }
+                // 4. 主程序未加载权限中间件: 询问不可用, 桥给 null (调用方跳过检查)
+                ctx->middlewareHandleContext->handles.pop_back();
+                auto j4 = co_await callJs({"/data/js_ask/e.txt"});
+                XX_TEST_EXPECT_TRUE(j4["isNull"].get<bool>());
+            }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b3. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b3. threw an unknown exception" << std::endl;
         }
 
         // ---- 16c. JS 网络 (agentxx.net): 连不上按业务失败返回, Promise 不 reject ----
@@ -3573,186 +3754,233 @@ throw new Error("top-level rollback probe");
         TEST_FAIL << "[plugins] section 38d-2. threw an unknown exception" << std::endl;
     }
 
-    // ---- 38d-3. 工具权限声明: 插件在注册工具后声明自身工具的权限限制
-    //             (agentxx.agent.permission 接口表), 声明交给权限中间件并由
-    //             主程序统一判定; 插件禁用/卸载时声明随工具一并撤销 ----
+    // ---- 38d-3. 单路径工具的运行时自查: read / write / move 在访问前自己向
+    //             权限中间件问权限 (ask_paths); 被拒时返回权限不足,
+    //             询问允许后照常执行; 卸载插件后工具一并移除 ----
     try {
+        namespace fsx = std::filesystem;
+        std::error_code ec;
+        const auto      uniqueId = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto      root
+            = fsx::temp_directory_path(ec) / fmt::format("agentxx_perm_runtime_{}", uniqueId);
+        const auto askRoot
+            = fsx::temp_directory_path(ec) / fmt::format("agentxx_perm_ask_{}", uniqueId);
+        fsx::create_directories(root, ec);
+        fsx::create_directories(askRoot, ec);
+        {
+            std::ofstream(root / "in.txt") << "hello_runtime\n";
+        }
+
         // 加载权限中间件 (真实运行中由 BaseAgent::initMiddleware 加载)
         auto permission = std::make_shared<agentxx::middleware::PermissionMiddlewareHandle>(ctx);
         ctx->middlewareHandleContext->handles.push_back(permission);
         using Mw = agentxx::middleware::PermissionMiddlewareHandle;
+        const auto readScope  = Mw::FilesystemPermissionREAD;
+        const auto writeScope = Mw::FilesystemPermissionWRITE;
+        // 无规则一律拒绝: 用来确认工具确实在运行时询问了权限
+        permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::DENY;
 
         auto fsPath = findPluginDir("agentxx_filesystem");
         auto fsInst = co_await ctx->pluginManager->loadPluginAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
         if (fsInst) {
-            // 1. 读/写工具声明了路径目标 (目标参数 `path`), 作用域各自独立
-            const auto* writeSpec = permission->toolPermission("agentxx_filesystem_write");
-            XX_TEST_EXPECT_TRUE(writeSpec != nullptr);
-            if (writeSpec) {
-                XX_TEST_EXPECT_EQ(writeSpec->scope, Mw::FilesystemPermissionWRITE);
+            auto readTool  = ctx->toolRegistry->find("agentxx_filesystem_read");
+            auto writeTool = ctx->toolRegistry->find("agentxx_filesystem_write");
+            auto moveTool  = ctx->toolRegistry->find("agentxx_filesystem_move");
+            XX_TEST_EXPECT_TRUE(readTool != nullptr);
+            XX_TEST_EXPECT_TRUE(writeTool != nullptr);
+            XX_TEST_EXPECT_TRUE(moveTool != nullptr);
+            const std::string inPath    = (root / "in.txt").generic_string();
+            const std::string outPath   = (root / "out.txt").generic_string();
+            const std::string movedPath = (root / "moved.txt").generic_string();
+            const std::string denyDir   = (root / "deny").generic_string();
+            const std::string denyPath  = (root / "deny" / "d.txt").generic_string();
+
+            // (1) 无规则默认拒绝: 读/写/移动都返回失败, 文本说明权限不足
+            if (readTool) {
+                auto res = co_await readTool->execute_async(utilxx_base::Json{
+                    {"path", inPath},
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Failed);
+                XX_TEST_EXPECT_TRUE(res.text.find("permission denied") != std::string::npos);
+                XX_TEST_EXPECT_TRUE(res.text.find(inPath) != std::string::npos);
+            }
+            if (writeTool) {
+                auto res = co_await writeTool->execute_async(utilxx_base::Json{
+                    {"path",    inPath},
+                    {"content", "x"   },
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Failed);
+                XX_TEST_EXPECT_TRUE(res.text.find("permission denied") != std::string::npos);
+            }
+            if (moveTool) {
+                auto res = co_await moveTool->execute_async(utilxx_base::Json{
+                    {"src", inPath   },
+                    {"dst", movedPath},
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Failed);
+                XX_TEST_EXPECT_TRUE(res.text.find("permission denied") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(
-                    writeSpec->targetKind == agentxx::middleware::ToolPermissionTargetKind::Path
+                    res.text.find("source or destination path") != std::string::npos
                 );
-                XX_TEST_EXPECT_EQ(writeSpec->targetArgs.size(), size_t{1});
-                if (!writeSpec->targetArgs.empty()) {
-                    XX_TEST_EXPECT_EQ(writeSpec->targetArgs[0], std::string{"path"});
-                }
-            }
-            const auto* readSpec = permission->toolPermission("agentxx_filesystem_read");
-            XX_TEST_EXPECT_TRUE(readSpec != nullptr);
-            if (readSpec) {
-                XX_TEST_EXPECT_EQ(readSpec->scope, Mw::FilesystemPermissionREAD);
-            }
-            // 2. 模式类工具 (glob/grep) 声明的是 `file_patterns` (数组) 的读权限:
-            //    声明的目标只描述扫描起点 (决定是否询问), 展开出的实际路径由工具
-            //    内批量查询逐项复核 (见 38d-4)
-            const auto* globSpec = permission->toolPermission("agentxx_filesystem_glob");
-            const auto* grepSpec = permission->toolPermission("agentxx_filesystem_grep");
-            XX_TEST_EXPECT_TRUE(globSpec != nullptr);
-            XX_TEST_EXPECT_TRUE(grepSpec != nullptr);
-            if (globSpec) {
-                XX_TEST_EXPECT_EQ(globSpec->scope, Mw::FilesystemPermissionREAD);
-                XX_TEST_EXPECT_EQ(globSpec->targetArgs.size(), size_t{1});
-                if (!globSpec->targetArgs.empty()) {
-                    XX_TEST_EXPECT_EQ(globSpec->targetArgs[0], std::string{"file_patterns"});
-                }
-            }
-            if (grepSpec) {
-                XX_TEST_EXPECT_EQ(grepSpec->scope, Mw::FilesystemPermissionREAD);
             }
 
-            // 2b. move/copy/remove 声明写作用域: move/copy 声明 `src` (被移动/
-            //     复制的路径), 另一个目标 `dst` 由工具内只读查询复核;
-            //     remove 声明 `path`
-            const auto* moveSpec   = permission->toolPermission("agentxx_filesystem_move");
-            const auto* copySpec   = permission->toolPermission("agentxx_filesystem_copy");
-            const auto* removeSpec = permission->toolPermission("agentxx_filesystem_remove");
-            XX_TEST_EXPECT_TRUE(moveSpec != nullptr);
-            XX_TEST_EXPECT_TRUE(copySpec != nullptr);
-            XX_TEST_EXPECT_TRUE(removeSpec != nullptr);
-            if (moveSpec) {
-                XX_TEST_EXPECT_EQ(moveSpec->scope, Mw::FilesystemPermissionWRITE);
-                XX_TEST_EXPECT_EQ(moveSpec->targetArgs.size(), size_t{1});
-                if (!moveSpec->targetArgs.empty()) {
-                    XX_TEST_EXPECT_EQ(moveSpec->targetArgs[0], std::string{"src"});
-                }
+            // (2) 只放开读作用域: 读成功, 写仍然被拒 (读写作用域互不影响)
+            permission->setFilesystemPermission(
+                root.generic_string(),
+                agentxx::middleware::PermissionOperator::ALLOW,
+                readScope
+            );
+            if (readTool) {
+                auto res = co_await readTool->execute_async(utilxx_base::Json{
+                    {"path", inPath},
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                XX_TEST_EXPECT_TRUE(res.text.find("hello_runtime") != std::string::npos);
             }
-            if (copySpec) {
-                XX_TEST_EXPECT_EQ(copySpec->scope, Mw::FilesystemPermissionWRITE);
-                XX_TEST_EXPECT_EQ(copySpec->targetArgs.size(), size_t{1});
-                if (!copySpec->targetArgs.empty()) {
-                    XX_TEST_EXPECT_EQ(copySpec->targetArgs[0], std::string{"src"});
-                }
-            }
-            if (removeSpec) {
-                XX_TEST_EXPECT_EQ(removeSpec->scope, Mw::FilesystemPermissionWRITE);
-                XX_TEST_EXPECT_EQ(removeSpec->targetArgs.size(), size_t{1});
-                if (!removeSpec->targetArgs.empty()) {
-                    XX_TEST_EXPECT_EQ(removeSpec->targetArgs[0], std::string{"path"});
-                }
+            if (writeTool) {
+                auto res = co_await writeTool->execute_async(utilxx_base::Json{
+                    {"path",    inPath},
+                    {"content", "x"   },
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Failed);
+                XX_TEST_EXPECT_TRUE(res.text.find("permission denied") != std::string::npos);
             }
 
-            // 3. 判定: 已声明工具按规则表回退 (无规则 = noRuleOperator); 未声明工具直接放行
-            permission->group().noRuleOperator = agentxx::middleware::PermissionOperator::DENY;
-            auto writeArgs             = utilxx_base::Json{
-                            {"path", "/tmp/agentxx_permission_decl/x.txt"}
-            };
-            XX_TEST_EXPECT_FALSE(
-                co_await permission->checkToolPermission("agentxx_filesystem_write", writeArgs)
+            // (3) 再放开写作用域: 写成功; 移动的两个路径都查 —— dst 命中更长的
+            //     拒绝规则时整体拒绝, 源文件保持原位
+            permission->setFilesystemPermission(
+                root.generic_string(),
+                agentxx::middleware::PermissionOperator::ALLOW,
+                writeScope
             );
-            // 模式类工具: `file_patterns` 数组逐项判定 (此处两项都未命中规则 → DENY)
-            auto globArgs = utilxx_base::Json{
-                {"file_patterns", utilxx_base::Json::array({"/tmp/a/*.cpp", "/tmp/b/*.h"})}
-            };
-            XX_TEST_EXPECT_FALSE(
-                co_await permission->checkToolPermission("agentxx_filesystem_glob", globArgs)
-            );
-            // 未声明权限的工具: 直接放行 (权限限制随工具来源走)
-            XX_TEST_EXPECT_TRUE(
-                co_await permission->checkToolPermission("plugin_undeclared_tool", globArgs)
-            );
-
-            // 4. 禁用: 工具与权限声明一并移除 (未声明 => 直接放行)
-            co_await ctx->pluginManager->disable("agentxx_filesystem");
-            XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_write") == nullptr);
-            XX_TEST_EXPECT_TRUE(
-                co_await permission->checkToolPermission("agentxx_filesystem_write", writeArgs)
-            );
-
-            // 5. 重新启用: start 事务重新注册工具并重新声明权限 (异步收尾, 等它就绪)
-            co_await ctx->pluginManager->enable("agentxx_filesystem");
-            for (int i = 0;
-                 i < 200 && permission->toolPermission("agentxx_filesystem_write") == nullptr;
-                 ++i) {
-                co_await sleepMs(10);
+            if (writeTool) {
+                auto res = co_await writeTool->execute_async(utilxx_base::Json{
+                    {"path",    outPath  },
+                    {"content", "written\n"},
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                XX_TEST_EXPECT_TRUE(fsx::exists(outPath, ec));
             }
-            XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_write") != nullptr);
-            XX_TEST_EXPECT_FALSE(
-                co_await permission->checkToolPermission("agentxx_filesystem_write", writeArgs)
+            fsx::create_directories(denyDir, ec);
+            permission->setFilesystemPermission(
+                denyDir,
+                agentxx::middleware::PermissionOperator::DENY,
+                writeScope
             );
+            if (moveTool) {
+                auto res = co_await moveTool->execute_async(utilxx_base::Json{
+                    {"src", inPath  },
+                    {"dst", denyPath},
+                });
+                XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Failed);
+                XX_TEST_EXPECT_TRUE(res.text.find("permission denied") != std::string::npos);
+                XX_TEST_EXPECT_TRUE(res.text.find(denyPath) != std::string::npos);
+                XX_TEST_EXPECT_TRUE(fsx::exists(inPath, ec));
+                // 两个路径都未被拒绝: 移动成功
+                auto okRes = co_await moveTool->execute_async(utilxx_base::Json{
+                    {"src", inPath   },
+                    {"dst", movedPath},
+                });
+                XX_TEST_EXPECT_TRUE(okRes.status == agentxx::util::ToolStatus::Ok);
+                XX_TEST_EXPECT_TRUE(fsx::exists(movedPath, ec));
+                XX_TEST_EXPECT_FALSE(fsx::exists(inPath, ec));
+            }
 
-            // 6. 非法声明被拒绝: 非本实例所有的工具 / 未知作用域取值
-            auto interfacePermission = agentxx::plugin::queryInterface<AgentxxPluginPermissionInterface>(
-                fsInst->hostView(),
-                AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
-            );
-            XX_TEST_EXPECT_TRUE(interfacePermission != nullptr);
-            if (interfacePermission) {
-                XX_TEST_EXPECT_EQ(
-                    interfacePermission->version,
-                    AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION
-                );
-                const auto permRef = scopeRefOf(*ctx->pluginManager);
-                auto       argSv   = agentxx::plugin::PluginStringView::fromCstr("path");
-                AgentxxPluginToolPermissionSpec spec{};
-                spec.scope       = AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE;
-                spec.target_kind = AGENTXX_PLUGIN_PERMISSION_TARGET_PATH;
-                spec.target_arg  = argSv;
-
-                // 非本插件工具 (内置工具名)
-                spec.tool_name = agentxx::plugin::PluginStringView::fromCstr("agentxx_share_store");
-                // 表成员是异步约定: 用阻塞形态在同一栈上等结果
-                auto permOp = [&]() {
-                    return agentxx::test::tableOpWait(
-                        fsInst->hostView(),
-                        nullptr,
-                        nullptr,
-                        [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                            return interfacePermission->register_tool_permission(
-                                fsInst->hostView(),
-                                permRef.ptr(),
-                                &spec,
-                                cb,
-                                ud,
-                                err
+            // (4) 询问模式: 未命中规则的路径向界面出卡片, 允许后执行; 拒绝则失败
+            {
+                struct RuntimeAskIo : public agentxx::agent::SessionIO {
+                    bool        allow          = true;
+                    int         interruptCalls = 0;
+                    std::string lastArgJson;
+                    bool publish(agentxx::agent::WireMessage) override {
+                        return true;
+                    }
+                    asio::awaitable<utilxx_base::Json> requestInterrupt(
+                        std::string_view /*sessionId*/,
+                        std::string_view interruptNode,
+                        std::string_view /*interruptValue*/,
+                        std::string_view interruptArgJson
+                    ) override {
+                        ++interruptCalls;
+                        lastArgJson = std::string{interruptArgJson};
+                        if (interruptNode == "permission") {
+                            co_return agentxx::middleware::makeInterruptResult(
+                                utilxx_base::Json{
+                                    {"decision", allow ? "true" : "false"},
+                                    {"remember", false                    },
+                                    {"allowAll", false                    },
+                                }
                             );
-                        },
-                        std::chrono::milliseconds{5000}
-                    );
+                        }
+                        co_return agentxx::middleware::makeInterruptResult(
+                            utilxx_base::Json{{"allow", "true"}}
+                        );
+                    }
                 };
-                XX_TEST_EXPECT_FALSE(permOp().ok());
 
-                // 本插件工具 + 未知作用域取值
-                spec.tool_name
-                    = agentxx::plugin::PluginStringView::fromCstr("agentxx_filesystem_write");
-                spec.scope = 999;
-                XX_TEST_EXPECT_FALSE(permOp().ok());
-                // 非法声明不得改变已生效的声明 (作用域仍为写)
-                const auto* specAfterBad = permission->toolPermission("agentxx_filesystem_write");
-                XX_TEST_EXPECT_TRUE(specAfterBad != nullptr);
-                if (specAfterBad) {
-                    XX_TEST_EXPECT_EQ(specAfterBad->scope, Mw::FilesystemPermissionWRITE);
+                // 路径不在已注册规则内 → 询问 (ask 模式)
+                permission->group().noRuleOperator
+                    = agentxx::middleware::PermissionOperator::INTERRUPT;
+                auto sessionBus = std::make_shared<agentxx::events::EventBus>(
+                    co_await asio::this_coro::executor
+                );
+                auto io = std::make_shared<RuntimeAskIo>();
+                io->registerSessionBus(sessionBus);
+                auto askSession = ctx->getSession("runtime_ask_e2e");
+                askSession->bus = sessionBus;
+
+                const std::string askPath = (askRoot / "ask.txt").generic_string();
+                if (writeTool) {
+                    auto res = co_await writeTool->execute_async(utilxx_base::Json{
+                        {"path",      askPath          },
+                        {"content",   "asked\n"        },
+                        {"sessionId", "runtime_ask_e2e"},
+                    });
+                    XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                    XX_TEST_EXPECT_EQ(io->interruptCalls, 1);
+                    XX_TEST_EXPECT_TRUE(fsx::exists(askPath, ec));
+                    // 询问卡片的分类按写作用域生成, 目标为规范化后的路径
+                    {
+                        auto argOpt = agentxx::middleware::InterruptHandleArg::fromJson(
+                            utilxx_base::Json::parse(io->lastArgJson)
+                        );
+                        XX_TEST_EXPECT_TRUE(argOpt.has_value());
+                        if (argOpt.has_value()) {
+                            XX_TEST_EXPECT_EQ(
+                                argOpt->arg.value("category", std::string{}),
+                                std::string("filesystem_write")
+                            );
+                            XX_TEST_EXPECT_EQ(
+                                argOpt->arg.value("target", std::string{}),
+                                askPath
+                            );
+                        }
+                    }
+                    // 用户拒绝: 写失败, 提示权限不足
+                    io->allow = false;
+                    const std::string askPath2 = (askRoot / "ask2.txt").generic_string();
+                    auto res2 = co_await writeTool->execute_async(utilxx_base::Json{
+                        {"path",      askPath2         },
+                        {"content",   "asked\n"        },
+                        {"sessionId", "runtime_ask_e2e"},
+                    });
+                    XX_TEST_EXPECT_TRUE(res2.status == agentxx::util::ToolStatus::Failed);
+                    XX_TEST_EXPECT_TRUE(res2.text.find("permission denied") != std::string::npos);
+                    XX_TEST_EXPECT_EQ(io->interruptCalls, 2);
+                    XX_TEST_EXPECT_FALSE(fsx::exists(askPath2, ec));
                 }
             }
 
-            // 7. 卸载: 声明撤销
+            // (5) 卸载插件: 工具随插件移除
             XX_TEST_EXPECT_TRUE(co_await ctx->pluginManager->unloadAsync("agentxx_filesystem"));
-            XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_write") == nullptr);
-            XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_read") == nullptr);
+            XX_TEST_EXPECT_TRUE(ctx->toolRegistry->find("agentxx_filesystem_read") == nullptr);
+            XX_TEST_EXPECT_TRUE(ctx->toolRegistry->find("agentxx_filesystem_write") == nullptr);
         }
         // 移除本用例加载的权限中间件 (避免影响后续用例)
         ctx->middlewareHandleContext->handles.pop_back();
+        fsx::remove_all(root, ec);
+        fsx::remove_all(askRoot, ec);
     } catch (const std::exception& e) {
         ++g_plugin_failed;
         TEST_FAIL << "[plugins] section 38d-3. threw: " << e.what() << std::endl;
@@ -3761,8 +3989,9 @@ throw new Error("top-level rollback probe");
         TEST_FAIL << "[plugins] section 38d-3. threw an unknown exception" << std::endl;
     }
 
-    // ---- 38d-4. 模式类工具 (glob / grep) 的路径权限: 声明的目标只决定"是否询问",
-    //             模式展开出的实际路径在工具内逐项查询过滤 (check_paths, 三态不询问) ----
+    // ---- 38d-4. 模式类工具 (glob / grep) 的路径权限: 扫描起点由工具在运行时
+    //             自己询问 (ask_paths), 模式展开出的实际路径再逐项查询过滤
+    //             (check_paths, 三态不询问) ----
     try {
         namespace fsx = std::filesystem;
         std::error_code ec;
@@ -3786,22 +4015,6 @@ throw new Error("top-level rollback probe");
         auto fsInst = co_await ctx->pluginManager->loadPluginAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
         if (fsInst) {
-            // glob/grep 现在声明了 `file_patterns` (数组) 的读权限: 目标为模式扫描起点
-            const auto* globSpec = permission->toolPermission("agentxx_filesystem_glob");
-            const auto* grepSpec = permission->toolPermission("agentxx_filesystem_grep");
-            XX_TEST_EXPECT_TRUE(globSpec != nullptr);
-            XX_TEST_EXPECT_TRUE(grepSpec != nullptr);
-            if (globSpec) {
-                XX_TEST_EXPECT_EQ(
-                    globSpec->scope,
-                    agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionREAD
-                );
-                XX_TEST_EXPECT_EQ(globSpec->targetArgs.size(), size_t{1});
-                if (!globSpec->targetArgs.empty()) {
-                    XX_TEST_EXPECT_EQ(globSpec->targetArgs[0], std::string{"file_patterns"});
-                }
-            }
-
             auto globTool = ctx->toolRegistry->find("agentxx_filesystem_glob");
             auto grepTool = ctx->toolRegistry->find("agentxx_filesystem_grep");
             XX_TEST_EXPECT_TRUE(globTool != nullptr);
@@ -3977,6 +4190,158 @@ throw new Error("top-level rollback probe");
                     query.paths      = nullptr;
                     query.path_count = 1;
                     XX_TEST_EXPECT_FALSE(pathOpOf().accepted());
+                }
+            }
+
+            // (5b) ask_paths: 扫描起点与未获批准条目各问一次
+            // - 切到 ask 模式后 list 一个目录: 先问 path 参数 (扫描起点),
+            //   条目中已明确拒绝的直接排除, 未获批准的合并成**一次**询问;
+            //   允许后出现在结果里, 拒绝时被过滤
+            {
+                struct AskAnswerIo : public agentxx::agent::SessionIO {
+                    bool        allow          = true;
+                    /// 条目卡片 (targets) 的应答; 与单路径卡片 (path 参数) 分开控制
+                    bool        allowTargets   = true;
+                    int         interruptCalls = 0;
+                    std::vector<std::string> argJsons;
+                    bool publish(agentxx::agent::WireMessage) override {
+                        return true;
+                    }
+                    asio::awaitable<utilxx_base::Json> requestInterrupt(
+                        std::string_view /*sessionId*/,
+                        std::string_view interruptNode,
+                        std::string_view /*interruptValue*/,
+                        std::string_view interruptArgJson
+                    ) override {
+                        ++interruptCalls;
+                        argJsons.push_back(std::string{interruptArgJson});
+                        if (interruptNode == "permission") {
+                            bool allowNow = allow;
+                            if (auto argOpt
+                                = agentxx::middleware::InterruptHandleArg::fromJson(
+                                    utilxx_base::Json::parse(interruptArgJson)
+                                );
+                                argOpt.has_value()) {
+                                if (!utilxx_base::jsonGetStringArray(argOpt->arg, "targets")
+                                         .empty()) {
+                                    allowNow = allowTargets;
+                                }
+                            }
+                            co_return agentxx::middleware::makeInterruptResult(
+                                utilxx_base::Json{
+                                    {"decision", allowNow ? "true" : "false"},
+                                    {"remember", false                       },
+                                    {"allowAll", false                       },
+                                }
+                            );
+                        }
+                        co_return agentxx::middleware::makeInterruptResult(
+                            utilxx_base::Json{{"allow", "true"}}
+                        );
+                    }
+                };
+
+                permission->group().noRuleOperator
+                    = agentxx::middleware::PermissionOperator::INTERRUPT;
+                auto sessionBus = std::make_shared<agentxx::events::EventBus>(
+                    co_await asio::this_coro::executor
+                );
+                auto io = std::make_shared<AskAnswerIo>();
+                io->registerSessionBus(sessionBus);
+                auto askSession = ctx->getSession("ask_paths_e2e");
+                askSession->bus = sessionBus;
+
+                const auto interfacePermission
+                    = agentxx::plugin::queryInterface<AgentxxPluginPermissionInterface>(
+                        fsInst->hostView(),
+                        AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION
+                    );
+                XX_TEST_EXPECT_TRUE(interfacePermission != nullptr);
+                XX_TEST_EXPECT_TRUE(
+                    interfacePermission != nullptr && interfacePermission->ask_paths != nullptr
+                );
+                auto listTool = ctx->toolRegistry->find("agentxx_filesystem_list");
+                XX_TEST_EXPECT_TRUE(listTool != nullptr);
+                if (listTool) {
+                    const auto listRoot = root / "listed";
+                    auto       listOut  = (co_await listTool->execute_async(utilxx_base::Json{
+                                             {"path", listRoot.generic_string()},
+                                             {"recursive", true                 },
+                                             {"sessionId", "ask_paths_e2e"    },
+                    }))
+                                             .text;
+                    // 第一张卡片问扫描起点 (path 参数), 第二张卡片把未获批准条目
+                    // (keep_dir + k0..k9) 合并成一次询问
+                    XX_TEST_EXPECT_EQ(io->interruptCalls, 2);
+                    XX_TEST_EXPECT_TRUE(listOut.find("k0.txt") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(listOut.find("d0.txt") == std::string::npos);
+                    XX_TEST_EXPECT_EQ(io->argJsons.size(), size_t{2});
+                    if (io->argJsons.size() == 2) {
+                        auto pathArg = agentxx::middleware::InterruptHandleArg::fromJson(
+                            utilxx_base::Json::parse(io->argJsons[0])
+                        );
+                        XX_TEST_EXPECT_TRUE(pathArg.has_value());
+                        if (pathArg.has_value()) {
+                            // 目录路径规范化后带尾斜杠
+                            XX_TEST_EXPECT_EQ(
+                                pathArg->arg.value("category", std::string{}),
+                                std::string("filesystem_read")
+                            );
+                            XX_TEST_EXPECT_EQ(
+                                pathArg->arg.value("target", std::string{}),
+                                listRoot.generic_string() + "/"
+                            );
+                        }
+                        // 卡片里是去重后的未获批准条目 (不含已明确拒绝的 d 文件)
+                        auto entriesArg = agentxx::middleware::InterruptHandleArg::fromJson(
+                            utilxx_base::Json::parse(io->argJsons[1])
+                        );
+                        XX_TEST_EXPECT_TRUE(entriesArg.has_value());
+                        if (entriesArg.has_value()) {
+                            auto targets = utilxx_base::jsonGetStringArray(
+                                entriesArg->arg,
+                                "targets"
+                            );
+                            XX_TEST_EXPECT_EQ(targets.size(), size_t{11});
+                        }
+                    }
+                    // 用户拒绝条目卡片 (仍允许扫描起点): 未批准条目一律不进结果,
+                    // 且条目仍然只问一次
+                    io->allowTargets = false;
+                    auto listOut2    = (co_await listTool->execute_async(utilxx_base::Json{
+                                         {"path", listRoot.generic_string()},
+                                         {"recursive", true                 },
+                                         {"sessionId", "ask_paths_e2e"    },
+                    }))
+                                           .text;
+                    XX_TEST_EXPECT_EQ(io->interruptCalls, 4);
+                    XX_TEST_EXPECT_TRUE(listOut2.find("k0.txt") == std::string::npos);
+                    XX_TEST_EXPECT_TRUE(listOut2.find("d0.txt") == std::string::npos);
+                }
+                // 非法入参: 空路径数组 → 未受理
+                if (interfacePermission && interfacePermission->ask_paths) {
+                    AgentxxPluginPermissionAskPathsQuery bad{};
+                    bad.struct_size = sizeof(AgentxxPluginPermissionAskPathsQuery);
+                    bad.scope       = AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
+                    bad.path_count  = 0;
+                    const auto askRef = scopeRefOf(*ctx->pluginManager);
+                    auto       badOp  = agentxx::test::tableOpWait(
+                        fsInst->hostView(),
+                        nullptr,
+                        nullptr,
+                        [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                            return interfacePermission->ask_paths(
+                                fsInst->hostView(),
+                                askRef.ptr(),
+                                &bad,
+                                cb,
+                                ud,
+                                err
+                            );
+                        },
+                        std::chrono::milliseconds{5000}
+                    );
+                    XX_TEST_EXPECT_FALSE(badOp.accepted());
                 }
             }
 

@@ -40,6 +40,14 @@ std::string Codec<InterruptRequest>::toJson(const InterruptRequest& req) {
     writeIfNotEmpty(json, "category", req.category);
     writeIfNotEmpty(json, "target", req.target);
     writeIfNotEmpty(json, "argumentsJson", req.argumentsJson);
+    // 批量目标只在非空时出现 (单个目标看 `target`)
+    if (!req.targets.empty()) {
+        auto arr = utilxx_base::Json::array();
+        for (const auto& item : req.targets) {
+            arr.push_back(item);
+        }
+        json["targets"] = std::move(arr);
+    }
 
     writeIfNotEmpty(json, "interruptNode", req.interruptNode);
     writeIfNotEmpty(json, "interruptValue", req.interruptValue);
@@ -66,6 +74,7 @@ std::optional<InterruptRequest> Codec<InterruptRequest>::fromJson(std::string_vi
     req.category         = readString(json, "category");
     req.target           = readString(json, "target");
     req.argumentsJson    = readString(json, "argumentsJson");
+    req.targets          = utilxx_base::jsonGetStringArray(json, "targets");
     req.interruptNode    = readString(json, "interruptNode");
     req.interruptValue   = readString(json, "interruptValue");
     req.handleName       = readString(json, "handleName");

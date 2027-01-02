@@ -181,6 +181,15 @@ effective-policy entry, creator relation, isolation boundary and decision genera
 old `AsyncInterruptPolicy`, `installAsyncInterruptResponders` and config key
 `async_work.interrupt_policy` are removed.
 
+A permission ask can carry several targets at once: `RequestPermission.targets` (a single target
+still uses `target`). The plugin interface `agentxx_agent_permission` member `ask_paths` merges
+the unapproved paths enumerated by one tool call (after removing duplicates) into **one** ask
+(one permission card lists the batch, at most 20 lines); the answer covers the whole batch —
+allowed entries stay allowed, denied or unanswered ones are treated as denied; `remember`
+registers one rule per target. The filesystem `list` / `glob` / `grep` tools ask for their
+entries this way: `check_paths` first (three states), then `ask_paths` once for the unapproved
+ones.
+
 ### Event System
 
 - **EventBus**: Strongly-typed event bus supporting unidirectional event streams (`EventStream<T>`) and request-response streams (`RequestResponseStream<Req, Resp>`).

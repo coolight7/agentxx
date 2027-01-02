@@ -434,31 +434,57 @@ bool parsePictureColorRequest(
     return true;
 }
 
-/// 输出目录的写权限复核 (**协程形态**): 允许时返回空串, 否则返回拒绝原因
+/// 路径权限检查 (**协程形态**): 允许时返回空串, 否则返回拒绝原因
 ///
-/// - 只复核调用参数 `output_dir` 给出的目录: 配置 `output.dir` 与插件数据目录由
-///   管理员或插件自己给出, 不在此复核;
-/// - Ask (规则要求先询问) 与 Deny 一样拒绝: 本查询不发起询问, 未获批准就是不访问;
-/// - 主程序未加载权限中间件时查询不可用 (返回空数组), 跳过复核保持原行为。
-asio::awaitable<std::string> outputDirProblem(
-    MediaxxPluginCtx& ctx,
-    ScopeRef          ref,
-    std::string       sessionId,
-    std::string       outputDir
+/// - `paths` 是本次调用要访问的路径 (已按会话工作目录解析成绝对路径): 已明确允许/
+///   拒绝的直接给结论, 未获批准的合并成一次权限询问 (ask_paths), 应答覆盖这批路径;
+/// - 主程序未加载权限中间件时查询不可用 (返回空数组), 跳过检查保持原行为;
+/// - `what` 是拒绝文案里的目标名称 (如 `input file` / `output directory`)。
+asio::awaitable<std::string> pathPermissionProblem(
+    MediaxxPluginCtx&               ctx,
+    ScopeRef                        ref,
+    PermissionScope                 scope,
+    std::string_view                toolName,
+    std::string_view                argsJson,
+    std::string                     sessionId,
+    const std::vector<std::string>& paths,
+    std::string_view                what
 ) {
-    auto decisions = co_await checkPathDecisionsAsync(
-        ctx,
-        std::move(ref),
-        PermissionScope::Write,
-        std::move(sessionId),
-        std::vector<std::string>{outputDir}
-    );
-    if (decisions.size() != 1 || decisions.front() == PathDecision::Allow) {
+    if (paths.empty()) {
         co_return std::string{};
     }
-    co_return "output_dir is not permitted by the current permission rules: " + outputDir
-              + ". Choose a directory the rules allow (for example inside the working "
-                "directory), or leave output_dir empty to use the configured default.";
+    // 空路径不参与查询 (可选参数没给时不进权限询问)
+    std::vector<std::string> query;
+    query.reserve(paths.size());
+    for (const auto& path : paths) {
+        if (!path.empty()) {
+            query.push_back(path);
+        }
+    }
+    if (query.empty()) {
+        co_return std::string{};
+    }
+    auto decisions = co_await askPathPermissionsAsync(
+        ctx,
+        ref,
+        scope,
+        std::move(sessionId),
+        std::string{toolName},
+        std::string{argsJson},
+        query
+    );
+    if (decisions.size() != query.size()) {
+        // 权限查询不可用 (主程序未加载权限中间件或调用失败): 跳过检查, 保持原行为
+        co_return std::string{};
+    }
+    for (size_t i = 0; i < query.size(); ++i) {
+        if (decisions[i] != PathDecision::Allow) {
+            co_return "permission denied: the " + std::string{what}
+                      + " is not permitted by the current permission rules: " + query[i]
+                      + ". Choose a path the rules allow, or ask the user to allow it first.";
+        }
+    }
+    co_return std::string{};
 }
 
 /// 执行 ffmpeg / ffprobe (阻塞体, 在主程序工作池线程上跑)
@@ -553,46 +579,6 @@ mx::MediaxxOutcome runPictureColorJob(
         config.cancelPollMs,
         config.waitTimeoutMs
     );
-}
-
-/// 副歌分析 (阻塞工具体: 解析参数后交给 [runChorusJob])
-ToolResult runChorusTool(
-    MediaxxPluginCtx&          ctx,
-    const mx::MediaxxConfig&   config,
-    std::string_view           argsJson,
-    std::string_view           workDir,
-    const PluginxxCancelToken* token
-) {
-    const std::string libraryError = libraryErrorText(ctx);
-    if (!libraryError.empty()) {
-        return ToolResult::fail(libraryError);
-    }
-    mx::ChorusRequest request;
-    std::string       error;
-    if (!parseChorusRequest(argsJson, workDir, request, error)) {
-        return ToolResult::fail(std::move(error));
-    }
-    return toToolResult(runChorusJob(ctx, config, std::move(request), token));
-}
-
-/// 图片主色 (阻塞工具体: 解析参数后交给 [runPictureColorJob])
-ToolResult runPictureColorTool(
-    MediaxxPluginCtx&          ctx,
-    const mx::MediaxxConfig&   config,
-    std::string_view           argsJson,
-    std::string_view           workDir,
-    const PluginxxCancelToken* token
-) {
-    const std::string libraryError = libraryErrorText(ctx);
-    if (!libraryError.empty()) {
-        return ToolResult::fail(libraryError);
-    }
-    std::string path;
-    std::string error;
-    if (!parsePictureColorRequest(argsJson, workDir, path, error)) {
-        return ToolResult::fail(std::move(error));
-    }
-    return toToolResult(runPictureColorJob(ctx, config, std::move(path), token));
 }
 
 /// 取消本实例正在跑的调用 (不进队列: 排队的话会排在目标调用之后, 一点用也没有)
@@ -806,7 +792,7 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     co_return;
 }
 
-/// 挂载事务: 注册 8 个工具与路径权限
+/// 挂载事务: 注册 8 个工具、能力与功能埋点
 static asio::awaitable<void> mountSetupAsync(
     MediaxxPluginCtx&                  ctx,
     ScopeRef                           ref,
@@ -914,13 +900,31 @@ static asio::awaitable<void> mountSetupAsync(
                 )) {
                 co_return ToolResult::fail(std::move(error));
             }
+            // 输入文件读权限: 未获批准时询问
+            std::string problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kToolVisualization,
+                argsJson,
+                std::string{tid},
+                {request.file},
+                "input file"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
             if (outputDirFromArgs) {
-                // output_dir 由模型给出: 写之前按写作用域复核一次
-                std::string problem = co_await outputDirProblem(
+                // output_dir 由模型给出: 写之前按写作用域查一次 (未获批准时询问)
+                problem = co_await pathPermissionProblem(
                     c,
                     ref,
+                    PermissionScope::Write,
+                    kToolVisualization,
+                    argsJson,
                     std::string{tid},
-                    request.outputDir
+                    {request.outputDir},
+                    "output directory"
                 );
                 if (!problem.empty()) {
                     co_return ToolResult::fail(std::move(problem));
@@ -950,17 +954,53 @@ static asio::awaitable<void> mountSetupAsync(
         kToolChorus,
         kChorusDepict,
         chorusSchema,
-        onWorkerAsync(
-            [config](
-                MediaxxPluginCtx& c,
-                std::string_view  argsJson,
-                std::string_view,
-                std::string_view           workDir,
-                const PluginxxCancelToken* token
-            ) -> ToolResult {
-                return runChorusTool(c, *config, argsJson, workDir, token);
+        [config, ref](
+            MediaxxPluginCtx&          c,
+            std::string_view           argsJson,
+            std::string_view           tid,
+            std::string_view           workDir,
+            const PluginxxCancelToken* token
+        ) -> asio::awaitable<ToolResult> {
+            const std::string libraryError = libraryErrorText(c);
+            if (!libraryError.empty()) {
+                co_return ToolResult::fail(libraryError);
             }
-        )
+            mx::ChorusRequest request;
+            std::string       error;
+            if (!parseChorusRequest(argsJson, workDir, request, error)) {
+                co_return ToolResult::fail(std::move(error));
+            }
+            // 输入文件 (音频 / 频谱 / 波形) 读权限: 未获批准的合并成一次询问
+            std::vector<std::string> paths;
+            if (!request.audioFile.empty()) {
+                paths.push_back(request.audioFile);
+            }
+            if (!request.spectrumFile.empty()) {
+                paths.push_back(request.spectrumFile);
+            }
+            if (!request.waveformFile.empty()) {
+                paths.push_back(request.waveformFile);
+            }
+            auto problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kToolChorus,
+                argsJson,
+                std::string{tid},
+                paths,
+                "input file"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
+            co_return toToolResult(co_await offloadAsync(
+                c,
+                [&c, config, request = std::move(request), token]() {
+                    return runChorusJob(c, *config, request, token);
+                }
+            ));
+        }
     );
 
     const std::string pictureSchema
@@ -971,44 +1011,44 @@ static asio::awaitable<void> mountSetupAsync(
         kToolPictureColor,
         kPictureColorDepict,
         pictureSchema,
-        onWorkerAsync(
-            [config](
-                MediaxxPluginCtx& c,
-                std::string_view  argsJson,
-                std::string_view,
-                std::string_view           workDir,
-                const PluginxxCancelToken* token
-            ) -> ToolResult {
-                return runPictureColorTool(c, *config, argsJson, workDir, token);
+        [config, ref](
+            MediaxxPluginCtx&          c,
+            std::string_view           argsJson,
+            std::string_view           tid,
+            std::string_view           workDir,
+            const PluginxxCancelToken* token
+        ) -> asio::awaitable<ToolResult> {
+            const std::string libraryError = libraryErrorText(c);
+            if (!libraryError.empty()) {
+                co_return ToolResult::fail(libraryError);
             }
-        )
-    );
-
-    // ---- 路径权限声明: 读输入文件 ----
-    // 一个工具只能登记一条声明 (主程序按工具名覆盖), 所以声明留给输入文件;
-    // 可视化工具的输出目录 (参数 output_dir) 在执行前按写作用域复核一次,
-    // 见 outputDirProblem: 规则不允许 (Deny / 未获批准) 时拒绝写入。
-    struct PermissionDecl {
-        std::string_view tool;
-        std::string_view arg;
-    };
-
-    constexpr PermissionDecl readPermissions[] = {
-        {kToolVisualization, "file" },
-        {kToolChorus,        "audio"},
-        {kToolPictureColor,  "file" },
-    };
-    for (const auto& decl : readPermissions) {
-        auto permission = co_await registerReadPathPermissionAsync(ctx, ref, decl.tool, decl.arg);
-        if (!permission.ok()) {
-            ctx.log.info(
-                std::string{kPluginName} + ": path permission for `" + std::string{decl.tool}
-                + "` not registered ("
-                + (permission.accepted() ? std::string{permission.text()} : permission.startError)
-                + ")"
+            std::string path;
+            std::string error;
+            if (!parsePictureColorRequest(argsJson, workDir, path, error)) {
+                co_return ToolResult::fail(std::move(error));
+            }
+            // 输入文件读权限: 未获批准时询问
+            std::string problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kToolPictureColor,
+                argsJson,
+                std::string{tid},
+                {path},
+                "input file"
             );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
+            co_return toToolResult(co_await offloadAsync(
+                c,
+                [&c, config, path = std::move(path), token]() {
+                    return runPictureColorJob(c, *config, path, token);
+                }
+            ));
         }
-    }
+    );
 
     // ---- 附件格式准备 / 识别 (功能埋点) ----
     // - 阻塞体在主程序工作池线程上跑, libmediaxx 的调用再排到插件自己的队列;

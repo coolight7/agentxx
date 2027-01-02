@@ -96,9 +96,9 @@ It returns `content` / `thinking` / `tool_calls` as an SSE stream based on the r
   `allow` / `deny`) is resolved per session along the creator chain. When an ask is needed the
   `agentxx.agent.interrupt` feature point chain is consulted first, then the `service.permission`
   topic. A new controlled resource needs an ask category.
-  Plugins declare the permission limits of their own tools after registering them
-  (`agentxx.agent.permission` interface table, with scope and target arguments); tools without a
-  declaration do not take part in permission decisions.
+  Plugin tools check permissions themselves at run time before accessing a path
+  (`agentxx.agent.permission` interface table: `check_paths` three-state query / `ask_paths` ask);
+  the host does not pre-check before a tool call and keeps no declaration table.
 - **Tool results**: tools return `agentxx::util::ToolResult{text, status}`; success is decided by
   `status` alone. Throw `std::invalid_argument` for argument errors and `std::runtime_error` for
   runtime errors, or return `ToolResult::fail(...)` directly. The execution layer

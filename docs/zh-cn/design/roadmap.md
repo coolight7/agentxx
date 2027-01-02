@@ -20,7 +20,7 @@
 | ARC-5 | 分阶段关闭与后台任务结束 | 已实施（不等待轮次） | `util/task_scope.{h,cpp}` + `BaseAgent::shutdownAsync`（停止输入 → 后台任务取消与收尾 → 关插件 → 刷盘）+ `AgentContext::markShuttingDown`；模块 `task_scope`、`shutdown_stages` |
 | ARC-6 | 生效加载快照（启动日志 + `--dump-config`） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/assembly_snapshot.*`（配置侧 + 运行侧快照、渲染、启动日志）+ `agent/client/main.cpp` 的 `--dump-config`；模块 `assembly_snapshot`、`assembly_snapshot_io` |
 | ARC-7 | 新能力不进入核心框架 | 已实施（纪律） | `agent/lib/AGENTS.md` |
-| ARC-8 | 处理方使用窄接口（试点） | 部分实施（试点结论：不新增一层） | 现有等价窄接口：上下文 `nodes/session_context.h`（读/写入口 + 影子通道刷新）、权限走总线服务 `service.permission.check/reverify`、工具注册 `agentxx_agent_tools` 表 + `ToolAssemblyRecord`、子代理 `service.subagent`（`AgentHost::spawnBatch`）；四处都有测试替身用例（`prompt_stability_io` / `permission` / `assembly_snapshot_io` / `subagent_bus`），再包一层 C++ 窄视图属重复抽象，故不新增 |
+| ARC-8 | 处理方使用窄接口（试点） | 部分实施（试点结论：不新增一层） | 现有等价窄接口：上下文 `nodes/session_context.h`（读/写入口 + 影子通道刷新）、权限走总线服务 `service.permission`、工具注册 `agentxx_agent_tools` 表 + `ToolAssemblyRecord`、子代理 `service.subagent`（`AgentHost::spawnBatch`）；四处都有测试替身用例（`prompt_stability_io` / `permission` / `assembly_snapshot_io` / `subagent_bus`），再包一层 C++ 窄视图属重复抽象，故不新增 |
 | ARC-4 / ARC-7b / ARC-9 | 子系统配置视图 / 千行文件拆分 / 业务与策略分离 | 不做 | 提高内聚、无功能收益 |
 
 ## 2. 轮次与输入投递
@@ -99,9 +99,9 @@
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
 | SEC-2 | 权限决定与理由（`decision/reason/rule/target`） | 已实施 | `middlewares/permission.{h,cpp}`（`PermissionReason` / `PermissionDecision` / `explainTarget`）；模块 `permission` |
-| SEC-5 | 执行前目标复验（批准目标 = 实际执行目标） | 已实施 | `service.permission.reverify` + `reverifyApprovedTargets` + `nodes/toolcall.cpp` 的 prepare 末尾复验；模块 `permission` |
+| SEC-5 | 执行前目标复验（批准目标 = 实际执行目标） | 已去掉 | 工具改为运行时自查后不再有“调用前判定”与“审批目标”：`reverifyApprovedTargets` 与 `Topic::PermissionReverify` 一起删除 |
 | SEC-9 | 安全责任与边界文档 | 已实施 | [security.md](security.md) |
-| TST-10 | 安全负面测试（判定规则正确性） | 部分实施 | 模块 `permission`（配置拒绝优先于授权策略 `allow`、工作区隔离优先于白名单、未声明权限放行）；软链接越界用例待补（依赖 SEC-6 未来计划） |
+| TST-10 | 安全负面测试（判定规则正确性） | 部分实施 | 模块 `permission`（配置拒绝优先于授权策略 `allow`、工作区隔离优先于白名单、权限表不可用时跳过检查）；软链接越界用例待补（依赖 SEC-6 未来计划） |
 | SEC-1 / SEC-3 / SEC-4 / SEC-7 / SEC-8 / SEC-10 / SEC-11 / SEC-13 / SEC-14 / SEC-15 | 危险工具声明全覆盖 / 审批持久化 / 出网策略 / 审计 / 项目信任 / 规则定义分离 / 样例校验 / 先读后编辑 / 内容扫描 / 通用动作权限 | 不做 | 见 [security.md](security.md) §1 三条基本判断 |
 | SEC-6 / SEC-12 | 符号链接真实路径 / 可选沙箱后端 | 未来计划 | 真隔离路径；实施前先定平台能力与文案 |
 

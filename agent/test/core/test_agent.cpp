@@ -203,7 +203,7 @@ asio::awaitable<void> test_agent_init() {
     co_return;
 }
 
-/// 取 agent 加载的权限中间件 (工具权限声明实际生效处; 未加载返回 nullptr)
+/// 取 agent 加载的权限中间件 (路径权限判定与询问的入口; 未加载返回 nullptr)
 agentxx::middleware::PermissionMiddlewareHandle*
     findPermissionMiddleware(agentxx::agent::CodeAgent& agent) {
     auto ctx = agent.agentContext;
@@ -219,28 +219,12 @@ agentxx::middleware::PermissionMiddlewareHandle*
     return nullptr;
 }
 
-/// 声明文件系统写工具的权限限制:
-/// 真实运行中由 agentxx_filesystem 插件在注册工具后经 agentxx.agent.permission
-/// 接口表声明 (写作用域 + 目标参数 `path`); 本测试未加载插件, 在此等效声明
-void declareFilesystemWritePermission(agentxx::agent::CodeAgent& agent) {
-    auto* permission = findPermissionMiddleware(agent);
-    XX_TEST_EXPECT_TRUE(permission != nullptr);
-    if (!permission) {
-        return;
-    }
-    agentxx::middleware::ToolPermissionSpec spec;
-    spec.scope      = agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE;
-    spec.targetKind = agentxx::middleware::ToolPermissionTargetKind::Path;
-    spec.targetArgs = {"path"};
-    permission->registerToolPermission("agentxx_filesystem_write", std::move(spec));
-}
-
 /// 权限模式规则集成测试:
 /// CodeAgent 按 yaml 配置的 permission_mode 与白/黑名单注册文件系统读写规则,
 /// 验证各模式下路径命中行为 (cwd 内允许/询问/拒绝/白名单放行/黑名单拒绝)。
 /// 会话总线挂 PermissionTestIO 模拟客户端询问应答 (计数 + 允许)。
-/// 工具权限限制由工具来源方 (插件) 声明: 未声明权限的工具不参与权限判定,
-/// 测试中按 agentxx_filesystem 插件的方式声明写工具权限后再验证规则。
+/// 工具运行时自己查路径权限: 测试直接调权限中间件的批量询问入口 (askPathPermissions),
+/// 与文件系统工具实际走的是同一个入口。
 asio::awaitable<void> test_agent_permission_mode_rules() {
     auto sim     = startDaSimServer();
     auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
@@ -261,30 +245,24 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
 
     // 会话总线 + 权限应答 IO (每次构造新 CodeAgent 前重建, 保证计数独立)
 
-    // 检查辅助: 走 EventBus 请求权限检查
+    // 检查辅助: 走权限中间件的路径判定与询问 (写作用域, 与文件系统写工具自查一致)
     auto check
         = [&](agentxx::agent::CodeAgent& agent, std::string_view path, const std::string& sessionId
           ) -> asio::awaitable<bool> {
-        auto args = utilxx_base::Json{
-            {"path",      std::string{path}},
-            {"sessionId", sessionId        }
-        };
-        auto resp = co_await agent.agentContext->bus->request<
-            agentxx::events::RequestToolPermissionCheck,
-            agentxx::events::RespToolPermissionCheck>(
-            agentxx::events::Topic::ToolPermissionCheck,
-            agentxx::events::RequestToolPermissionCheck{
-                .agentName = agent.agentContext->agentConfig->agentName,
-                .sessionId = sessionId,
-                .toolName  = "agentxx_filesystem_write",
-                .arguments = std::move(args),
-            },
-            std::chrono::milliseconds{0}
-        );
-        if (!resp.has_value()) {
+        auto* permission = findPermissionMiddleware(agent);
+        if (permission == nullptr) {
             co_return false;
         }
-        co_return resp->allow;
+        auto decisions = co_await permission->askPathPermissions(
+            "agentxx_filesystem_write",
+            sessionId,
+            agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE,
+            {},
+            utilxx_base::Json{{"path", std::string{path}}, {"sessionId", sessionId}}.dump(),
+            {std::string{path}}
+        );
+        co_return decisions.size() == 1
+               && decisions.front() == agentxx::middleware::PathDecision::Allow;
     };
 
     // ---- 模式 ask: 工作目录内允许, 其他询问 ----
@@ -302,12 +280,6 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto io  = std::make_shared<PermissionTestIO>();
         io->registerSessionBus(bus);
         session->bus = bus;
-        // 工具权限限制由插件声明: 未声明时该工具不参与权限判定 (直接放行)
-        bool undeclaredOk = co_await check(agent, secretPath, "perm_ask");
-        XX_TEST_EXPECT_TRUE(undeclaredOk);
-        XX_TEST_EXPECT_EQ(io->permissionCalls.load(), 0);
-        // 按 agentxx_filesystem 插件的方式声明写工具权限后再验证规则
-        declareFilesystemWritePermission(agent);
 
         // 工作目录内: 直接允许, 不询问
         bool ok = co_await check(agent, insidePath, "perm_ask");
@@ -362,7 +334,6 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto io  = std::make_shared<PermissionTestIO>();
         io->registerSessionBus(bus);
         session->bus = bus;
-        declareFilesystemWritePermission(agent);
 
         // 工作目录内/外均询问
         bool ok = co_await check(agent, insidePath, "perm_allask");
@@ -385,7 +356,6 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto io  = std::make_shared<PermissionTestIO>();
         io->registerSessionBus(bus);
         session->bus = bus;
-        declareFilesystemWritePermission(agent);
 
         bool ok = co_await check(agent, outsidePath, "perm_pass");
         XX_TEST_EXPECT_TRUE(ok);
@@ -408,7 +378,6 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
         auto io  = std::make_shared<PermissionTestIO>();
         io->registerSessionBus(bus);
         session->bus = bus;
-        declareFilesystemWritePermission(agent);
 
         // 工作目录内/外均拒绝, 不询问
         bool ok = co_await check(agent, insidePath, "perm_deny");

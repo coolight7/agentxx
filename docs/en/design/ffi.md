@@ -518,6 +518,12 @@ cancel. Confirm submits the whole form; cancel cancels the interrupt request.
 > without asking. For a directory target (the described path ends with a slash) allowing also
 > grants every sub-directory and file — the producer then appends a `textKey =
 > "interrupt.rememberDir"` scope line after the target line.
+>
+> **Several targets in one ask**: one permission ask can list multiple targets (`ask_paths`, e.g.
+> the entries enumerated by the filesystem list / glob / grep tools): `blocks` gives one `•
+> {target}` line per target (at most 20; the last line then reads `• … (+N)`), and the `arg`
+> JSON carries a `targets` array. The result shape is unchanged (`decision` / `remember` /
+> `allowAll`); with `remember` each target gets its own rule.
 
 **Example (multi-control form + submit row)**
 

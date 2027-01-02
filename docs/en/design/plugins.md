@@ -137,7 +137,7 @@ The plugin framework itself is split into a third standalone project, `agent/thi
   - optional overrides: `detachDomainRegistrations`, `clearDomainRegistrations`, `detachDomainOwnedResources`, `applyDeclaredResources`, `releaseInstanceResources`, `onInstanceEnabledChanged`, `onInstanceLoaded`/`onInstanceUnloaded`, `cascadeUnloadEnabledOnly`, `logTag`.
   - Both agentxx managers derive from it (`PluginManager` and `ClientPluginManager`). The client keeps its own *loading* path (dlopen offloaded to an internal thread pool, interface negotiation, dual agent/client entry probing) but shares unload/start-stop/cascade/close-wait with the agent side.
   - `destroyPlugin()` (destroy entry lookup + call + host control block retirement) lives on `pluginxx::PluginInstanceBase`; both instance classes only provide their own `pluginDestroySymbol()`.
-- **SDK layering**: the generic part lives in the kernel; the host business helpers are split by side into three headers under `agentxx/plugin/api/`: `plugin_kit.h` (shared: kernel name re-exports, blocking work `offloadAsync`, broadcast / net helpers, lifecycle entry helpers, `agentxx::ui` alias), `agent_plugin_kit.h` (tool registration / schema builder / graph nodes / permission declarations / runtime / async work / `PluginBase`) and `client_plugin_kit.h` (client tables / UI components / `ClientPluginBase`). Dual-side plugins include both side headers.
+- **SDK layering**: the generic part lives in the kernel; the host business helpers are split by side into three headers under `agentxx/plugin/api/`: `plugin_kit.h` (shared: kernel name re-exports, blocking work `offloadAsync`, broadcast / net helpers, lifecycle entry helpers, `agentxx::ui` alias), `agent_plugin_kit.h` (tool registration / schema builder / graph nodes / path permission queries and asks / runtime / async work / `PluginBase`) and `client_plugin_kit.h` (client tables / UI components / `ClientPluginBase`). Dual-side plugins include both side headers.
 - Cross-boundary C names / struct names / IID strings are frozen: plugins compiled before the split still load into the new host unchanged.
 
 ---
@@ -332,7 +332,7 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
      the config or the manifest does not include this side, this side skips the plugin without
      opening the library.
    - **Dual-sided plugins**: one shared library carries two entry sets, each side owns its own
-     context and does its own registration — the agent side registers tools, permissions,
+     context and does its own registration — the agent side registers tools,
      prompts, points, subscriptions and capabilities in the agent entry (`start` / `mount`),
      the client side registers UI content, commands, decors, actions, timers and keybinds in the
      client entry (`create`). The two registrations belong to two independent instances that
@@ -345,7 +345,7 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
      (`example.demo`)): both entries of the plugin register an implementation row under the
      same name (client uses the same capability table through `ClientInterfaces::capabilities`),
      and when the client host loads the plugin the row lands in the client host's capability
-     table (process-wide scope). Tools, permissions, prompts and feature points stay agent-only.
+     table (process-wide scope). Tools, prompts and feature points stay agent-only.
      Official ids (`agentxx.*`) are declared first by each host (`declareAppCapabilities`).
    - **Declaration vs. entry symbols**: when the manifest declares a side but the library does
      not export that side's entry symbols, loading on that side is refused with the reason; when
@@ -373,7 +373,7 @@ provided on both sides), is not counted in those 20.
 | IID | Version | Capability |
 |---|---|---|
 | `agentxx_agent_tools` | 3 | `register_tool/unregister_tool`, `call_tool_async` (cross-plugin invocation; completion guaranteed posted to the IO thread; cancel goes through `agentxx.cancel.op_cancel`). v3: success is expressed by the final result status, the text carries no `[Error]` prefix. |
-| `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (the tool provider declares its own limits) + `check_paths` (batched three-state path check, never asks/interrupts; follows the session effective access policy and the root-shared permission group, see §8.2 of the Chinese doc). |
+| `agentxx_agent_permission` | 5 | `check_paths` (batched three-state path check, never asks/interrupts; follows the session effective access policy and the root-shared permission group) + `ask_paths` (v4, appended at the table tail: unapproved paths are merged into one permission ask whose answer covers the whole batch). Tools check permissions themselves at run time; the host does not pre-check. v5 removes `register_tool_permission` / `unregister_tool_permission` and `AgentxxPluginToolPermissionSpec`, resetting the baseline and minimum version (plugins built before v5 must be rebuilt); v4 added `ask_paths`; see §8.2 of the Chinese doc. |
 | `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (async since v4; v6 removed the `scope` parameter, so they read and write the session's own store by `session_id` + `ns`, see §8.1.3 of the Chinese doc) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). v7 appended `get_session_temp_dir(agent, session_id)` (the session temp directory `{system temp}/agentxx/{session id}/`; the path is built, never created) and set the baseline to that member's offset, so older plugins keep loading. v8 appended seven session control members — `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (session list with kind filter and paging, focus tracking, input delivery, cancel one turn, state query, create or continue an agent session); `MIN_VERSION` and the baseline stay unchanged and readers must gate them with `interfaceHas` (see §8.1.1 of the Chinese doc). The current IID is `agentxx_agent_session3` (v1 after the reset, v3 now): the store belongs to the session, removing the parameter changed the signature, so the table got a new IID and a reset version/struct size, and plugins using the shared store must be rebuilt. |
 | `agentxx_agent_model` | 2 | `get_config(agent)` (the agent's main model and related config JSON). |
 | `agentxx_agent_prompt` | 3 | `get_prompt/set_prompt` (host prompt read/write) + `get_tool_prompt(tool_name)` (per-tool prompt config JSON `{depict, args}`, host-level; moved here from the framework table in v3). |
@@ -446,7 +446,8 @@ declare, register and invoke capabilities.
 > The interrupt chain `agentxx.agent.interrupt` (`agentxx/feature/points_interrupt.h`) is evaluated
 > when the session effective access policy is `ask` and a permission or interrupt ask is about to
 > reach the UI. The request has public fields `sessionId` / `agentName`, permission fields
-> `toolName` / `category` / `target` / `argumentsJson`, and interrupt fields `interruptNode` /
+> `toolName` / `category` / `target` (empty when several targets are merged into one ask; the
+> list is in `targets`) / `argumentsJson`, and interrupt fields `interruptNode` /
 > `interruptValue` / `handleName` / `interruptArgsJson` / `resultId` (empty fields are omitted).
 > Answer `{"decision":"allow"|"deny","reason":"..."}`: `allow` grants the permission ask and resumes
 > an interrupt ask with `{}`; `deny` refuses the permission ask and cancels the interrupt ask

@@ -204,7 +204,6 @@ void PermissionGroupState::forgetSession(std::string_view sessionId) {
     sessionPolicies_.erase(std::string{sessionId});
     sessionCreators_.erase(std::string{sessionId});
     sessionIsolations_.erase(std::string{sessionId});
-    decisionGenBySession_.erase(std::string{sessionId});
 }
 
 void PermissionGroupState::publishAccessPolicy() {
@@ -589,44 +588,6 @@ void PermissionGroupState::copySessionIsolation(
     }
 }
 
-// ---------------------------------------------------------------------------
-// 判定代次
-// ---------------------------------------------------------------------------
-
-void PermissionGroupState::noteAllowedDecision(std::string_view sessionId, std::string_view subject) {
-    if constexpr (verify::kRuntimeChecks) {
-        const auto decision = policy_.decide(verify::PolicyVerdict::Allow);
-        verify::checkf(
-            verify::CheckLevel::Low,
-            "policy model decide",
-            decision.code,
-            "tool={}",
-            subject
-        );
-        if (decision.code == verify::Code::Ok) {
-            if (!policy_.has_decision()
-                || policy_.decision_generation() != policy_.policy_generation()) {
-                verify::reportMismatch(
-                    verify::CheckLevel::Medium,
-                    "policy model record",
-                    std::string{subject},
-                    fmt::format(
-                        "decide: hasDecision={} decisionGen={} policyGen={}",
-                        policy_.has_decision(),
-                        policy_.decision_generation(),
-                        policy_.policy_generation()
-                    )
-                );
-            }
-            // 记下这次判定绑定的代次 (授权派发前核对用)
-            decisionGenBySession_.insert_or_assign(
-                std::string{sessionId},
-                policy_.decision_generation()
-            );
-        }
-    }
-}
-
 verify::PathVerdict PermissionGroupState::checkPath(
     std::string_view sessionId,
     bool             blocked,
@@ -639,26 +600,6 @@ verify::PathVerdict PermissionGroupState::checkPath(
         inRoot,
         resolvedSame
     );
-}
-
-void PermissionGroupState::verifyDecisionGeneration(
-    std::string_view sessionId,
-    std::string_view subject
-) const {
-    if constexpr (verify::kRuntimeChecks) {
-        auto it = decisionGenBySession_.find(sessionId);
-        if (it == decisionGenBySession_.end()) {
-            return;
-        }
-        verify::checkf(
-            verify::CheckLevel::Low,
-            "policy model check_decision",
-            policy_.check_decision(it->second),
-            "tool={} session={}",
-            subject,
-            sessionId
-        );
-    }
 }
 
 } // namespace middleware

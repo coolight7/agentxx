@@ -24,7 +24,8 @@
 
 - 加载插件等于信任该插件的全部代码，它与 agentxx 主体拥有同样的文件、网络和进程权限；
 - 插件可以自行读取任何文件、发起任何网络连接、启动任何进程，权限中间件无法阻止它；
-- 插件为自身工具注册的权限声明只是"哪些参数是受约束目标"的**约定**，声明写在 `agentxx_agent_permission` 接口表：声明后该工具的调用会走权限判定，未声明的工具直接放行；
+- 工具走不走权限判定取决于它自己：工具在访问路径前自己调 `agentxx_agent_permission` 接口表
+  的 `ask_paths` / `check_paths` 问权限，主程序不在调用前预检，不查询的工具直接执行；
 - 因此插件路径**只能**来自用户显式配置 `plugin.list[].path`，不要加载来路不明的动态库。
 
 ### 1.3 权限判定不是隔离，真正的隔离只能由沙箱或系统边界提供
@@ -61,47 +62,51 @@
 
 **判定理由** `PermissionReason`：每一步都同时给出理由与命中的规则、目标，理由取值有工作区隔离、
 配置拒绝、授权策略允许 (`AccessAllow`)、授权策略拒绝 (`AccessDeny`)、命中规则、未命中按默认、未解析。
-日志与拒绝文本共用同一份说明，
-拒绝时工具结果形如 `[Permission denied] blocked by configuration deny rule [target: ...]`，
-避免"同一路径在两处得到不同解释"。
-
-**执行前目标复验** `service.permission.reverify`：判定阶段按 `(工具名, tool_call_id)` 记录已批准的
-目标集合，工具执行体启动前用最终参数按同一套规则重新解析并比对，不一致即拒绝执行，
-并给出 `[Permission denied] permission target changed between check and execution (...)`。
-这一步只做校验、不重复询问用户，用来保证"批准的对象 = 执行的对象"。
+**拒绝文本**：拒绝时工具结果形如 `[Permission denied] blocked by configuration deny rule [target: ...]`，
+日志与拒绝说明共用同一份理由，避免同一条规则在两处被解释成不同原因。
 
 ### 2.2 已知覆盖边界
 
 | 边界 | 现状 | 说明 |
 |---|---|---|
 | 符号链接 | 未解析链接目标 | 判定基于词法规范化路径；允许目录内的链接指向被拒目录时，实际访问会跟随链接。代码中已有 TODO，见 roadmap "未来计划"。 |
-| 命令执行 | 无路径目标声明 | `agentxx_execute_bash_command` / `agentxx_execute_windows_command` 不做权限询问，因为命令无法可靠地映射到单一路径目标；命令能读写、能联网、能启动任意进程。 |
+| 命令执行 | 不做权限询问 | `agentxx_execute_bash_command` / `agentxx_execute_windows_command` 不做权限询问，因为命令无法可靠地映射到单一路径目标；命令能读写、能联网、能启动任意进程。 |
 | 网络出网 | 无统一策略 | 没有出网分类与内网阻断；websearch、MCP、RAG 等插件按自身配置连接目标地址。配置中的 URL 应视为可信输入。 |
-| 设备采集 | 无目标声明 | 截屏 / 桌面控制类插件按调用即执行。 |
+| 设备采集 | 不做权限询问 | 截屏 / 桌面控制类插件按调用即执行。 |
 | 附件 | 不主动抓取 URL | 主程序只读取**本地路径**附件，并受大小上限约束；`http(s)://` 形式的 URL 原样交给模型 provider，由 provider 侧抓取。 |
 | 插件 | 无任何限制 | 见 §1.2。 |
 
-### 2.3 工具权限声明现状
+### 2.3 工具权限的运行时自查
 
-声明权限目标的工具（走权限判定）：
+工具在访问路径前自己向权限中间件问权限（`agentxx_agent_permission` 的 `ask_paths` /
+`check_paths`），主程序不在调用前预检，也不保存“工具 → 目标参数”的声明表。因此“走不走
+权限判定”由工具实现决定，主程序只负责判定：
 
-- `agentxx_filesystem` 插件的 9 个工具，目标都是路径：
-  - 读作用域：`list` / `read` 的目标是 `path`；`glob` / `grep` 的目标是 `file_patterns`，
-    这里声明的是模式参数，实际产生的路径再由工具逐项复核后才读
-  - 写作用域：`write` / `edit` / `remove` 的目标是 `path`；`move` / `copy` 的目标是 `src`，
-    另一个目标 `dst` 在工具内按只读方式逐项复核通过后才动
+- `agentxx_filesystem` 的 9 个工具在访问前自查，目标都是路径：
+  - 读作用域：`list` / `read` / `read_media` 查 `path`；`glob` / `grep` 先查扫描模式参数
+    (`file_patterns`)，模式展开出的每条路径再逐项复查
+  - 写作用域：`write` / `edit` / `remove` 查 `path`；`move` / `copy` 把 `src` 与 `dst`
+    一起查
+- `agentxx_paddle_ocr` 查图片的读权限；`agentxx_ggml` 查输入文件的读权限与输出路径的写
+  权限；`agentxx_mediaxx` 查输入文件的读权限与输出目录的写权限
 
-未声明权限的工具（直接放行）：
+不做权限询问的工具：
 
 - `agentxx_execute_command`，命令执行，见上表；
-- `agentxx_websearch` 与 `agentxx_rag_search`，文本目标未声明；
+- `agentxx_websearch` 与 `agentxx_rag_search`；
 - 截屏 / 桌面控制 / 系统监控等设备类插件；
-- 其他第三方插件工具。
+- 其他第三方插件工具（除非它自己查询权限）。
 
-跨边界的批量查询：带模式或前缀参数的插件工具，如 glob / grep / list，可用
+跨边界的批量查询：带模式或前缀参数的插件工具，如 glob / grep / list，用
 `agentxx_agent_permission` 的 `check_paths` 对**枚举出的实际路径**逐项做三态查询，结果为
-`DENY` / `ALLOW` / `ASK`，只保留明确允许或已获批准的路径。这一步避免 `**` 之类
+`DENY` / `ALLOW` / `ASK`，只保留明确允许的路径。这一步避免 `**` 之类
 的模式绕过多层目录的拒绝规则。
+
+未获批准 (`ASK`) 的条目用同一张表的 `ask_paths` 询问：本次枚举出的全部 `ASK` 条目
+合并成**一次**权限询问（一张权限卡片列出这批目标，卡片最多逐条显示 20 条，超出
+写剩余数量），用户允许后这些条目才保留；拒绝或无人应答时它们按未获批准过滤，
+不进入结果。扫描起点（`path` / `file_patterns` 参数）在扫描前同样经 `ask_paths`
+问一次：拒绝时整次调用失败，不开始扫描。
 
 ## 3. 安全相关配置的语义
 

@@ -1,11 +1,12 @@
-/// agent 侧 JS 桥: bridgeCall 的 magic 分派与路径权限批量查询
+/// agent 侧 JS 桥: bridgeCall 的 magic 分派与路径权限查询 / 询问
 #include "js_engine_helpers.h"
 
 namespace {
 
-/// checkPaths / filterPaths 分批查询的共享状态
+/// checkPaths / filterPaths / askPaths 查询的共享状态
 /// - 每批的完成回调持本对象的强引用; 本对象不存回调, 因此没有自引用环
-/// - `sessionId` 按值持有: 后续批次在本函数返回之后才提交, 不能存视图
+/// - `sessionId` / `toolName` / `argumentsJson` 按值持有: 后续批次在本函数返回之后
+///   才提交, 不能存视图
 struct PathQueryState {
     const PluginxxHost*                 host   = nullptr;
     JsEngine*                           engine = nullptr;
@@ -13,17 +14,24 @@ struct PathQueryState {
     const AgentxxPluginPermissionInterface* iface  = nullptr;
     JsPluginCtx*                        pctx   = nullptr;
     std::string                         sessionId;
+    std::string                         toolName;
+    std::string                         argumentsJson;
     int32_t                             scope       = 0;
     std::shared_ptr<std::vector<std::string>> paths;
     std::shared_ptr<std::vector<int32_t>>     decisions;
     bool                                      filterMode = false;
+    /// 询问模式 (askPaths): 一次问完这批路径 (主程序合并成一张卡片), 结果只有 allow/deny
+    bool                                      askMode    = false;
 };
 
-/// 提交一批路径权限判定; 前一批完成后才提交下一批, 末批结算成数组
+/// 提交一批路径权限判定 (查询) 或整批询问 (askPaths); 前一批完成后才提交下一批,
+/// 末批结算成数组
 JSValue runPathQueryStep(const std::shared_ptr<PathQueryState>& st, size_t start) {
-    constexpr size_t kBatch = 512; ///< 单次提交上限 (与 kit 的 filterPathPermissions 一致)
-    const size_t     count  = std::min<size_t>(kBatch, st->paths->size() - start);
-    auto             views  = std::make_shared<std::vector<PluginxxStringView>>();
+    constexpr size_t kBatch = 512; ///< 单次查询上限 (与 kit 的 filterPathPermissions 一致)
+    const size_t     count
+        = st->askMode ? st->paths->size()
+                      : std::min<size_t>(kBatch, st->paths->size() - start);
+    auto views = std::make_shared<std::vector<PluginxxStringView>>();
     views->reserve(count);
     for (size_t i = 0; i < count; ++i) {
         const auto& p = (*st->paths)[start + i];
@@ -36,21 +44,42 @@ JSValue runPathQueryStep(const std::shared_ptr<PathQueryState>& st, size_t start
     querySp->session_id
         = agentxx::plugin::PluginStringView::from(st->sessionId.data(), st->sessionId.size());
     querySp->paths = views->data();
+    // 询问入参 (ask_paths): 比查询多带工具名与工具调用参数 (卡片头行与中断处理链看它们)
+    auto askQuerySp              = std::make_shared<AgentxxPluginPermissionAskPathsQuery>();
+    askQuerySp->struct_size      = sizeof(AgentxxPluginPermissionAskPathsQuery);
+    askQuerySp->scope            = st->scope;
+    askQuerySp->path_count       = static_cast<int32_t>(count);
+    askQuerySp->session_id       = querySp->session_id;
+    askQuerySp->tool_name
+        = agentxx::plugin::PluginStringView::from(st->toolName.data(), st->toolName.size());
+    askQuerySp->arguments_json = agentxx::plugin::PluginStringView::from(
+        st->argumentsJson.data(),
+        st->argumentsJson.size()
+    );
+    askQuerySp->paths = views->data();
     // start 在本调用内同步执行: 查询对象与路径视图活到接口返回
     return tableOpPromise(
         st->ctx,
         st->host,
         st->engine,
-        [iface = st->iface, host = st->host, pctx = st->pctx, querySp](
+        [iface = st->iface,
+         host = st->host,
+         pctx = st->pctx,
+         askMode = st->askMode,
+         querySp,
+         askQuerySp](
             PluginxxOperatorCallback cb,
             void*                     ud,
             PluginxxString*           err
         ) {
+            if (askMode) {
+                return iface->ask_paths(host, pctx->scope(), askQuerySp.get(), cb, ud, err);
+            }
             return iface->check_paths(host, pctx->scope(), querySp.get(), cb, ud, err);
         },
         [st, start, count](JSContext* c, const JsTableResult& r) -> JSValue {
             if (!r.ok()) {
-                return JS_NULL; ///< 查询不可用: 调用方按"不过滤"处理
+                return JS_NULL; ///< 查询 / 询问不可用: 调用方按跳过检查处理
             }
             std::vector<int32_t> batch;
             try {
@@ -83,6 +112,16 @@ JSValue runPathQueryStep(const std::shared_ptr<PathQueryState>& st, size_t start
             for (size_t i = 0; i < st->paths->size(); ++i) {
                 const bool allowed
                     = (*st->decisions)[i] == AGENTXX_PLUGIN_PERMISSION_DECISION_ALLOW;
+                if (st->askMode) {
+                    // 询问结果只有 allow / deny (未获批准或无人应答都记 deny)
+                    JS_SetPropertyUint32(
+                        c,
+                        out,
+                        static_cast<uint32_t>(i),
+                        JS_NewString(c, allowed ? "allow" : "deny")
+                    );
+                    continue;
+                }
                 if (st->filterMode) {
                     if (allowed) {
                         const auto& p = (*st->paths)[i];
@@ -1264,147 +1303,6 @@ JSValue JsEngine::bridgeCall(
                 ) {
                     auto langSv = agentxx::plugin::PluginStringView::from(langSvText.data(), langSvText.size());
                     return iface.config->set_language(host, &langSv, cb, ud, err);
-                }
-            );
-        }
-
-        case B_REGISTER_TOOL_PERMISSION:
-        case B_REGISTER_READ_PATH_PERMISSION:
-        case B_REGISTER_WRITE_PATH_PERMISSION: {
-            // C++ 侧同名便捷函数: 读/写路径权限 = (toolName, argName) 的简写
-            if (!iface.permission || !iface.permission->register_tool_permission) {
-                return JS_FALSE; // 主程序未加载权限中间件: 附加能力, 忽略
-            }
-            std::string toolName, targetArg, category;
-            int32_t     scope  = AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
-            int32_t     target = AGENTXX_PLUGIN_PERMISSION_TARGET_PATH;
-            if (magic == B_REGISTER_TOOL_PERMISSION) {
-                if (argc < 1 || !JS_IsObject(argv[0])) {
-                    return JS_ThrowTypeError(
-                        ctx,
-                        "registerToolPermission: spec object required"
-                    );
-                }
-                auto specObj  = argv[0];
-                toolName      = propString(ctx, specObj, "toolName");
-                targetArg     = propString(ctx, specObj, "targetArg");
-                category      = propString(ctx, specObj, "category");
-                std::string scopeText  = propString(ctx, specObj, "scope");
-                std::string targetText = propString(ctx, specObj, "target");
-                scope = scopeText == "write" ? AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE
-                                             : AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
-                if (targetText == "none") {
-                    target = AGENTXX_PLUGIN_PERMISSION_TARGET_NONE;
-                } else if (targetText == "text") {
-                    target = AGENTXX_PLUGIN_PERMISSION_TARGET_TEXT;
-                }
-            } else {
-                if (argc < 2 || !JS_IsString(argv[0]) || !JS_IsString(argv[1])) {
-                    return JS_ThrowTypeError(
-                        ctx,
-                        "registerReadPathPermission/registerWritePathPermission: "
-                        "(toolName, argName) required"
-                    );
-                }
-                toolName = jsToCppString(ctx, argv[0]);
-                targetArg = jsToCppString(ctx, argv[1]);
-                scope = magic == B_REGISTER_WRITE_PATH_PERMISSION
-                            ? AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE
-                            : AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
-            }
-            if (toolName.empty()) {
-                return JS_ThrowTypeError(ctx, "registerToolPermission: toolName required");
-            }
-            AgentxxPluginToolPermissionSpec spec{};
-            spec.struct_size = sizeof(AgentxxPluginToolPermissionSpec);
-            spec.tool_name
-                = agentxx::plugin::PluginStringView::from(toolName.data(), toolName.size());
-            spec.scope       = scope;
-            spec.target_kind = target;
-            spec.target_arg
-                = agentxx::plugin::PluginStringView::from(targetArg.data(), targetArg.size());
-            spec.category
-                = agentxx::plugin::PluginStringView::from(category.data(), category.size());
-            // 表成员是异步约定: 登记结论经完成回调交回
-            return tableOpPromise(
-                ctx,
-                host,
-                engine,
-                [iface, host, pctx, spec](
-                    PluginxxOperatorCallback cb,
-                    void*                     ud,
-                    PluginxxString*           err
-                ) {
-                    return iface.permission->register_tool_permission(
-                        host,
-                        pctx->scope(),
-                        &spec,
-                        cb,
-                        ud,
-                        err
-                    );
-                },
-                [host, iface, pctx, toolName](JSContext*, const JsTableResult& r) -> JSValue {
-                    if (!r.ok()) {
-                        return JS_FALSE;
-                    }
-                    // 实例卸下时撤销声明 (主程序也会按挂载记录撤销, 这里保持两侧一致)
-                    pctx->rollbackActions.push_back(
-                        [host, permInterface = iface.permission, pctxRaw = pctx, toolName]() {
-                            if (!permInterface || !permInterface->unregister_tool_permission) {
-                                return;
-                            }
-                            submitTableOpNoWait(
-                                host,
-                                [permInterface, host, pctxRaw, nameSvText = std::string(toolName)](
-                                    PluginxxOperatorCallback cb,
-                                    void*                     ud,
-                                    PluginxxString*           err
-                                ) {
-                                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
-                                    return permInterface->unregister_tool_permission(
-                                        host,
-                                        pctxRaw->scope(),
-                                        &nameSv,
-                                        cb,
-                                        ud,
-                                        err
-                                    );
-                                }
-                            );
-                        }
-                    );
-                    return JS_TRUE;
-                }
-            );
-        }
-
-        case B_UNREGISTER_TOOL_PERMISSION: {
-            if (!iface.permission || !iface.permission->unregister_tool_permission) {
-                return JS_FALSE;
-            }
-            if (argc < 1 || !JS_IsString(argv[0])) {
-                return JS_ThrowTypeError(ctx, "unregisterToolPermission: toolName required");
-            }
-            std::string toolName = jsToCppString(ctx, argv[0]);
-            return tableOkPromise(
-                ctx,
-                host,
-                engine,
-                [iface, host, pctx, nameSvText = std::string(toolName)](
-                    PluginxxOperatorCallback cb,
-                    void*                     ud,
-                    PluginxxString*           err
-                ) {
-                    auto nameSv = agentxx::plugin::PluginStringView::from(nameSvText.data(), nameSvText.size());
-                    return iface.permission->unregister_tool_permission(
-                        host,
-                        pctx->scope(),
-                        &nameSv,
-                        cb,
-                        ud,
-                        err
-                    );
                 }
             );
         }
@@ -2607,22 +2505,36 @@ JSValue JsEngine::bridgeCall(
         }
 
         case B_CHECK_PATHS:
-        case B_FILTER_PATHS: {
-            // checkPaths(paths, scope, sessionId?) -> ["allow"|"deny"|"ask"]
+        case B_FILTER_PATHS:
+        case B_ASK_PATHS: {
+            // checkPaths(paths, scope?, sessionId?) -> ["allow"|"deny"|"ask"]
             // filterPaths(...) -> 允许的子集 (null = 主程序没有权限中间件, 不过滤)
-            // 只做只读判定: 不发起询问、不弹界面 (与 kit 的 filterPathPermissions 同语义)
-            if (!iface.permission || !iface.permission->check_paths) {
+            // askPaths(paths, scope?, sessionId?, toolName?, argumentsJson?) ->
+            //   ["allow"|"deny"] (未获批准路径合并成一次询问; null = 权限表不可用)
+            // - checkPaths / filterPaths 只做只读判定: 不发起询问、不弹界面
+            //   (与 kit 的 filterPathPermissions 同语义); askPaths 会真的弹权限卡片
+            const bool askMode = (magic == B_ASK_PATHS);
+            if (!iface.permission
+                || (askMode ? iface.permission->ask_paths == nullptr
+                            : iface.permission->check_paths == nullptr)) {
                 return JS_NULL;
             }
             if (argc < 1 || !JS_IsArray(argv[0])) {
                 return JS_ThrowTypeError(
                     ctx,
-                    "checkPaths: (paths, scope?, sessionId?) required"
+                    askMode
+                        ? "askPaths: (paths, scope?, sessionId?, toolName?, argumentsJson?) "
+                          "required"
+                        : "checkPaths: (paths, scope?, sessionId?) required"
                 );
             }
             const std::vector<std::string> paths = jsStringArray(ctx, argv[0]);
             if (paths.empty()) {
                 return JS_NewArray(ctx);
+            }
+            if (askMode && paths.size() > agentxx::plugin::kPathDecisionMaxBatch) {
+                // 与 kit 的 askPathPermissions 一致: 超出单批上限按不可用处理
+                return JS_NULL;
             }
             auto state         = std::make_shared<PathQueryState>();
             state->host        = host;
@@ -2634,12 +2546,36 @@ JSValue JsEngine::bridgeCall(
             state->sessionId
                 = argc >= 3 && JS_IsString(argv[2]) ? jsToCppString(ctx, argv[2])
                                                     : std::string{};
+            if (askMode) {
+                state->toolName = argc >= 4 && JS_IsString(argv[3])
+                                      ? jsToCppString(ctx, argv[3])
+                                      : std::string{};
+                if (argc >= 5) {
+                    if (JS_IsString(argv[4])) {
+                        state->argumentsJson = jsToCppString(ctx, argv[4]);
+                    } else if (JS_IsObject(argv[4])) {
+                        // 与 callTool 一致: 给对象时转成 JSON 文本
+                        JSValue json
+                            = JS_JSONStringify(ctx, argv[4], JS_UNDEFINED, JS_UNDEFINED);
+                        if (!JS_IsException(json)) {
+                            state->argumentsJson = jsToCppString(ctx, json);
+                            JS_FreeValue(ctx, json);
+                        } else {
+                            JS_FreeValue(ctx, json);
+                        }
+                    }
+                }
+                if (state->argumentsJson.empty()) {
+                    state->argumentsJson = "{}";
+                }
+            }
             state->paths     = std::make_shared<std::vector<std::string>>(paths);
             state->decisions = std::make_shared<std::vector<int32_t>>(
                 paths.size(),
                 AGENTXX_PLUGIN_PERMISSION_DECISION_ASK
             );
             state->filterMode = (magic == B_FILTER_PATHS);
+            state->askMode    = askMode;
             return runPathQueryStep(state, 0);
         }
 

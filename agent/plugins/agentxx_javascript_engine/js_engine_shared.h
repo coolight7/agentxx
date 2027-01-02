@@ -252,16 +252,12 @@ enum BridgeMagic {
     B_REMOVE_MEMORY_FILE,
     B_ADD_MCP_SERVER,
     B_REMOVE_MCP_SERVER,
-    // 与 C++ 插件 SDK 一致的查询/声明类接口 (命名同 plugin_kit.h)
+    // 与 C++ 插件 SDK 一致的查询类接口 (命名同 plugin_kit.h)
     B_SCOPE,
     B_GET_CONFIG,
     B_GET_PLUGIN_ARGS,
     B_GET_LANGUAGE,
     B_SET_LANGUAGE,
-    B_REGISTER_TOOL_PERMISSION,
-    B_UNREGISTER_TOOL_PERMISSION,
-    B_REGISTER_READ_PATH_PERMISSION,
-    B_REGISTER_WRITE_PATH_PERMISSION,
     // 网络 (`agentxx.net`): 插件不自己建连接, 一律经主程序的网络服务
     B_NET_CALL,
     B_NET_CANCEL,
@@ -332,11 +328,12 @@ enum BridgeMagic {
     B_LIST_CAPABILITIES,
     B_CAPABILITY_INFO,
     B_INVOKE_CAPABILITY,
-    // 本插件信息 / 配置文件路径 / 路径权限三态查询 (agent 侧; 与 C++ 插件 SDK 同名)
+    // 本插件信息 / 配置文件路径 / 路径权限查询与询问 (agent 侧; 与 C++ 插件 SDK 同名)
     B_GET_OWN_INFO,
     B_GET_CONFIG_PATH,
     B_CHECK_PATHS,
     B_FILTER_PATHS,
+    B_ASK_PATHS,
     // 执行图节点类型: 登记脚本实现的节点 (run 回调) / 注销
     B_REGISTER_NODE_TYPE,
     B_UNREGISTER_NODE_TYPE,

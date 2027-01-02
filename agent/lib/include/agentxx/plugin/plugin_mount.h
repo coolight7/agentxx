@@ -150,11 +150,6 @@ public:
             std::vector<std::shared_ptr<PluginTool>> objects;
         };
 
-        /// 本挂载上声明的工具权限 (按工具名)
-        struct PermissionRecords {
-            std::vector<std::string> tools;
-        };
-
         /// 本挂载占用的提示词键 (`system` / `append:<key>` / `tool:<名>`)
         struct PromptRecords {
             std::vector<std::string> keys;
@@ -187,8 +182,6 @@ public:
         MountState mount;
         /// 工具注册记录
         ToolRecords tools;
-        /// 工具权限声明记录
-        PermissionRecords permissions;
         /// 提示词占用记录
         PromptRecords prompt;
         /// 图节点类型与图定义占用记录
@@ -302,26 +295,9 @@ public:
         return unregisterTool(inst, strToSv(name));
     }
 
-    /// 声明工具权限限制 (插件在注册工具后调用)
-    /// - 声明内容: 权限作用域 (读/写)、目标参数名、目标类型 (路径/文本/无)
-    /// - 声明最终交给本 agent 加载的权限中间件 ([PermissionMiddlewareHandle]):
-    ///   工具调用时的判定 (白/黑名单、permission.mode 默认、记住的选择、
-    ///   工作区隔离、完全授权) 全部由该中间件执行, 插件只声明"哪些参数受约束"
-    /// - 权限声明属于附加能力: 主程序未加载权限中间件时返回非 0, 插件可忽略
-    /// `return`: 0 成功, 非 0 失败 (工具非本实例所有 / 中间件不可用 / 声明非法)
-    int registerToolPermission(PluginInstance* inst, const AgentxxPluginToolPermissionSpec* spec);
-
-    /// 撤销工具权限声明 (按工具名; 工具注销、插件禁用/卸载时由主程序自动撤销)
-    /// `return`: 0 成功, 非 0 不存在
-    int unregisterToolPermission(PluginInstance* inst, PluginxxStringView toolName);
-
-    int unregisterToolPermission(PluginInstance* inst, std::string_view toolName) {
-        return unregisterToolPermission(inst, strToSv(toolName));
-    }
-
     /// 批量查询路径权限判定 (只读; 不发起询问/不产生中断)
-    /// - 判定规则与工具调用权限检查一致, 仅把"应询问"以 ASK 返回
-    /// - 供支持模式/前缀参数的插件工具在枚举出实际路径后逐项过滤 (glob/grep 等)
+    /// - 判定规则同 [PermissionMiddlewareHandle::decidePaths], 仅把"应询问"以 ASK 返回
+    /// - 供插件工具在访问路径前自查、或在枚举出实际路径后逐项过滤 (glob/grep 等)
     ///
     /// - `args`:
     ///     - [inst]  调用方插件实例 (仅用于日志/归属)
@@ -335,6 +311,30 @@ public:
         PluginInstance*                 inst,
         int32_t                         scope,
         std::string_view                sessionId,
+        const std::vector<std::string>& paths,
+        std::vector<int32_t>&           outDecisions
+    );
+
+    /// 批量判定并询问路径权限 (未获批准的路径合并成一次询问)
+    /// - 逐条按规则判定: 已明确允许/拒绝的直接给结论; 未获批准 (ASK) 的路径去重后
+    ///   合并成一次权限询问, 用户应答覆盖整批
+    /// - 工具访问路径前自查的入口: 一个路径也传一项, 未获批准时弹一次权限卡片
+    /// - 供列表/搜索类工具 (如 list / glob / grep) 把本次枚举出的全部条目一次问完
+    ///
+    /// - `args`:
+    ///     - [scope] 权限作用域 (AGENTXX_PLUGIN_PERMISSION_SCOPE_*)
+    ///     - [sessionId] 会话 (取会话工作目录/隔离边界/授权策略, 并定位会话总线)
+    ///     - [toolName] 工具名 (权限卡片头行与中断处理链用)
+    ///     - [argumentsJson] 工具调用参数 (随询问下行; 可为空)
+    ///     - [paths] 待判定路径 (绝对路径优先; 相对路径按会话工作目录解析)
+    ///     - [outDecisions] 等长出参 (AGENTXX_PLUGIN_PERMISSION_DECISION_*; 不含 ASK)
+    ///
+    /// `return`: 0 成功; 非 0 不支持或失败 (权限中间件未加载时调用方按未获批准处理)
+    asio::awaitable<int> askPermissionPaths(
+        int32_t                         scope,
+        std::string_view                sessionId,
+        std::string_view                toolName,
+        std::string_view                argumentsJson,
         const std::vector<std::string>& paths,
         std::vector<int32_t>&           outDecisions
     );
@@ -566,7 +566,6 @@ public:
     /// 计数集中成一个结构。
     struct RegistrationInventory {
         size_t tools               = 0; ///< 工具注册表内的工具
-        size_t permissionTools     = 0; ///< 已声明的工具权限限制
         size_t graphNodeTypes      = 0; ///< 自定义图节点类型 (激活中)
         size_t agentTypes          = 0; ///< agent 类型模板 (生效中)
         size_t eventSubscriptions  = 0; ///< 事件订阅
@@ -579,7 +578,7 @@ public:
 
         /// 主程序可撤销注册的总数 (不含 [graphNodeTypes] 的注册表残留)
         size_t total() const {
-            return tools + permissionTools + graphNodeTypes + agentTypes + eventSubscriptions
+            return tools + graphNodeTypes + agentTypes + eventSubscriptions
                    + capabilities + promptKeys + skillDirs + memoryFiles + mcpNamespaces
                    + (ownsGraphDefinition ? 1 : 0);
         }

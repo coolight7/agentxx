@@ -1674,14 +1674,11 @@ TestResult testPluginRuntime() {
             {18, offsetof(PluginxxSchedulerInterface, request_driver)},
             {19, offsetof(PluginxxSchedulerInterface, cancel_driver)},
             {20, PLUGINXX_INTERFACE_CAPABILITIES_VERSION},
-            {21, sizeof(AgentxxPluginToolPermissionSpec)},
-            {22, offsetof(AgentxxPluginToolPermissionSpec, target_arg)},
-            {23, sizeof(AgentxxPluginPermissionInterface)},
-            {24, AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION},
-            {25, sizeof(AgentxxPluginPermissionPathQuery)},
-            {26, offsetof(AgentxxPluginPermissionPathQuery, paths)},
-            {27, AGENTXX_PLUGIN_PERMISSION_DECISION_ASK},
-            {28, offsetof(AgentxxPluginToolPermissionSpec, struct_size)},
+            {21, sizeof(AgentxxPluginPermissionInterface)},
+            {22, AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION},
+            {23, sizeof(AgentxxPluginPermissionPathQuery)},
+            {24, offsetof(AgentxxPluginPermissionPathQuery, paths)},
+            {25, AGENTXX_PLUGIN_PERMISSION_DECISION_ASK},
         };
         for (const auto& item : expectations) {
             XX_TEST_EXPECT_EQ(agentxx_test_abi_value(item.id), item.expected);

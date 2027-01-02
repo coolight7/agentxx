@@ -176,7 +176,6 @@ asio::awaitable<void> test_registration_inventory_baseline() {
     XX_TEST_EXPECT_GE(inv.tools, size_t{5}); // echo / caller / sleep / bridge / polled_timer
     XX_TEST_EXPECT_GE(inv.eventSubscriptions, size_t{2});
     XX_TEST_EXPECT_EQ(inv.capabilities, size_t{1});
-    XX_TEST_EXPECT_EQ(inv.permissionTools, size_t{0});
     XX_TEST_EXPECT_EQ(inv.graphNodeTypes, size_t{0});
     XX_TEST_EXPECT_EQ(inv.skillDirs, size_t{0});
     XX_TEST_EXPECT_EQ(inv.memoryFiles, size_t{0});
