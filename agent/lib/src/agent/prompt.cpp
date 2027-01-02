@@ -287,7 +287,6 @@ Useful for passing large content between tool calls without repeating it in mess
 ## IDs
 - Every stored text has an address of the form `[scope/]namespace:id`, for example `call:7`, `input:3`, `event:12`, `host/call:7`.
 - `new` writes to the current session (`tool` namespace) and returns `{"id": N, "ref": "tool:N"}`.
-- A bare number (e.g. `7`) still works and means session / `tool` (older messages use that form).
 - `event:<id>` points at an event value or a background task result: it lives in the host scope, so any session or agent can read it.)_",
               .args =
                   {
@@ -310,14 +309,14 @@ Useful for passing large content between tool calls without repeating it in mess
           "agentxx_agent_run",
           ToolPrompt{
               .depict =
-                  R"_(Run a message on an agent session and return when the turn that includes the message finishes.
-This tool is asynchronous-only: a direct call fails. Start it with `agentxx_async_run` (`tool:"agentxx_agent_run"`, the arguments below in `args`); the background task runs the agent session and its result arrives later as an input starting with `[Event] agentxx.protect.event.async.done`.
+                  R"_(Run a message on an agent session; the turn's result comes back in the background.
+This tool cannot be called directly: start it with `agentxx_async_run` (`tool:"agentxx_agent_run"`, the arguments below in `args`). The result arrives later as an input starting with `[Event] agentxx.protect.event.async.done`.
 The agent session keeps its own message context, so it cannot see this conversation; its final text reply becomes the task result.
 
 ## Notes
-- Pass `agentSessionId` (from a previous result's `[agent session: <id>]` line) to continue that agent session; omit it to start a new session.
-- A session that is already idle starts a new turn for this message. While the target is running or waiting for an interrupt, the message is delivered as next-step input: it joins the context at the next model call instead of starting a new turn.
-- A session that has its own session storage returns a result ending with `[agent session: <id>]`; pass that id as `agentSessionId` to continue it. Without session storage the id still works while the session is alive in memory.
+- `agentSessionId` continues an existing agent session (the id comes from a previous result's `[agent session: <id>]` line); leave it empty to start a new session. A session that is no longer in memory is loaded from session storage when possible; when it cannot be found the call fails.
+- An idle session starts a new turn for this message. While the target is running or waiting for an interrupt, the message is delivered as next-step input: it joins the context at the next model call instead of starting a new turn.
+- A session that has its own session storage returns a result ending with `[agent session: <id>]`; without session storage the id still works while the session is alive in memory.
 - The agent session always runs with this session's system prompt and this agent's tools, and with context summarization on; none of those can be set per call.
 - `agent_type` selects the agent template (default `agentxx.agent_task`; see the enum values in the parameter description). Built-in templates are named `agentxx.<name>`; plugin-provided templates are named `plugin.<plugin name>.<name>`.
 - `attachments` sends media files (images, audio, video) with the message: local absolute paths or http(s) URLs, at most 5. A file is delivered only when the target session's model declares that input type.
@@ -326,7 +325,7 @@ The agent session keeps its own message context, so it cannot see this conversat
               .args =
                   {
                       {"agentSessionId",
-                       R"_(Optional. Agent session id to continue, taken from a previous result's `[agent session: <id>]` line. Empty (default): starts a new agent session. A session that is no longer in memory is loaded from session storage when possible; when it cannot be found the call fails.)_"},
+                       R"_(Optional. Agent session id to continue (from a previous result's `[agent session: <id>]` line). Empty (default): starts a new agent session.)_"},
                       {"agent_type",
                        "Optional. Agent template to use for a new session (see the enum values). Default `agentxx.agent_task`."},
                       {"message", "Message content as a user message for the agent session."},
@@ -408,9 +407,8 @@ The agent session keeps its own message context, so it cannot see this conversat
 
 ## When to use
 - The call takes long (a slow command, a big search, a long fetch) and you want to keep working instead of blocking the turn.
-- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_agent_run`. `args` is exactly what you would pass to that tool. `agentxx_agent_run` can only be started here: its direct call fails.
-- Tools declared `synchronous_only` (for example `agentxx_async_run` itself) cannot be started in the background: such a call is rejected with a parameter error, so call those tools directly.
-- `args` is handed to that tool unchanged.
+- `tool` is any tool you can call directly — built-in (`agentxx_share_store`, `agentxx_async_emit`, ...), plugin-provided (`agentxx_filesystem_grep`, `agentxx_execute_bash_command`, ...), MCP, or `agentxx_agent_run`. `args` is exactly what you would pass to that tool, unchanged.
+- A tool that can only be called directly (such as `agentxx_async_run` itself) cannot be started in the background: such a call is rejected with a parameter error.
 
 ## What happens to the result
 - `notify` defaults to `true`: when the task finishes, its result is inserted into this conversation as an input — before your next model call if the turn is still running, or as a new turn if the turn already ended. You do not need to poll.
@@ -423,18 +421,18 @@ The agent session keeps its own message context, so it cannot see this conversat
 - While it waits, `agentxx_async_manager {opt:"delay", id:["async-7"], delayMs:0}` drops the remaining delay; `agentxx_async_manager {opt:"cancel", id:["async-7"]}` drops the task.
 
 ## Limits
-- `queueTimeoutMs` > 0: how long the task may wait for a queue slot once its delay is over (the delay itself does not count). Default `0` = no limit. A task that misses it ends as `failed` with a `queue timeout` reason.
-- `runTimeoutMs` > 0: how long the task may run once it starts (queue and delay do not count). Default `0` = no limit. A task that exceeds it is canceled (state `canceled`, with a `run timeout` error); the running tool is asked to stop (tools that watch cancellation stop quickly, others keep going in the background and their result is discarded).
+- `queueTimeoutMs` > 0: how long the task may wait for a queue slot once its delay is over (the delay itself does not count). Default `0` = no limit. A task that misses it ends as `failed` with an error that starts with `queue timeout:`.
+- `runTimeoutMs` > 0: how long the task may run once it starts (queue and delay do not count). Default `0` = no limit. A task that exceeds it is canceled (state `canceled`) with an error that starts with `run timeout:`; the running tool is asked to stop (tools that watch cancellation stop quickly, others keep going in the background and their result is discarded).
 - These two are task-side limits; `agentxx_async_await`'s `timeoutMs` only limits how long *you* wait.
 
 ## Notes
 - Do not wrap a call that finishes in a second or two — call the tool directly instead.
-- Concurrency is limited per agent (`async_work.max_concurrent`, default 3); extra tasks are accepted and wait in a queue.
-- Availability: only registered when background work is enabled (`async_work.enable`).)_",
+- Concurrency is limited per agent (default 3); extra tasks are accepted and wait in a queue.
+- Availability: only registered when background work is enabled.)_",
               .args =
                   {
                       {"tool",
-                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_agent_run`), except tools declared `synchronous_only` (such as `agentxx_async_run` itself)."},
+                       "Tool to run in the background: any tool you can call directly (built-in, plugin, MCP or `agentxx_agent_run`), except tools that can only be called directly (such as `agentxx_async_run` itself)."},
                       {"args",
                        "Argument object for that tool, passed through unchanged (same schema as calling it directly)."},
                       {"notify",
@@ -444,9 +442,9 @@ The agent session keeps its own message context, so it cannot see this conversat
                       {"delayMs",
                        R"_(Optional. Wait this many milliseconds before the task may start (default `0` = as soon as the queue allows). The whole delay counts as `queued`, never as `running`; other queued tasks are not blocked by it. Adjust or drop it later with `agentxx_async_manager`.)_"},
                       {"queueTimeoutMs",
-                       R"_(Optional. Milliseconds the task may stay queued for a slot after its delay is over (default `0` = no limit). On timeout it ends as `failed` with a `queue timeout` reason.)_"},
+                       R"_(Optional. Milliseconds the task may stay queued for a slot after its delay is over (default `0` = no limit). On timeout it ends as `failed` with an error that starts with `queue timeout:`.)_"},
                       {"runTimeoutMs",
-                       R"_(Optional. Milliseconds the task may run after it starts (default `0` = no limit; queue and delay do not count). On timeout the task is canceled (state `canceled` with a `run timeout` error).)_"},
+                       R"_(Optional. Milliseconds the task may run after it starts (default `0` = no limit; queue and delay do not count). On timeout the task is canceled (state `canceled`) with an error that starts with `run timeout:`.)_"},
                   },
           },
       },
@@ -464,7 +462,7 @@ The agent session keeps its own message context, so it cannot see this conversat
 - `group` values: `all` (default, every task of this session), `queued`, `running`, `done`, `failed`, `canceled`.
 - A task still waiting for its `delayMs` shows up as `queued` with a `*` bullet and the time left.
 - Tasks started with `notify:true` also deliver their result as an input by themselves; querying again is harmless.
-- Finished tasks stay in the task table for the life of the process (no time limit); the oldest finished ones are dropped once the table grows past its limit. The result body is kept in the task entry: a small result is cut into `result`, a large one only gives `resultPreview` / `resultBytes` (query the task again to get the body).)_",
+- Finished tasks stay in the task table for the life of the process (no time limit); the oldest finished ones are dropped once the table grows past its limit. Querying one finished task by `id` returns its result text too; a very large result is moved to the share store like any other big tool output.)_",
               .args =
                   {
                       {"group",
@@ -482,9 +480,8 @@ The agent session keeps its own message context, so it cannot see this conversat
 
 - `id` is required; `timeoutMs` is how long *you* wait for the result — delay + queue time + run time all count inside it. Default `30000`, capped at `300000`.
 - If the task is still waiting for its `delayMs` and the remaining delay is longer than `timeoutMs`, you get a note at once instead of a wait; drop the delay with `agentxx_async_manager` if you want it now.
-- A task that already finished returns its result immediately (no waiting, no event needed).
+- A task that already finished returns its result right away, straight from the task table; asking again later returns it again — a tool call returns what it asks for, nothing is filtered.
 - A task that is still running returns its result as soon as it finishes; that wait also cancels the automatic notification for it, so the body is not added twice.
-- A task that already finished returns its result from the task table right away. Asking again later returns it again — a tool call returns what it asks for; nothing is filtered.
 - A small result comes back as plain text. A large result comes back as its full text too; when it exceeds the tool output limit it is offloaded to this session's share store and you get an `event:<id>` handle for `agentxx_share_store`.
 - Use it only when your next step really needs that result now; otherwise let `notify` deliver it, or keep working and query later.
 - On timeout you get a note instead of an error: query again or keep working. Cancelling the session interrupts this wait only — the background task keeps running, and its result is delivered later as usual.)_",
@@ -503,7 +500,7 @@ The agent session keeps its own message context, so it cannot see this conversat
                   R"_(Change the background tasks of this session: cancel them, or adjust their start delay.
 
 ## `opt`
-- `cancel`: drop the task. A queued task is removed from the queue immediately (it never runs); a running task gets a cancellation request and stops at its next cancellation point (best effort). Either way it ends in the `canceled` state and stays in the task table. Its result is not inserted into this conversation (this tool already reports the outcome); the broadcast event is still published.
+- `cancel`: drop the task. A queued task is removed from the queue immediately (it never runs); a running task gets a cancellation request and stops at its next cancellation point (best effort). Either way it ends in the `canceled` state and stays in the task table. Its result is not inserted into this conversation (this tool already reports the outcome).
 - `delay`: change the start delay of a queued task. `delayMs` is required: `> 0` waits that many milliseconds before it may start, `0` removes the delay so it can start right away. Tasks that are already running or finished cannot be changed.
 
 ## `id`
