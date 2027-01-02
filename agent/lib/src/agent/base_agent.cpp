@@ -439,7 +439,7 @@ asio::awaitable<void> BaseAgent::init() {
         .after = "event_bus",
         .run   = [&]() -> asio::awaitable<void> {
             // 功能埋点注册表 (点 / 实现 / 调用): 早于中间件加载, 因此中间件可以声明
-            // 核心点 (如 agentxx.agent.context.countTokens); 也早于插件加载, 因此插件
+            // 核心点 (如 agentxx.agent.context.count_tokens); 也早于插件加载, 因此插件
             // 登记实现时点已存在
             // - 开发者模式在启动时读取配置后冻结: 库内热路径只读进程级标记
             //   (与 benchmark 标记同一做法)

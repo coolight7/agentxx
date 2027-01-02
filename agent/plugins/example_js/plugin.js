@@ -564,7 +564,7 @@ if (SIDE === "client") {
       out.invokeAfterUnprovide = await agentxx.invokeCapability(full, { ping: "after" });
 
       // 4) 功能埋点实现行: 用核心点验证登记形状 (登记 / 自省 / 撤销)
-      const pointId = "agentxx.agent.point.context.countTokens";
+      const pointId = "agentxx.agent.context.count_tokens";
       out.pointProvided = await agentxx.providePoint(pointId, () => ({ tokens: 7 }));
       const pointInfo = await agentxx.capabilityInfo(pointId);
       out.pointProviders =

@@ -5,9 +5,9 @@
 /// 数据, 跟着插件生命周期来去 (见 `agentxx/feature/registry.h`)。
 ///
 /// 第一批点:
-/// - `agentxx.agent.context.countTokens`: 文本 Token 估算 (可调; 带按身份的值缓存);
+/// - `agentxx.agent.context.count_tokens`: 文本 Token 估算 (可调; 带按身份的值缓存);
 /// - `agentxx.agent.context.summarize`:   上下文压缩 (本轮不可调);
-/// - `agentxx.agent.tool.summarizeOutput`: 工具输出摘要 (第二批, 见设计文档 §8.3);
+/// - `agentxx.agent.tool.summarize_output`: 工具输出摘要 (第二批, 见设计文档 §8.3);
 /// - `agentxx.agent.media.prepare` / `.media.detect`: 附件格式准备与识别 (见 points_media.h);
 /// - `agentxx.agent.interrupt`: 权限与中断询问的处理链 (见 points_interrupt.h)。
 ///
@@ -37,7 +37,7 @@ namespace points {
 /// - 请求: `{text}` 或 `{messages}` 二选一, 可带 `model` / `kind` / `countThinking`
 /// - 结果: `{tokens}`
 /// - 身份: `model|kind|fnv1a64(text)`
-inline constexpr std::string_view kContextCountTokens = "agentxx.agent.context.countTokens";
+inline constexpr std::string_view kContextCountTokens = "agentxx.agent.context.count_tokens";
 
 /// 上下文压缩 (provide)
 /// - 请求: `{sessionId}` 或 `{messages}`, 可带 `model` / `targetTokens` / `language`
@@ -46,7 +46,7 @@ inline constexpr std::string_view kContextCountTokens = "agentxx.agent.context.c
 inline constexpr std::string_view kContextSummarize = "agentxx.agent.context.summarize";
 
 /// 工具输出摘要 (provide; 第二批实现)
-inline constexpr std::string_view kToolSummarizeOutput = "agentxx.agent.tool.summarizeOutput";
+inline constexpr std::string_view kToolSummarizeOutput = "agentxx.agent.tool.summarize_output";
 
 /// 附件投递前的格式准备 (provide)
 /// - 请求见 `points_media.h` 的 `MediaPrepareRequest`; 只给路径, 不给附件字节
@@ -105,7 +105,7 @@ struct Codec<CountTokensValue> {
 ///
 /// - 同步快路径: TPS 计算 (`service.token.count`) 直连这里的 [estimateText],
 ///   插件实现不参与这条路径 (见设计文档 §8.1);
-/// - 功能埋点: `agentxx.agent.context.countTokens` 的核心实现调用同一份规则, 因此
+/// - 功能埋点: `agentxx.agent.context.count_tokens` 的核心实现调用同一份规则, 因此
 ///   "中间件旧函数" 与 "功能埋点取值" 结果必然一致。
 struct TokenEstimator {
     /// 每个 token 大约为多少个 ascii 字符

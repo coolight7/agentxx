@@ -52,14 +52,14 @@ inline constexpr std::string_view ToolStart = "agentxx.agent.notify.tool.start";
 inline constexpr std::string_view ToolEnd = "agentxx.agent.notify.tool.end";
 
 /// 取值型: token 估算 (入参 `{agentId, model, kind, text?}`, 实现行回答 `{tokens}`)
-inline constexpr std::string_view ContextCountTokens = "agentxx.agent.context.countTokens";
+inline constexpr std::string_view ContextCountTokens = "agentxx.agent.context.count_tokens";
 
 /// 取值型: 上下文压缩 (入参 `{agentId, sessionId, model, targetTokens}`,
 /// 实现行回答 `{summary, truncated?}`)
 inline constexpr std::string_view ContextSummarize = "agentxx.agent.context.summarize";
 
 /// 取值型: 工具输出摘要 (入参 `{agentId, tool, bytes, text}`, 实现行回答 `{summary}`)
-inline constexpr std::string_view ToolSummarizeOutput = "agentxx.agent.tool.summarizeOutput";
+inline constexpr std::string_view ToolSummarizeOutput = "agentxx.agent.tool.summarize_output";
 
 /// 取值型: 附件投递前的格式准备 (入参 `{agentId, sessionId, model, purpose, provider, accept, limits, attachment}`),
 /// 实现行回答 `{action:"use"}` / `{action:"replace", path|url, mime_type, size_bytes}` /

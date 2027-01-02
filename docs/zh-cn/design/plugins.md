@@ -3229,7 +3229,7 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 | 种类 | id | 怎么参与 |
 |---|---|---|
 | 通知型 | `agentxx.agent.notify.turn.start` / `.turn.end` / `.model.start` / `.model.run` / `.model.end` / `.tool.start` / `.tool.end` | 只声明广播频道 (没有实现面), 订阅即可; 载荷固定 `{agentId, sessionId, point}`, 订阅侧按 `agentId` 过滤其它 agent |
-| 取值型 | `agentxx.agent.context.countTokens` / `.context.summarize` / `.tool.summarizeOutput` / `.media.prepare` / `.media.detect` / `.interrupt` | 只声明能力 (没有频道), 登记一条实现行 (kit `providePoint`); 回调拿载荷 JSON, 返回值就是结果 (`pointAnswer` 包成 `{"value":…}`) |
+| 取值型 | `agentxx.agent.context.count_tokens` / `.context.summarize` / `.tool.summarize_output` / `.media.prepare` / `.media.detect` / `.interrupt` | 只声明能力 (没有频道), 登记一条实现行 (kit `providePoint`); 回调拿载荷 JSON, 返回值就是结果 (`pointAnswer` 包成 `{"value":…}`) |
 
 插件自己的取值点写 `plugin.<插件名>.*` (不限定插件名, 建议用自己的)。`declareAppPoints`
 只开各自那一侧: 取值点是一条能力 (`impls: many` + `merge: first`, 只开 `impl` 阶段),

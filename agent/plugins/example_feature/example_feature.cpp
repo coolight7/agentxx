@@ -4,7 +4,7 @@
 /// 1. **声明并实现自己的功能埋点** (`plugin.example_feature.beat`):
 ///    第一次 `providePoint` 就顺带声明了它 (`impls: many` + `merge: first` + 只开放
 ///    impl 阶段), 之后同 id 的其它实现行都排在一条链上;
-/// 2. **给主程序的功能埋点登记实现行** (`agentxx.agent.context.countTokens`):
+/// 2. **给主程序的功能埋点登记实现行** (`agentxx.agent.context.count_tokens`):
 ///    登记带本次挂载的作用域, 因此只对被挂载的这个 agent 生效; 移除后自动回落
 ///    到核心实现。
 ///

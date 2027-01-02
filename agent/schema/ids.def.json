@@ -24,7 +24,7 @@
     "value": [
       {
         "name": "ContextCountTokens",
-        "id": "agentxx.agent.context.countTokens",
+        "id": "agentxx.agent.context.count_tokens",
         "doc": ["取值型: token 估算 (入参 `{agentId, model, kind, text?}`, 实现行回答 `{tokens}`)"]
       },
       {
@@ -37,7 +37,7 @@
       },
       {
         "name": "ToolSummarizeOutput",
-        "id": "agentxx.agent.tool.summarizeOutput",
+        "id": "agentxx.agent.tool.summarize_output",
         "doc": ["取值型: 工具输出摘要 (入参 `{agentId, tool, bytes, text}`, 实现行回答 `{summary}`)"]
       },
       {

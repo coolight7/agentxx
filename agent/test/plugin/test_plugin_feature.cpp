@@ -63,7 +63,7 @@ struct Fixture {
     std::shared_ptr<agentxx::test::PluginThreadFixture> threads;
     std::shared_ptr<agentxx::agent::AgentContext>      ctx;
     std::shared_ptr<agentxx::plugin::PluginManager>    mgr;
-    /// 上下文核心点 (`agentxx.agent.context.countTokens` / `summarize`)
+    /// 上下文核心点 (`agentxx.agent.context.count_tokens` / `summarize`)
     agentxx::feature::ContextPoints points;
 };
 
@@ -149,7 +149,7 @@ struct TokenProbe {
     std::string error;
 };
 
-/// 取一次 `agentxx.agent.context.countTokens` (走真实点调用路径: 插件层 → 核心层)
+/// 取一次 `agentxx.agent.context.count_tokens` (走真实点调用路径: 插件层 → 核心层)
 asio::awaitable<TokenProbe> askTokens(Fixture& f, std::string_view text) {
     TokenProbe out;
     auto*      point = f.ctx->features->find(agentxx::feature::points::kContextCountTokens);

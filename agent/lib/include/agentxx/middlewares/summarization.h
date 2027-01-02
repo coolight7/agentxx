@@ -58,7 +58,7 @@ protected:
     const double tokensPerImage;
     const double extraTokensPerMessage;
 
-    /// token 估算规则 (功能埋点 `agentxx.agent.context.countTokens` 的核心实现与
+    /// token 估算规则 (功能埋点 `agentxx.agent.context.count_tokens` 的核心实现与
     /// 同步快路径共用同一份实例: 规则只写一次, 两个入口结果必然一致)
     std::shared_ptr<agentxx::feature::TokenEstimator> tokenEstimator;
 
@@ -101,7 +101,7 @@ public:
         bool                                      countThinking = false
     ) const;
 
-    /// 经功能埋点 `agentxx.agent.context.countTokens` 取 token 数 (预算计算用)
+    /// 经功能埋点 `agentxx.agent.context.count_tokens` 取 token 数 (预算计算用)
     /// - 插件 / FFI 主程序为该点登记的实现会在这里生效; 同步快路径
     ///   ([countTokensForUtf8Str] / [countTokens], 供 TPS 与内部裁剪使用)
     ///   仍只走核心实现, 插件实现不参与 (见 plan §8.1)
