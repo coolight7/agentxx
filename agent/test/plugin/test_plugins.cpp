@@ -1095,6 +1095,21 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 } else {
                     XX_TEST_EXPECT_TRUE(writeDecision.is_null());
                 }
+                // askPaths (`permission.ask_paths`): 与 checkPaths 同组; 没有权限中间件时
+                // 主程序不支持询问, 桥给 null (调用方按跳过检查处理)
+                XX_TEST_EXPECT_TRUE(j["askPathsKind"].is_string());
+                const std::string askKind = j["askPathsKind"].get<std::string>();
+                XX_TEST_EXPECT_TRUE(askKind == "null" || askKind == "array");
+                const auto askDecision = j["askPathDecision"];
+                if (askKind == "array") {
+                    XX_TEST_EXPECT_TRUE(askDecision.is_string());
+                    if (askDecision.is_string()) {
+                        const std::string d = askDecision.get<std::string>();
+                        XX_TEST_EXPECT_TRUE(d == "allow" || d == "deny");
+                    }
+                } else {
+                    XX_TEST_EXPECT_TRUE(askDecision.is_null());
+                }
                 // 能力行: 登记 → 调用 (值回来) → 自省 → 注销 → 再调用失败
                 XX_TEST_EXPECT_TRUE(j["provided"].is_boolean());
                 XX_TEST_EXPECT_TRUE(j["provided"].get<bool>());
@@ -1146,6 +1161,169 @@ asio::awaitable<TestResult> run_plugin_tests() {
         } catch (...) {
             ++g_plugin_failed;
             TEST_FAIL << "[plugins] section 16b2. threw an unknown exception" << std::endl;
+        }
+
+        // ---- 16b3. JS 路径权限询问 (askPaths → permission.ask_paths) ----
+        // 与 C++ kit 的 askPathPermissions 同语义: 未获批准的路径合并成一次询问,
+        // 应答覆盖整批; 已命中规则的路径直接给结论, 不弹卡片
+        try {
+            auto askTool = ctx->toolRegistry->find("js_ask_paths_probe");
+            XX_TEST_EXPECT_TRUE(askTool != nullptr);
+            if (askTool) {
+                struct JsAskIo : public agentxx::agent::SessionIO {
+                    bool        allow          = true;
+                    int         interruptCalls = 0;
+                    std::string lastArgJson;
+                    std::string lastValue;
+                    bool publish(agentxx::agent::WireMessage) override {
+                        return true;
+                    }
+                    asio::awaitable<utilxx_base::Json> requestInterrupt(
+                        std::string_view /*sessionId*/,
+                        std::string_view interruptNode,
+                        std::string_view interruptValue,
+                        std::string_view interruptArgJson
+                    ) override {
+                        ++interruptCalls;
+                        lastValue   = std::string{interruptValue};
+                        lastArgJson = std::string{interruptArgJson};
+                        if (interruptNode == "permission") {
+                            co_return agentxx::middleware::makeInterruptResult(
+                                utilxx_base::Json{
+                                    {"decision", allow ? "true" : "false"},
+                                    {"remember", false                    },
+                                    {"allowAll", false                    },
+                                }
+                            );
+                        }
+                        co_return agentxx::middleware::makeInterruptResult(
+                            utilxx_base::Json{{"allow", "true"}}
+                        );
+                    }
+                };
+
+                using Mw        = agentxx::middleware::PermissionMiddlewareHandle;
+                auto permission = std::make_shared<Mw>(ctx);
+                ctx->middlewareHandleContext->handles.push_back(permission);
+                permission->group().noRuleOperator
+                    = agentxx::middleware::PermissionOperator::INTERRUPT;
+                auto sessionBus = std::make_shared<agentxx::events::EventBus>(
+                    co_await asio::this_coro::executor
+                );
+                auto io = std::make_shared<JsAskIo>();
+                io->registerSessionBus(sessionBus);
+                auto askSession = ctx->getSession("js_ask_paths_e2e");
+                askSession->bus = sessionBus;
+
+                auto callJs = [&](const std::vector<std::string>& paths)
+                    -> asio::awaitable<utilxx_base::Json> {
+                    utilxx_base::Json arr = utilxx_base::Json::array();
+                    for (const auto& p : paths) {
+                        arr.push_back(p);
+                    }
+                    auto res = co_await askTool->execute_async(utilxx_base::Json{
+                        {"paths",         std::move(arr)   },
+                        {"scope",         "write"          },
+                        {"sessionId",     "js_ask_paths_e2e"},
+                        {"toolName",      "js_ask_paths_probe"},
+                        {"argumentsJson", R"({"probe":"js"})"},
+                    });
+                    XX_TEST_EXPECT_TRUE(res.status == agentxx::util::ToolStatus::Ok);
+                    co_return utilxx_base::Json::parse(res.text);
+                };
+
+                // 1. 允许: 两条未获批准路径合并成一次询问, 应答覆盖整批
+                auto j1 = co_await callJs({"/data/js_ask/a.txt", "/data/js_ask/b.txt"});
+                XX_TEST_EXPECT_EQ(io->interruptCalls, 1);
+                XX_TEST_EXPECT_FALSE(j1["isNull"].get<bool>());
+                XX_TEST_EXPECT_EQ(j1["decisions"].size(), size_t{2});
+                if (j1["decisions"].size() == 2) {
+                    XX_TEST_EXPECT_EQ(
+                        j1["decisions"][0].get<std::string>(),
+                        std::string{"allow"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        j1["decisions"][1].get<std::string>(),
+                        std::string{"allow"}
+                    );
+                }
+                // 询问参数: 分类按作用域生成, 工具名进卡片头行, 参数 JSON 随询问下发
+                {
+                    XX_TEST_EXPECT_EQ(io->lastValue, std::string{R"({"probe":"js"})"});
+                    auto argOpt = agentxx::middleware::InterruptHandleArg::fromJson(
+                        utilxx_base::Json::parse(io->lastArgJson)
+                    );
+                    XX_TEST_EXPECT_TRUE(argOpt.has_value());
+                    if (argOpt.has_value()) {
+                        XX_TEST_EXPECT_EQ(
+                            argOpt->arg.value("category", std::string{}),
+                            std::string{"filesystem_write"}
+                        );
+                        auto targets = utilxx_base::jsonGetStringArray(
+                            argOpt->arg,
+                            "targets"
+                        );
+                        XX_TEST_EXPECT_EQ(targets.size(), size_t{2});
+                        bool toolInHeader = false;
+                        for (const auto& seg : argOpt->ui.header.segments) {
+                            if (seg.text == "js_ask_paths_probe") {
+                                toolInHeader = true;
+                            }
+                        }
+                        XX_TEST_EXPECT_TRUE(toolInHeader);
+                    }
+                }
+                // 2. 拒绝: 整批记 deny, 仍然只问一次
+                io->allow = false;
+                auto j2   = co_await callJs({"/data/js_ask/c.txt", "/data/js_ask/d.txt"});
+                XX_TEST_EXPECT_EQ(io->interruptCalls, 2);
+                XX_TEST_EXPECT_FALSE(j2["isNull"].get<bool>());
+                XX_TEST_EXPECT_EQ(j2["decisions"].size(), size_t{2});
+                if (j2["decisions"].size() == 2) {
+                    XX_TEST_EXPECT_EQ(
+                        j2["decisions"][0].get<std::string>(),
+                        std::string{"deny"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        j2["decisions"][1].get<std::string>(),
+                        std::string{"deny"}
+                    );
+                }
+                // 3. 已命中规则的路径直接给结论, 不弹卡片
+                permission->setFilesystemPermission(
+                    "/data/js_ask/ok.txt",
+                    agentxx::middleware::PermissionOperator::ALLOW,
+                    Mw::FilesystemPermissionWRITE
+                );
+                permission->setFilesystemPermission(
+                    "/data/js_ask/no.txt",
+                    agentxx::middleware::PermissionOperator::DENY,
+                    Mw::FilesystemPermissionWRITE
+                );
+                auto j3 = co_await callJs({"/data/js_ask/ok.txt", "/data/js_ask/no.txt"});
+                XX_TEST_EXPECT_EQ(io->interruptCalls, 2);
+                XX_TEST_EXPECT_EQ(j3["decisions"].size(), size_t{2});
+                if (j3["decisions"].size() == 2) {
+                    XX_TEST_EXPECT_EQ(
+                        j3["decisions"][0].get<std::string>(),
+                        std::string{"allow"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        j3["decisions"][1].get<std::string>(),
+                        std::string{"deny"}
+                    );
+                }
+                // 4. 主程序未加载权限中间件: 询问不可用, 桥给 null (调用方跳过检查)
+                ctx->middlewareHandleContext->handles.pop_back();
+                auto j4 = co_await callJs({"/data/js_ask/e.txt"});
+                XX_TEST_EXPECT_TRUE(j4["isNull"].get<bool>());
+            }
+        } catch (const std::exception& e) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b3. threw: " << e.what() << std::endl;
+        } catch (...) {
+            ++g_plugin_failed;
+            TEST_FAIL << "[plugins] section 16b3. threw an unknown exception" << std::endl;
         }
 
         // ---- 16c. JS 网络 (agentxx.net): 连不上按业务失败返回, Promise 不 reject ----

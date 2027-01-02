@@ -2392,11 +2392,12 @@ private:
             def("addShareStore", B_ADD_SHARE_STORE, 2);
             def("getOwnResources", B_GET_OWN_RESOURCES, 0);
             def("getModelConfig", B_GET_MODEL_CONFIG, 0);
-            // 自身信息 / 配置文件路径 / 路径权限三态查询 (与 C++ 插件 SDK 同名)
+            // 自身信息 / 配置文件路径 / 路径权限查询与询问 (与 C++ 插件 SDK 同名)
             def("getOwnInfo", B_GET_OWN_INFO, 0);
             def("getPluginConfigPath", B_GET_CONFIG_PATH, 0);
             def("checkPaths", B_CHECK_PATHS, 3);
             def("filterPaths", B_FILTER_PATHS, 3);
+            def("askPaths", B_ASK_PATHS, 5);
             // 能力表: 登记实现行 (功能埋点实现行也是它) / 注销 / 自省 / 调用
             def("provideCapability", B_PROVIDE_CAPABILITY, 1);
             def("unprovideCapability", B_UNPROVIDE_CAPABILITY, 2);
