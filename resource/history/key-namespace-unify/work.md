@@ -8,7 +8,7 @@
 - [x] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
 - [x] 3.5 MCP 命名空间加 `agentxx.` 前缀（提交 `e904b4d2`）
 - [x] 3.6 内置 id 改 snake_case（提交 `b8f71dab`）
-- [ ] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`
+- [x] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`（提交 `4d6dfc15`）
 - [ ] 3.8 放松插件 id 归属检查
 - [ ] 3.9 文档、注释、示例
 - [ ] 3.10 生成物、构建与测试
@@ -177,6 +177,22 @@
 `observability`(119)、`event_bridge`(267)、`summarization`(490)、`agent_host`(412) 全过。
 `plugins` 报第 38 段并发用例（`example_caller` 1000 并发，5s 窗口）不完：当时 CPU 87%、内存 75%：
 跑到 1 或 68/1000；同一台机器上曾完整通过 764/764，该段与本次改动无关。
+
+## 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`（已完成）
+
+改了这些位置：
+
+- `agentxx_mediaxx.cpp`：6 个工具名常量加 `agentxx_` 前缀；文件头注释与描述文本里提到的
+  上游工具名一并改
+- `mediaxx_library.h`（FftoolsStatus 注释）、`mediaxx_worker.h`（任务类别注释）里的工具名
+- 文档：`docs/zh-cn/design/plugins.md` §13.3 的 6 条工具与限制一条；`docs/en/design/plugins.md`
+  插件表里的工具名
+
+没改的（有意保留）：`mediaxx_library.cpp` 的 `take("mediaxx_*", ...)` 是 libmediaxx 的导出符号，
+`mediaxx_ops.h:29`、`mediaxx_worker.h:29/162` 与文档里“调 `mediaxx_*`”指的是库函数，
+不是工具名。
+
+验证：`build_plugins.ps1 agentxx_mediaxx` 重编通过（30s）；`client_plugins`(1437) 全过。
 
 ## 遗留事项
 
