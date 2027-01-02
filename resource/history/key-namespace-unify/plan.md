@@ -193,10 +193,15 @@ libmediaxx 自己的 C 函数也叫 `mediaxx_*`，改的只是工具名常量与
    `agentxx.skill`（原 `skill`）
 3. `code_agent.cpp:59`：`agentxx.git_worktree`；`summarization.cpp:533`：`agentxx.summarization`
 4. 插件注入的键：`planning` → `plugin.planning`、`codegraph` → `plugin.codegraph`、
-   `llm_uncensored` → `plugin.llm_uncensored`
-5. 写入入口加前缀检查（防写错）：`plugin_mount_prompt.cpp` 的 `writePromptKey()` 与
-   `plugin_manager_runtime_config.cpp` 的 `applyPrompt()`，键不是 `plugin.` 开头就拒绝并写原因；
-   `agentxx.` 的内置段不允许插件改
+   `llm_uncensored` → `plugin.llm_uncensored`（`args.key` 只写前缀后面的名字）、
+   chatbot 的 `chatbot-input-guide` / `chatbot-silence` → `plugin.chatbot_input_guide` /
+   `plugin.chatbot_silence`
+5. 写入入口加前缀检查（防写错）：`prompt.h` 新增 `kBuiltinSectionPrefix` / `kPluginSectionPrefix`
+   与 `isPluginSectionKey()`；`plugin_mount_prompt.cpp` 的 `setPromptJson()` 在登记贡献前检查
+   `appendSystemPrompts` 的键，不是 `plugin.` 开头返回 `AGENTXX_RESULT_ERROR_ARG` 并记日志；
+   `plugin_manager_runtime_config.cpp` 的 `applyPrompt()` 检查 `prompt.append` 的键，不是
+   `plugin.` 开头写 `err` 让根创建失败；`agentxx.` 的内置段不允许插件改
+   （已确认按拒绝处理：检查不过就拒绝，不跳过）
 6. 测试：`test_agent.cpp:1754`、`:1906-1966`（顺序断言 `core-behavior,core-runtime,core-workdir` 要改）、
    `test_summarization.cpp:151`、`test_training.cpp:144-178`、`test_plugins.cpp:4495-4550`、
    `test_llm_uncensored.cpp`、`test_plugin_cleanup.cpp`、`test_plugin_runtime.cpp:1896-1924`、
