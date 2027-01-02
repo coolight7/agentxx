@@ -37,7 +37,7 @@
 - **广播**：会话状态、上下文统计、权限状态、模型清单、待处理中断、工作目录变化、agent 类型清单、资源清单、主程序信息、语言、压缩起止、会话起止、模型切换。
 - **功能埋点**：压缩前清理、标题生成、工具参数修正、模型请求改写、诊断包插件段。
 
-本轮的前提是**不保留旧版本与旧插件的兼容**（agentxx 此前已有破坏性重构未发布）：接口表可以按需要重排成员并重置四件套，两张带数字后缀的 IID 改回不带后缀的名字；`worktree.enable` 与 `subagent.enable` 两个配置键删除，默认配置样例直接写拆出去的插件条目。细节见 5.0。
+本轮的前提是**不保留旧版本与旧插件的兼容**（agentxx 此前已有破坏性重构未发布）：接口表可以按需要重排成员并重置四件套，两张带数字后缀的 IID 改回不带后缀的名字；`worktree.enable` 与 `subagent.enable` 两个配置键删除，默认配置样例直接写拆出去的插件条目；跨边界的参数与结果统一成载荷结构体 `PluginxxPayloadView`（`meta` + `data[]`，见 5.9）。细节见 5.0。
 
 ## 1. 判定标准
 
@@ -384,12 +384,13 @@
 
 ### 5.0 本轮前提：不保留旧版本与旧插件兼容
 
-agentxx 此前已有破坏性重构未发布，所以这一轮不保留旧表布局与旧插件的兼容，按下面四条做：
+agentxx 此前已有破坏性重构未发布，所以这一轮不保留旧表布局与旧插件的兼容，按下面五条做：
 
 1. **接口表可以按需要改布局**：新成员加在表尾或合适的位置，`VERSION` 与 `MIN_VERSION` 重置为 1，`BASELINE_SIZE` 写 `sizeof(表)`；读取方不再用 `interfaceHas` 判断新成员。后续正式发布后再按 `plugins.md` §17 的只追加规则走；§17 补一句"未发布版本内允许重置 IID 与四件套"。
 2. **两张带数字后缀的 IID 改回不带后缀的名字**：`agentxx_agent_session3` → `agentxx_agent_session`，`agentxx_agent_runtime2` → `agentxx_agent_runtime`。改动点：`plugin_api.h` 的两个 `AGENTXX_TABLE_ID` 宏与注释、`plugin_interface_meta.h`、`plugin_manager_vtable.cpp`、`plugin_vtable_runtime.cpp`、`agent_plugin_kit.h`、测试（`test_plugin_agent_runtime.cpp`、`test_plugin_host_mount.cpp`、`test_plugin_sdk.cpp`、`test_boundaries.cpp`）与文档（`plugins.md`、`events.md` 与英文对应章节）。`boundaries` 从宏解析表名，表数量不变（agent 侧 20 张、client 侧 17 张）。
 3. **删除两个配置键**：`worktree.enable` 与 `subagent.enable`。涉及 `config_loader.cpp` 的 `isKnownTopLevelKey`、`agent/lib/include/agentxx/agent/config.h`（`enableWorktree` / `enableSubagent`）、`config_map.h`（`kWorktreeEnable` / `kSubagentEnable`）、`config_loader_sections.cpp`、客户端 `config_loader.h`（`worktreeEnable` / `enableSubagent`）与 `main.cpp` 的赋值、`assembly_snapshot.cpp` 的 `features[...]`、`plugin_manager_runtime_config.cpp` 里 `mount_root` 配置的 `enableSubagent` 字段、`middlewares/subagent_manager.cpp`、`config-keys.md` 与 `configuration.md`，以及相关测试（`test_config_keys.cpp`、`test_config_loader.cpp`、`test_assembly_snapshot.cpp`、`test_plugin_agent_runtime.cpp`、`test_plugin_example_*`）。旧 yaml 里残留的这两个键走现有的"未知顶层键，忽略并警告"路径，不写专门的迁移提示。
 4. **默认配置样例直接写插件条目**：`resource/release-src/agentxx-config.yaml` 的 `plugins.list`（已含文件系统、命令、系统、网络搜索、规划）追加拆出去的插件，根目录开发用的 `agentxx-config.yaml` 同步。
+5. **跨边界的参数与结果统一成载荷结构体**：原来那一段字符串（约定 JSON）换成 `PluginxxPayloadView`（`meta` 一段 + `data[]` 多段原始字节）；工具结果的两段上报并进同一个结构体，`tool_result_frame.h` 那套两段帧去掉；集中一次改完，不保留旧形态。细节见 5.9。
 
 广播与接口表的取舍见 5.7：一份当前值且要通知变化的改走广播，按会话分开、带参数或大载荷的读取仍走接口表。
 
@@ -413,7 +414,7 @@ I1 ~ I16 是第 2.4 节缺口对应的编号，实施计划按编号引用。其
 
 **I3 提示词段落来源**（`agentxx_agent_prompt`；文档 §8.2 的"第二期留位"）
 
-- 成员（定稿，表回调）：`register_prompt_source(agent, spec_json)` / `unregister_prompt_source(agent, key)` / `request_prompt_refresh(agent, session_id, reason)`；`spec_json` = `{key, order, slot: stable|dynamic, per_session, refresh_on_compaction, timeout_ms}`，另加一个文本生成回调（与工具注册同构：宿主给 `notify`，插件异步交回文本，支持 `nullopt` / 空串 / 失败三态）。
+- 成员（定稿，表回调）：`register_prompt_source(agent, spec_json)` / `unregister_prompt_source(agent, key)` / `request_prompt_refresh(agent, session_id, reason)`；`spec_json` = `{key, order, slot: stable|dynamic, per_session, refresh_on_compaction, timeout_ms}`，另加一个文本生成回调（与工具注册同构：宿主给 notify，插件异步交回载荷结构体，`data[0]` 是段落文本、`meta` 是段落属性；没有意见 = 空 `data`，失败 = `FAILED`，见 5.9）。
 - 行为：沿用 `PromptSourceRegistry` 的三条约定（不监听文件、不轮询、唯一刷新入口在 model call 开始）；归属按挂载记录，禁用 / 卸载自动撤销；刷新失败保留旧文本并计数；`per_session` 的文本随 `dropSession` 释放。回调在插件执行线程跑，`ensureFresh` 在 io 线程用协程等完成通知，不阻塞 io 线程。
 - 服务：S2、S3；以后任何需要往 system 消息加按会话段的插件都靠它。
 - 原方案 B（取值点 `agentxx.agent.prompt.section`）不做，5.2 与 5.4 里已删掉。
@@ -439,7 +440,7 @@ I1 ~ I16 是第 2.4 节缺口对应的编号，实施计划按编号引用。其
 
 **I7 流式 HTTP**（`agentxx_plugin_net`，op 与事件扩展，不是表成员）
 
-- 操作：`http.stream`（或 `http.fetch` 增加 `stream: true`），完成前在 `plugin.<插件 id>.net` 频道推 `http.chunk`（`requestId` + 文本 / base64）与 `http.end`（状态、headers、`ok`）；`netCancel` 可中断。
+- 操作：`http.stream`（或 `http.fetch` 增加 `stream: true`），完成前在 `plugin.<插件 id>.net` 频道推 `http.chunk`（`meta` 带 `requestId`，块内容放 `data[0]`，见 5.9）与 `http.end`（`meta` 带状态、headers、`ok`）；`netCancel` 可中断。
 - 服务：S8（MCP 旧版 SSE 传输）、S12 的 MCP 桥插件（如果以后做）、任何要读 LLM 流式响应的插件。
 - 说明：这是 `plugin_net` 的行为扩展，与接口表版本无关；需要同时在 `utilxx::NetHub` 上加流式入队能力。
 
@@ -617,6 +618,58 @@ I1 ~ I16 是第 2.4 节缺口对应的编号，实施计划按编号引用。其
 
 所以"插件注册能力实现"与"插件声明自定义能力"各只有一条通用接口，不为每类能力新开接口表；只有业务接口是"一类业务一张表"（tools / control / permission / session / model / prompt / resources / graph / type / mount / runtime）。也正因如此，本轮新增的读值优先看广播（5.7），需要扩展位时才用能力。
 
+### 5.9 跨边界载荷结构体（`PluginxxPayloadView`：`meta` + `data[]`）
+
+**现状**：跨边界的调用参数、结果、事件载荷与完成回调都用一段 `PluginxxStringView`（`abi.h` 的 `PluginxxOperatorNotify.done(host_ud, status, payload)` 与 `PluginxxOperatorCallback(ud, status, payload)`；能力表的 `args_json`、广播表的 `payload_json`、自省成员的结果都是这一种），业务上约定这段字符串是 JSON。二进制只能 base64（`bodyBase64`、`dataBase64`）；工具结果为此单独开了两段（`AgentxxPluginToolNotify.done(status, result, payload)`），只有一段可用处再靠 `tool_result_frame.h` 拼两段帧。
+
+**决定（2027-01-02，用户已确认）**：把这一段统一换成载荷结构体，`meta` 一段 + `data[]` 多段原始字节；集中一次改完（不保留旧形态，不做渐进），工具结果一起并进来。
+
+结构定义（`pluginxx/api/abi.h`；沿用 `#pragma pack(push, 8)`，带 `struct_size`）：
+
+```c
+/// 一段附带名字的原始字节（借用视图，只在本次调用 / 回调期间有效）
+typedef struct PluginxxDataView {
+    PluginxxStringView name;  /* 可空；空 = 按下标约定 */
+    PluginxxStringView bytes; /* 任意字节，不要求 UTF-8，不以 \0 结尾 */
+} PluginxxDataView;
+
+/// 跨边界载荷（借用视图）
+typedef struct PluginxxPayloadView {
+    uint32_t                  struct_size; /* sizeof(PluginxxPayloadView) */
+    const PluginxxStringView* meta;        /* 可空 = 没有 meta */
+    const PluginxxDataView*   data;
+    uint32_t                  data_count;
+} PluginxxPayloadView;
+```
+
+规则：
+
+1. **全是借用视图**：入参与回调里的载荷只在本次调用 / 回调期间有效，要留就自己拷贝；只有出参 `error_out` 保持 `PluginxxString`（宿主堆分配、显式释放）。
+2. **`meta` 不限定格式，也不限大小**：格式由各接口自己约定（今天大多数是 JSON，因为能力链与若干表按 JSON 解析）；"简短信息放 `meta`、大块数据放 `data`"只是写接口时的建议，不是框架校验。
+3. **`data` 每项带 `name`，不加 media type 字段**：类型信息放 `meta` 或由接口约定（`name` 可带扩展名）；同一次载荷里 `name` 唯一，顺序有意义；下标约定只在 `name` 为空时用。
+4. **错误路径不变**：`error_out` 与 `FAILED` 的文本是单段文本，不套载荷结构体。
+5. **能力链只合并 `meta`**：`meta` 仍按 JSON 的 `patch` / `disable` / `cancel` / `stop` / `drop` 合并（before 行改的是 `meta` 里的入参）；`data` 默认由 impl 行给出、原样传给调用方；after 行不能按 `name` 合并 `data`，要么不给、要么整段替换。
+6. **广播不做频道限制**：`cache: latest` 与 `cache: none` 的频道都能带 `data`；框架不替调用方判断"值不值得缓存"。
+7. **不设框架级大小限制**：各接口在文档里写建议值即可。
+8. **声明 / 登记类参数保持原样**：`decl_json`、`spec_json`、`config_json` 一类是固定字段的登记信息，不是调用数据，仍是 JSON 文本或 C 结构。
+
+改造点：
+
+| 位置 | 改什么 |
+|---|---|
+| `pluginxx/api/abi.h` | 新增 `PluginxxDataView` / `PluginxxPayloadView`；`PluginxxOperatorNotify.done` 与 `PluginxxOperatorCallback` 的 `payload` 改 `const PluginxxPayloadView*`；`PluginxxCapabilityStartFunction` 的 `args_json` 改 `const PluginxxPayloadView* args` |
+| `pluginxx/api/tables.h` | 通用表逐表改：`capabilities`（`invoke_capability` 入参与完成回调、`capability_info` / `list_capabilities` 的结果）、`broadcasts`（`publish_broadcast`、`subscribe_broadcast(_ex)` 的 handler、`read_broadcast`、`end_broadcast` 的 reason）、`scheduler` / `tasks` / `config` / `log` 等带完成回调的成员；`error_out` 不变 |
+| `pluginxx/api/net.h` | `call` 的入参与完成回调结果、广播事件；去掉 `bodyBase64` / `dataBase64`，二进制走 `data[]`；`http.fetch` 的 `responseType` 保留（选文本还是字节） |
+| `pluginxx/host/host_core.h` | 能力链（`onRowDone` / `mergeJsonPatch` / after 行的 `{args,result}` 包装）改用载荷结构体：只解析与合并 `meta`，`data` 原样传 |
+| `pluginxx/host/broadcast_registry.h` | 频道当前值缓存与投递改成载荷结构体的一份拷贝（含 `data`） |
+| `agentxx/plugin/api/plugin_api.h` | 工具：`AgentxxPluginToolNotify` / `AgentxxPluginToolCallback` 并进载荷结构体（`meta` = 元数据 JSON 如 `{"attachments":[…]}`，`data[0]` = 正文原文）；删 `done_text` / `done_frame`；`AgentxxPluginToolInvoke.args_json` 与其它业务表的 `args_json` / `payload_json` 形参逐表改 |
+| `agentxx/plugin/tool_result_frame.h` | 删除（两段帧不再需要） |
+| `agentxx/plugin/api/agent_plugin_kit.h`、`client_plugin_kit.h`、`pluginxx/kit/kit.h` | 适配层给出 C++ 形态（`meta` 串 + data 视图数组）；`capabilityAsync`、`providePointAsync`、`pointAnswer`、`toolBodyResultTo`、`NetRequest.bodyBase64` 跟着改 |
+| 20 张 agent 表 + 17 张 client 表 | 逐表把调用载荷换成结构体；表数量与四件套不变（见 5.0） |
+| 测试与文档 | `plugin_sdk`、`plugin_broadcast`、`plugin_net`、`plugin_agent_runtime`、`plugin_example_*`、`boundaries`；`docs/zh-cn/design/plugins.md` §8.0 操作约定、§8 各表说明、§22 网络表与 `docs/en` 对应章节 |
+
+顺序：这一步放在第 0 步的最前面（plan 的 0.0），后面新加的 I1 / I2 / I3 / I4 成员直接用新结构体，不写两遍。
+
 ## 6. 不拆或暂缓的结论汇总
 
 | 候选 | 结论 | 一句话理由 |
@@ -633,7 +686,7 @@ I1 ~ I16 是第 2.4 节缺口对应的编号，实施计划按编号引用。其
 
 ## 7. 实施顺序建议（摘要，详细步骤见 plan.md）
 
-1. **第 0 步：接口地基**——先做三件前置（5.0）：两张 IID 改回不带后缀（`agentxx_agent_session`、`agentxx_agent_runtime`）并重置四件套、删除 `worktree.enable` 与 `subagent.enable` 两个配置键、把 5.3 的 B1 ~ B13 广播加进 `ids.def.json`。然后是 I1 写工作目录、I2 会话隔离、I3 提示词段落来源（表回调）、I4 工具摘要句柄，外加 I9 会话 meta。这一步只加接口与测试，不改现有行为。
+1. **第 0 步：接口地基**——先做四件前置（5.0）：跨边界载荷统一成 `PluginxxPayloadView`（5.9）、两张 IID 改回不带后缀（`agentxx_agent_session`、`agentxx_agent_runtime`）并重置四件套、删除 `worktree.enable` 与 `subagent.enable` 两个配置键、把 5.3 的 B1 ~ B13 广播加进 `ids.def.json`。然后是 I1 写工作目录、I2 会话隔离、I3 提示词段落来源（表回调）、I4 工具摘要句柄，外加 I9 会话 meta。这一步只加接口与测试，不改现有行为。
 2. **第 1 步：拆 S1 worktree、S2 技能、S3 记忆**——三块合计约 2200 行离开核心；worktree 拆完后 lib 只剩 MCP 客户端一处 `Boost::process`；默认配置样例加上这几个插件。
 3. **第 2 步：网络与工具扩展**——I7 流式 HTTP、I5 更新工具定义、I8 组件信息、I12 全部工具调用。
 4. **第 3 步：拆 S8 MCP 客户端、S9 MCP 服务端（顺带给出入口）、S10 A2A 服务端**——lib 去掉 `Boost::process` 依赖，协议相关内容全部跟插件走。
