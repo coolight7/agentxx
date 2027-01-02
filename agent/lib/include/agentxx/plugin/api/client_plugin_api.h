@@ -96,8 +96,9 @@ extern "C" {
 /// 改成 notify 形态 —— 本代的 client 侧表布局全部变化, **旧插件必须重编**;
 /// v9 = 入口协议与命名换代: `get_info` 改成"框架给结构体、插件填写", `create` 与
 /// `start` 合并成一个异步 `create` (返回 `void`, 上下文走出参, 可重入), `destroy`
-/// 也改成异步; 入口符号与表 IID 改下划线 (`agentxx_client_plugin_*` /
-/// `agentxx_client_*`), 元信息结构统一用 `PluginxxInfo` (删 `AgentxxClientPluginInfo`)
+/// 也改成异步; 入口符号改下划线 (`agentxx_client_plugin_*`), 元信息结构统一用
+/// `PluginxxInfo` (删 `AgentxxClientPluginInfo`); 此后表 IID 统一改为点分并由主程序定义
+/// (`agentxx.client.*`, 见 `agentxx_shared_table_ids.h` 与本头)
 #define AGENTXX_CLIENT_PLUGIN_API_VERSION 9
 
 /// 本 SDK 要求的**最低主程序版本**: 导出宏把它填进 `PluginxxInfo.min_api_version`,

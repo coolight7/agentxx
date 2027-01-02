@@ -96,8 +96,8 @@ extern "C" {
 #define AGENTXX_AGENT_PLUGIN_SYMBOL_MOUNT   "agentxx_agent_plugin_mount"
 #define AGENTXX_AGENT_PLUGIN_SYMBOL_UNMOUNT "agentxx_agent_plugin_unmount"
 
-/// agent 业务表 IID 定义在 `agentxx/plugin/api/agentxx_table_ids.h` 与下面的
-/// `AGENTXX_PLUGIN_INTERFACE_AGENT_*` 宏里; 表 IID 不再由插件框架拼出。
+/// 通用表 IID 定义在 `agentxx/plugin/api/agentxx_table_ids.h`; agent 业务表 IID 定义在
+/// 下面的 `AGENTXX_PLUGIN_INTERFACE_AGENT_*` 宏里, 一律用点分字符串, 不再由插件框架拼出。
 
 /// 本 SDK 要求的**最低主程序版本**: 导出宏把它填进 `PluginxxInfo.min_api_version`,
 /// 加载时校验 `min_api_version <= 主程序支持的版本` (见 pluginxx/api/entry.h)。

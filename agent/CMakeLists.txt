@@ -707,13 +707,14 @@ if (NOT(CMAKE_CXX_FLAGS MATCHES "-DPLUGINXX_API_VERSION=${AGENTXX_PLUGIN_API_VER
   unset(_agentxx_sep)
 endif()
 
-# 插件应用名: 通用表 IID 与官方标识的前缀 (`<应用名>.log` / `<应用名>.capabilities`)。
+# 插件应用名: 官方标识前缀的默认值 (`PLUGINXX_APP_ID` 与 `appIdPrefix()`), 表 IID 由主程序
+# 的头文件定义 (点分: agentxx.log / agentxx.agent.tools / agentxx.client.ui), 不再经它拼出。
+# - 各端管理器构造时还会调用 `setOfficialPrefix` 设自己的前缀 (`agentxx.agent.` / `agentxx.client.`);
 # - cxx_pluginxx 的默认值是 `pluginxx` (库自己就是应用), 主程序必须覆盖;
 # - 插件源码只包含框架头、不链接框架目标 (构建定义传不到), 因此同 API 代次一样经
 #   全局 FLAGS 下发, 另外给 cxx_pluginxx 自己的嵌套构建传一份;
-# - agent/plugins/CMakeLists.txt 会检查这个值, 不一致直接报错 (两端编译名不同就等于
-#   插件按错前缀查不到表)。
-set(AGENTXX_PLUGIN_APP_NAME "agentxx" CACHE STRING "插件应用名 (通用表 IID 与官方标识前缀)")
+# - agent/plugins/CMakeLists.txt 会检查这个值, 不一致直接报错。
+set(AGENTXX_PLUGIN_APP_NAME "agentxx" CACHE STRING "插件应用名 (官方标识前缀默认值)")
 # 每次都先剔旧值再追加: 配置缓存不会自动过期, 旧值 (尤其是漏引号的写法) 会一直留在
 # CMAKE_*_FLAGS 里, 表现为 `PLUGINXX_APP_ID` 拼出一个裸标识符 (编译报“未声明的标识符”)
 foreach(_agentxx_flags_var CMAKE_C_FLAGS CMAKE_CXX_FLAGS)
