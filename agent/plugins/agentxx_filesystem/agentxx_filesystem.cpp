@@ -59,7 +59,7 @@ constexpr std::string_view kDepictEdit
     = R"_(Perform exact string replacement in a text file (e.g. *.txt, *.md, *.cpp, *.h).
 Use this for surgical edits without rewriting the entire file.
 One call can change several places of the same file: pass them as `edits` (applied in order), or a single replacement as `old_str`/`new_str`.
-Note! This tool will replace all `\r\n` to `\n` when find `old_str` and replace.)_";
+Note: the whole file is written back as UTF-8 with LF line endings, so a CRLF file or a file in another encoding (for example GBK) is converted when the edit is saved.)_";
 constexpr std::string_view kDepictGlob = "Find files and directories matching glob patterns.";
 constexpr std::string_view kDepictGrep
     = R"_(Search file contents using literal text and/or regular expression patterns (when both are given, the result is the union). Supports glob-based file filtering.
