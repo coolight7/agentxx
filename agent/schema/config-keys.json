@@ -427,7 +427,7 @@
     {
       "path": "mcp.list[].namespace",
       "owner": "server",
-      "type": "string (必填; 命名空间; 不以 agentxx. 开头时自动补上, agentxx.protect.* 拒绝)",
+      "type": "string (必填; 命名空间)",
       "default": "无 (缺 namespace/url 的条目被跳过)",
       "sample": "mcp:\n  list:\n    - namespace: \"tools\"\n      url: \"http://127.0.0.1:9/sse\""
     },

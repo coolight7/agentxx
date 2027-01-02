@@ -377,14 +377,14 @@ void test_mcp_parse_basic() {
       timeout: 30
 )");
     XX_TEST_EXPECT_EQ(cfg.mcp.list.size(), size_t{2});
-    auto it = cfg.mcp.list.find("agentxx.fs");
+    auto it = cfg.mcp.list.find("fs");
     XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
     if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.url, std::string("http://127.0.0.1:8000/mcp"));
         // 未配置 timeout: 默认 120 秒
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 120 * 1000);
     }
-    it = cfg.mcp.list.find("agentxx.git");
+    it = cfg.mcp.list.find("git");
     XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
     if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.url, std::string("http://127.0.0.1:8001/mcp"));
@@ -400,7 +400,7 @@ void test_mcp_timeout_zero_unlimited() {
       url: "http://127.0.0.1:8000/mcp"
       timeout: 0
 )");
-    auto it  = cfg.mcp.list.find("agentxx.fs");
+    auto it  = cfg.mcp.list.find("fs");
     XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
     if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 0);
@@ -415,7 +415,7 @@ void test_mcp_timeout_invalid_fallback() {
       url: "http://127.0.0.1:8000/mcp"
       timeout: abc
 )");
-    auto it  = cfg.mcp.list.find("agentxx.fs");
+    auto it  = cfg.mcp.list.find("fs");
     XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
     if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 120 * 1000);
@@ -432,7 +432,7 @@ void test_mcp_missing_fields_skipped() {
     - namespace: no-url
 )");
     XX_TEST_EXPECT_EQ(cfg.mcp.list.size(), size_t{1});
-    XX_TEST_EXPECT_TRUE(cfg.mcp.list.contains("agentxx.ok"));
+    XX_TEST_EXPECT_TRUE(cfg.mcp.list.contains("ok"));
 }
 
 void test_mcp_env_expand() {
@@ -463,7 +463,7 @@ void test_mcp_env_expand() {
     std::error_code ec;
     fs::remove(path, ec);
 
-    auto it = cfg.mcp.list.find("agentxx.fs");
+    auto it = cfg.mcp.list.find("fs");
     XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
     if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.url, std::string("http://127.0.0.1:9000/mcp"));
@@ -1662,13 +1662,13 @@ plugin:
 
     // mcp 按 namespace 归并: url 覆盖, 未配置的 timeout 保留 base 值
     XX_TEST_EXPECT_EQ(cfg.mcp.list.size(), size_t{2});
-    auto ns1 = cfg.mcp.list.find("agentxx.ns1");
+    auto ns1 = cfg.mcp.list.find("ns1");
     XX_TEST_EXPECT_TRUE(ns1 != cfg.mcp.list.end());
     if (ns1 != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(ns1->second.url, std::string("http://overlay/mcp"));
         XX_TEST_EXPECT_EQ(ns1->second.toolTimeout.count(), 30 * 1000);
     }
-    auto ns2 = cfg.mcp.list.find("agentxx.ns2");
+    auto ns2 = cfg.mcp.list.find("ns2");
     XX_TEST_EXPECT_TRUE(ns2 != cfg.mcp.list.end());
     if (ns2 != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(ns2->second.url, std::string("http://base2/mcp"));

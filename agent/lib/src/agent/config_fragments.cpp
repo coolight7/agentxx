@@ -1,6 +1,4 @@
 #include "agentxx/agent/config_fragments.h"
-#include "agentxx/event/naming.h"
-#include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include "fmt/format.h"
 #include <utility>
@@ -86,32 +84,6 @@ bool applyPluginMountJson(
     return true;
 }
 
-std::string normalizeMcpNamespace(std::string_view raw, std::string* err) {
-    auto fail = [&](std::string msg) {
-        if (err) {
-            *err = std::move(msg);
-        }
-        return std::string{};
-    };
-    if (raw.empty()) {
-        return fail("mcp namespace is empty");
-    }
-    std::string full
-        = raw.starts_with(events::naming::kBuiltinRoot)
-              ? std::string{raw}
-              : std::string{events::naming::kBuiltinRoot} + std::string{raw};
-    if (full.size() == events::naming::kBuiltinRoot.size()) {
-        return fail("mcp namespace needs a name after `agentxx.`");
-    }
-    // 保留段下的名字不许外部使用; 末尾只写 `agentxx.protect.` 也一并拒绝
-    if (full.starts_with(events::naming::kProtectRoot)) {
-        return fail(
-            fmt::format("mcp namespace `{}` is inside the reserved `agentxx.protect.*` segment", full)
-        );
-    }
-    return full;
-}
-
 bool parseMcpServerEntry(std::string_view raw, std::string& ns, McpServerConfig& server) {
     ns.clear();
     server = McpServerConfig{};
@@ -138,12 +110,6 @@ bool parseMcpServerEntry(std::string_view raw, std::string& ns, McpServerConfig&
         }
     }
     if (ns.empty() || url.empty()) {
-        return false;
-    }
-    std::string nsErr;
-    ns = normalizeMcpNamespace(ns, &nsErr);
-    if (ns.empty()) {
-        XX_LOGW("[Config] mcp entry `{}` ignored: {}", std::string{raw}, nsErr);
         return false;
     }
     server.url = std::move(url);

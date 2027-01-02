@@ -473,9 +473,8 @@ mcp:
         XX_TEST_EXPECT_TRUE(snap.skillDirs.empty() && snap.memoryFiles.empty());
 
         agentxx::agent::McpServerConfig mc;
-        mc.url = "https://yaml.example";
-        // 主配置里的命名空间已规范化过 (`agentxx.<名字>`), 冲突判断用全名
-        ctx->agentConfig->mcpServerUrls["agentxx.yaml_ns"] = mc;
+        mc.url                                     = "https://yaml.example";
+        ctx->agentConfig->mcpServerUrls["yaml_ns"] = mc;
         XX_TEST_EXPECT_FALSE(applier->addMcpServer("p_conflict", "yaml_ns", mc, err));
 
         // 还原主配置 (后续测试依赖空配置)
@@ -638,8 +637,8 @@ mcp:
 
         // ---- 主配置命名空间冲突 → 拒绝 (冻结亦拒绝) ----
         agentxx::agent::McpServerConfig ycfg;
-        ycfg.url                                            = "https://yaml.example";
-        ctx->agentConfig->mcpServerUrls["agentxx.yaml_ns2"] = ycfg;
+        ycfg.url                                    = "https://yaml.example";
+        ctx->agentConfig->mcpServerUrls["yaml_ns2"] = ycfg;
         const char* specConflict   = R"({"namespace":"yaml_ns2","url":"https://z"})";
         auto        specConflictSv = agentxx::plugin::PluginStringView::fromCstr(specConflict);
         rc = res3
@@ -679,7 +678,7 @@ mcp:
                              });
         XX_TEST_EXPECT_FALSE(rc);
         auto snapAfter = applier->ownedBy(ownerName);
-        XX_TEST_EXPECT_FALSE(contains(snapAfter.mcpNamespaces, "agentxx.t_mcp"));
+        XX_TEST_EXPECT_FALSE(contains(snapAfter.mcpNamespaces, "t_mcp"));
 
         co_await ctx->pluginManager->unloadAsync(ownerName);
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find(ownerName) == nullptr);
@@ -726,7 +725,7 @@ mcp:
         auto snap = applier->ownedBy(ownerName);
         XX_TEST_EXPECT_TRUE(contains(snap.skillDirs, absSkill));
         XX_TEST_EXPECT_TRUE(contains(snap.memoryFiles, absMem));
-        XX_TEST_EXPECT_TRUE(contains(snap.mcpNamespaces, "agentxx.t_decl"));
+        XX_TEST_EXPECT_TRUE(contains(snap.mcpNamespaces, "t_decl"));
         XX_TEST_EXPECT_TRUE(contains(skillMw->skillDirPathList(), absSkill));
         XX_TEST_EXPECT_TRUE(contains(memMw->memoryFilePathList(), absMem));
         XX_TEST_EXPECT_TRUE(contains(ctx->appendComponentInfo.skills, absSkill));

@@ -796,8 +796,7 @@ model:
 
 mcp:
   list:
-    - namespace: "agentxx.my_mcp"    # Namespace is always written as agentxx.<name>: the prefix is
-                                       # added when missing; agentxx.protect.* is rejected (entry skipped)
+    - namespace: "my_mcp"
       url: "http://localhost:3000/mcp"
       timeout: 120                     # Whole tool-call timeout in seconds (0=unlimited, default 120);
                                        # internal fixed timeouts: single request 60s / initialization 10s

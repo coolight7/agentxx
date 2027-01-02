@@ -82,7 +82,7 @@
 | `plugin.mount.list[]` | 服务端 | string (policy=listed 时挂的插件名) | 空 |
 | `plugin.mount.plugins[]` | 服务端 | list<{name, args}> (挂载策略映射写法里的插件条目) | 空 |
 | `plugin.thread_pool_workers` | 服务端 | int (>0) | 3 |
-| `mcp.list[].namespace` | 服务端 | string (必填; 命名空间; 不以 agentxx. 开头时自动补上, agentxx.protect.* 拒绝) | 无 (缺 namespace/url 的条目被跳过) |
+| `mcp.list[].namespace` | 服务端 | string (必填; 命名空间) | 无 (缺 namespace/url 的条目被跳过) |
 | `mcp.list[].url` | 服务端 | string | 空 (缺 url 的条目被跳过) |
 | `mcp.list[].command` | 服务端 | string (stdio 传输的子进程命令; 与 url 二选一) | 空 (只有 url 时走 HTTP 传输) |
 | `mcp.list[].args` | 服务端 | list<string> (stdio 传输的子进程参数; 逐项传给子进程, 不用自己加引号) | 空 |

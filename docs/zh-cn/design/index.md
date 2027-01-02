@@ -1246,8 +1246,7 @@ model:
 
 mcp:
   list:
-    - namespace: "agentxx.my_mcp"    # 命名空间统一写成 agentxx.<名字>: 不带前缀时自动补上
-                                       # agentxx.protect.* 拒绝 (配置里写了就跳过该条目)
+    - namespace: "my_mcp"
       url: "http://localhost:3000/mcp"
       timeout: 120                     # 工具调用整体超时 (秒, 0=不限制; 默认 120)
                                        # 内部固定超时: 单请求 60s / 初始化 10s
