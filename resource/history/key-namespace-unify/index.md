@@ -19,7 +19,8 @@
 
 ## 状态
 
-- 规划完成，未开始实施
+- 已完成（2027-01-02）：按 [plan.md](plan.md) 的 9 步实施，每步一个代码提交加一个记录提交，
+  详见 [work.md](work.md)
 
 ## 范围
 
@@ -56,4 +57,33 @@
 
 ## 结论
 
-（实施完成后补）
+| 步骤 | 提交 | 内容 |
+|---|---|---|
+| 3.1 | `3d11c534` | 保留事件名迁到 `agentxx.protect.*`，取消 `kReservedEventSegments` |
+| 3.2 | `c6b11f9d` | 提示词附加段键统一 `agentxx.*` / `plugin.*`；插件写入入口按拒绝处理 |
+| 3.3 | `d5d32274` | 提示词来源与功能埋点归属的 `core:` 前缀改成 `agentxx.*` |
+| 3.4 | `e2cb67c2` | 三条广播改 `agentxx.client.*`；`agentxx.ui` 改 `agentxx.client.ui_content`（子模块 `cxx_pluginxx` `5f332fa`） |
+| 3.5 | `e904b4d2` | MCP 命名空间统一 `agentxx.<名字>`（`normalizeMcpNamespace`，各入口规范化） |
+| 3.6 | `b8f71dab` | 两条驼峰埋点 id 改 snake_case，重新生成 id 头 |
+| 3.7 | `4d6dfc15` | `agentxx_mediaxx` 的 6 个工具名加 `agentxx_` 前缀 |
+| 3.8 | `0f0aae0b` | 插件命名空间只校验 `plugin.` 根（子模块 `cxx_pluginxx` `476bfb1`），界面插槽与 agent 类型名同步 |
+| 3.9 | `169b3c36` | 例子与注释里的旧名字（JS 执行工具别名合一、`agentxx_fs_read`、AGENTS.md 表名） |
+
+- 验证：`windows_debug_build.bat --quick` 通过；全量 `agentxx_test` 56857 条通过、0 失败
+  （161 个模块）；`gen_ids.ps1 -Check` 通过；`build_plugins.ps1 agentxx_mediaxx` 通过。
+  无参数的完整构建（`windows_debug_build.bat`）没跑完：卡在 `agentxx_ggml.cpp` 的 SD 分支
+  （5 处 `offloadAsync(c, [config, ...]` 的 lambda 没捕获 `c`），那段代码是后来合入的
+  `3fdf9cef` 引入的，与本任务无关（本机缓存里 `AGENTXX_GGML_SD=ON` 才会编到它）
+- 与计划的差异：
+  - 3.7 里 `mediaxx_library.cpp` 的 `take("mediaxx_*", ...)` 与 `mediaxx_ops.h` / `mediaxx_worker.h`
+    里的 `mediaxx_*` 是 libmediaxx 的导出符号，不是工具名，未改
+  - 3.5 除计划列的 `addMcpServer` 外，还改了配置读取（`readAgentMcpServers`、`applyMcpServers`、
+    `parseMcpServerEntry`）与 `removeMcpServer`，不然插件里的短名跟主配置里的全名对不上
+  - 3.6 顺手修了 `example_js/plugin.js:567` 的错名（2.9 表里记在 3.9）
+- 遗留：
+  - MCP 命名空间带的点会进工具名（`agentxx.my_mcp_<tool>`）：上游对工具名字符集有要求时可能被拒，
+    目前不做字符替换
+  - `agentxx.ui.item` / `agentxx.client.components` 两条能力名不在确认名单里，未改
+  - `resource/release-src/agentxx-config*.yaml` 注释里的插件路径还写着 `agentxx_execute_javascript`
+  - `agentxx_test plugins` 第 38 段并发压力用例在机器忙时可能不过（5s 窗口内 1000 并发没完成）
+

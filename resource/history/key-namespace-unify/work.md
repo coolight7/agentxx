@@ -11,7 +11,7 @@
 - [x] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`（提交 `4d6dfc15`）
 - [x] 3.8 放松插件 id 归属检查（提交 `0f0aae0b`，子模块 `476bfb1`）
 - [x] 3.9 文档、注释、示例（提交 `169b3c36`）
-- [ ] 3.10 生成物、构建与测试
+- [x] 3.10 生成物、构建与测试
 
 ## 3.1 保留段 `agentxx.protect.*`（已完成）
 
@@ -241,6 +241,19 @@
 验证：`windows_debug_build.bat --quick` 通过；`plugins`(761，比之前少 4 条：删了重复别名的断言)
 全过。
 
+## 3.10 生成物、构建与测试（已完成）
+
+- 生成物：`ids.def.json` 改过两次（3.4 与 3.6），两次都跑了 `gen_ids.ps1`，
+  `gen_ids.ps1 -Check` 通过；`config-keys.json` 与 `docs/zh-cn/design/config-keys.md` 用
+  `AGENTXX_UPDATE_CONFIG_KEYS=1` 重生成过
+- 构建：`windows_debug_build.bat --quick` 通过；`build_plugins.ps1 agentxx_mediaxx` 通过
+- 全量测试：`agentxx_test --log-level warn` 跑了 14 分 23 秒，56857 条通过、0 失败、0 跳过，161 个模块
+- 无参数的完整构建（`windows_debug_build.bat`）跑了 40 分钟后失败在 `agentxx_ggml.cpp` 的 SD 分支：
+  5 处 `offloadAsync(c, [config, ...] )` 的 lambda 里用了 `c` 但没捕获（`error C3493`）。
+  那段是后来合入的 `3fdf9cef`（工具权限改为运行时自查）引入的，不在本次改动范围；本机调试
+  构建缓存里 `AGENTXX_GGML_SD=ON` 才会编到这一支。没改它，以免与同时进行的权限改造冲突
+- 跑全量测试时机器较忙的那次 `plugins` 第 38 段并发用例没过（见 3.6）；重跑与全量跑都通过
+
 ## 遗留事项
 
 - 已确认（2027-01-02）：
@@ -253,5 +266,7 @@
 - `resource/release-src/agentxx-config*.yaml` 注释里的插件路径还写着 `plugins/agentxx_execute_javascript`
   （实际目录是 `example_js_execute_command`），不是本次范围，未改
 - `agentxx.ui.item` / `agentxx.client.components` 两条能力名未在本次确认名单里，未改
+- 完整构建卡在 `agentxx_ggml.cpp` 的 SD 分支（`3fdf9cef` 引入的 lambda 捕获问题），
+  修复后需要重新跑一次无参数的 `windows_debug_build.bat`
 - `test_prompt_stability.cpp` 里的 `later` / `legacy-key` 是 JSON 往返用例（直写 `setAppendSection`
   与 `mergeFromJson`，不走插件入口），没有改
