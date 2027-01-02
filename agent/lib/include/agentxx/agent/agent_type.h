@@ -13,8 +13,9 @@ namespace agent {
 inline constexpr std::string_view kDefaultAgentType = "agentxx.agent_task";
 
 /// agent 模板: `agentxx_agent_run` 的 `agent_type` 取值
-/// - 名字分两族: 内置/代码注册 `agentxx.<名字>`, 插件注册 `plugin.<插件名>.<名字>`
-/// - 插件注册的名字由插件写全, 框架只校验不补前缀 (与事件名同一套规则)
+/// - 名字分两族: 内置/代码注册 `agentxx.<名字>`, 插件注册 `plugin.<段>.<名字>`
+/// - 插件注册只要求 `plugin.` 根, 不要求第二段是本插件名; 名字由插件写全,
+///   框架只校验不补前缀 (与事件名同一套规则)
 struct AgentTypeSpec {
     std::string name;         ///< 全名
     std::string depict;       ///< 一行说明 (写在工具参数的 enum 描述里)
@@ -24,7 +25,7 @@ struct AgentTypeSpec {
 
 /// agent 类型名校验
 /// - `fromPlugin == false`: 必须 `agentxx.<名字>`
-/// - `fromPlugin == true`: 必须 `plugin.<插件名>.<名字>`
+/// - `fromPlugin == true`: 必须落在 `plugin.` 段里 (至少 `plugin.<段>.<名字>`)
 /// - `err` 非空时写入不合格的原因
 bool validateAgentTypeName(std::string_view name, bool fromPlugin, std::string* err = nullptr);
 

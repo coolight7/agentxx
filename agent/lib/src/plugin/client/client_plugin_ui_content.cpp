@@ -92,17 +92,17 @@ std::string_view uiInstancePluginId(std::string_view instanceName) {
 }
 
 /// 短名统一为全名 `plugin.<插件 id>.<短名>`
-/// - 已带自己的命名空间前缀 → 原样;
-/// - 带别人的前缀 → 空串 (拒绝);
-/// - 没前缀 → 补上。
+/// - 已经带 `plugin.` 前缀的（不论第二段是谁）→ 原样保留;
+/// - 没前缀 → 补上本插件前缀。
 ///
-/// 规则用共享库的同一套（`pluginxx::isIdOfPlugin` / `qualifyOwnedId`）。
+/// 规则用共享库的同一套（`pluginxx::isPluginScopedId` / `qualifyOwnedId`）：
+/// 插件命名空间只要求 `plugin.` 根，不限定第二段是本插件 id。
 std::string fullUiIdOf(std::string_view pluginId, std::string_view raw) {
     if (raw.empty()) {
         return {};
     }
     if (pluginxx::isPluginScopedId(raw)) {
-        return pluginxx::isIdOfPlugin(raw, pluginId) ? std::string{raw} : std::string{};
+        return std::string{raw};
     }
     return pluginxx::qualifyOwnedId(pluginId, raw);
 }
@@ -937,8 +937,8 @@ int32_t ClientUiContentController::defineUiSlot(
     }
     const std::string_view pluginId = uiInstancePluginId(inst->name);
     const std::string      id       = viewToStr(spec->id);
-    const std::string      own      = "plugin." + std::string{pluginId} + ".ui.";
-    if (id.rfind(own, 0) != 0 || id.size() == own.size()) {
+    // 只要求 `plugin.` 根 (不限定第二段是本插件 id), 后面要有名字
+    if (!pluginxx::isPluginScopedId(id) || id == "plugin.") {
         return PLUGINXX_RESULT_ERROR_PERMISSION;
     }
     const std::string kind = viewToStr(spec->kind);

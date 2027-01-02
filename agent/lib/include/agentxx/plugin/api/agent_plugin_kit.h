@@ -45,7 +45,7 @@ struct AgentInterfaces {
     const AgentxxPluginModelInterface*     model     = nullptr; ///< "agentxx.agent.model"
     const PluginxxCancelInterface*         cancel    = nullptr; ///< "pluginxx.cancel"
     const AgentxxPluginGraphInterface*     graph     = nullptr; ///< "agentxx.agent.graph"
-    /// "agentxx.agent.agent_type": agent 类型模板 (登记 / 注销 `plugin.<插件名>.<名字>`)
+    /// "agentxx.agent.agent_type": agent 类型模板 (登记 / 注销 `plugin.<段>.<名字>`)
     const AgentxxPluginAgentTypeInterface* agentType = nullptr;
     const PluginxxTasksInterface*          tasks     = nullptr; ///< "pluginxx.tasks"
     /// "agentxx.agent.mount": 挂载查询 (诊断与自查)
@@ -4078,7 +4078,8 @@ inline asio::awaitable<pluginxx::TableOpResult> graphNodeAsync(
 /* ==================== agent 类型模板 (agentxx.agent.agent_type) ====================
  *
  * 插件登记的 agent 类型模板出现在 `agentxx_agent_run` 的 `agent_type` 参数枚举里,
- * 可用于创建新的 agent 会话。名字必须 `plugin.<插件名>.<类型名>` (框架不补前缀);
+ * 可用于创建新的 agent 会话。名字必须落在 `plugin.` 段里 (至少 `plugin.<段>.<类型名>`,
+ * 不要求第二段是本插件名; 框架不补前缀);
  * 登记项属于当前挂载, 卸载 / 禁用时由主程序自动撤销。
  */
 

@@ -1614,8 +1614,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - `status` (`agentxx.client.status`)：状态栏项；声明项的 `data_json` = `{"align":0|1,"order":n}`
   - `panel` (`agentxx.client.panel`)：侧边栏面板；`data_json` = `{"title":"…"}`
   - `info` (`agentxx.client.info`)：Info 栏段落；`data_json` = `{"title":"…"}`
-  - 插件也可以自己声明插槽（`define_slot`，id 必须是 `plugin.<自己>.ui.<名字>`，kind 仅 `insert` / `replace`），
-    别家插件就能往里放内容
+  - 插件也可以自己声明插槽（`define_slot`，id 必须以 `plugin.` 开头，不限定第二段是本插件 id；
+    惯例写 `plugin.<本插件>.ui.<名字>`，kind 仅 `insert` / `replace`），别家插件就能往里放内容
 - **广播**：内置三条 `agentxx.client.session.id`（当前会话 id 字符串）、
   `agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
   `agentxx.client.regions`（`{"regions":[{"id","w","h","visible"}]}`），外加 client 插件自己发布
@@ -3186,6 +3186,8 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
   **建议仍用自己的插件名** (`plugin.<本实例插件名>.xxx`), 这样归属清楚 (记录按
   `plugin:<名>` 记账, 禁用/卸载能整批回收), 但框架不强制;
 - **读侧可以跨族** (订阅 / 登记等待 / 触发器), 但必须是全名;
+- **能力、广播、界面内容 / 插槽、agent 类型名用同一条规则**: 写全名时以 `plugin.` 开头就接受,
+  不要求第二段是本插件 id; 写短名时由主程序补上 `plugin.<本实例名>.`;
 - **框架只校验不补前缀**: 名字不在所属族里就报错（错误文本会给出应有的前缀）。
 - 广播表 (`agentxx.broadcasts`) 的写侧同一标准 (`publish_broadcast` / `declare_broadcast`):
   只要求落在 `plugin.*` 里, 不核对“是不是本实例的名字”(该入口签名也不带实例信息), 但

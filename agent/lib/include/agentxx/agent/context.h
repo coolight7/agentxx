@@ -983,7 +983,7 @@ public:
 
     /// agent 类型模板注册表 (`agentxx_agent_run` 的 `agent_type` 取值; 每个 agent 一份)
     /// - 构造即有一份并登记内置 `agentxx.agent_task`; 插件经 `agentxx.agent.agent_type`
-    ///   表登记 `plugin.<插件名>.<名字>`, 拆挂载时按 owner 撤销
+    ///   表登记 `plugin.<段>.<名字>` (只要求 `plugin.` 根), 拆挂载时按 owner 撤销
     std::shared_ptr<AgentTypeRegistry> agentTypes = std::make_shared<AgentTypeRegistry>();
 
     /// 运行时提示词来源注册表 (记忆文件 / 技能清单 / 将来的插件来源)

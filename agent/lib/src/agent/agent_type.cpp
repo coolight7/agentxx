@@ -20,11 +20,12 @@ bool validateAgentTypeName(std::string_view name, bool fromPlugin, std::string* 
         return false;
     }
     if (fromPlugin) {
+        // 只要求 `plugin.` 根, 不限定第二段是本插件名
         if (events::naming::isPluginTopic(name)) {
             return true;
         }
         if (err) {
-            *err = "plugin agent type name must be `plugin.<plugin name>.<name>` "
+            *err = "plugin agent type name must be inside `plugin.<segment>.<name>` "
                    "(the framework does not add the prefix for you)";
         }
         return false;

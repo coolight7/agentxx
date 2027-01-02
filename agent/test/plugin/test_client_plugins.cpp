@@ -7064,13 +7064,13 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     }
                     XX_TEST_EXPECT_TRUE(found);
                 }
-                // 别人的命名空间被拒
+                // 只要求 `plugin.` 根: 第二段不是本插件 id 也接受
                 const std::string otherId = "plugin.other.ui.card";
                 PluginxxUiSlotSpec other = slotSpec;
                 other.id = PluginxxStringView{otherId.data(), otherId.size()};
                 XX_TEST_EXPECT_EQ(
                     mgrUi->defineUiSlot(instGen.get(), &other),
-                    PLUGINXX_RESULT_ERROR_PERMISSION
+                    PLUGINXX_RESULT_OK
                 );
 
                 XX_TEST_EXPECT_TRUE(co_await mgrUi->disable("example_plugin"));

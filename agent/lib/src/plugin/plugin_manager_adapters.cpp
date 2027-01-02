@@ -697,8 +697,8 @@ int PluginMount::registerAgentType(PluginInstance* inst, const AgentxxPluginAgen
     type.name = svToStr(&spec->name);
     if (!agentxx::agent::validateAgentTypeName(type.name, true)) {
         XX_LOGW(
-            "Plugin `{}` register agent type `{}` rejected: name must be "
-            "`plugin.<plugin name>.<name>`",
+            "Plugin `{}` register agent type `{}` rejected: name must be inside "
+            "`plugin.<segment>.<name>`",
             inst->name,
             type.name
         );
