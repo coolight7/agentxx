@@ -6,7 +6,7 @@
 - [x] 3.2 提示词附加段键 `agentxx.*` / `plugin.*`
 - [x] 3.3 `core:` 归属改成 `agentxx.*`
 - [x] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
-- [x] 3.5 MCP 命名空间加 `agentxx.` 前缀（提交 `e904b4d2`）
+- [x] 3.5 MCP 命名空间加 `agentxx.` 前缀（提交 `e904b4d2`，**后来按要求回退：`80a0341f`**）
 - [x] 3.6 内置 id 改 snake_case（提交 `b8f71dab`）
 - [x] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`（提交 `4d6dfc15`）
 - [x] 3.8 放松插件 id 归属检查（提交 `0f0aae0b`，子模块 `476bfb1`）
@@ -248,25 +248,48 @@
   `AGENTXX_UPDATE_CONFIG_KEYS=1` 重生成过
 - 构建：`windows_debug_build.bat --quick` 通过；`build_plugins.ps1 agentxx_mediaxx` 通过
 - 全量测试：`agentxx_test --log-level warn` 跑了 14 分 23 秒，56857 条通过、0 失败、0 跳过，161 个模块
-- 无参数的完整构建（`windows_debug_build.bat`）跑了 40 分钟后失败在 `agentxx_ggml.cpp` 的 SD 分支：
-  5 处 `offloadAsync(c, [config, ...] )` 的 lambda 里用了 `c` 但没捕获（`error C3493`）。
-  那段是后来合入的 `3fdf9cef`（工具权限改为运行时自查）引入的，不在本次改动范围；本机调试
-  构建缓存里 `AGENTXX_GGML_SD=ON` 才会编到这一支。没改它，以免与同时进行的权限改造冲突
+- 无参数的完整构建（`windows_debug_build.bat`）跑了 40 分钟后失败在 `agentxx_ggml.cpp` 的 SD 分支，
+  那段是后来合入的 `3fdf9cef`（工具权限改为运行时自查）引入的，不在本次改动范围（后来
+  按要求单独修了，见下面“收尾后的两件事”）
 - 跑全量测试时机器较忙的那次 `plugins` 第 38 段并发用例没过（见 3.6）；重跑与全量跑都通过
+
+## 收尾后的两件事
+
+### MCP 命名空间前缀回退（`80a0341f`）
+
+老大要求回退：命名空间里的点会进工具名（`agentxx.my_mcp_<tool>`），上游对工具名字符集有要求时
+可能被拒。用 `git revert e904b4d2` 整体回退，无冲突：`normalizeMcpNamespace()`、各入口的规范化、
+测试与文档一并去掉；`config-keys.json` 与 `docs/zh-cn/design/config-keys.md` 回到
+`string (必填; 命名空间)`。`work.md` 里的 3.5 段落保留作为历史记录。
+
+验证：`windows_debug_build.bat --quick` 通过；`config_map`(105)、`config_loader`(471)、
+`plugin_resources`(121)、`config_keys`(208)、`boundaries`(26) 全过。
+
+### `agentxx_ggml` 编译错误修正（`a9ae69fb`）
+
+`3fdf9cef` 把 SD / 语音工具从 `onWorkerAsync(...)` 改成协程处理函数时留了两处问题（图片 / 视频 /
+ASR / TTS 四处同样）：
+
+- `offloadAsync(c, [...]() -> ToolResult { ... })` 的工作体里用了 `c` 却没捕获：补上 `&c`
+- 去掉 `onWorkerAsync(` 后末尾多留一个右括号（`})` + `);`）：改成 `}` + `);`
+
+验证：`--target agentxx_ggml` 编过；内层 lib 工程（含全部内置插件）整体编过；
+`config_map` / `config_loader` / `plugin_resources` / `config_keys` / `boundaries` 全过。
+无参数的 `windows_debug_build.bat` 未重跑（顶层的依赖工程安装要 35 分钟）
 
 ## 遗留事项
 
 - 已确认（2027-01-02）：
   - `agentxx.ui` 改名 `agentxx.client.ui_content`
-  - MCP 命名空间前缀写成 `agentxx.<名字>`
+  - MCP 命名空间前缀写成 `agentxx.<名字>`（后按老大要求回退，见上面一节）
   - 提示词附加段键的前缀检查按拒绝处理
-- MCP 命名空间带点会进工具名（`agentxx.my_mcp_<tool>`）：OpenAI 一类接口对工具名字符集有
-  要求时可能被上游拒；目前主程序不对工具名做字符替换，如遇到再加
+- MCP 命名空间维持裸名（3.5 已回退），不再加 `agentxx.` 前缀；若以后还要加，先想好工具名里
+  的点要换成什么字符
 - `agentxx_test plugins` 第 38 段并发压力用例在机器忙时可能不过（5s 窗口内 1000 并发没完成）
 - `resource/release-src/agentxx-config*.yaml` 注释里的插件路径还写着 `plugins/agentxx_execute_javascript`
   （实际目录是 `example_js_execute_command`），不是本次范围，未改
 - `agentxx.ui.item` / `agentxx.client.components` 两条能力名未在本次确认名单里，未改
-- 完整构建卡在 `agentxx_ggml.cpp` 的 SD 分支（`3fdf9cef` 引入的 lambda 捕获问题），
-  修复后需要重新跑一次无参数的 `windows_debug_build.bat`
+- 完整构建卡在 `agentxx_ggml.cpp` 的 SD 分支（`3fdf9cef` 引入的两处错误），已修（`a9ae69fb`）；
+  无参数的 `windows_debug_build.bat` 还没重跑，需要时跑一次确认顶层流程
 - `test_prompt_stability.cpp` 里的 `later` / `legacy-key` 是 JSON 往返用例（直写 `setAppendSection`
   与 `mergeFromJson`，不走插件入口），没有改

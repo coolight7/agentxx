@@ -20,7 +20,8 @@
 ## 状态
 
 - 已完成（2027-01-02）：按 [plan.md](plan.md) 的 9 步实施，每步一个代码提交加一个记录提交，
-  详见 [work.md](work.md)
+  详见 [work.md](work.md)。后来按要求做了两件事：回退 3.5（MCP 命名空间前缀），
+  修了后来合入的 `agentxx_ggml` 编译错误
 
 ## 范围
 
@@ -47,7 +48,7 @@
 | 1 | 保留段 | 用 `agentxx.protect.*` 一个根；组件自己定子段（事件中心用 `agentxx.protect.event.`）；模型、插件、配置都不能用这个段 |
 | 2 | 提示词附加段 | 内置键改成 `agentxx.*`（`agentxx.runtime` / `agentxx.workdir` / `agentxx.behavior` / `agentxx.skill` / `agentxx.git_worktree` / `agentxx.summarization`）；插件键用 `plugin.<名字>` |
 | 3 | 运行时提示词来源与归属 | 键与归属都用 `agentxx.*`（`agentxx.memory` / `agentxx.skills`）；其余 `core:` 归属一并改掉 |
-| 4 | MCP | 命名空间统一加 `agentxx.` 前缀（`agentxx.<名字>`） |
+| 4 | MCP | 命名空间统一加 `agentxx.` 前缀（`agentxx.<名字>`）；**2027-01-02 按要求回退**（点会进工具名） |
 | 5 | 两段式排查 | 三条广播改到 `agentxx.client.*`；`agentxx.system_usage` 两端共用不改；`agentxx.ui` 改 `agentxx.client.ui_content` |
 | 6 | 段内写法 | 允许混用；agentxx 内置统一成 snake_case（只有两条埋点 id 是 camelCase） |
 | 7 | 工具名与插件名前缀 | 共用 `agentxx_` 没问题，工具名用插件名作前缀；`mediaxx_*` 改成 `agentxx_mediaxx_*` |
@@ -63,7 +64,7 @@
 | 3.2 | `c6b11f9d` | 提示词附加段键统一 `agentxx.*` / `plugin.*`；插件写入入口按拒绝处理 |
 | 3.3 | `d5d32274` | 提示词来源与功能埋点归属的 `core:` 前缀改成 `agentxx.*` |
 | 3.4 | `e2cb67c2` | 三条广播改 `agentxx.client.*`；`agentxx.ui` 改 `agentxx.client.ui_content`（子模块 `cxx_pluginxx` `5f332fa`） |
-| 3.5 | `e904b4d2` | MCP 命名空间统一 `agentxx.<名字>`（`normalizeMcpNamespace`，各入口规范化） |
+| 3.5 | `e904b4d2` | MCP 命名空间统一 `agentxx.<名字>`（`normalizeMcpNamespace`，各入口规范化）——**已回退：`80a0341f`** |
 | 3.6 | `b8f71dab` | 两条驼峰埋点 id 改 snake_case，重新生成 id 头 |
 | 3.7 | `4d6dfc15` | `agentxx_mediaxx` 的 6 个工具名加 `agentxx_` 前缀 |
 | 3.8 | `0f0aae0b` | 插件命名空间只校验 `plugin.` 根（子模块 `cxx_pluginxx` `476bfb1`），界面插槽与 agent 类型名同步 |
@@ -71,9 +72,10 @@
 
 - 验证：`windows_debug_build.bat --quick` 通过；全量 `agentxx_test` 56857 条通过、0 失败
   （161 个模块）；`gen_ids.ps1 -Check` 通过；`build_plugins.ps1 agentxx_mediaxx` 通过。
-  无参数的完整构建（`windows_debug_build.bat`）没跑完：卡在 `agentxx_ggml.cpp` 的 SD 分支
-  （5 处 `offloadAsync(c, [config, ...]` 的 lambda 没捕获 `c`），那段代码是后来合入的
-  `3fdf9cef` 引入的，与本任务无关（本机缓存里 `AGENTXX_GGML_SD=ON` 才会编到它）
+  全量测试后回退了 3.5、修了 `agentxx_ggml`（`a9ae69fb`），之后重跑：内层 lib 工程
+  （含全部内置插件）整体编过，`config_map`(105) / `config_loader`(471) / `plugin_resources`(121) /
+  `config_keys`(208) / `boundaries`(26) 全过。无参数的 `windows_debug_build.bat` 未重跑
+  （顶层依赖工程安装要 35 分钟）
 - 与计划的差异：
   - 3.7 里 `mediaxx_library.cpp` 的 `take("mediaxx_*", ...)` 与 `mediaxx_ops.h` / `mediaxx_worker.h`
     里的 `mediaxx_*` 是 libmediaxx 的导出符号，不是工具名，未改
@@ -81,8 +83,7 @@
     `parseMcpServerEntry`）与 `removeMcpServer`，不然插件里的短名跟主配置里的全名对不上
   - 3.6 顺手修了 `example_js/plugin.js:567` 的错名（2.9 表里记在 3.9）
 - 遗留：
-  - MCP 命名空间带的点会进工具名（`agentxx.my_mcp_<tool>`）：上游对工具名字符集有要求时可能被拒，
-    目前不做字符替换
+  - MCP 命名空间保持裸名（3.5 已回退）
   - `agentxx.ui.item` / `agentxx.client.components` 两条能力名不在确认名单里，未改
   - `resource/release-src/agentxx-config*.yaml` 注释里的插件路径还写着 `agentxx_execute_javascript`
   - `agentxx_test plugins` 第 38 段并发压力用例在机器忙时可能不过（5s 窗口内 1000 并发没完成）
