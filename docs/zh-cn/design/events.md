@@ -427,7 +427,7 @@ status: value
   id 时由执行层按 schema 转成数组），只能动本会话启动的任务；`group` 批量入口已删除。
   `cancel` 会同时**接管结果**, 即置 `claimResult`：取消说明在工具结果里逐条给出，收尾时不再
   往会话插一条 `[Event]` 消息, 广播事件照发。
-  插件侧另有 `agentxx_agent_runtime` 的 `cancel_async_work`，agent 关停走
+  插件侧另有 `agentxx.agent.runtime` 的 `cancel_async_work`，agent 关停走
   `AsyncWorkService::cancelByCreator(ctx)`：排队中的直接出队并立即发终态，运行中的置取消令牌；
   被取消同样发终态，等待方不会挂到超时, 机制见 8.2；
 - **查询**：`agentxx_async_query {group}` / `{id}`；没开 `notify` 或错过投递时靠它拿结果；
@@ -607,7 +607,7 @@ status: value
 
 | 需求 | 用法 |
 |---|---|
-| 只把一条消息插入会话, 不需要值或状态 | `agentxx_agent_runtime` 的 `register_trigger` / `register_timer` |
+| 只把一条消息插入会话, 不需要值或状态 | `agentxx.agent.runtime` 的 `register_trigger` / `register_timer` |
 | 通知别人"某频道的值变了" / 拿别人的当前值 | 广播表 `agentxx.broadcasts`, 含声明 / 发布 / 订阅 / 读 / 结束 |
 
 ### 12.1 插件发值：广播
@@ -646,7 +646,7 @@ status: value
 
 ## 13. 已知取舍与未做的事项
 
-- **触发器/定时器还没有并入事件中心**：`agentxx_agent_runtime` 的 `register_trigger` /
+- **触发器/定时器还没有并入事件中心**：`agentxx.agent.runtime` 的 `register_trigger` /
   `register_timer` 仍然自带一份合并、忙时丢弃与输入拼接，与事件中心的投递规则并存；
   原计划把它们改成"spec → `EventWaitSpec`"的参数转换，本轮没做, C ABI 与插件写法不变,
   纯内部调整，需要单独一轮改动加回归；

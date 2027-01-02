@@ -159,7 +159,15 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - 接口表只允许在表尾追加成员：基线不动、`VERSION` +1、读取用 `interfaceHas`；重排、改签名、
   删成员要换 IID。每张表有四件套：IID / `struct_size` / `VERSION`+`MIN_VERSION` /
   `BASELINE_SIZE`，这四项与成员顺序由 `boundaries` 校验。
-- 工具在访问路径前自己查权限，接口表为 `agentxx_agent_permission`，域内名 `agentxx.agent.permission`，
+- 表 IID 一律点分且由主程序定义：通用表在 `agentxx/plugin/api/agentxx_table_ids.h`
+  (`agentxx.log` 等 9 条)，共享表 (`agentxx.net` / `agentxx.kind` / `agentxx.client.ui_content`)
+  在 `agentxx_shared_table_ids.h`，业务表与表结构体同头 (`agentxx.agent.*` / `agentxx.client.*`)。
+  插件框架只给表结构体、版本号与基线；表 IID 经 `TableIds` 模板参数 (`agentxx/plugin/plugin_table_ids.h`)
+  交给框架的通用表分发。`PLUGINXX_APP_NAME` 只决定 `PLUGINXX_APP_ID` 与框架默认官方前缀
+  `appIdPrefix()`；agent 与 client 管理器构造时分别 `setOfficialPrefix` 成 `agentxx.agent.` /
+  `agentxx.client.`，官方能力 id 也按端分前缀（如 `agentxx.agent.system_usage` /
+  `agentxx.client.system_usage`）。
+- 工具在访问路径前自己查权限，接口表与域内名都是 `agentxx.agent.permission`，
   主程序不硬编码工具名也不在调用前预检；带模式或前缀参数的工具还要用 `check_paths` 逐路径复核。
 - 插件数据目录统一经 `ctx.dataDirAsync()`，不要自己拼 `data_dir`。
 

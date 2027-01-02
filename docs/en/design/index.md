@@ -128,7 +128,7 @@ Enabling registers the `agentxx_git_worktree` tool (`agentxx::tools::GitWorktree
 - **Tool Operations**: `create` (create + bind) / `info` (list + current binding) / `status` (uncommitted changes & unmerged commits summary) / `remove` (delete; the sole deletion entry under the default retention policy).
 - **Bind on Creation**: A successful `create` writes directly to `WorktreeBinding` (`session_meta.h`; `{repoRoot}/.agentxx/agent/worktrees/{name}`, branch `agentxx/wt-{name}`, based on `base_ref` defaulting to current HEAD). All subsequent relative path resolutions and child process working directories for the session automatically switch to the worktree—ensuring correct behavior is platform-enforced rather than model-dependent. Simultaneously appends `.agentxx/` to `.git/info/exclude` (effective locally without polluting tracked files).
 - **Permission Boundary Enforcement** (Code-level constraint): Binds per-session isolation (`SessionFsIsolation`) into `PermissionMiddleware`: write operations in the main checkout tree are DENIED (reads remain unrestricted), with isolation taking precedence over whitelists and mode defaults. Filesystem tool relative paths resolve against the worktree via `normalizePermissionPath(path, sessionId)`, ensuring stable path-permission synchronization.
-- **Plugin Chain Propagation**: The `agentxx_agent_session` interface table (IID `agentxx_agent_session3`)'s `get_session_work_dir(host, agent, session_id)` prioritizes worktree bindings (empty falls back to the default session workdir); before v3 it lived on the framework table `pluginxx.config`. Filesystem and execute_command plugins resolve paths dynamically per invocation using injected session IDs rather than static initialization caches.
+- **Plugin Chain Propagation**: The `agentxx.agent.session` interface table (IID `agentxx.agent.session`)'s `get_session_work_dir(host, agent, session_id)` prioritizes worktree bindings (empty falls back to the default session workdir); before v3 it lived on the framework table `agentxx.config`. Filesystem and execute_command plugins resolve paths dynamically per invocation using injected session IDs rather than static initialization caches.
 - **Subagent Inheritance**: When `AgentHost` derives subagents, they inherit parent session worktree bindings (subagent `config.workDir` is preset to the worktree path with the `overrides.inheritedWorktreePath` flag set). Permission Ask default rules and all toolchains automatically target the inherited worktree.
 - **Lifecycle Management**: Worktrees are preserved under a keep policy and do not auto-delete on session termination. Deletion via `remove` runs dual-layer safety checks (uncommitted changes, untracked files, unmerged commits); if work artifacts exist, deletion is rejected with instructions to commit first, requiring `force=true` to override.
 - Git underlying encapsulation: See `agent/lib/include/agentxx/tools/worktree.h` (direct argv execution bypassing shells, terminating entire process group on timeout; tested in `worktree`). Requires `AGENTXX_ENABLE_BOOST_PROCESS=ON`.
@@ -182,7 +182,7 @@ old `AsyncInterruptPolicy`, `installAsyncInterruptResponders` and config key
 `async_work.interrupt_policy` are removed.
 
 A permission ask can carry several targets at once: `RequestPermission.targets` (a single target
-still uses `target`). The plugin interface `agentxx_agent_permission` member `ask_paths` merges
+still uses `target`). The plugin interface `agentxx.agent.permission` member `ask_paths` merges
 the unapproved paths enumerated by one tool call (after removing duplicates) into **one** ask
 (one permission card lists the batch, at most 20 lines); the answer covers the whole batch —
 allowed entries stay allowed, denied or unanswered ones are treated as denied; `remember`
@@ -643,7 +643,7 @@ The following capabilities have been decoupled from the core library into standa
 | **ScreenCapture** | Screen capture and streaming (multi-monitor support; plugin `agentxx_screen_capture`, Windows only). |
 | **AudioStream** | System audio, microphone, and application audio stream capture (plugin `agentxx_audio_stream`, skipped on all platforms: implementation not enabled). |
 | **TextSelectionMonitor** | System-wide text selection event listener (plugin `agentxx_text_selection_monitor`, Windows UI Automation only). |
-| **CpuGpuMonitor** | CPU, RAM, and GPU utilization inspection (plugin `agentxx_system_monitor`: PDH/DXGI on Windows, `/proc` + sysfs on Linux/Android, mach `host_statistics` + IOKit `IOAccelerator` on macOS; tool + periodic sampling + client rendering; capability `agentxx.system_usage` returns the current system load - CPU/GPU usage plus memory and VRAM usage with total and available amounts). |
+| **CpuGpuMonitor** | CPU, RAM, and GPU utilization inspection (plugin `agentxx_system_monitor`: PDH/DXGI on Windows, `/proc` + sysfs on Linux/Android, mach `host_statistics` + IOKit `IOAccelerator` on macOS; tool + periodic sampling + client rendering; capability `agentxx.agent.system_usage` / `agentxx.client.system_usage` returns the current system load - CPU/GPU usage plus memory and VRAM usage with total and available amounts). |
 | **CodeGraphManager** | Code indexing and symbol analysis based on `codegraph-cpp` (plugin `agentxx_codegraph`): Indexing scope configured via plugin args in YAML `plugins` (`paths` directory list, defaulting to current working directory if empty; `ignore_paths` with wildcard support; `use_gitignore` respecting `.gitignore` rules, `.gitmodules`, and `.git`). Traversal prunes ignored subtrees immediately, and filesystem watchers apply identical filters. SQLite indices reside at `{dataDir}/sqlite/codegraph/<hashed_path>/index.db`; skipped if `dataDir` is unconfigured. |
 
 ---
@@ -696,7 +696,7 @@ the install prefix as include root instead of `plugins/` as a source include roo
   production program does not reference these symbols, so its object file is not pulled from the
   static library.
 - `agentxx_chatbot_logic` / `agentxx_paddle_ocr_logic` / `agentxx_ggml_logic`
-  (`agent/plugins/CMakeLists.txt`, exported package `agentxx_plugin_logic`): pure logic of the
+  (`agent/plugins/CMakeLists.txt`, exported package `agentxx.logic`): pure logic of the
   three plugins; plugin dynamic libraries and tests link the same copy.
 - Plugin `*_impl.h` and pure logic headers used directly by tests (`filesystem` /
   `execute_command` / `system` / `websearch` / `rag_search` / `string` / `math` / `chatbot` /
@@ -1988,7 +1988,7 @@ agent/
 │       ├── train/train.cpp        # Training implementation
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │
-├── test/                         # agentxx_test test executable (links agentxx_client_static and agentxx_plugin_logic from the install prefix)
+├── test/                         # agentxx_test test executable (links agentxx_client_static and agentxx.logic from the install prefix)
 │   ├── test.cpp                  # Test entry point: module registration and scheduling (synchronous/asynchronous grouping)
 │   ├── core/                     # Core library test implementations (*.cpp)
 │   ├── plugin/                   # Plugin test implementations (*.cpp; dso_plugins/ and negative_compile/ hold separately built fixtures)
@@ -2126,8 +2126,8 @@ agent/
 ├── plugins/                      # Plugins (standalone dynamic libraries/directories, depends only on plugin_api.h;
 │                                 #   artifacts output to exec/plugins/<plugin_name>/; CMakeLists.txt also builds
 │                                 #   the pure logic static libraries agentxx_*_logic and installs test headers,
-│                                 #   exported as package agentxx_plugin_logic)
-│   ├── cmake/agentxx_plugin_logicConfig.cmake.in # Config template for the exported agentxx_plugin_logic package
+│                                 #   exported as package agentxx.logic)
+│   ├── cmake/agentxx.logicConfig.cmake.in # Config template for the exported agentxx.logic package
 │   ├── example_plugin/           # Example C++ plugin (dual-sided): tools, hooks, events, capabilities, client entry
 │   ├── example_graph_node/       # Graph extension sample plugin (custom node types + set_graph_json graph modification; depends on agent.graph)
 │   ├── example_js/               # Example JavaScript plugin (C++ shell wrapper + plugin.js; depends: javascript_engine)
@@ -2294,8 +2294,8 @@ EventBus (Event Bus)
 ## Appendix B: Plugin System v1 Key Concepts (See plugins.md)
 
 - COM-style interface table query: Frozen core vtable (`alloc`/`free` + `query_interface`; the former `strdup` slot was removed from the vtable in favor of the header-inline `pluginxx_strdup` built on `alloc`), querying dedicated interface tables via string `IID`s (with independent table version fields, all currently 1); loading performs `>=` version compatibility checks.
-- Agent side: 20 interface tables: 9 common tables (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel; `agentxx_plugin_net` is provided on both sides and not counted) + 11 business tables (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); session messages (five members each for view history and the LLM context) live in the `session` table, the old `context` table was merged into it and removed; the `control` table lets plugins register and call control-plane commands; the `agent_type` table lets plugins register agent templates named `plugin.<plugin name>.<name>` (built-in / code registrations use `agentxx.<name>`).
-- Client side: 17 interface tables: 9 common tables (the same set as the agent side) + 1 network table `agentxx_plugin_net` + 7 business tables (the shared declarative UI table `agentxx.client.ui_content` plus six `agentxx.client.*`: ui / session / wire / self / timer / keybind; see `client_plugin_api.h`). Client events use broadcast channels; the `events` / `json` / `log` tables are gone.
+- Agent side: 20 interface tables: 9 common tables (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel; `agentxx.net` is provided on both sides and not counted) + 11 business tables (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); session messages (five members each for view history and the LLM context) live in the `session` table, the old `context` table was merged into it and removed; the `control` table lets plugins register and call control-plane commands; the `agent_type` table lets plugins register agent templates named `plugin.<plugin name>.<name>` (built-in / code registrations use `agentxx.<name>`).
+- Client side: 17 interface tables: 9 common tables (the same set as the agent side) + 1 network table `agentxx.net` + 7 business tables (the shared declarative UI table `agentxx.client.ui_content` plus six `agentxx.client.*`: ui / session / wire / self / timer / keybind; see `client_plugin_api.h`). Client events use broadcast channels; the `events` / `json` / `log` tables are gone.
 - Modern SDK (`plugin_kit.h`):
   - `AGENTXX_AGENT_PLUGIN_EXPORT` / `AGENTXX_CLIENT_PLUGIN_EXPORT` declarative macros wrapping C ABI exception boundaries and context management.
   - `ToolSchemaBuilder` fluent schema generator auto-merged with host `toolPrompt`.
@@ -2348,7 +2348,7 @@ entering or leaving a worktree never changes the system prompt.
   `prompt.h` only declares members and the substitution API, so editing prompt text no longer
   rebuilds every translation unit that includes the header
   - The table holds **built-in tools only** (share_store / subagent / git_worktree); plugin tool
-    prompts live inside the plugins themselves (a few inject them via the `agentxx_agent_prompt`
+    prompts live inside the plugins themselves (a few inject them via the `agentxx.agent.prompt`
     interface, e.g. execute_command / codegraph / planning). An entry with the same tool name still
     overrides the plugin prompt (useful for customization/localization).
 

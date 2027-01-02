@@ -103,7 +103,7 @@ explained differently in two places.
 ### 2.3 Tool Permission Self-Check at Run Time
 
 Tools ask the permission middleware before accessing a path (`ask_paths` / `check_paths` of the
-`agentxx_agent_permission` table); the host does not check before a tool call and keeps no
+`agentxx.agent.permission` table); the host does not check before a tool call and keeps no
 "tool → target arguments" declaration table. Whether a tool goes through the permission check is
 thus decided by the tool implementation; the host only makes the decisions:
 
