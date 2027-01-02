@@ -716,7 +716,7 @@ asio::awaitable<void> test_start_errors() {
     XX_TEST_EXPECT_TRUE(texts[1].starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(texts[1], "args"));
     XX_TEST_EXPECT_TRUE(texts[2].starts_with("[threw] "));
-    XX_TEST_EXPECT_TRUE(contains(texts[2], "synchronous_only"));
+    XX_TEST_EXPECT_TRUE(contains(texts[2], "can only be called directly"));
     XX_TEST_EXPECT_TRUE(contains(texts[2], "cannot be started in the background"));
     XX_TEST_EXPECT_TRUE(texts[3].starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(texts[3], "not available"));
@@ -778,7 +778,7 @@ asio::awaitable<void> test_start_sync_only_target() {
     }));
     XX_TEST_EXPECT_EQ(syncTool->extra.at("launchMode"), std::string{"synchronous_only"});
     XX_TEST_EXPECT_TRUE(text.starts_with("[threw] "));
-    XX_TEST_EXPECT_TRUE(contains(text, "synchronous_only"));
+    XX_TEST_EXPECT_TRUE(contains(text, "can only be called directly"));
     XX_TEST_EXPECT_TRUE(contains(text, "at_sync_only"));
     XX_TEST_EXPECT_TRUE(contains(text, "cannot be started in the background"));
     XX_TEST_EXPECT_EQ(direct, std::string{"ran directly"});

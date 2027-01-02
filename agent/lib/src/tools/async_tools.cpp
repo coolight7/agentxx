@@ -447,10 +447,11 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     }
     // 启动方式: 只允许直接调用的工具 (`synchronous_only`, 本工具自己就是)
     // 不能放后台; 这是参数错误, 在权限询问之前拒绝并说明原因
+    // - 报错文本面向模型: 不写 `synchronous_only` 这类内部字段名, 只说该怎么调
     if (targetToolLaunchMode(state.ctx, toolName) == LaunchMode::SynchronousOnly) {
         throw std::invalid_argument{fmt::format(
-            "Arg `tool`: `{}` can only be called directly (`synchronous_only`) and cannot be "
-            "started in the background",
+            "Arg `tool`: `{}` can only be called directly and cannot be started in the "
+            "background; call it directly instead",
             toolName
         )};
     }
