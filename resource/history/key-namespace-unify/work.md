@@ -4,7 +4,7 @@
 
 - [x] 3.1 保留段 `agentxx.protect.*`（提交 `3d11c534`）
 - [x] 3.2 提示词附加段键 `agentxx.*` / `plugin.*`
-- [ ] 3.3 `core:` 归属改成 `agentxx.*`
+- [x] 3.3 `core:` 归属改成 `agentxx.*`
 - [ ] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
 - [ ] 3.5 MCP 命名空间加 `agentxx.` 前缀
 - [ ] 3.6 内置 id 改 snake_case
@@ -74,6 +74,28 @@
 
 注意：测试要跑 `agent/build/windows-debug/exec/agentxx_test.exe`，它旁边才有 `plugins/`；
 内层测试工程里的 `Debug/agentxx_test.exe` 找不到插件目录，`plugin_cleanup` 一类会因路径为空失败。
+
+## 3.3 `core:` 归属改成 `agentxx.*`（已完成）
+
+改了这些位置：
+
+- `memory_file.h`：`kSectionKey` 与 `kSectionOwner` 都改成 `agentxx.memory`
+- `skill.h`：`kSectionKey` 与 `kSectionOwner` 都改成 `agentxx.skills`
+- `feature/points.h`：`kOwnerCountTokens` → `agentxx.context.token_estimate`，
+  `kOwnerSummarize` → `agentxx.context.summarize`
+- `base_agent.cpp`：轮次事件 owner 改 `agentxx.turn`（两处发布点与注释）
+- `feature.cpp`：默认归属 `core:unknown` 改 `agentxx.unknown`
+- 注释：`prompt_sources.h`（key/owner 示例）、`hub.h`（owner 取值）、`feature.h`、`value_cache.h`
+  （`core:<域>:<实现>` → `agentxx.<域>.<实现>`）
+- 测试：`test_plugin_resources.cpp` 改引用 `kSectionKey` / `kSectionOwner` 常量；
+  `test_prompt_sources.cpp` 的示例 owner 改 `agentxx.memory`；`test_event_hub_tools.cpp` 的
+  `core:turn` 改 `agentxx.turn`。其他 `core:test:*` / `core:alpha` 是测试自己的数据，不改
+
+`plugin:` / `host:` 这类 owner 标记不在本次范围，保持原样。
+
+验证：`windows_debug_build.bat --quick` 通过；`feature_points`(212)、`prompt_sources`(47)、
+`plugin_feature`(65)、`plugin_resources`(121)、`event_tools`(97)、`prompt_stability`(19)、
+`agent_host`(412)、`summarization`(490)、`plugin_cleanup`(95) 全过。
 
 ## 遗留事项
 
