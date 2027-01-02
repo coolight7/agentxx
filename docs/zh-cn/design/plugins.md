@@ -448,7 +448,8 @@ co_await toolAsync(
      例如媒体处理 `agentxx_mediaxx` 的 ffmpeg / ffprobe / 分析 8 条、OCR `agentxx_paddle_ocr.ocr`、
      系统负担 `agentxx.system_usage` 与示例 `example.demo`。这类能力由插件两端入口各自按同一个名字登记
      一份实现行，client 侧经 `ClientInterfaces::capabilities` 走同一张通用能力表；client 进程里加载
-     插件时就登记在 client 主程序的能力表里，作用域是进程级。工具、权限、提示词、功能埋点
+     插件时就登记在 client 主程序的能力表里，作用域是进程级。这类与端无关的能力名不按侧拆分
+     (`agentxx.system_usage` 两端同名)。工具、权限、提示词、功能埋点
      仍只在 agent 侧登记。官方 id，形如 `agentxx.*`，由两端主程序各自先声明，用 `declareAppCapabilities`。
    - **声明与入口对不上**：清单声明了某一端却没有导出那一端的入口符号时，那一侧拒绝加载
      并报原因；插件在某一端加载成功后，若清单同时声明了另一端而库里没有对应入口，只记
@@ -1076,12 +1077,12 @@ SDK 侧对应关系: 工具实现体返回 `agentxx::util::ToolResult` 时,
 client 侧共 17 张表: 9 张**框架通用表** (与 agent 侧同一套: log / json /
 config / plugins / broadcasts / capabilities / scheduler / tasks /
 cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业务表
-(共享的声明式界面表 `agentxx.ui` 加 `agentxx.client.*` 六张)。
+(共享的声明式界面表 `agentxx.client.ui_content` 加 `agentxx.client.*` 六张)。
 
 | IID | 版本 | 能力 |
 |-----|------|------|
-| `agentxx.ui` | 4 | 声明式界面, 与其它应用共用插件框架的 `PluginxxUiInterface`: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (通知, 等价 toast)。插槽与广播见 §9.6 |
-| `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容); v6 声明式界面 (声明项 / 内容 / 插件自建插槽) 移到共享表 `agentxx.ui` |
+| `agentxx.client.ui_content` | 4 | 声明式界面, 与其它应用共用插件框架的 `PluginxxUiInterface`: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (通知, 等价 toast)。插槽与广播见 §9.6 |
+| `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容); v6 声明式界面 (声明项 / 内容 / 插件自建插槽) 移到共享表 `agentxx.client.ui_content` |
 | `agentxx_client_session` | 2 | `get_client_state` (快照 JSON), `send_user_input`, `request_cancel` |
 | `agentxx_client_wire` | 2 | `send_plugin_data(topic, json)` → 服务端原样发到 agent 总线的同一个主题 (topic 必须是全名 `agentxx.client.plugin.<名字>.<事件>`, 不限定插件名) |
 | `agentxx_client_self` | 2 | `get_own_info/get_plugin_args/get_plugin_config_path` (后者返回 yaml `config` 规范化后的绝对路径) |
@@ -1121,9 +1122,9 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
 
 | 频道 | cache | 载荷 |
 |------|-------|------|
-| `agentxx.session.id` | latest | 当前会话 id 字符串，界面绑定直接取，不再包一层对象 |
-| `agentxx.model.name` | latest | 当前模型名字符串，空串表示还没从服务端拿到模型信息 |
-| `agentxx.ui.theme` | latest | 当前界面主题：`dark` / `light`，设置里切主题后重发 |
+| `agentxx.client.session.id` | latest | 当前会话 id 字符串，界面绑定直接取，不再包一层对象 |
+| `agentxx.client.model.name` | latest | 当前模型名字符串，空串表示还没从服务端拿到模型信息 |
+| `agentxx.client.ui.theme` | latest | 当前界面主题：`dark` / `light`，设置里切主题后重发 |
 | `agentxx.client.ready` | latest | `{"interfaces":[...],"sessionId":"…"}` |
 | `agentxx.client.state` | latest | `{"sessionId","connState","startupProgress"}` |
 | `agentxx.client.session_switch` | latest | `{"sessionId"}` |
@@ -1146,12 +1147,12 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
 - client 侧应声明**细粒度能力名** (`agentxx.client.msg_decor` / `...panel` / `...toast`
   等, 各自映射到 ui 表的非空成员), 主程序据此判断插件功能是否可用; 未实现的预留名
   一律视为"主程序不支持" (保守失败)
-- `agentxx.ui` (声明式界面表 IID) 表示**表整体**: 只有覆盖表内全部子能力的主程序才声明
+- `agentxx.client.ui_content` (声明式界面表 IID) 表示**表整体**: 只有覆盖表内全部子能力的主程序才声明
   它 (TUI); 插件声明表整体等价于"需要全部子能力", 子能力不全的主程序 (CLI) 不声明,
   按缺失处理 (`optional` 告警 / `require` 跳过加载)。只用到工具行内容 / 工具装饰的插件
   应声明 `agentxx.client.msg_decor`, 不要声明整张表
 - `agentxx_client_ui` 从 v6 起只剩命令 / toast / 工具装饰 / 动作回调 / overlay;
-  声明式界面 (声明项 / 内容 / 插件自建插槽) 在 `agentxx.ui` 上
+  声明式界面 (声明项 / 内容 / 插件自建插槽) 在 `agentxx.client.ui_content` 上
 - 展示扩展表另有细粒度能力名用于"组件集合"判断 (与表成员无关, 只作能力协商用):
   `agentxx.client.components` = 主程序能渲染 `agentxx.ui.item` 全部组件 (含表格/树/图表/
   容器), `agentxx.client.form` = 主程序支持插件表单 (控件 + 提交回传),
@@ -1605,7 +1606,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      `tool_call_id` 无限增长。
    - `toolDecors` (实例级装饰) 是纯主程序数据, 仍在 UI 线程直接读 (取 summary / items 两部分)。
 
-### 9.6 声明式界面：声明项 + 内容 (`agentxx.ui` v4)
+### 9.6 声明式界面：声明项 + 内容 (`agentxx.client.ui_content` v4)
 
 与 agent 侧同一套规则（`pluginxx/api/ui.h` + `pluginxx/host/ui_content.h`），差在插槽与广播：
 
@@ -1615,7 +1616,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - `info` (`agentxx.client.info`)：Info 栏段落；`data_json` = `{"title":"…"}`
   - 插件也可以自己声明插槽（`define_slot`，id 必须是 `plugin.<自己>.ui.<名字>`，kind 仅 `insert` / `replace`），
     别家插件就能往里放内容
-- **广播**：内置三条 `agentxx.session.id`（当前会话 id 字符串）、
+- **广播**：内置三条 `agentxx.client.session.id`（当前会话 id 字符串）、
   `agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
   `agentxx.client.regions`（`{"regions":[{"id","w","h","visible"}]}`），外加 client 插件自己发布
   的广播与 agent 端转发过来的广播。内容分两张表（见 ui-layer.md §8）：
@@ -1624,7 +1625,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - 文档里 `broadcasts`：**绑定用名字**，值变化只触发重算与重画，不重新生成。
   - 生成上下文总有作用域三段：`args`（工具行的调用数据在 `args.tool`）、`values`（完整 id → 值，
     包含 `scope:agentxx.surface/id/slot/title/order/part`）、`data`（插件给的常量数据）。
-- **表成员**（共享表 `agentxx.ui`, 即 `pluginxx/api/ui.h` 的 `PluginxxUiInterface`）：
+- **表成员**（共享表 `agentxx.client.ui_content`, 即 `pluginxx/api/ui.h` 的 `PluginxxUiInterface`）：
   `register_entry` / `unregister_entry` / `list_entries`、
   `register_content` / `unregister_content` / `push_content` / `list_contents` / `update_slot`、
   `define_slot` / `undefine_slot` / `list_slots`、`notify`（提示，等价 toast）
@@ -3258,6 +3259,15 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 - 返回空串或 `null` 表示没意见, 继续下一个实现或交给界面; 未知 `decision` 记警告后继续;
 - 插件用 `providePointAsync(ctx, scope, "agentxx.agent.interrupt", fn, PointImplOptions{...})` 登记
   实现行; 在根 agent 上挂载的实现行能看到同一根下派生会话的询问 (请求带 `sessionId`)。
+
+### 21.5 接口表与能力的名字
+
+- 接口表 IID: 通用表是下划线拼法 `agentxx_plugin_*`; 业务表是 `agentxx_agent_*` (agent 侧) 与
+  `agentxx_client_*` (client 侧); 共享的声明式界面表取点分 IID `agentxx.client.ui_content`
+  (`pluginxx/api/ui.h` 的 `PLUGINXX_INTERFACE_UI`)
+- 内置广播与能力 id 写在内置端下: client 侧发布的三条值广播是
+  `agentxx.client.session.id` / `agentxx.client.model.name` / `agentxx.client.ui.theme`;
+  与端无关的应用能力 (`agentxx.system_usage`) 两端同一个名字, 不按侧拆分
 
 ## 22. 网络能力 (`agentxx_plugin_net`)
 

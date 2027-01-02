@@ -15,7 +15,7 @@
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
 /// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVENT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
-///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
+///    声明式界面经 "agentxx.client.ui_content" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
 ///
 /// 命名规范: "agentxx." 为本项目内置接口的保留命名空间, 第三方插件不得使用
@@ -62,7 +62,7 @@ namespace plugin {
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
 /// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVENT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
-///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
+///    声明式界面经 "agentxx.client.ui_content" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
 ///
 /// 命名规范: "agentxx." 为本项目内置接口的保留命名空间, 第三方插件不得使用
@@ -109,7 +109,7 @@ inline constexpr std::string_view AgentTasks   = PLUGINXX_INTERFACE_TASKS;
 /// (tui; cli 只有 toast/command 故不声明)。插件应优先按下方的细粒度能力名精确声明自己
 /// 实际使用的子能力 —— 声明表整体会让"主程序缺某子能力"变成"整个插件不可加载/告警"
 inline constexpr std::string_view ClientUi         = AGENTXX_INTERFACE_CLIENT_UI;
-/// 声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiInterface` 原样):
+/// 声明式界面表 (`agentxx.client.ui_content`, 共享库的 `PluginxxUiInterface` 原样):
 /// 声明项 / 内容 / 插件自建插槽 / 通知。能渲染插件声明的界面的主程序才声明本项;
 /// 具体某个插槽能不能画, 看 `get_client_state()` 的 `ui.slots`
 inline constexpr std::string_view ClientDeclarativeUi = PLUGINXX_INTERFACE_UI;

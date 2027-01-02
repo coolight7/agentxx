@@ -22,7 +22,7 @@
 /// - 插件框架的通用部分 (与主程序业务无关): `pluginxx/api/abi.h` / `pluginxx/api/tables.h`
 ///   (本头已包含, client 插件只需包含本头即可拿到通用 ABI 声明)
 /// - **本头只声明 client 业务表**: 客户端自有界面能力 (agentxx.client.ui: 命令 / toast /
-///   工具装饰 / 动作回调 / overlay)、声明式界面 (agentxx.ui, 即共享库的
+///   工具装饰 / 动作回调 / overlay)、声明式界面 (agentxx.client.ui_content, 即共享库的
 ///   `PluginxxUiInterface`)、会话与输入 (agentxx.client.session)、跨端数据 (agentxx.client.wire)、
 ///   自身元信息 (agentxx.client.self)、定时器 (agentxx.client.timer)、
 ///   全局快捷键 (agentxx.client.keybind); client 侧事件走广播频道
@@ -206,12 +206,12 @@ typedef struct AgentxxOverlaySpec {
 /// CUSTOM overlay 内按钮归属 (owner_id 固定值, 走实例级 fallback 派发)
 #define AGENTXX_CLIENT_OVERLAY_OWNER "__overlay"
 
-/* ==================== 接口表: 声明式界面 (agentxx.ui, 共享表) ==================== */
+/* ==================== 接口表: 声明式界面 (agentxx.client.ui_content, 共享表) ==================== */
 
-/// 声明式界面 (`agentxx.ui`): 声明项 / 内容 / 插件自建插槽 / 通知
+/// 声明式界面 (`agentxx.client.ui_content`): 声明项 / 内容 / 插件自建插槽 / 通知
 ///
 /// 这张表就是插件框架的 `PluginxxUiInterface`，见 `pluginxx/api/ui.h`: 与 agentxx 以外
-/// 的应用同一份 C 结构，IID 也用同一个拼法 `PLUGINXX_APP_ID("ui")`。声明式界面的
+/// 的应用同一份 C 结构，IID 也用同一个拼法 `PLUGINXX_APP_ID("client.ui_content")`。声明式界面的
 /// 成员一起从前面的 `agentxx.client.ui` 表里移出来了，那边从 v6 起只有命令、toast、
 /// 工具装饰、动作回调与 overlay。
 #define AGENTXX_INTERFACE_UI                PLUGINXX_INTERFACE_UI
@@ -230,7 +230,7 @@ typedef PluginxxUiInterface AgentxxUiInterface;
  *     `agentxx.client.tool` 上的声明项 + 内容, 不保留回调注册
  * v5: 删掉状态栏项 / 侧边栏面板 / Info 栏段落的九个成员 (register/update/unregister):
  *     三处都只走 `agentxx.client.status|panel|info` 上的声明项 + 内容
- * v6: 声明式界面的十一个成员移到共享表 `agentxx.ui` (`PluginxxUiInterface`):
+ * v6: 声明式界面的十一个成员移到共享表 `agentxx.client.ui_content` (`PluginxxUiInterface`):
  *     本表只剩命令 / toast / 工具装饰 / 动作回调 / overlay */
 #define AGENTXX_INTERFACE_CLIENT_UI_VERSION     6 /* 追加成员 / 语义变化 -> +1 */
 #define AGENTXX_INTERFACE_CLIENT_UI_MIN_VERSION 6 /* 只在破坏性改动时 +1 (优先换 IID) */
@@ -360,7 +360,7 @@ typedef struct AgentxxClientUiInterface {
         PluginxxString*          error_out
     );
 
-    /* 声明式界面，即声明项 / 内容 / 插件自建插槽，都在共享表 `agentxx.ui` 上:
+    /* 声明式界面，即声明项 / 内容 / 插件自建插槽，都在共享表 `agentxx.client.ui_content` 上:
      * 成员与 `PluginxxUiInterface` 一致，见 `pluginxx/api/ui.h`，插槽说明见那张表。 */
 
 } AgentxxClientUiInterface;

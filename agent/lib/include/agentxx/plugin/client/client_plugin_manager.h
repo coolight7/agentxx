@@ -659,7 +659,7 @@ public:
     /// 主程序向客户端插件提供的接口表数量 (文档里的数字有常量可校验)
     /// - 10 张通用表 (由插件框架实现: log/json/config/plugins/broadcasts/
     ///   scheduler/tasks/cancel/capabilities; 两侧同一套)
-    /// - 7 张自有表：`agentxx.ui` (声明式界面, 共享库的 `PluginxxUiInterface`) 加
+    /// - 7 张自有表：`agentxx.client.ui_content` (声明式界面, 共享库的 `PluginxxUiInterface`) 加
     ///   `agentxx.client.*` (ui/session/wire/self/timer/keybind)
     /// - `net` 由本主程序实现, 单独一张 (`agentxx.net`), 不计入上面两组
     /// - 增删接口表时同时更新本常量与 `docs/zh-cn/design/plugins.md` §9 与根 `AGENTS.md`
@@ -708,12 +708,12 @@ public:
     /// 会话切换时经 ClientEventSink::onSessionSwitched 自动更新)
     void setSessionId(std::string sessionId);
 
-    /// 当前模型名 (`agentxx.model.name` 值广播的数据源)
+    /// 当前模型名 (`agentxx.client.model.name` 值广播的数据源)
     ///
     /// 端点从服务端拿到模型信息或用户换了模型时调用；值没变不重发。
     void setModelName(std::string modelName);
 
-    /// 当前界面主题 (`agentxx.ui.theme` 值广播的数据源): `dark` / `light`
+    /// 当前界面主题 (`agentxx.client.ui.theme` 值广播的数据源): `dark` / `light`
     ///
     /// 主题在设置里切时调用；值没变不重发。
     void setUiTheme(std::string themeName);
@@ -1094,7 +1094,7 @@ public:
     /// 会话状态广播的载荷 (`{sessionId, connState, startupProgress}`)
     utilxx_base::Json sessionStateJson() const;
 
-    /// 发布当前会话 id 的值广播 (`agentxx.session.id`)
+    /// 发布当前会话 id 的值广播 (`agentxx.client.session.id`)
     ///
     /// `agentxx.client.state` 里的 `sessionId` 是给订阅方看变化的，这个频道是给界面绑定
     /// 直接取值的（值就是 id 字符串，不再包一层对象）。

@@ -129,9 +129,9 @@ static_assert(
     AGENTXX_PLUGIN_INTERFACE_AGENT_TYPE_BASELINE_SIZE <= sizeof(AgentxxPluginAgentTypeInterface)
 );
 
-/* ==================== 共享表 (agentxx.ui) ==================== */
+/* ==================== 共享表 (agentxx.client.ui_content) ==================== */
 
-// 声明式界面表 (`agentxx.ui`) 用的是共享库的 `PluginxxUiInterface`: 它的 `InterfaceMeta` 特化
+// 声明式界面表 (`agentxx.client.ui_content`) 用的是共享库的 `PluginxxUiInterface`: 它的 `InterfaceMeta` 特化
 // 与两条自检在 `pluginxx/api/interface_meta.h` 里 (本头已经包含那个头), 这里不再重复。
 
 /* ==================== client 侧 (agentxx.client.*) ==================== */

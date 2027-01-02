@@ -147,7 +147,7 @@
       },
       "sample": {
         "type": "broadcast_value",
-        "topic": "agentxx.ui.theme",
+        "topic": "agentxx.client.ui.theme",
         "data": "dark"
       }
     },

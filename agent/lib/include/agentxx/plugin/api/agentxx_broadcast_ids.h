@@ -33,15 +33,15 @@ inline constexpr std::string_view ClientReady = "agentxx.client.ready";
 
 /// 当前会话 id (client 侧发布, `cache: latest`): 值就是会话 id 字符串
 /// 界面绑定写 `{"var": "session.id"}`（字段表里把短名映射到本 id）
-inline constexpr std::string_view SessionId = "agentxx.session.id";
+inline constexpr std::string_view SessionId = "agentxx.client.session.id";
 
 /// 当前模型名 (client 侧发布, `cache: latest`): 值就是模型标识字符串
 /// 空串 = 还没从服务端拿到模型信息; 界面绑定写 `{"var": "model.name"}`
-inline constexpr std::string_view ModelName = "agentxx.model.name";
+inline constexpr std::string_view ModelName = "agentxx.client.model.name";
 
 /// 当前界面主题 (client 侧发布, `cache: latest`): `dark` / `light`
 /// 界面绑定写 `{"var": "ui.theme"}`; 主题切换后立即重发一次
-inline constexpr std::string_view UiTheme = "agentxx.ui.theme";
+inline constexpr std::string_view UiTheme = "agentxx.client.ui.theme";
 
 /// 客户端会话状态 (client 侧发布, `cache: latest`): `{sessionId, connState, startupProgress}`
 /// 界面绑定用 `state.sessionId` / `state.connState` 写字

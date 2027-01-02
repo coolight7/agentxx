@@ -1661,7 +1661,7 @@ static std::string copyView(const PluginxxStringView& sv) {
 /// xx_cquery_interface 处前向引用)
 static const AgentxxClientUiInterface* clientUiInterface();
 
-/// "agentxx.ui" 声明式界面表访问器 (共享库的 `PluginxxUiInterface`)
+/// "agentxx.client.ui_content" 声明式界面表访问器 (共享库的 `PluginxxUiInterface`)
 static const PluginxxUiInterface* sharedUiInterface();
 
 /// 其余标准接口表 (定义于下方加载区; 此处前向引用供 query_interface 分发)
@@ -1858,7 +1858,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cshow_toast(
     );
 }
 
-// ---- 共享界面表的通知 (agentxx.ui) ----
+// ---- 共享界面表的通知 (agentxx.client.ui_content) ----
 
 /// 声明式界面表的 `notify`: 收 `{"text":…,"level":0|1|2}` 或一串纯文本, 出 toast
 ///
@@ -2810,7 +2810,7 @@ static const AgentxxClientUiInterface* clientUiInterface() {
     return &table;
 }
 
-/// "agentxx.ui" 声明式界面表: 就是共享库的 `PluginxxUiInterface`, 成员顺序与它一致
+/// "agentxx.client.ui_content" 声明式界面表: 就是共享库的 `PluginxxUiInterface`, 成员顺序与它一致
 ///
 /// 十一个声明项 / 内容 / 插槽成员直接复用 client 侧原有的包装 (签名相同),
 /// `notify` 落到 toast。表级非空: 主程序支持声明式界面时整表可用, 不支持时

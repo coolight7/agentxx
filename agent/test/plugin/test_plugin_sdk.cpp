@@ -295,7 +295,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeOpenOverlay(
     return fakeAcceptedHandle();
 }
 
-/// 伪声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiInterface`): 本模块只用内容推送
+/// 伪声明式界面表 (`agentxx.client.ui_content`, 共享库的 `PluginxxUiInterface`): 本模块只用内容推送
 const PluginxxUiInterface g_fakeUi = {
     /* version */ PLUGINXX_INTERFACE_UI_VERSION,
     /* struct_size */ sizeof(PluginxxUiInterface),

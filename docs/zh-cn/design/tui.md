@@ -320,7 +320,7 @@ struct UiActionItem {
 ### 2.6 插件 UI
 
 - **注册入口只在 client 侧**: 面板/Info 段落/状态栏项/装饰/overlay 都由 client 侧插件
-  经 `agentxx.ui` (声明式界面) 与 `agentxx_client_ui` (命令 / toast / 装饰 / overlay) 表注册
+  经 `agentxx.client.ui_content` (声明式界面) 与 `agentxx_client_ui` (命令 / toast / 装饰 / overlay) 表注册
   (插件在 client 进程内, 描述不经网络); agent 侧插件要把
   数据交给同名 client 插件时走 `plugin_data` 转发, 自己不产生 UI 描述。唯一由 agent 侧
   产出、client 侧渲染的 UI 结构是**中断描述** (`interrupt_ui.h`)。

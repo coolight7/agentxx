@@ -214,7 +214,7 @@ void TUIClientAgentIO::openSettings() {
         if (messageList_) {
             messageList_->invalidateCache();
         }
-        // 主题也是一条值广播 `agentxx.ui.theme`: 改了立即推
+        // 主题也是一条值广播 `agentxx.client.ui.theme`: 改了立即推
         if (pluginManager_) {
             pluginManager_->setUiTheme(
                 TUISettings::instance().themeKind() == TUISettings::kThemeLight ? "light" : "dark"

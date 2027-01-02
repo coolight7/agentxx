@@ -583,12 +583,12 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
 ///   - agent 业务表 (`agentxx.agent.*`): 数量 + 唯一 + 前缀;
 ///   - client 侧表 (`agentxx.client.*`): 数量 + 唯一 + 前缀;
 /// 同时要求 17 张 agent/client 业务表名都写进 `docs/zh-cn/design/plugins.md`
-/// (文档漏写新表等于插件作者查不到 IID)。共享的声明式界面表 (`agentxx.ui`) 的 IID
-/// 来自 `PLUGINXX_APP_ID("ui")`，不是字面量，也不在本规则的扫描范围内；它照样要写进文档。
+/// (文档漏写新表等于插件作者查不到 IID)。共享的声明式界面表 (`agentxx.client.ui_content`) 的 IID
+/// 来自 `PLUGINXX_APP_ID("client.ui_content")`，不是字面量，也不在本规则的扫描范围内；它照样要写进文档。
 ///
 /// 数量约定: 9 张通用表 + 11 张 agent 业务表 = 20 (与 `PluginManager::kInterfaceTableCount`
 /// 一致); 6 张 client 自有表 (ui / session / wire / self / timer / keybind)。
-/// 声明式界面 (`agentxx.ui`) 用共享库的 `PluginxxUiInterface`，在数量常量里单算一张。
+/// 声明式界面 (`agentxx.client.ui_content`) 用共享库的 `PluginxxUiInterface`，在数量常量里单算一张。
 void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     const auto genericHeader
         = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "tables.h";

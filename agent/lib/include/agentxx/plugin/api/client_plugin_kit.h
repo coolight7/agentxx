@@ -23,7 +23,7 @@ namespace plugin {
 /// coroutine/tasks/cancel/capabilities), 另加 client 自有表
 /// (`agentxx.client.*`: ui/session/wire/self/timer/keybind) 与网络表 (`agentxx.net`)。
 struct ClientInterfaces {
-    /// 声明式界面 (`agentxx.ui`, 共享库的 `PluginxxUiInterface`): 声明项 / 内容 / 插件自建插槽 / 通知
+    /// 声明式界面 (`agentxx.client.ui_content`, 共享库的 `PluginxxUiInterface`): 声明项 / 内容 / 插件自建插槽 / 通知
     const PluginxxUiInterface*            ui       = nullptr;
     /// 客户端自有界面能力 (`agentxx.client.ui`): 命令 / toast / 工具装饰 / 动作回调 / overlay
     const AgentxxClientUiInterface*       clientUi = nullptr;

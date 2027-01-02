@@ -215,7 +215,7 @@ std::vector<WireSample> wireSamples() {
     // 7) 进程级广播值 (推送)
     {
         WireBroadcastValue m;
-        m.topic = "agentxx.ui.theme";
+        m.topic = "agentxx.client.ui.theme";
         m.data  = "dark";
         out.push_back({"broadcast_value", WireMessage{std::move(m)}});
     }

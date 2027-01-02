@@ -8556,7 +8556,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             auto       sessHost = sessInst->hostView();
             const auto ui       = agentxx::plugin::ClientInterfaces::query(sessHost).clientUi;
             const std::string sessPayload = R"JSON({
-                "broadcasts": { "sess": "agentxx.session.id" },
+                "broadcasts": { "sess": "agentxx.client.session.id" },
                 "blocks": [ { "kind": "Text", "text": { "var": "sess" } } ]
             })JSON";
             AgentxxOverlaySpec sessSpec{};
@@ -8603,8 +8603,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             const auto themeUi   = agentxx::plugin::ClientInterfaces::query(themeHost).clientUi;
             const std::string themePayload = R"JSON({
                 "broadcasts": {
-                    "model": "agentxx.model.name",
-                    "theme": "agentxx.ui.theme"
+                    "model": "agentxx.client.model.name",
+                    "theme": "agentxx.client.ui.theme"
                 },
                 "blocks": [
                     { "kind": "Text", "text": { "var": "model" } },

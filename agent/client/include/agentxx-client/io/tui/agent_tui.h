@@ -371,7 +371,7 @@ public:
     ///   并在 Info 侧边栏底部显示提示行 (点击复制发布页链接)
     void startUpdateCheck();
 
-    /// 把当前模型名推给插件，走 `agentxx.model.name` 值广播
+    /// 把当前模型名推给插件，走 `agentxx.client.model.name` 值广播
     ///
     /// 模型信息来自服务端推送或用户在弹窗里选择，两处都会调到这里；
     /// 值没变时管理器自己不会重发。

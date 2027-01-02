@@ -267,16 +267,18 @@ TestResult testWireRoundtrip() {
     {
         WireBroadcastWatch w;
         w.requestId   = 9;
-        w.watch   = {"agentxx.ui.theme"};
-        w.unwatch = {"agentxx.ui.old"};
+        w.watch   = {"agentxx.client.ui.theme"};
+        w.unwatch = {"agentxx.client.ui.old"};
         auto back = roundTrip(w);
         XX_TEST_EXPECT_EQ(back.requestId, uint64_t{9});
         XX_TEST_EXPECT_EQ(back.watch.size(), size_t{1});
         XX_TEST_EXPECT_EQ(back.unwatch.size(), size_t{1});
     }
     {
-        auto back = roundTrip(WireBroadcastValue{.topic = "agentxx.ui.theme", .data = "\"dark\""});
-        XX_TEST_EXPECT_EQ(back.topic, std::string{"agentxx.ui.theme"});
+        auto back = roundTrip(
+            WireBroadcastValue{.topic = "agentxx.client.ui.theme", .data = "\"dark\""}
+        );
+        XX_TEST_EXPECT_EQ(back.topic, std::string{"agentxx.client.ui.theme"});
         XX_TEST_EXPECT_EQ(back.data, std::string{"\"dark\""});
     }
     {
