@@ -110,7 +110,8 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
 - **工具循环**: 一条 user 消息启动一段 assistant 工具调用循环, 最多 500 次工具调用; 第 501 步
   返回最终文本回复 (不带工具调用, `finish_reason = stop`), 之后由下一条 user 消息开始下一段循环
 - **流式与包大小**: 每条 user 消息 8 KB; 每一步 assistant 输出 4 KB (工具调用 JSON + 思考 90% +
-  正文 10%), 切成 48 帧 SSE (帧间隔 7 ms), 约 3,000 tps
+  正文 10%), 切成 12 帧 SSE (帧间隔 18 ms), 约 5,000 tps (每步 1,024 token: 工具调用步 11 个文本帧
+  × 18 ms ≈ 5,170 tps, 最终回复步 12 帧 ≈ 4,740 tps)
 
 各档位按目标值升序推进: 活上下文到达即采, 累计消耗到达即采 (同一步可以采多个); 采样点名字
 固定为 `ctx100k` / `ctx200k` / `ctx400k` 与 `cum20m` / `cum100m` / `cum200m` / `cum1g` / `cum2g`。
@@ -126,8 +127,8 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
 | `MSG_BYTES` | 8192 | 单条用户输入字节数 (前缀 `CTX-PROBE-<序号>: ` + 填充) |
 | `COMPACT_AT` | 512000 (500K) | 压缩触发的活上下文 token 数 |
 | `MODEL_MAX` | `COMPACT_AT × 4/3` | 模型上下文上限 token |
-| `STREAM_CHUNKS` | 48 | 每一步 assistant 输出的 SSE 帧数 |
-| `CHUNK_DELAY_MS` | 7 | SSE 帧间隔 (毫秒) |
+| `STREAM_CHUNKS` | 12 | 每一步 assistant 输出的 SSE 帧数 |
+| `CHUNK_DELAY_MS` | 18 | SSE 帧间隔 (毫秒) |
 | `REPLY_BYTES` | 4096 | 每一步 assistant 输出总字节数 (工具调用 + 思考 + 正文) |
 | `LOOP_STEPS` | 500 | 一条 user 消息内最多几次工具调用; 0 = 不调用工具, 每一步直接返回文本回复 |
 | `PLUGINS` | 1 | 1 = 加载 5 个常用插件 (agent 侧; TUI / stdio 形态同时加载 client 侧), 0 = 不加载 |
@@ -158,7 +159,7 @@ TUI / stdio 形态期间重定向到丢弃设备, 所以 server 子进程在建�
   `AGENTXX_BENCH_CHILD_TIMEOUT_MS` (毫秒), 未设时用场景自带超时 (六个长上下文场景都是 8 小时),
   再没有则 30 分钟; 超时 / 非零退出码 / 未产出报告都计入失败数。子进程报告写到固定文件名
   `report_<场景名>.json`。
-- 六档累计消耗跑满 2G 要数小时 (每一步 ~1.5~2.5 s, 约 8 千步, 十几条 user 消息), 单次会写 GB
+- 六档累计消耗跑满 2G 要数小时 (每一步约 1~2 s, 约 8 千步, 十几条 user 消息), 单次会写 GB
   级会话库; 日常验证用 `AGENTXX_CTX_POINTS` 只选小档位。
 
 插件目录按 `AGENTXX_BENCH_PLUGINS_DIR`、可执行文件同目录 `plugins/`、工作目录 `plugins/`
