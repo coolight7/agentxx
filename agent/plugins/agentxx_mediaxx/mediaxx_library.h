@@ -16,7 +16,7 @@
 
 namespace agentxx_mediaxx {
 
-/// `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe` 的返回码
+/// 工具 `agentxx_mediaxx_execute_ffmpeg` / `agentxx_mediaxx_execute_ffprobe` 的返回码
 /// (数值与 libmediaxx 头文件里的 `MEDIAXX_FFTOOLS_*` 相同)
 enum class FftoolsStatus : int {
     Ok       = 0,   ///< 成功

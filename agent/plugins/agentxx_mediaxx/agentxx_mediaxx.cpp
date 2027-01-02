@@ -2,10 +2,11 @@
 ///
 /// 插件随自己分发三个文件 (`bin/` 下): `ffmpeg.exe`、`ffprobe.exe`、`libmediaxx.dll`。
 /// 提供:
-/// - 工具 `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe` / `mediaxx_cancel_ffmpeg`:
-///   进程内调用 libmediaxx 的命令行入口, 取消走库自己的 fftools 取消;
-/// - 工具 `mediaxx_audio_visualization` / `mediaxx_analyse_audio_chorus` /
-///   `mediaxx_analyse_picture_color`: 频谱波形、副歌区间、封面主色;
+/// - 工具 `agentxx_mediaxx_execute_ffmpeg` / `agentxx_mediaxx_execute_ffprobe` /
+///   `agentxx_mediaxx_cancel_ffmpeg`: 进程内调用 libmediaxx 的命令行入口,
+///   取消走库自己的 fftools 取消;
+/// - 工具 `agentxx_mediaxx_audio_visualization` / `agentxx_mediaxx_analyse_audio_chorus` /
+///   `agentxx_mediaxx_analyse_picture_color`: 频谱波形、副歌区间、封面主色;
 /// - 功能埋点 `agentxx.agent.media.prepare` / `.media.detect`: 附件投递前的格式转换与
 ///   类型识别 (bmp 一类格式转 png、音频转 mp3、按内容识别 MIME);
 /// - 同名的 8 条能力 (短名, 主程序补 `plugin.agentxx_mediaxx.`), 供其它插件与
@@ -43,12 +44,12 @@ namespace {
 
 constexpr std::string_view kPluginName = "agentxx_mediaxx";
 
-constexpr std::string_view kToolExecuteFfmpeg  = "mediaxx_execute_ffmpeg";
-constexpr std::string_view kToolExecuteFfprobe = "mediaxx_execute_ffprobe";
-constexpr std::string_view kToolCancel         = "mediaxx_cancel_ffmpeg";
-constexpr std::string_view kToolVisualization  = "mediaxx_audio_visualization";
-constexpr std::string_view kToolChorus         = "mediaxx_analyse_audio_chorus";
-constexpr std::string_view kToolPictureColor   = "mediaxx_analyse_picture_color";
+constexpr std::string_view kToolExecuteFfmpeg  = "agentxx_mediaxx_execute_ffmpeg";
+constexpr std::string_view kToolExecuteFfprobe = "agentxx_mediaxx_execute_ffprobe";
+constexpr std::string_view kToolCancel         = "agentxx_mediaxx_cancel_ffmpeg";
+constexpr std::string_view kToolVisualization  = "agentxx_mediaxx_audio_visualization";
+constexpr std::string_view kToolChorus         = "agentxx_mediaxx_analyse_audio_chorus";
+constexpr std::string_view kToolPictureColor   = "agentxx_mediaxx_analyse_picture_color";
 
 // 能力用短名: 主程序按 `plugin.<插件 id>.<短名>` 补全并自行声明
 constexpr std::string_view kCapFfmpegPath     = "ffmpeg_path";
@@ -63,11 +64,11 @@ constexpr std::string_view kCapPictureColor   = "analyse_picture_color";
 constexpr std::string_view kFfmpegPathDepict
     = "Return the absolute path of the ffmpeg executable that this plugin ships. Use it when "
       "ffmpeg must run as its own process (progress output, long jobs, piping through another "
-      "tool) instead of the in-process mediaxx_execute_ffmpeg.";
+      "tool) instead of the in-process agentxx_mediaxx_execute_ffmpeg.";
 
 constexpr std::string_view kFfprobePathDepict
     = "Return the absolute path of the ffprobe executable that this plugin ships. Use it when "
-      "ffprobe must run as its own process instead of the in-process mediaxx_execute_ffprobe.";
+      "ffprobe must run as its own process instead of the in-process agentxx_mediaxx_execute_ffprobe.";
 
 constexpr std::string_view kExecuteFfmpegDepict
     = "Run ffmpeg inside the agent process through libmediaxx and return its stdout and stderr. "
@@ -91,13 +92,13 @@ constexpr std::string_view kVisualizationDepict
     = "Analyse an audio file and write its spectrum and waveform data to files: the spectrum has "
       "256 bytes per frame (0..255 maps -80..0 dB), the waveform has 1 byte per frame (RMS "
       "loudness), 10 frames per second. Returns the file paths, frame count and duration. Feed "
-      "the files to mediaxx_analyse_audio_chorus, or read them with other tools; they are not "
+      "the files to agentxx_mediaxx_analyse_audio_chorus, or read them with other tools; they are not "
       "returned inline because a song produces megabytes of data.";
 
 constexpr std::string_view kChorusDepict
     = "Detect the chorus (the loudest, most repeated part) of a song. Give either an audio file "
       "(the plugin computes the spectrum first) or the spectrum/waveform files produced by "
-      "mediaxx_audio_visualization. Returns JSON with sections (start/end in milliseconds, "
+      "agentxx_mediaxx_audio_visualization. Returns JSON with sections (start/end in milliseconds, "
       "confidence, energy, repeat, similarity), totalDuration and analyseTimeMs; an empty "
       "sections array means the song has no chorus.";
 
@@ -129,10 +130,10 @@ constexpr std::string_view kAudioDepict
       "computes the spectrum itself.";
 
 constexpr std::string_view kSpectrumsDepict
-    = "Existing spectrum file written by mediaxx_audio_visualization (256 bytes per frame).";
+    = "Existing spectrum file written by agentxx_mediaxx_audio_visualization (256 bytes per frame).";
 
 constexpr std::string_view kWaveformDepict
-    = "Existing waveform file written by mediaxx_audio_visualization (1 byte per frame). "
+    = "Existing waveform file written by agentxx_mediaxx_audio_visualization (1 byte per frame). "
       "Optional; without it the library estimates loudness from the spectrum.";
 
 constexpr std::string_view kDurationDepict

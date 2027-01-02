@@ -2048,18 +2048,18 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
   `libmediaxx.dll`（构建从 `resource/ffmpeg/` 拷，`-DAGENTXX_MEDIAXX_BIN_DIR=<目录>` 可换）。
   两个可执行文件的导入表里有 `libmediaxx.dll`，三者必须同目录；少了任何一个就跳过编译该插件。
 - **工具 6 个**：
-  - `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe`：进程内调 `mediaxx_execute_ffmpeg` /
+  - `agentxx_mediaxx_execute_ffmpeg` / `agentxx_mediaxx_execute_ffprobe`：进程内调 `mediaxx_execute_ffmpeg` /
     `mediaxx_execute_ffprobe`；参数是 JSON 字符串数组（不含程序名，首项以 `-` 开头时库会补），
     结果 JSON 给 `ok` / `statusCode` / `status` / `stdout` / `stderr`，单路默认保留 30000 字符
     （`output.max_chars` 可改，超出时保留头尾、中间插一行说明）；
-  - `mediaxx_cancel_ffmpeg`：调 `mediaxx_execute_fftools_cancel`；被取消的那次以 255 结束，
+  - `agentxx_mediaxx_cancel_ffmpeg`：调 `mediaxx_execute_fftools_cancel`；被取消的那次以 255 结束，
     已经写出的半个文件不删，由调用方处理；
-  - `mediaxx_audio_visualization`：调 `mediaxx_get_audio_visualization`，频谱与波形写成文件
+  - `agentxx_mediaxx_audio_visualization`：调 `mediaxx_get_audio_visualization`，频谱与波形写成文件
     （频谱每帧 256 字节 -80~0 dB，波形每帧 1 字节 RMS，10 帧/秒），返回文件路径、帧数与时长；
     数据不内联进会话（一首歌是 MB 级）；
-  - `mediaxx_analyse_audio_chorus`：调 `mediaxx_analyse_audio_chorus`，输入可以是音频文件
+  - `agentxx_mediaxx_analyse_audio_chorus`：调 `mediaxx_analyse_audio_chorus`，输入可以是音频文件
     （插件先自己做可视化）也可以是上一步的两个文件；结果就是库那份 JSON（补一个 `ok`）；
-  - `mediaxx_analyse_picture_color`：调 `mediaxx_analyse_picture_color`，按文件路径取封面主色。
+  - `agentxx_mediaxx_analyse_picture_color`：调 `mediaxx_analyse_picture_color`，按文件路径取封面主色。
 - **能力**：同名的 8 条短名（主程序补 `plugin.agentxx_mediaxx.`），载荷与工具参数一致，结果 JSON。
   工具里带路径的参数按会话工作目录展开，能力里按进程当前目录展开。
 - **附件格式埋点**：`agentxx.agent.media.prepare` 与 `agentxx.agent.media.detect` 两条实现行
@@ -2085,7 +2085,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
   `agentxx_plugin_platform_gate` 的平台名加上即可。
 - **自检**：`--target agentxx_mediaxx_selftest`，产物在 `exec/`，跑 ffmpeg/ffprobe 调用、参数
   拒绝、频谱、副歌、取色与取消。
-- 限制：`mediaxx_execute_ffmpeg` 的参数原样交给库，插件不改写路径（相对路径按进程当前目录，
+- 限制：`agentxx_mediaxx_execute_ffmpeg` 的参数原样交给库，插件不改写路径（相对路径按进程当前目录，
   不是会话工作目录），要稳定就把绝对路径写进参数；一个工具只能登记一条权限声明，所以
   分析类工具只声明输入文件的读权限。
 

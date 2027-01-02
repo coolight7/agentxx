@@ -28,8 +28,8 @@ class MediaxxLibrary;
 
 /// 任务类别 (决定能否用 `mediaxx_execute_fftools_cancel` 取消)
 enum class MediaxxJobKind {
-    Ffmpeg, ///< `mediaxx_execute_ffmpeg`
-    Ffprobe,///< `mediaxx_execute_ffprobe`
+    Ffmpeg, ///< `agentxx_mediaxx_execute_ffmpeg`
+    Ffprobe,///< `agentxx_mediaxx_execute_ffprobe`
     Other,  ///< 可视化 / 副歌 / 取色 (只能等它做完)
 };
 
