@@ -9,7 +9,7 @@
 - [x] 3.5 MCP 命名空间加 `agentxx.` 前缀（提交 `e904b4d2`）
 - [x] 3.6 内置 id 改 snake_case（提交 `b8f71dab`）
 - [x] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`（提交 `4d6dfc15`）
-- [ ] 3.8 放松插件 id 归属检查
+- [x] 3.8 放松插件 id 归属检查（提交 `0f0aae0b`，子模块 `476bfb1`）
 - [ ] 3.9 文档、注释、示例
 - [ ] 3.10 生成物、构建与测试
 
@@ -193,6 +193,34 @@
 不是工具名。
 
 验证：`build_plugins.ps1 agentxx_mediaxx` 重编通过（30s）；`client_plugins`(1437) 全过。
+
+## 3.8 放松插件 id 归属检查（已完成）
+
+改了这些位置：
+
+- 子模块 `cxx_pluginxx`（提交 `476bfb1`）：
+  - `host_core.h` `registerCapability()`：删掉 `plugin.<别的插件>.` 的拒绝分支（`ERROR_PERMISSION`）
+  - `host_core.h` `declareBroadcastJson()`：同样删掉；已带 `plugin.` 的全名原样保留
+  - `id_rules.h`：规则说明改成“只要求 `plugin.` 根，不限定第二段是本插件 id”；
+    `isIdOfPlugin()` 保留，只用于“去前缀”一类判断，注释写明不作为写入口的拒绝依据
+  - 改完跑了 `cmake --build agent/build/windows-debug --config Debug --target cxx_pluginxx_repo`
+    把新头装到安装前缀（已核对安装侧头里没有旧的拒绝文本）
+- 主程序：
+  - `client_plugin_ui_content.cpp` `fullUiIdOf()`：`plugin.` 开头原样返回；
+    `defineUiSlot()` 改成只要求 `plugin.` 开头而且后面有名字（原先要求 `plugin.<自己>.ui.`）
+  - `agent_type.cpp` `validateAgentTypeName()` 本来就只要求 `plugin.` 根（`isPluginTopic`），
+    只改注释与错误文本；`plugin_manager_adapters.cpp` 的日志文本同步
+  - 注释：`agent_type.h`、`context.h`、`agent_plugin_kit.h`（两处 agent 类型说明）
+- 测试：`test_client_plugins.cpp` 第 35 段，`plugin.other.ui.card` 的插槽声明由
+  `ERROR_PERMISSION` 改成 `OK`
+- 文档：`docs/zh-cn/design/plugins.md`（`define_slot` 的 id 规则、§21.1 新增一条：
+  能力 / 广播 / 界面内容 / 插槽 / agent 类型名写全名时以 `plugin.` 开头就接受）
+
+没改的：命令短名的 `plugin.<本插件>.` 前缀（`plugin_control_port.cpp` 的注册与注销）——
+命令短名不允许带 `plugin.` 前缀，不是自选全名，不属本次范围。
+
+验证：`windows_debug_build.bat --quick` 通过；`client_plugins`(1437)、`plugin_runtime`(853)、
+`plugin_sdk`(166)、`plugin_host_mount`(172)、`boundaries`(26)、`plugins`(765) 全过。
 
 ## 遗留事项
 
