@@ -285,14 +285,5 @@ await(async function () {
     });
   } catch (_) { }
 
-  try {
-    await agentxx.registerTool({
-      name: "agentxx_execute_js",
-      description: "Alias of example_js_execute_command — execute JavaScript code in QuickJS sandbox.",
-      parameters: toolSpec.parameters,
-      execute: executeJavascript
-    });
-  } catch (_) { }
-
   agentxx.log(2, kName + " plugin loaded (JS execution tool ready, mimics execute_bash_command).");
 })();

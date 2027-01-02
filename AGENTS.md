@@ -166,7 +166,7 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 完整规则见 [plugins.md](docs/zh-cn/design/plugins.md)。
 
 接口表数量：agent 侧 **20 张**，其中 9 张通用表、11 张业务表；client 侧 **17 张**，其中
-9 张通用表、`agentxx.net` 与 7 张业务表，业务表包括共享的声明式界面 `agentxx.ui` 与
+9 张通用表、`agentxx.net` 与 7 张业务表，业务表包括共享的声明式界面 `agentxx.client.ui_content` 与
 agentxx.client.* 的 ui / session / wire / self / timer / keybind。增删接口表要同时改
 `kInterfaceTableCount` 与文档，`boundaries` 会校验。
 

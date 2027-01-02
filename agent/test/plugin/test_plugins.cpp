@@ -443,9 +443,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 co_await sleepMs(50);
             }
             XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("example_js_execute_command"));
-            // 别名工具 agentxx_execute_javascript 与 agentxx_execute_js
+            // 别名工具 agentxx_execute_javascript (只留一个别名)
             XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("agentxx_execute_javascript"));
-            XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("agentxx_execute_js"));
 
             auto tool = ctx->toolRegistry->find("example_js_execute_command");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
@@ -514,7 +513,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             }
 
             // 7. 别名工具调用验证
-            auto aliasTool = ctx->toolRegistry->find("agentxx_execute_js");
+            auto aliasTool = ctx->toolRegistry->find("agentxx_execute_javascript");
             XX_TEST_EXPECT_TRUE(aliasTool != nullptr);
             if (aliasTool) {
                 auto outAlias = (co_await aliasTool->execute_async(utilxx_base::Json{
@@ -523,21 +522,11 @@ asio::awaitable<TestResult> run_plugin_tests() {
                                     .text;
                 XX_TEST_EXPECT_TRUE(outAlias.find("alias_ok") != std::string::npos);
             }
-            auto aliasTool2 = ctx->toolRegistry->find("agentxx_execute_javascript");
-            XX_TEST_EXPECT_TRUE(aliasTool2 != nullptr);
-            if (aliasTool2) {
-                auto outAlias2 = (co_await aliasTool2->execute_async(utilxx_base::Json{
-                                      {"code", "return 'alias2_ok';"},
-                }))
-                                     .text;
-                XX_TEST_EXPECT_TRUE(outAlias2.find("alias2_ok") != std::string::npos);
-            }
 
             // 8. 卸载与清理
             co_await ctx->pluginManager->unloadAsync("example_js_execute_command");
             XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("example_js_execute_command"));
             XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("agentxx_execute_javascript"));
-            XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("agentxx_execute_js"));
         }
         // 保持引擎加载，供后续 JS 用例复用
     } catch (const std::exception& e) {

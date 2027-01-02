@@ -402,7 +402,7 @@ asio::awaitable<void> test_hub_replay() {
 /// 4.1 投递文本格式: `[Event]` / `[Info]` / `[Content]` 三段
 /// - 值可能是别人自定义的 JSON: 对象/数组原样 `dump()` 输出, 不改字段/不改转义
 /// - 字符串值给原文; 多个值给 JSON 数组; 无值时段标记写 `[Content: empty]`
-/// - 只有后台任务结果事件 (`agentxx.agent.async.*`) 的 `content` 字段按原文单独给出
+/// - 只有后台任务结果事件 (`agentxx.protect.event.async.*`) 的 `content` 字段按原文单独给出
 asio::awaitable<void> test_hub_text_format() {
     agentxx::events::EventWait wait;
     wait.waitId     = "w-7";

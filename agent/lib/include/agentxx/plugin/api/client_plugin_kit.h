@@ -670,7 +670,7 @@ private:
 ///
 /// ```cpp
 /// ctx.toolRows.push_back(
-///     co_await clientRegisterToolRowAsync(ctx, "agentxx_fs_read", "Read", spec));
+///     co_await clientRegisterToolRowAsync(ctx, "agentxx_filesystem_read", "Read", spec));
 /// ```
 template<typename Ctx>
 inline asio::awaitable<std::shared_ptr<ToolRow>> clientRegisterToolRowAsync(
