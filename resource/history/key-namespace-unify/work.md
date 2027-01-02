@@ -7,7 +7,7 @@
 - [x] 3.3 `core:` 归属改成 `agentxx.*`
 - [x] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
 - [x] 3.5 MCP 命名空间加 `agentxx.` 前缀（提交 `e904b4d2`）
-- [ ] 3.6 内置 id 改 snake_case
+- [x] 3.6 内置 id 改 snake_case（提交 `b8f71dab`）
 - [ ] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`
 - [ ] 3.8 放松插件 id 归属检查
 - [ ] 3.9 文档、注释、示例
@@ -158,6 +158,26 @@
 注意：`plugins` 模块第一次与 `agent_host` 连着跑时第 38 段并发用例超时（`completed` 只到 1/1000），
 单独重跑 764 项全过，属偶发时序。
 
+## 3.6 内置 id 改 snake_case（已完成）
+
+改了这些位置：
+
+- `agent/schema/ids.def.json`：`agentxx.agent.context.countTokens` → `count_tokens`，
+  `agentxx.agent.tool.summarizeOutput` → `summarize_output`；跑 `gen_ids.ps1` 重新生成
+  `agentxx_point_ids.h`（`gen_ids.ps1 -Check` 通过）
+- `agent/lib/include/agentxx/feature/points.h`：两个常量与注释
+- 引用与注释：`middlewares/summarization.h`、`base_agent.cpp`、`feature/points_context.cpp`、
+  `example_feature`（`CMakeLists.txt` 注释与 cpp 头注释）、`example_js/plugin.js:567`
+  （原来写的 `agentxx.agent.point.context.countTokens` 不是任何已声明的 id，改成真 id）
+- 测试：`test_feature_points.cpp`、`test_observability.cpp`、`test_plugin_feature.cpp`
+- 文档：`docs/zh-cn/design/plugins.md` 的取值点表（含 `.tool.summarize_output` 缩写）
+- 插件：`example_feature` 的 DLL 随内层 lib 构建重链，已用新 id 注册（`plugin_feature` 断言 424242 为证）
+
+验证：`windows_debug_build.bat --quick` 通过；`feature_points`(212)、`plugin_feature`(65)、
+`observability`(119)、`event_bridge`(267)、`summarization`(490)、`agent_host`(412) 全过。
+`plugins` 报第 38 段并发用例（`example_caller` 1000 并发，5s 窗口）不完：当时 CPU 87%、内存 75%：
+跑到 1 或 68/1000；同一台机器上曾完整通过 764/764，该段与本次改动无关。
+
 ## 遗留事项
 
 - 已确认（2027-01-02）：
@@ -166,5 +186,6 @@
   - 提示词附加段键的前缀检查按拒绝处理
 - MCP 命名空间带点会进工具名（`agentxx.my_mcp_<tool>`）：OpenAI 一类接口对工具名字符集有
   要求时可能被上游拒；目前主程序不对工具名做字符替换，如遇到再加
+- `agentxx_test plugins` 第 38 段并发压力用例在机器忙时可能不过（5s 窗口内 1000 并发没完成）
 - `test_prompt_stability.cpp` 里的 `later` / `legacy-key` 是 JSON 往返用例（直写 `setAppendSection`
   与 `mergeFromJson`，不走插件入口），没有改
