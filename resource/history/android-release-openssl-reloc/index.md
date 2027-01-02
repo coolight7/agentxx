@@ -1,8 +1,12 @@
 # 修复 android release 交叉编译失败 (静态 OpenSSL 链入共享库的 aarch64 重定位报错)
-- 难度: C
-- 类型: bug修复
-- 基于commit: c46cebe21b686902c60a4736df6f7a4d94111788
-- 时间: 2026-10-12 08:50
+
+## 基准
+
+- 日期：2026-10-12
+- 提交：`c46cebe2`
+- 难度：C
+- 分类：bug 修复
+
 - 需求:
 ```md
 请执行 ./agent/script/cross_android_release_build.sh 编译安卓release

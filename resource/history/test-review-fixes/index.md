@@ -1,5 +1,11 @@
 # 测试源码通读修复与遗留问题处理
 
+## 基准
+- 日期：2026-12-25
+- 提交：`0d273b1e`
+- 难度：B
+- 分类：bug 修复
+
 ## 目标
 - 按 `resource/history/architecture-review-2/x1-test-source-review.md` §8 的 P0/P1/P2 清单修复测试代码。
 - 修复此前记录的遗留问题：`ffi_c_api` 的 `testHilInterrupt` 3 条失败、`plugins` 在 Linux 上 1 条平台相关失败、`gate.ps1 -Build` 走顶层构建重编第三方依赖。

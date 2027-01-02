@@ -1,5 +1,12 @@
 # 任务卡片: viewMessage 增加事件类型 (Role::Event)
 
+## 基准
+
+- 日期：2026-11-07
+- 提交：`6a8a8362`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 
 1. `ViewMessage` 增加专属的 `Role::Event`：事件中枢投递进会话的输入不再借用 `Role::User`

@@ -1,5 +1,12 @@
 # agentxx_subagent 工具去掉三个参数
 
+## 基准
+
+- 日期：2026-12-26
+- 提交：`815b0d3d`
+- 难度：C
+- 分类：重构
+
 ## 目标
 
 - 从 `agentxx_subagent` 工具（模型看到的那一侧）去掉 `system_prompt`、`tools`、

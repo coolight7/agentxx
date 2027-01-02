@@ -1,5 +1,12 @@
 # 插件回调预算告警噪声 + LLM 流"只剩余心跳"永不超时
 
+## 基准
+
+- 日期：2026-11-26
+- 提交：`9220278f`
+- 难度：B
+- 分类：bug 修复
+
 ## 目标
 
 1. 偶现的 `Plugin `agentxx_system_monitor`: callback `broadcast plugin.agentxx_system_monitor.usage`

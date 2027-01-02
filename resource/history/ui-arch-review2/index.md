@@ -1,5 +1,12 @@
 # 插件界面架构复查 2（第一轮之后）
 
+## 基准
+
+- 日期：2026-12-15
+- 提交：`bc1655e1`
+- 难度：C
+- 分类：调研
+
 ## 目标
 
 - 再通读 agentxx、musicxx 与共享库（`cxx_pluginxx_ui` 的 C++ / Dart 两份、`cxx_pluginxx` 的 host 界面部分）

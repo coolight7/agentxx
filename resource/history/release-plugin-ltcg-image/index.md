@@ -1,9 +1,12 @@
 # 修复 release 启动 agentxx_cli 崩溃 (插件 DLL 产物自相矛盾: LTCG 代码生成缓存)
 
-- 难度: B
-- 类型: bug修复
-- 基于commit: 4b4b98f56b2a2e0dd4bb0ac1e5f7b7bd0e5e5cbc
-- 时间: 2026-10-13 22:00
+## 基准
+
+- 日期：2026-10-13
+- 提交：`4b4b98f5`
+- 难度：B
+- 分类：bug 修复
+
 - 需求:
 ```md
 请修复 release 启动 agentxx_cli 时崩溃

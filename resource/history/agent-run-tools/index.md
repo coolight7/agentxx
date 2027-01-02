@@ -1,5 +1,11 @@
 # 子代理工具拆分：agent_run / agent_cancel / agent_query 与中断处理改造
 
+## 基准
+- 日期：2026-12-29
+- 提交：`a7f89d54`
+- 难度：S
+- 分类：新功能
+
 ## 目标
 - 把 `agentxx_subagent` 拆成三个模型可见工具：`agentxx_agent_run`、`agentxx_agent_cancel`、`agentxx_agent_query`。
 - `agentxx_agent_run` 只运行一个 agent：`message` (string) 必填，作为 user 消息加入会话；不再支持 `tasks` 数组与

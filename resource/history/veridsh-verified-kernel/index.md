@@ -1,5 +1,12 @@
 # veriDSH 形式化验证思路与 agentxx 验证化重构
 
+## 基准
+
+- 日期：2026-12-25
+- 提交：`50221308`
+- 难度：SS
+- 分类：重构
+
 ## 目标
 
 - 通读 `D:\0Acoolight\Program\cpp\veriDSH`（DeepSeek Harness 的验证版分支）的文档、微内核边界、

@@ -1,9 +1,11 @@
 # 插件共享功能：功能点统一（两类型 + 值缓存 + 自省 + 对外开放调用 + 钩子清单）
 
-- 难度: S
-- 类型: 架构设计
-- 基于commit: 22301e5f456cf71cc2722eb9214a411364e813a7
-- 时间: 2026-10-10 19:20（二稿修订：2026-10-10；三稿修订：2026-10-10）
+## 基准
+- 日期：2026-10-10
+- 提交：`22301e5f`
+- 难度：S
+- 分类：新功能
+
 - 需求:
 ```md
 请参考 musicxx 的 插件框架 重构 D:\0Acoolight\Program\flutter\mymusic\resource\history\extern-plugin-share-feature\plan.md，

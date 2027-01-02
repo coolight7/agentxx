@@ -1,5 +1,12 @@
 # macOS arm64 / macOS x86_64 / iOS arm64 release 编译 + TUI 五档长上下文基准
 
+## 基准
+
+- 日期：2026-11-30
+- 提交：`edb4b440`
+- 难度：B
+- 分类：基准
+
 ## 目标
 
 1. 编译三份 release 产物: macOS arm64 (本机)、macOS x86_64 (Intel 兼容)、iOS arm64;
@@ -21,7 +28,6 @@
   79.9~103.9M (含翻译代码)。iOS 无运行环境, 不产出内存数据。
 - 为跑通这三份构建额外修了: 基准程序的 macOS 内存/CPU 采样 (Mach)、macOS release 的
   strip 裁剪、iOS 的 `from_chars`/`to_chars`/钥匙串证书/FSEvents 四处平台差异。
-
 
 ## 关键决策
 

@@ -1,5 +1,12 @@
 # 配置挂载插件支持 `sides`（列表，未声明 = 全部端）
 
+## 基准
+
+- 日期：2026-12-17
+- 提交：`14281fa4`
+- 难度：B
+- 分类：新功能
+
 ## 目标
 
 - agentxx 的配置入口（启动 yaml `plugin.list[].sides`、FFI `config_json` 的

@@ -1,5 +1,11 @@
 # 统一经过 AgentRunner 的会话轮次
 
+## 基准
+- 日期：2026-12-29
+- 提交：`9a58e8e3`
+- 难度：S
+- 分类：重构
+
 ## 目标
 - 所有会话轮次的执行（主轮次 `runTurnAsync`、内部消息轮次 `runInternalAsync`、子代理 `AgentHost::spawnOneTask`）走同一套流程，由 `AgentRunner` 处理中断与恢复。
 - 每条路径都配齐基础组件：`EventBridge`、展示历史（viewMessage）、会话总线、取消令牌与跨线程快照、轮次起止事件、指标统计、持久化、插件轮次边界、轮末清理。

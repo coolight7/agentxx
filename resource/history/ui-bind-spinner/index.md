@@ -1,5 +1,11 @@
 # 面板组件绑定与 Spinner
 
+## 基准
+- 日期：2026-12-06
+- 提交：`50180ab4`
+- 难度：B
+- 分类：新功能
+
 给描述层加 `Spinner` 组件与 `Collapse.loading`，让组件属性可以绑定广播与表达式，
 插件只发布状态即可驱动界面更新；随后把 `agentxx_chatbot` 与 `agentxx_ggml_tav`
 两个面板迁移到新写法。

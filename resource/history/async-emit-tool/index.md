@@ -1,5 +1,12 @@
 # 任务卡片: agentxx_async_emit (事件发布工具与发布权限)
 
+## 基准
+
+- 日期：2026-11-06
+- 提交：`a3d7f746`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 
 1. `agentxx_event` 更名为 `agentxx_async_emit`，与 `agentxx_async_*` 一组；

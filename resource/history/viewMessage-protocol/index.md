@@ -1,5 +1,12 @@
 # 任务卡片: 展示历史单写者 (viewMessage-protocol)
 
+## 基准
+
+- 日期：2026-11-07
+- 提交：`336d0d6d`
+- 难度：S
+- 分类：重构
+
 ## 目标
 
 把"一条展示消息 (ViewMessage) 怎么成型"从 agent/client 两处收敛到 agent 一处：

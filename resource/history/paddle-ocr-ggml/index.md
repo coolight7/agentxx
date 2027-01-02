@@ -1,5 +1,11 @@
 # paddle OCR 改用 ggml
 
+## 基准
+- 日期：2027-01-02
+- 提交：`6077e344`
+- 难度：B
+- 分类：重构
+
 ## 目标
 - 去掉 PaddleOCR 插件里的 ONNX Runtime，改为用 agentxx_ggml 插件的 ggml 推理；
 - 在 agentxx_ggml 里新增 `paddle-ocr` 引擎与 `ocr` 模型种类，`agentxx_paddle_ocr` 插件只保留面向模型与用户的入口（`paddle_ocr` 工具、`plugin.agentxx_paddle_ocr.ocr` 能力、屏幕识别等额外功能）；

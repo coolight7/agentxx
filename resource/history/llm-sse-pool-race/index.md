@@ -1,5 +1,12 @@
 # SSE 收尾把已关闭的连接还回池（每轮一次 bad_descriptor + 日志刷屏）
 
+## 基准
+
+- 日期：2026-11-28
+- 提交：`b898d587`
+- 难度：B
+- 分类：bug 修复
+
 ## 现象
 
 会话 `sess-18ff8d18d8500-18204-4c227c93-0000`（`opencode-ds-flash`，`openai-responses`）里

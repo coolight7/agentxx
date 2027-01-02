@@ -1,5 +1,12 @@
 # ggml 插件：完整模型支持与 MiniMax-H3 视频生成
 
+## 基准
+
+- 日期：2026-12-16
+- 提交：`b10f082b`
+- 难度：B
+- 分类：新功能
+
 ## 目标
 - 查清 agentxx_ggml 插件是否把 stable-diffusion.cpp / llama.cpp 的全部模型支持编进来，
   缺的按 audio.cpp 的做法补齐（独立动态库 + 全部模型族）。

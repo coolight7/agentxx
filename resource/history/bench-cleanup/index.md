@@ -1,5 +1,11 @@
 # 基准场景清理与 server 五档实测
 
+## 基准
+- 日期：2026-12-05
+- 提交：`5f2802c4`
+- 难度：B
+- 分类：基准
+
 ## 目标
 - 按评估结果删除过时/重复的基准模块: `code_agent_init_warm`、`code_agent_turn`、
   `code_agent_simple`、`code_agent_multi`、`code_agent_large_history`、`resource_split_cli`、

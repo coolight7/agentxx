@@ -1,5 +1,12 @@
 # 仅 server 形态 7 档长上下文: 内存构成与可优化点
 
+## 基准
+
+- 日期：2026-12-08
+- 提交：`587a5bb7`
+- 难度：B
+- 分类：基准
+
 ## 目标
 
 1. 在现码 (Release + LTO, 系统分配器) 上重跑 `agentxx_benchmark resource_server_longctx`

@@ -1,8 +1,11 @@
 # edit 工具多段替换 + TUI 多段 diff 渲染 + 参数类型自动修正 (对象数组)
-- 难度: B
-- 类型: 功能
-- 基于commit: 9806ea68f4ce69509c354e179863fd0a7b52e402
-- 时间: 2026-10-18 16:58
+
+## 基准
+- 日期：2026-10-18
+- 提交：`9806ea68`
+- 难度：B
+- 分类：新功能
+
 - 需求:
 ```md
 请修改 edit tool 支持多段 [{old_str, new_str}, {old_str, new_str}, ...]，并修改 tui 的特化渲染也支持多段，另外检查 toolcallNode 的自动修正参数 是否支持 List Object 与 Object 的类型自动互相转换

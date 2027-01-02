@@ -1,5 +1,11 @@
 # 事件中心与 AgentContext 解耦
 
+## 基准
+- 日期：2026-12-17
+- 提交：`ef27281b`
+- 难度：B
+- 分类：重构
+
 ## 目标
 - `EventHub` 不再保存创建者 `AgentContext`（`ctx_`），不再按 sessionId 查目标；投递目标改为登记方注册的回调 `EventTarget`
 - 每个根一份 hub：根与其子代理共用，不同根隔离；独立 `BaseAgent` 自建

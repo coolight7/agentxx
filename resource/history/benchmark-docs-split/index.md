@@ -1,5 +1,11 @@
 # benchmark.md 旧实测数据拆到 benchmark/ 目录
 
+## 基准
+- 日期：2026-12-22
+- 提交：`5bf5058a`
+- 难度：B
+- 分类：文档
+
 ## 目标
 - 把 `docs/zh-cn/design/benchmark.md` 里第 5、8~22 节的历史实测拆到
   `docs/zh-cn/design/benchmark/` 下的多个文件, 主文档只保留采集方法、场景清单与最新一批

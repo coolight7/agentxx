@@ -1,5 +1,12 @@
 # 跟进 cxx_pluginxx_ui 0.2 的界面描述层重构
 
+## 基准
+
+- 日期：2026-11-24
+- 提交：`be77f7e5`
+- 难度：B
+- 分类：重构
+
 ## 目标
 
 `cxx_pluginxx_ui` 从 `fa4e323` 升到 `aaa1d511`（0.2.0，`uiApiVersion` 3 → 4），

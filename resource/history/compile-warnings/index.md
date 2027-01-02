@@ -1,5 +1,12 @@
 # 编译警告清理 (agentxx + cxx_*)
 
+## 基准
+
+- 日期：2026-11-29
+- 提交：`36576c41`
+- 难度：B
+- 分类：优化
+
 - 状态: 已完成
 - 目标: Debug / Release 完整重编时, 本项目代码与自研基础库 (cxx_utilxx_base /
   cxx_utilxx / cxx_pluginxx / cxx_pluginxx_ui) 不再产生编译警告

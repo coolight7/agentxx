@@ -1,5 +1,12 @@
 # 压缩提示消息带摘要正文 / 去掉 system_monitor 的状态栏项 / Tip 展开态 markdown 渲染
 
+## 基准
+
+- 日期：2026-11-28
+- 提交：`8ab7b0ee`
+- 难度：B
+- 分类：优化
+
 ## 目标
 
 1. `agentxx_system_monitor` 的 client 侧不再往状态栏注册「系统占用」项, 只保留侧边栏

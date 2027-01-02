@@ -1,5 +1,11 @@
 # 对外名字里的缩写改成完整单词（第二轮）
 
+## 基准
+- 日期：2027-01-01
+- 提交：`ecc1d9c2`
+- 难度：A
+- 分类：重构
+
 ## 目标
 - 接着上一轮（`abi-abbreviation-names`，`EVT` → `EVENT`），把候选清单里确认过的缩写改完整：
   `ERR`、`IFACE`、`GEN_STATUS`、`REQ`、`IMPL`，外加 `STATS`、`CTX`、`CANCELLED`。

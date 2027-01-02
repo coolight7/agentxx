@@ -1,8 +1,12 @@
 # 修复 opencode zen (deepseek 思考模式) 回传历史思考缺少 reasoning_text 导致的 HTTP 400
-- 难度: B
-- 类型: bug修复
-- 基于commit: 3b75713a8c49cb8207a698240846b4f90229b8ee
-- 时间: 2026-10-15 19:40
+
+## 基准
+
+- 日期：2026-10-15
+- 提交：`3b75713a`
+- 难度：B
+- 分类：bug 修复
+
 - 需求:
 ```md
 请排查，当使用 agentxx-config.yaml 中定义的 opencode-ds-flash 时，偶尔会提示这个然后停止，

@@ -1,5 +1,12 @@
 # agentxx 控制面：CLI / HTTP / MCP / 深链接 / 局域网发现
 
+## 基准
+
+- 日期：2026-12-02
+- 提交：`2a0d2776`
+- 难度：SS
+- 分类：新功能
+
 ## 目标
 
 - 给 agentxx 增加四条外部控制入口：命令行（`agentxx cli`）、HTTP（`/cli`）、MCP（`/mcp`）、

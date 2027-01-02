@@ -1,5 +1,12 @@
 # 支持模型通过文件路径读取多模态附件 (tool-media-attachment)
 
+## 基准
+
+- 日期：2026-11-15
+- 提交：`256d6bb0`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 
 为 agentxx 补充实现多模态工具结果机制：允许工具（如文件系统插件、截屏工具等）产出多模态附件（图片、音频、视频），并通过新增工具 `agentxx_filesystem_read_media` 支持模型通过本地文件路径自主读取媒体附件，将附件安全、高效地投递给 LLM 上下文与客户端展示层。
@@ -37,4 +44,3 @@
 - 验证：`filesystem` 285 项、`plugin_runtime` 730 项、`plugin_sdk` 134 项、`plugins` 708 项、`client_plugins` 835 项等均 0 失败；全量 `passed=43031 failed=0`。
   全量首跑有 7 条 `tui_scroll` 失败，是 `tui_i18n.cpp` 的附件文案用了 ASCII 括号
   （文档与测试都是全角）的既有问题，顺带改成全角后全绿（计划外的一行改动，见 work.md）。
-

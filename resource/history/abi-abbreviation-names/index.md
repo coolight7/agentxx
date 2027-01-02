@@ -1,5 +1,11 @@
 # 对外名字里的缩写改成完整单词（EVT → EVENT 等）
 
+## 基准
+- 日期：2027-01-01
+- 提交：`bca05973`
+- 难度：B
+- 分类：重构
+
 ## 目标
 - `AGENTXX_FFI_EVT_*` 改成 `AGENTXX_FFI_EVENT_*`，`AGENTXX_PLUGIN_CHANNEL_EVT_*` 改成
   `AGENTXX_PLUGIN_CHANNEL_EVENT_*`，同一批的 `AGENTXX_PLUGIN_ASYNC_WORK_EVT_*` 一并改成

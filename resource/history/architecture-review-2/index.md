@@ -1,5 +1,12 @@
 # 整体代码通读与下一轮架构优化分析
 
+## 基准
+
+- 日期：2026-12-21
+- 提交：`c14f39c3`
+- 难度：S
+- 分类：调研
+
 ## 目标
 
 - 通读当前最新代码（`agent/lib`、`agent/client`、`agent/plugins`、`agent/benchmark`、`agent/ffi`、

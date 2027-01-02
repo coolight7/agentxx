@@ -1,5 +1,12 @@
 # JS 插件 SDK 与 C++ 插件 SDK 对齐
 
+## 基准
+
+- 日期：2026-11-15
+- 提交：`0d421a77`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 
 脚本 (`agentxx_javascript_engine` 加载的 `plugin.js`) 的全局桥按**接口表成员**逐条对齐
@@ -43,4 +50,3 @@ C++ 插件 SDK (`plugin_kit.h`)：每个 C ABI 成员要么有同名同义的 JS
   （含 client 侧能力行往返），插件相关 20 个模块全绿（见 `work.md`）。
 - 偏差：`providePoint` 只做"登记 / 自省 / 撤销"的端到端验证，没有在真实取值链上断言
   （取值链由 `plugin_point` / `plugin_feature` 覆盖 C++ 侧；脚本侧的登记形状与它们同一张表）。
-

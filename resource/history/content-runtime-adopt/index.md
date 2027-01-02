@@ -1,5 +1,12 @@
 # 内容运行时接入（agentxx）
 
+## 基准
+
+- 日期：2026-12-14
+- 提交：`4ebf8b06`
+- 难度：B
+- 分类：重构
+
 ## 目标
 
 - agentxx 的插件槽位内容改走共享库 `ContentRuntime`，与 musicxx 的 Dart `ContentHub` 同一套规则；

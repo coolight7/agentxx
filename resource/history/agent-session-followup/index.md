@@ -1,5 +1,11 @@
 # agent-session-followup
 
+## 基准
+- 日期：2026-12-30
+- 提交：`cd58eed6`
+- 难度：S
+- 分类：新功能
+
 ## 目标
 - 修复主会话重启后待处理中断的恢复与应答续跑（§5.4 遗留）
 - `agent_type` 增加代码与插件注册扩展点，内置类型 `agentxx.xxx`、插件类型 `plugin.xxx.x`

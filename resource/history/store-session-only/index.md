@@ -1,5 +1,12 @@
 # 共享存储只属于会话
 
+## 基准
+
+- 日期：2026-12-04
+- 提交：`abc0534a`
+- 难度：B
+- 分类：新功能
+
 ## 要解决的问题
 
 多个 agentxx 进程共用一个 `data_dir` 时，`{dataDir}/sqlite/store/host.db` 与

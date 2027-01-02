@@ -1,5 +1,12 @@
 # 适配 cxx_pluginxx_ui 的按 kind 拆分模型（uiApiVersion 7）
 
+## 基准
+
+- 日期：2026-12-31
+- 提交：`0d8ab229`
+- 难度：B
+- 分类：重构
+
 ## 目标
 
 - 子模块 `cxx_pluginxx_ui` 从 `54cbdcc` 升到 `0fb6965`：界面模型按 kind 拆成子类

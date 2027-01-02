@@ -1,5 +1,11 @@
 # 真实轮次长上下文基准改造
 
+## 基准
+- 日期：2027-01-01
+- 提交：`6775cd55`
+- 难度：B
+- 分类：基准
+
 ## 目标
 - 清掉旧的上下文测试（`resource_tui_longctx` / `resource_server_longctx` 以及旧场景里的注入式上下文采样点）。
 - 新做六个模块：`resource_tui_channel_server`、`resource_tui_ws_server`、`resource_only_server`、`resource_stdio_channel_server`、`resource_stdio_ws_server`、`resource_ffi`。

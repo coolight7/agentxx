@@ -1,5 +1,11 @@
 # agentxx_mediaxx 插件
 
+## 基准
+- 日期：2026-12-10
+- 提交：`82e2afec`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 - 新增插件 `agentxx_mediaxx`：随插件一起分发 `ffmpeg.exe`、`ffprobe.exe`、`libmediaxx.dll`。
 - 提供工具与能力：读取两个可执行文件路径；在插件自己的排队工作线程上调用

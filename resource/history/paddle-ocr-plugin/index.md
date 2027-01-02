@@ -1,5 +1,11 @@
 # OCR 插件（agentxx_paddle_ocr）
 
+## 基准
+- 日期：2026-12-05
+- 提交：`ada66a9a`
+- 难度：S
+- 分类：新功能
+
 ## 目标
 - 新增插件 `agentxx_paddle_ocr`，读取本地 PaddleOCR 模型，对图片做文字识别。
 - 使用 PP-OCRv6（检测 + 识别）在本进程内完成识别。

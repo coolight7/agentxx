@@ -1,5 +1,12 @@
 # 工具名与参数名的写法兼容
 
+## 基准
+
+- 日期：2026-12-03
+- 提交：`ce7b7c21`
+- 难度：B
+- 分类：新功能
+
 ## 目标
 
 - 模型给出的工具名忽略大小写也能找到工具 (`Filesystem_Read_File` → `agentxx_filesystem_read_file`)

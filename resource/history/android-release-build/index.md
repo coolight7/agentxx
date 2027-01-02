@@ -1,5 +1,12 @@
 # Android release 交叉编译 (NDK r29) 与体积数据
 
+## 基准
+
+- 日期：2026-11-30
+- 提交：`cccd7308`
+- 难度：C
+- 分类：优化
+
 ## 目标
 
 用 `agent/script/cross_android_release_build.sh` 在 Linux 上交叉编译 Android arm64-v8a

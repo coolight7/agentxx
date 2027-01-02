@@ -1,5 +1,11 @@
 # test-exit-asan-and-session-teardown
 
+## 基准
+- 日期：2026-12-31
+- 提交：`a7d1434e`
+- 难度：C
+- 分类：bug 修复
+
 ## 目标
 - 修复全量测试所有断言通过后进程退出码仍为 1 的问题（Windows Debug ASan 在进程退出阶段报
   heap-use-after-free）

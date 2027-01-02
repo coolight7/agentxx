@@ -1,5 +1,12 @@
 # 图片附件格式: bmp 不再让整轮请求失败
 
+## 基准
+
+- 日期：2026-12-09
+- 提交：`ca592326`
+- 难度：B
+- 分类：bug 修复
+
 ## 目标
 
 会话 `sess-a8a6ec72b7a8-28548-fd9be45d-0000` 里 `agentxx_filesystem_read_media`

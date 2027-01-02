@@ -1,7 +1,12 @@
-- 难度: B
-- 类型: bug修复
-- 基于commit: 325f5726
-- 时间: 2026-10-30
+# 修复 WebSocket client 生命周期的崩溃
+
+## 基准
+
+- 日期：2026-10-30
+- 提交：`325f5726`
+- 难度：B
+- 分类：bug 修复
+
 - 需求:
 ```md
 请修复最近的运行时崩溃 "D:\0Acoolight\Program\cpp\chatbot\agentxx_asan.28680"
@@ -299,4 +304,3 @@ const bool ok = c.runOnIoBlocking([&]() {
   要消掉得让这些用例 `co_await agent->shutdownAsync()` 后再释放)。
 - **`test_agent_host.cpp` 一类文件的写点仍未包成块**: 包装量保证单次读写无竞争, 但
   "连续写 4~5 个量"仍可能被服务线程看到中间态 (断言据此对比同一轮请求时不受影响)。
-

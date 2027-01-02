@@ -1,5 +1,12 @@
 # 编译速度优化
 
+## 基准
+
+- 日期：2026-11-14
+- 提交：`bd0cea39`
+- 难度：B
+- 分类：优化
+
 ## 目标
 
 找出 Daily build (`agent/script/windows_debug_build.bat` → 顶层 superbuild) 的时间都花在哪里,

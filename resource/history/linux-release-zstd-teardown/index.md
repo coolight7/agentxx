@@ -1,5 +1,12 @@
 # Linux Release 收尾: zstd 自建 + TUI 基准收尾死锁
 
+## 基准
+
+- 日期：2026-11-30
+- 提交：`cd670a3b`
+- 难度：B
+- 分类：bug 修复
+
 ## 目标
 
 1. curl 的 zstd 解码能力改为**本仓自带**的 zstd (submodule, 固定 v1.5.7), 三平台都显式

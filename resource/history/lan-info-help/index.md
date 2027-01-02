@@ -1,5 +1,12 @@
 # 局域网互通：只保留 /active /help /info
 
+## 基准
+
+- 日期：2026-12-04
+- 提交：`c638257d`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 
 - agentxx 不再实现 musicxx / lumenxx 的远程控制协议（入站 `/control`、`/connectEvent`，

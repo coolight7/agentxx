@@ -1,5 +1,12 @@
 # agent-io 多 client-io 收发与操作转发
 
+## 基准
+
+- 日期：2026-12-17
+- 提交：`08024a3c`
+- 难度：B
+- 分类：新功能
+
 ## 目标
 
 - agent-io (`SessionServerAgentIO`) 明确支持多个 client-io 同时收发。

@@ -1,5 +1,11 @@
 # control-http-agent-ws
 
+## 基准
+- 日期：2026-12-31
+- 提交：`d45b487f`
+- 难度：A
+- 分类：新功能
+
 ## 目标
 - 控制面 HTTP 服务成为进程唯一的 HTTP 服务，`/agent` WebSocket 路由挂在它上面
 - 删除 `AgentServer`：握手由 `HostEndpoint` 做，WS 传输由 `WsAgentIOTransport` 做，连接服务由
