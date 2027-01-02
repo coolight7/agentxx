@@ -947,7 +947,7 @@ asio::awaitable<void> mountSetupAsync(
                 }
                 std::string argsCopy{argsJson};
                 std::string workDirCopy{workDir};
-                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                co_return co_await offloadAsync(c, [&c, config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
                     ArgReader    reader(argsCopy);
                     ImageRequest request;
                     request.prompt         = reader.get<std::string>("prompt").value_or("");
@@ -1008,7 +1008,7 @@ asio::awaitable<void> mountSetupAsync(
                     );
                     return toToolResult(outcome, cancel);
                 });
-            })
+            }
         );
     }
 
@@ -1054,7 +1054,7 @@ asio::awaitable<void> mountSetupAsync(
                 }
                 std::string argsCopy{argsJson};
                 std::string workDirCopy{workDir};
-                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                co_return co_await offloadAsync(c, [&c, config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
                     ArgReader    reader(argsCopy);
                     VideoRequest request;
                     request.prompt         = reader.get<std::string>("prompt").value_or("");
@@ -1126,7 +1126,7 @@ asio::awaitable<void> mountSetupAsync(
                     );
                     return toToolResult(outcome, cancel);
                 });
-            })
+            }
         );
     }
 
@@ -1166,7 +1166,7 @@ asio::awaitable<void> mountSetupAsync(
                 }
                 std::string argsCopy{argsJson};
                 std::string workDirCopy{workDir};
-                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                co_return co_await offloadAsync(c, [&c, config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
                     ArgReader  reader(argsCopy);
                     AsrRequest request;
                     request.audioPath = normalizePath(
@@ -1221,7 +1221,7 @@ asio::awaitable<void> mountSetupAsync(
                     );
                     return toToolResult(outcome, cancel);
                 });
-            })
+            }
         );
     }
 
@@ -1274,7 +1274,7 @@ asio::awaitable<void> mountSetupAsync(
                 }
                 std::string argsCopy{argsJson};
                 std::string workDirCopy{workDir};
-                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                co_return co_await offloadAsync(c, [&c, config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
                     ArgReader    reader(argsCopy);
                     TtsRequest   request;
                     request.text       = reader.get<std::string>("text").value_or("");
@@ -1326,7 +1326,7 @@ asio::awaitable<void> mountSetupAsync(
                     );
                     return toToolResult(outcome, cancel);
                 });
-            })
+            }
         );
     }
 #endif
