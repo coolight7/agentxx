@@ -324,8 +324,10 @@ std::vector<ScrollItem> InterruptOverlay::buildFormItems() {
         Elements head;
         head.push_back(text("!") | color(theme.accentColor) | bold);
         if (openUi_.header.segments.empty()) {
+            // 标签后的空格由这里添加 (翻译表条目本身不带空格)
             head.push_back(
-                text(std::string{tr("interrupt.header")}) | color(theme.accentColor) | bold
+                text(fmt::format("{} ", tr("interrupt.header"))) | color(theme.accentColor)
+                | bold
             );
         } else {
             for (const auto& seg : openUi_.header.segments) {

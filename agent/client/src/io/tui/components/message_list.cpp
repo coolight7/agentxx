@@ -392,7 +392,8 @@ std::string turnStatsSummaryOf(const TUIMessage& msg) {
     );
 }
 
-/// 轮次统计提示展开态的多行文本: 每项一行, 含本轮 token 用量与上下文压缩次数
+/// 轮次统计提示展开态的多行文本: 每项一行 (行首两格缩进), 含本轮 token 用量与
+/// 上下文压缩次数
 std::string turnStatsExpandedTextOf(const TUIMessage& msg) {
     if (!hasTurnStatsTip(msg)) {
         return {};
@@ -437,6 +438,8 @@ std::string turnStatsExpandedTextOf(const TUIMessage& msg) {
         if (!out.empty()) {
             out.push_back('\n');
         }
+        // 缩进由这里添加: 两格与工具展开体的字段行对齐
+        out += "  ";
         out += line;
     }
     return out;
@@ -1539,7 +1542,7 @@ Element MessageListComponent::buildBanner() {
         case ConnState::Failed: {
             statusLine = hbox({
                 filler(),
-                text(tr("banner.failed")) | color(theme.errorColor),
+                text(fmt::format("  {}  ", tr("banner.failed"))) | color(theme.errorColor),
                 bannerHits_.add(
                     text(tr("banner.retry")) | bgcolor(theme.buttonBgColor)
                         | color(theme.buttonTextColor) | bold,
@@ -1657,8 +1660,8 @@ LazyBuiltItem MessageListComponent::buildStreamingItem(const TUIRenderState& st)
         // 折叠态 (SingleLine 设置或用户点击折叠): 单行 header + 末尾截取预览;
         // 展开态: "- " + 角色标签 header + 全文多行渲染 (标签随界面语言切换)。
         // 两种形态均支持点击切换 (见 OnRender 流式区命中登记)
-        // 头部前缀 = 1 列折叠标记/加载动画 + 角色标签 (标签值自带首尾空格)
-        const std::string_view roleLabel = tr("msg.roleThink");
+        // 头部前缀 = 1 列折叠标记/加载动画 + 角色标签 (两侧空格由这里添加)
+        const std::string roleLabel = fmt::format(" {} ", tr("msg.roleThink"));
         if (streamThinkCollapsed(st)) {
             Elements header;
             // 流式输出中的 think 恒为运行态: 动画等级 >= High 时用加载动画替代 "+"
@@ -1721,7 +1724,10 @@ LazyBuiltItem MessageListComponent::buildGenPlaceholderItem(const TUIRenderState
     Elements   header;
     const bool animMark = runSpinner_->animationEnabled();
     header.push_back((animMark ? runningHeaderMark(true) : text("-")) | color(c));
-    header.push_back(text(toolCall ? tr("msg.roleTool") : tr("msg.roleThink")) | color(c));
+    // 角色标签两侧的空格由这里添加 (翻译表条目本身不带空格)
+    header.push_back(
+        text(fmt::format(" {} ", toolCall ? tr("msg.roleTool") : tr("msg.roleThink"))) | color(c)
+    );
     const std::string toolDisplayName
         = toolCall ? genPlaceholderToolDisplayName(st) : std::string{};
     if (toolCall && !toolDisplayName.empty()) {
@@ -1777,7 +1783,9 @@ LazyBuiltItem MessageListComponent::buildStreamingHeader() {
     // 不可缓存项由 LazyScrollable 每帧重建, spinner 帧随动画推进刷新
     const bool animMark = runSpinner_->animationEnabled();
     header.push_back((animMark ? runningHeaderMark(true) : text("-")) | color(theme.thinkingColor));
-    header.push_back(text(tr("msg.roleThink")) | color(theme.thinkingColor));
+    header.push_back(
+        text(fmt::format(" {} ", tr("msg.roleThink"))) | color(theme.thinkingColor)
+    );
     // 流式输出期间不显示耗时 (同 buildStreamingItem): 耗时由 agent 端写在定稿行上
     LazyBuiltItem out;
     out.element = hbox(std::move(header));
@@ -2087,7 +2095,7 @@ Element MessageListComponent::buildMessageBlock(
             // 见 eventContentPreview)
             const bool        expanded  = !msg.collapsed;
             const auto        eventName = agentxx::agent::eventNameOfInputSource(msg.source);
-            const std::string prefix    = std::string{tr("msg.eventPrefix")};
+            const std::string prefix    = fmt::format(" {} ", tr("msg.eventPrefix"));
             const bool        hasBody   = !agentxx::util::isVisuallyBlank(msg.text);
             Elements          lines;
             Elements          header;
@@ -2145,11 +2153,11 @@ Element MessageListComponent::buildMessageBlock(
             ftxui::Color tipColor = theme.systemColor;
             // 可折叠: header 行带 +/- 折叠标记与单行预览 (折叠态), 展开态显示全文
             // (与 Think 消息同一折叠模式; 默认折叠见创建处 makeText / onDelta)
-            // 角色标签 "[System] " 随界面语言切换 (见 tui_i18n.h)
-            const std::string_view roleLabel = tr("msg.roleSystem");
-            const bool             expanded  = !msg.collapsed;
-            Elements               lines;
-            Elements               header;
+            // 角色标签随界面语言切换 (见 tui_i18n.h); 两侧空格由这里添加
+            const std::string roleLabel = fmt::format(" {} ", tr("msg.roleSystem"));
+            const bool        expanded  = !msg.collapsed;
+            Elements          lines;
+            Elements          header;
             header.push_back(text(expanded ? "-" : "+") | color(tipColor));
             header.push_back(text(roleLabel) | color(tipColor));
             if (!expanded) {
@@ -2210,7 +2218,9 @@ Element MessageListComponent::buildMessageBlock(
                 }
                 Elements line;
                 line.push_back(text("!") | color(stateColor) | bold);
-                line.push_back(text(std::string{tr("interrupt.header")}) | color(stateColor));
+                line.push_back(
+                    text(fmt::format("{} ", tr("interrupt.header"))) | color(stateColor)
+                );
                 line.push_back(text(statusText) | color(stateColor) | theme.dim() | xflex_shrink);
                 return vbox({hbox(std::move(line))});
             }
@@ -2237,8 +2247,9 @@ Element MessageListComponent::buildMessageBlock(
             // 正文颜色: 同级别色 (展开态直接用它; 折叠态再叠加 dim)
             const ftxui::Color contentColor = levelColor;
             // 头部前缀 " [Tip] " / " [Tip] Warn " (级别为空时不留多余空格;
-            // 级别文本随语言切换)。井号分隔符已去掉 (旧格式 " [Tip] # {}")
-            std::string prefix = trf("msg.tipPrefix", tr(levelKey));
+            // 级别文本随语言切换; 行首空格由这里添加)。井号分隔符已去掉
+            // (旧格式 " [Tip] # {}")
+            std::string prefix = fmt::format(" {}", trf("msg.tipPrefix", tr(levelKey)));
             while (!prefix.empty() && prefix.back() == ' ') {
                 prefix.pop_back();
             }
@@ -2303,6 +2314,8 @@ Element MessageListComponent::buildMessageBlock(
             const bool  live = isLiveRow(st, msg);
             Elements    lines;
             Elements    header;
+            // 角色标签两侧的空格由这里添加 (翻译表条目本身不带空格)
+            const std::string roleLabel = fmt::format(" {} ", tr("msg.roleThink"));
             // 时长文本先计算, 供头部渲染与预览列宽预算共用
             std::string durationText;
             if (msg.durationMs > 0 && !live) {
@@ -2312,7 +2325,7 @@ Element MessageListComponent::buildMessageBlock(
                 (live ? runningHeaderMark(expanded) : text(expanded ? "-" : "+"))
                 | color(theme.thinkingColor)
             );
-            header.push_back(text(tr("msg.roleThink")) | color(theme.thinkingColor));
+            header.push_back(text(roleLabel) | color(theme.thinkingColor));
             if (!durationText.empty()) {
                 header.push_back(text(durationText) | color(theme.thinkingColor));
                 header.push_back(text(" "));
@@ -2321,7 +2334,7 @@ Element MessageListComponent::buildMessageBlock(
                 // 预览自适应宽度: 前缀列数 = 折叠标记 (1 列) + 角色标签 + 时长 + 空格
                 // + 右侧附件数量 (标签随语言切换, 按实际显示宽度计, 不按英文宽度写死)
                 int prefixCols
-                    = 1 + static_cast<int>(markdown::utf8_display_width(tr("msg.roleThink")))
+                    = 1 + static_cast<int>(markdown::utf8_display_width(roleLabel))
                       + attachmentCountColumnsOf(msg);
                 if (!durationText.empty()) {
                     prefixCols += static_cast<int>(markdown::utf8_display_width(durationText)) + 1;
@@ -2392,6 +2405,9 @@ Element MessageListComponent::buildMessageBlock(
             const auto visual   = finished ? toolVisualOf(msg) : ToolVisual::Normal;
             const bool isError  = visual == ToolVisual::Error;
 
+            // 角色标签两侧的空格由这里添加 (翻译表条目本身不带空格)
+            const std::string roleLabel = fmt::format(" {} ", tr("msg.roleTool"));
+
             // 两部分独立查询: 折叠内容总是查, 展开内容只在展开态查
             // (展开体可能是差异对比、状态图这类开销较大的内容, 折叠行不该为它付代价)
             auto collapsed = queryToolCollapsed(
@@ -2431,7 +2447,7 @@ Element MessageListComponent::buildMessageBlock(
                 } else {
                     header.push_back(text(expanded ? "-" : "+") | color(theme.toolColor));
                 }
-                header.push_back(text(tr("msg.roleTool")) | color(theme.toolColor));
+                header.push_back(text(roleLabel) | color(theme.toolColor));
             }
 
             // 显示名: 同步查表 (实例级装饰 > 注册表注册名), 都未命中时用消息里的
@@ -2451,7 +2467,7 @@ Element MessageListComponent::buildMessageBlock(
                 // 头部前缀列数 (折叠标记 1 列 + 角色标签; 标签随语言切换, 不按英文宽度写死)
                 // + 右侧附件数量 (带附件时)
                 const int prefixCols
-                    = 1 + static_cast<int>(markdown::utf8_display_width(tr("msg.roleTool")))
+                    = 1 + static_cast<int>(markdown::utf8_display_width(roleLabel))
                       + attachmentCountColumnsOf(msg);
                 // " · " 占 3 列, 内容预算按它扣除
                 const int contentBudget
@@ -2540,7 +2556,8 @@ Element MessageListComponent::buildMessageBlock(
                     if (!msg.text.empty()) {
                         // 参数 JSON 缩进格式化 (2 空格) 便于阅读; 解析失败回退原文
                         lines.push_back(hbox({
-                            text(tr("tool.args")) | color(theme.toolColor),
+                            text(fmt::format("  {} ", tr("tool.args")))
+                                | color(theme.toolColor),
                             paragraph(formatToolArgs(msg.text)) | color(theme.toolColor)
                                 | xflex_shrink,
                         }));
@@ -2570,7 +2587,8 @@ Element MessageListComponent::buildMessageBlock(
                         }
                     }();
                     lines.push_back(hbox({
-                        text(tr("tool.result")) | color(theme.toolColor),
+                        text(fmt::format("  {} ", tr("tool.result")))
+                            | color(theme.toolColor),
                         paragraph(msg.tool->toolResult) | color(bodyColor) | xflex_shrink,
                     }));
                 };

@@ -27,6 +27,7 @@ std::span<const TuiI18nEntry> tuiI18nEntries() noexcept;
 /// 设计约定:
 /// - 每条目 = { key, en, zh }: en 列等于原英文界面文本, zh 列是简体中文;
 ///   键缺失时回退英文列, 仍缺失时返回 key 本身 (便于尽早发现漏配)
+/// - 条目文本不带首尾空格: 缩进与相邻文字之间的分隔空格由使用处按版式添加
 /// - 消息角色标记 ([Think]/[Tool]/[System]/[Tip]/[Permission]/[Interrupt] 等)
 ///   随语言切换; 日志前缀与协议字段标签 (role/args:/result:/tool_calls: 等)
 ///   属技术字段, 保持原样不翻译

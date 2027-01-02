@@ -139,10 +139,12 @@ Element InputComponent::OnRender() {
     Element queueElement = text("");
     if (ctx_.frameState && !ctx_.frameState->pendingInputs.empty()) {
         const auto& st = *ctx_.frameState;
+        // 行首两格缩进由这里添加 (翻译表条目本身不带空格)
+        const std::string queueTitle
+            = fmt::format("  {}", trf("queue.barTitle", st.pendingInputs.size()));
         queueElement   = hbox({
                            hits_.add(
-                               text(trf("queue.barTitle", st.pendingInputs.size()))
-                                   | color(theme.accentColor) | bold,
+                               text(queueTitle) | color(theme.accentColor) | bold,
                                std::string{kPendingCounterHitId}
                            ),
                            text(" "),
@@ -161,9 +163,11 @@ Element InputComponent::OnRender() {
         = config_.pendingInterruptCount ? config_.pendingInterruptCount() : size_t{0};
     Element interruptsElement = text("");
     if (interruptCount > 0) {
+        // 行首两格缩进由这里添加 (翻译表条目本身不带空格)
+        const std::string interruptsTitle
+            = fmt::format("  {}", trf("interrupts.barTitle", interruptCount));
         interruptsElement = hbox({
-                                text(trf("interrupts.barTitle", interruptCount))
-                                    | color(theme.accentColor) | bold,
+                                text(interruptsTitle) | color(theme.accentColor) | bold,
                                 text("  "),
                                 hits_.add(
                                     text(tr("interrupts.handle")) | bgcolor(theme.buttonBgColor)

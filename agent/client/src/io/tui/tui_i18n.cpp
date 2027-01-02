@@ -17,6 +17,7 @@ namespace agentxx::client {
 // - 插件提供的内容 (工具名/面板/Info 段) 由插件方决定, 不经本表
 // - 含格式占位符的条目用 {} (fmt 语义), 调用侧经 trf(key, args...)
 //   填充
+// - 条目文本不带首尾空格: 缩进、与相邻文字之间的分隔空格都由使用处按版式添加
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -24,7 +25,7 @@ namespace {
 constexpr TuiI18nEntry kTable[] = {
   // ---- banner (消息列表空状态) ----
     {"banner.connecting",               "server-io is starting...",                                                      "server-io 正在启动中..."                                                                             },
-    {"banner.failed",                   "  server-io connection failed  ",                                               "  server-io 连接失败  "                                                                               },
+    {"banner.failed",                   "server-io connection failed",                                                   "server-io 连接失败"                                                                                   },
     {"banner.retry",                    "[ Retry ]",                                                                     "[ 重试 ]"                                                                                               },
     {"banner.connected",
      "Type a message to start. [Esc] interrupt, [Ctrl+C] quit.",                                                         "输入消息以开始对话。[Esc] 中断, [Ctrl+C] 退出。"                                           },
@@ -47,9 +48,9 @@ constexpr TuiI18nEntry kTable[] = {
     {"toast.attachOpenFail",            "Cannot open file",                                                              "无法打开文件"                                                                                       },
     {"toast.attachBadType",             "Unsupported file type",                                                         "不支持的文件类型"                                                                                 },
     {"toast.accessPolicyAllow",
-     "Access policy set to allow: permission requests are granted automatically",                                        "授权策略已设为完全授权: 权限请求自动放行"                                                 },
+     "Access policy set to allow: permission requests are granted automatically",                                        "授权策略已设为完全授权: 权限请求自动放行"                                              },
     {"toast.accessPolicyAsk",
-     "Access policy set to ask: permission requests will be asked",                                                     "授权策略已设为询问: 权限请求将再次询问"                                                   },
+     "Access policy set to ask: permission requests will be asked",                                                      "授权策略已设为询问: 权限请求将再次询问"                                                 },
     {"toast.updateAvailable",
      "New version {} available (current {}); click the notice in the Info sidebar to copy the link",                     "发现新版本 {} (当前 {}); 点击 Info 侧边栏提示可复制链接"                               },
     {"toast.updateChecking",            "Checking for updates...",                                                       "正在检查更新..."                                                                                    },
@@ -60,36 +61,36 @@ constexpr TuiI18nEntry kTable[] = {
     {"toast.modelAdded",                "Model {} added and switched to it",                                             "已添加模型 {} 并切换使用"                                                                       },
     {"toast.modelAddFailed",            "Add model failed: {}",                                                          "添加模型失败: {}"                                                                                   },
     {"toast.inputRejected",             "Input not accepted: {}",                                                        "输入未被受理: {}"                                                                                   },
-    {"toast.requestTimeout",            "request timed out",                                                         "请求超时"                                                                                            },
-    {"toast.connectionClosed",          "connection closed",                                                         "连接已断开"                                                                                          },
+    {"toast.requestTimeout",            "request timed out",                                                             "请求超时"                                                                                             },
+    {"toast.connectionClosed",          "connection closed",                                                             "连接已断开"                                                                                          },
 
  // ---- 待处理中断 (输入框上方一行 + 弹窗) ----
-    {"interrupts.barTitle",            "  · Pending Interrupts ({})",                                                    "  · 待处理中断 ({}个)"                                                                              },
-    {"interrupts.handle",              "[ Handle ]",                                                                   "[ 处理 ]"                                                                                                 },
-    {"interrupts.title",               "Pending Interrupts ({})",                                                       "待处理中断 ({})"                                                                                         },
-    {"interrupts.empty",               "( no pending interrupts )",                                                   "( 没有待处理中断 )"                                                                                  },
+    {"interrupts.barTitle",             "! Pending Interrupts ({})",                                                     "! 待处理中断 ({}个)"                                                                                },
+    {"interrupts.handle",               "[ Handle ]",                                                                    "[ 处理 ]"                                                                                               },
+    {"interrupts.title",                "Pending Interrupts ({})",                                                       "待处理中断 ({})"                                                                                     },
+    {"interrupts.empty",                "( no pending interrupts )",                                                     "( 没有待处理中断 )"                                                                                },
     {"interrupts.hint",
-     " [Up/Down] Move [Enter] Handle [Esc] Close ",                                                                   " [方向键] 移动 [Enter] 处理 [Esc] 关闭 "                                                          },
-    {"interrupts.formTitle",           "Handle Interrupt",                                                             "处理中断"                                                                                                 },
+     "[Up/Down] Move [Enter] Handle [Esc] Close",                                                                        "[方向键] 移动 [Enter] 处理 [Esc] 关闭"                                                           },
+    {"interrupts.formTitle",            "Handle Interrupt",                                                              "处理中断"                                                                                             },
     {"interrupts.formHint",
-     " [Tab] Next field [Enter] Submit [Esc] Back ",                                                                   " [Tab] 切换字段 [Enter] 提交 [Esc] 返回 "                                                     },
-    {"interrupt.tipPending",            "Waiting: node {} / {}",                                                         "等待处理: 节点 {} / {}"                                                                                 },
-    {"interrupt.tipPendingNode",        "Waiting: node {}",                                                              "等待处理: 节点 {}"                                                                                       },
-    {"interrupt.tipHandled",            "Handled: {}",                                                                   "已处理: {}"                                                                                                 },
-    {"interrupt.tipHandledEmpty",       "Handled",                                                                       "已处理"                                                                                                    },
-    {"interrupt.tipCanceled",           "Canceled",                                                                      "已取消"                                                                                                    },
-    {"interrupt.tipTimeout",            "Timed out",                                                                     "已超时"                                                                                                    },
-    {"interrupt.tipInvalid",            "No longer valid",                                                               "已失效"                                                                                                    },
+     "[Tab] Next field [Enter] Submit [Esc] Back",                                                                       "[Tab] 切换字段 [Enter] 提交 [Esc] 返回"                                                           },
+    {"interrupt.tipPending",            "Waiting: node {} / {}",                                                         "等待处理: 节点 {} / {}"                                                                             },
+    {"interrupt.tipPendingNode",        "Waiting: node {}",                                                              "等待处理: 节点 {}"                                                                                  },
+    {"interrupt.tipHandled",            "Handled: {}",                                                                   "已处理: {}"                                                                                            },
+    {"interrupt.tipHandledEmpty",       "Handled",                                                                       "已处理"                                                                                                },
+    {"interrupt.tipCanceled",           "Canceled",                                                                      "已取消"                                                                                                },
+    {"interrupt.tipTimeout",            "Timed out",                                                                     "已超时"                                                                                                },
+    {"interrupt.tipInvalid",            "No longer valid",                                                               "已失效"                                                                                                },
 
  // ---- 待发送消息队列 (顶栏 + 弹窗) ----
-    {"queue.barTitle",                  "  • Message Queue: {}",                                                       "  • 待发送消息队列: {}"                                                                          },
+    {"queue.barTitle",                  "• Message Queue: {}",                                                         "• 待发送消息队列: {}"                                                                            },
     {"queue.insert",                    "[ Insert ]",                                                                    "[ 立即发送 ]"                                                                                         },
     {"queue.title",                     "Pending Message Queue",                                                         "待发送消息队列"                                                                                    },
     {"queue.clear",                     "[ Clear ]",                                                                     "[ 清空 ]"                                                                                               },
     {"queue.empty",                     "( empty )",                                                                     "( 空 )"                                                                                                  },
     {"queue.attachCount",               "[ @ x{} ]",                                                                     "[ @ x{} ]"                                                                                                },
     {"queue.hint",
-     " Click message to expand/collapse  Click ✕ to delete  [Esc] Close ",                                             " 点击消息展开/折叠  点击 ✕ 删除  [Esc] 关闭 "                                             },
+     "Click message to expand/collapse  Click ✕ to delete  [Esc] Close",                                               "点击消息展开/折叠  点击 ✕ 删除  [Esc] 关闭"                                               },
 
  // ---- 输入框 ----
     {"input.placeholder",
@@ -101,38 +102,38 @@ constexpr TuiI18nEntry kTable[] = {
     {"msg.attachVideo",                 "🎬︎ Video",                                                                 "🎬︎ 视频附件"                                                                                     },
     {"msg.attachCount",                 "{} attachments",                                                                "{}个附件"                                                                                              },
     {"msg.attachCountOne",              "1 attachment",                                                                  "1个附件"                                                                                               },
-    {"msg.attachOpen",                  "(click to open)",                                                               "（点击打开）"                                                                                           },
+    {"msg.attachOpen",                  "(click to open)",                                                               "（点击打开）"                                                                                       },
 
  // ---- 文件选择弹窗 ----
     {"picker.title",                    "Select File ( model supports: {} )",                                            "选择文件 ( 当前模型支持: {} )"                                                                  },
-    {"picker.path",                     "Path: ",                                                                        "路径: "                                                                                                 },
-    {"picker.image",                    " Image 📷︎ ",                                                               " 图像 📷︎ "                                                                                         },
-    {"picker.audio",                    " Audio 🎵︎ ",                                                               " 音频 🎵︎ "                                                                                         },
-    {"picker.video",                    " Video 🎬︎ ",                                                               " 视频 🎬︎ "                                                                                         },
+    {"picker.path",                     "Path:",                                                                         "路径:"                                                                                                  },
+    {"picker.image",                    "Image 📷︎",                                                                 "图像 📷︎"                                                                                           },
+    {"picker.audio",                    "Audio 🎵︎",                                                                 "音频 🎵︎"                                                                                           },
+    {"picker.video",                    "Video 🎬︎",                                                                 "视频 🎬︎"                                                                                           },
     {"picker.parent",                   "[..] Parent",                                                                   "[..] 上级目录"                                                                                        },
     {"picker.empty",                    "( no matching media files )",                                                   "( 无匹配的媒体文件 )"                                                                             },
-    {"picker.unsupported",              "( model does not support {} ) ",                                                "( 当前模型不支持{} ) "                                                                             },
-    {"picker.tab_local",                " 💻 Local ",                                                                  " 💻 本地 "                                                                                            },
-    {"picker.tab_server",               " 🌐 Server ",                                                                 " 🌐 服务端 "                                                                                         },
+    {"picker.unsupported",              "( model does not support {} )",                                                 "( 当前模型不支持{} )"                                                                              },
+    {"picker.tab_local",                "💻 Local",                                                                    "💻 本地"                                                                                              },
+    {"picker.tab_server",               "🌐 Server",                                                                   "🌐 服务端"                                                                                           },
     {"picker.server_loading",           "( Loading server files... )",                                                   "( 正在加载服务端文件... )"                                                                       },
     {"picker.server_error",             "Failed to load: {}",                                                            "加载失败: {}"                                                                                         },
     {"picker.hint",
-     " [Up/Down] Move [Enter] Select/Enter dir [Esc] Cancel ",                                                           " [↑/↓] 移动光标 [Enter] 确认选择/进入目录 [Esc] 取消/关闭 "                           },
+     "[Up/Down] Move [Enter] Select/Enter dir [Esc] Cancel",                                                             "[↑/↓] 移动光标 [Enter] 确认选择/进入目录 [Esc] 取消/关闭"                             },
     {"picker.hint_tabs",
-     " [Tab] Switch device [↑/↓] Move [Enter] Select/Enter dir [Esc] Cancel ",                                       " [Tab] 切换设备 [↑/↓] 移动光标 [Enter] 确认选择/进入目录 [Esc] 取消/关闭 "        },
+     "[Tab] Switch device [↑/↓] Move [Enter] Select/Enter dir [Esc] Cancel",                                         "[Tab] 切换设备 [↑/↓] 移动光标 [Enter] 确认选择/进入目录 [Esc] 取消/关闭"          },
 
  // ---- 模型选择弹窗 ----
     {"model.title",                     "Select Model",                                                                  "选择模型"                                                                                             },
     {"model.loading",                   "( Loading models... )",                                                         "( 模型加载中... )"                                                                                   },
     {"model.empty",                     "( no models available )",                                                       "( 无可用模型 )"                                                                                      },
     {"model.hint",
-     " [Up/Down] Move [Enter] Select [Esc] Cancel ",                                                                     " [方向键] 移动 [Enter] 选择 [Esc] 取消 "                                                         },
+     "[Up/Down] Move [Enter] Select [Esc] Cancel",                                                                       "[方向键] 移动 [Enter] 选择 [Esc] 取消"                                                           },
     {"model.add",                       "[ + Add Model Config ]",                                                        "[ + 添加模型配置 ]"                                                                                 },
 
  // ---- 添加模型配置弹窗 ----
     {"model.form.title",                "Add Model Config",                                                              "添加模型配置"                                                                                       },
     {"model.form.hint",
-     " [Tab] Next field [Enter] Save [Esc] Cancel ",                                                                     " [Tab] 切换字段 [Enter] 保存 [Esc] 取消 "                                                         },
+     "[Tab] Next field [Enter] Save [Esc] Cancel",                                                                       "[Tab] 切换字段 [Enter] 保存 [Esc] 取消"                                                           },
     {"model.form.desc",
      "Saved to agentxx-config.yaml in the server data directory (created when missing), switched to right after saving",
      "保存到服务端数据目录的 agentxx-config.yaml (文件不存在时创建), 保存成功后立即切换使用"                                                                                                          },
@@ -209,10 +210,10 @@ constexpr TuiI18nEntry kTable[] = {
     {"session.loadedMore",              "Loaded {}/{}  ↓ Scroll down for more",                                        "已加载 {}/{}  ↓ 下移加载更多"                                                                  },
     {"session.loadMore",                "↓ Scroll down for more",                                                      "↓ 下移加载更多"                                                                                   },
     {"session.hint",
-     " [Up/Down] Move [Enter] Switch [Ctrl+R] Rename [Tab] Kind [Esc] Cancel ",                                  " [方向键] 移动 [Enter] 切换 [Ctrl+R] 改名 [Tab] 种类 [Esc] 取消 "                                      },
-    {"session.kindAgent",               "Root sessions",                                                                 "根会话"                                                                                                 },
-    {"session.kindSubagent",            "Subagent sessions",                                                             "派生会话"                                                                                               },
-    {"session.kindFilter",              "Kind: {} (Tab to switch)",                                                      "种类: {} (Tab 切换)"                                                                                    },
+     "[Up/Down] Move [Enter] Switch [Ctrl+R] Rename [Tab] Kind [Esc] Cancel",                                            "[方向键] 移动 [Enter] 切换 [Ctrl+R] 改名 [Tab] 种类 [Esc] 取消"                              },
+    {"session.kindAgent",               "Root sessions",                                                                 "根会话"                                                                                                },
+    {"session.kindSubagent",            "Subagent sessions",                                                             "派生会话"                                                                                             },
+    {"session.kindFilter",              "Kind: {} (Tab to switch)",                                                      "种类: {} (Tab 切换)"                                                                                  },
     {"session.renamePrompt",            "[Rename]",                                                                      "[改名]"                                                                                                 },
     {"session.renameFailed",            "rename failed",                                                                 "会话改名失败"                                                                                       },
 
@@ -234,17 +235,17 @@ constexpr TuiI18nEntry kTable[] = {
     {"settings.switchOn",               "On",                                                                            "开"                                                                                                      },
     {"settings.switchOff",              "Off",                                                                           "关"                                                                                                      },
     {"settings.hint",
-     " [Up/Down] Move [Enter] Toggle [Esc] Close ",                                                                      " [方向键] 移动 [Enter] 切换 [Esc] 关闭 "                                                         },
+     "[Up/Down] Move [Enter] Toggle [Esc] Close",                                                                        "[方向键] 移动 [Enter] 切换 [Esc] 关闭"                                                           },
 
  // ---- 更新提示弹窗 (设置弹窗"检查更新"发现新版本时) ----
     {"update.title",                    "Update Available",                                                              "发现新版本"                                                                                          },
     {"update.versionLine",              "New version {} -> {}",                                                          "新版本 {} -> {}"                                                                                       },
     {"update.download",                 "[ Download ]",                                                                  "[ 前往下载 ]"                                                                                         },
-    {"update.hint",                     " [Enter] Download [Esc] Close ",                                                " [Enter] 前往下载 [Esc] 关闭 "                                                                      },
+    {"update.hint",                     "[Enter] Download [Esc] Close",                                                  "[Enter] 前往下载 [Esc] 关闭"                                                                        },
 
  // ---- 插件快捷键列表弹窗 (只读) ----
     {"keybind.title",                   "Plugin Keybinds",                                                               "插件快捷键"                                                                                          },
-    {"keybind.hint",                    " [Up/Down] Scroll [Esc] Close ",                                                " [方向键] 滚动 [Esc] 关闭 "                                                                        },
+    {"keybind.hint",                    "[Up/Down] Scroll [Esc] Close",                                                  "[方向键] 滚动 [Esc] 关闭"                                                                          },
     {"keybind.empty",                   "No global shortcuts registered by plugins",                                     "暂无插件注册的全局快捷键"                                                                     },
     {"keybind.noDesc",                  "( no description )",                                                            "( 无说明 )"                                                                                            },
     {"keybind.conflictTitle",           "Key Conflicts ({})",                                                            "键位冲突 ({})"                                                                                        },
@@ -256,7 +257,7 @@ constexpr TuiI18nEntry kTable[] = {
     {"menu.summaryContext",             "Summary Context",                                                               "压缩上下文"                                                                                          },
     {"menu.clearLogs",                  "Clear Logs",                                                                    "清空日志"                                                                                             },
     {"menu.hint",
-     " [Up/Down] Select [Enter] Confirm [Esc] Close ",                                                                   " [方向键] 选择 [Enter] 确认 [Esc] 关闭 "                                                         },
+     "[Up/Down] Select [Enter] Confirm [Esc] Close",                                                                     "[方向键] 选择 [Enter] 确认 [Esc] 关闭"                                                           },
 
  // ---- About 弹窗 ----
     {"about.title",                     "About",                                                                         "关于"                                                                                                   },
@@ -273,21 +274,20 @@ constexpr TuiI18nEntry kTable[] = {
     {"about.remoteNoCfg",               "( remote / not configured )",                                                   "( 远程 / 未配置 )"                                                                                   },
     {"about.none",                      "( none )",                                                                      "( 无 )"                                                                                                  },
     {"about.hint",
-     " [Wheel/Up/Down] Scroll [Esc/Enter] Close ",                                                                       " [滚轮/方向键] 滚动 [Esc/Enter] 关闭 "                                                           },
+     "[Wheel/Up/Down] Scroll [Esc/Enter] Close",                                                                         "[滚轮/方向键] 滚动 [Esc/Enter] 关闭"                                                             },
 
  // ---- 上下文弹窗 ----
     {"ctx.title",                       "LLM Context · {}",                                                             "LLM 上下文 · {}"                                                                                      },
     {"ctx.empty",                       "( empty )",                                                                     "( 空 )"                                                                                                  },
     {"ctx.hint",
-     " [Click/Enter/Space] Toggle [Wheel/Up/Down] Scroll [PgUp/PgDn] Page [Esc] Close ",                                 " [点击/Enter/空格] 展开或折叠 [滚轮/方向键] 滚动 [PgUp/PgDn] 翻页 [Esc] 关闭 "        },
+     "[Click/Enter/Space] Toggle [Wheel/Up/Down] Scroll [PgUp/PgDn] Page [Esc] Close",                                   "[点击/Enter/空格] 展开或折叠 [滚轮/方向键] 滚动 [PgUp/PgDn] 翻页 [Esc] 关闭"          },
 
  // ---- Mermaid 状态图弹窗 ----
     {"graph.title",                     "Graph",                                                                         "状态图"                                                                                                },
     {"graph.noDiagram",                 "( no diagram )",                                                                "( 无状态图 )"                                                                                         },
 
  // ---- 通用滚动弹窗提示 (Mermaid/加载失败共用) ----
-    {"overlay.scrollHint",              " [Wheel/Up/Down] Scroll [Esc] Close ",                                          " [滚轮/方向键] 滚动 [Esc] 关闭 "
-    },
+    {"overlay.scrollHint",              "[Wheel/Up/Down] Scroll [Esc] Close",                                            "[滚轮/方向键] 滚动 [Esc] 关闭"                                                                   },
 
  // ---- 加载失败组件弹窗 ----
     {"failed.title",                    "Failed Components",                                                             "加载失败的组件"                                                                                    },
@@ -296,8 +296,8 @@ constexpr TuiI18nEntry kTable[] = {
 
  // ---- 中断表单控件 ----
   // 头行文案不带行首 "!" (标记列提供): 未处理 = "!" / 已处理折叠 = "+" / 展开 = "-"
-    {"interrupt.header",                "[Interrupt] ",                                                                  "[中断] "                                                                                                },
-    {"interrupt.permissionBadge",       "[Permission] ",                                                                 "[权限] "                                                                                                },
+    {"interrupt.header",                "[Interrupt]",                                                                   "[中断]"                                                                                                 },
+    {"interrupt.permissionBadge",       "[Permission]",                                                                  "[权限]"                                                                                                 },
     {"interrupt.noDescriptor",          "[Interrupt] missing UI descriptor",                                             "[中断] 缺少 UI 描述"                                                                                },
     {"interrupt.permission.read",       "Read files",                                                                    "读取文件"                                                                                             },
     {"interrupt.permission.write",      "Write files",                                                                   "写入文件"                                                                                             },
@@ -347,38 +347,38 @@ constexpr TuiI18nEntry kTable[] = {
     {"think.encryptedTokens",           "encrypted thinking {} tokens",                                                  "加密思考 {} 词元"                                                                                   },
     {"think.encrypted",                 "Thinking content is encrypted",                                                 "思考内容被加密"                                                                                    },
 
- // ---- 消息列表角色标签 (随语言切换; 值自带首尾空格, 直接拼在 1 列折叠标记后;
+ // ---- 消息列表角色标签 (随语言切换; 拼在 1 列折叠标记后, 两侧空格由使用处添加;
   //      列宽预算经 markdown::utf8_display_width 计算, 不按英文宽度写死) ----
-    {"msg.roleSystem",                  " [System] ",                                                                    " [系统] "                                                                                               },
-    {"msg.roleThink",                   " [Think] ",                                                                     " [思考] "                                                                                               },
-    {"msg.roleTool",                    " [Tool] ",                                                                      " [工具] "                                                                                               },
-    {"msg.tipPrefix",                   " [Tip] {}",                                                                     " [提示] {}"                                                                                             },
+    {"msg.roleSystem",                  "[System]",                                                                      "[系统]"                                                                                                 },
+    {"msg.roleThink",                   "[Think]",                                                                       "[思考]"                                                                                                 },
+    {"msg.roleTool",                    "[Tool]",                                                                        "[工具]"                                                                                                 },
+    {"msg.tipPrefix",                   "[Tip] {}",                                                                      "[提示] {}"                                                                                              },
     {"msg.tipLevelInfo",                "Info",                                                                          "信息"                                                                                                   },
     {"msg.tipLevelWarn",                "Warn",                                                                          "警告"                                                                                                   },
     {"msg.tipLevelError",               "Error",                                                                         "错误"                                                                                                   },
- // 轮次统计提示展开态的多行字段 (每项一行, 前缀两个空格与工具展开体对齐)
-    {"msg.turnModel",                   "  Model: {}",                                                                    "  模型: {}"                                                                                              },
-    {"msg.turnTps",                     "  Speed: {}",                                                                    "  速度: {}"                                                                                              },
-    {"msg.turnDuration",                "  Duration: {}",                                                                 "  耗时: {}"                                                                                              },
-    {"msg.turnTime",                    "  Time: {}",                                                                     "  时间: {}"                                                                                              },
-    {"msg.turnTotalTokens",             "  Total tokens: {}",                                                            "  总量: {}"                                                                                              },
-    {"msg.turnCachedTokens",            "  Cached: {}",                                                                   "  缓存: {}"                                                                                              },
-    {"msg.turnInputTokens",             "  Input: {}",                                                                    "  输入: {}"                                                                                              },
-    {"msg.turnOutputTokens",            "  Output: {}",                                                                   "  输出: {}"                                                                                              },
-    {"msg.turnCacheHitRate",            "  Cache hit: {}",                                                                "  缓存命中率: {}"                                                                                       },
-    {"msg.turnCompactions",             "  Context compactions: {}",                                                      "  上下文压缩: {} 次"                                                                                 },
+ // 轮次统计提示展开态的多行字段 (每项一行; 行首两格缩进由使用处添加, 与工具展开体对齐)
+    {"msg.turnModel",                   "Model: {}",                                                                     "模型: {}"                                                                                               },
+    {"msg.turnTps",                     "Speed: {}",                                                                     "速度: {}"                                                                                               },
+    {"msg.turnDuration",                "Duration: {}",                                                                  "耗时: {}"                                                                                               },
+    {"msg.turnTime",                    "Time: {}",                                                                      "时间: {}"                                                                                               },
+    {"msg.turnTotalTokens",             "Total tokens: {}",                                                              "总量: {}"                                                                                               },
+    {"msg.turnCachedTokens",            "Cached: {}",                                                                    "缓存: {}"                                                                                               },
+    {"msg.turnInputTokens",             "Input: {}",                                                                     "输入: {}"                                                                                               },
+    {"msg.turnOutputTokens",            "Output: {}",                                                                    "输出: {}"                                                                                               },
+    {"msg.turnCacheHitRate",            "Cache hit: {}",                                                                 "缓存命中率: {}"                                                                                      },
+    {"msg.turnCompactions",             "Context compactions: {}",                                                       "上下文压缩: {} 次"                                                                                  },
  // 事件中心投递的输入: 用户消息头部标出来源事件 (来源字段由服务端给出, 不解析正文);
   // 前缀与事件名分开, 前缀用高亮色、折叠时事件名再弱化
-    {"msg.eventPrefix",                 " [Event] ",                                                                     " [事件] "                                                                                               },
+    {"msg.eventPrefix",                 "[Event]",                                                                       "[事件]"                                                                                                 },
 
- // ---- 工具消息正文标签 (字段前缀, 随语言切换) ----
-    {"tool.args",                       "  args: ",                                                                      "  参数: "                                                                                               },
-    {"tool.result",                     "  result: ",                                                                    "  结果: "                                                                                               },
-    {"tool.file",                       "  file: ",                                                                      "  文件: "                                                                                               },
+ // ---- 工具消息正文标签 (字段前缀, 随语言切换; 缩进与冒号后的空格由使用处添加) ----
+    {"tool.args",                       "args:",                                                                         "参数:"                                                                                                  },
+    {"tool.result",                     "result:",                                                                       "结果:"                                                                                                  },
+    {"tool.file",                       "file:",                                                                         "文件:"                                                                                                  },
  // 生成占位提示 (GenStatus: 模型节点已开始执行但尚无可见输出时展示)
     {"msg.genWaiting",                  "waiting for response...",                                                       "等待响应..."                                                                                          },
     {"msg.genToolCalling",              "receiving tool call...",                                                        "正在调用工具..."                                                                                    },
-    {"tool.noChanges",                  "  ( no changes )",                                                              "  ( 未更改 )"                                                                                          },
+    {"tool.noChanges",                  "( no changes )",                                                                "( 未更改 )"                                                                                            },
 
  // ---- 状态栏 ----
     {"status.modelNone",                "( none )",                                                                      "( 未选择 )"                                                                                            },

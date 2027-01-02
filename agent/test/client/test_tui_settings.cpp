@@ -362,16 +362,17 @@ void test_i18n_lookup_switches_with_language() {
     XX_TEST_EXPECT_EQ(tr("session.new"), std::string_view("[ + 新会话 ]"));
     // 带格式参数的查询
     XX_TEST_EXPECT_EQ(trf("settings.themeValue", "Dark"), std::string("主题: Dark"));
-    // 消息列表角色标签 (值自带首尾空格, 拼在 1 列折叠标记后) 与 Tip 前缀/级别文本
-    XX_TEST_EXPECT_EQ(tr("msg.roleThink"), std::string_view(" [思考] "));
-    XX_TEST_EXPECT_EQ(tr("msg.roleTool"), std::string_view(" [工具] "));
-    XX_TEST_EXPECT_EQ(tr("msg.roleSystem"), std::string_view(" [系统] "));
+    // 消息列表角色标签 (条目本身不带首尾空格, 拼在 1 列折叠标记后时由渲染处
+    // 补空格) 与 Tip 前缀/级别文本
+    XX_TEST_EXPECT_EQ(tr("msg.roleThink"), std::string_view("[思考]"));
+    XX_TEST_EXPECT_EQ(tr("msg.roleTool"), std::string_view("[工具]"));
+    XX_TEST_EXPECT_EQ(tr("msg.roleSystem"), std::string_view("[系统]"));
     // 事件消息头前缀 (事件名单独渲染, 前缀用高亮色、折叠时名字与内容弱化)
-    XX_TEST_EXPECT_EQ(tr("msg.eventPrefix"), std::string_view(" [事件] "));
+    XX_TEST_EXPECT_EQ(tr("msg.eventPrefix"), std::string_view("[事件]"));
     XX_TEST_EXPECT_EQ(tr("msg.tipLevelInfo"), std::string_view("信息"));
     XX_TEST_EXPECT_EQ(tr("msg.tipLevelWarn"), std::string_view("警告"));
     XX_TEST_EXPECT_EQ(tr("msg.tipLevelError"), std::string_view("错误"));
-    XX_TEST_EXPECT_EQ(trf("msg.tipPrefix", "警告"), std::string(" [提示] 警告"));
+    XX_TEST_EXPECT_EQ(trf("msg.tipPrefix", "警告"), std::string("[提示] 警告"));
     // 未配置 key: 原样返回 key 本身
     XX_TEST_EXPECT_EQ(tr("no.such.key"), std::string_view("no.such.key"));
 
@@ -380,17 +381,17 @@ void test_i18n_lookup_switches_with_language() {
     XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("Settings"));
     XX_TEST_EXPECT_EQ(tr("session.new"), std::string_view("[ + New Session ]"));
     XX_TEST_EXPECT_EQ(trf("settings.themeValue", "Dark"), std::string("Theme: Dark"));
-    XX_TEST_EXPECT_EQ(tr("msg.roleThink"), std::string_view(" [Think] "));
-    XX_TEST_EXPECT_EQ(tr("msg.roleTool"), std::string_view(" [Tool] "));
-    XX_TEST_EXPECT_EQ(tr("msg.roleSystem"), std::string_view(" [System] "));
-    XX_TEST_EXPECT_EQ(tr("msg.eventPrefix"), std::string_view(" [Event] "));
-    XX_TEST_EXPECT_EQ(trf("msg.tipPrefix", "Warn"), std::string(" [Tip] Warn"));
+    XX_TEST_EXPECT_EQ(tr("msg.roleThink"), std::string_view("[Think]"));
+    XX_TEST_EXPECT_EQ(tr("msg.roleTool"), std::string_view("[Tool]"));
+    XX_TEST_EXPECT_EQ(tr("msg.roleSystem"), std::string_view("[System]"));
+    XX_TEST_EXPECT_EQ(tr("msg.eventPrefix"), std::string_view("[Event]"));
+    XX_TEST_EXPECT_EQ(trf("msg.tipPrefix", "Warn"), std::string("[Tip] Warn"));
 
     // 恢复默认 (简体中文)
     settings.setLanguage(TUISettings::kDefaultLanguage);
 }
 
-/// 翻译表自检: key 唯一、两列译文非空、占位符一一对应
+/// 翻译表自检: key 唯一、两列译文非空、占位符一一对应、条目不带首尾空格
 void test_i18n_table_integrity() {
     const auto entries = tuiI18nEntries();
     XX_TEST_EXPECT_TRUE(!entries.empty());
@@ -431,6 +432,9 @@ void test_i18n_table_integrity() {
         XX_TEST_EXPECT_TRUE(hasText(e.en));
         XX_TEST_EXPECT_TRUE(hasText(e.zh));
         XX_TEST_EXPECT_TRUE(placeholders(e.en) == placeholders(e.zh));
+        // 条目文本不带首尾空格: 缩进与分隔用的空格由使用处按版式添加
+        XX_TEST_EXPECT_TRUE(!e.en.starts_with(' ') && !e.en.ends_with(' '));
+        XX_TEST_EXPECT_TRUE(!e.zh.starts_with(' ') && !e.zh.ends_with(' '));
     }
 }
 

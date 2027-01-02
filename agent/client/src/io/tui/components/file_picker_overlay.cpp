@@ -502,22 +502,30 @@ Element FilePickerOverlay::OnRender() {
     // 的目录条目) 不会占用任何点击区域
     hits_.beginFrame();
 
-    // 标题: 单行组合
-    const std::string titleText = trf(
-        "picker.title",
-        fmt::format(
-            "{}{}{}",
-            imageInput_ ? std::string(tr("picker.image")) : "",
-            audioInput_ ? std::string(tr("picker.audio")) : "",
-            videoInput_ ? std::string(tr("picker.video")) : ""
-        )
-    );
+    // 标题: 单行组合 (支持的类型之间隔一个空格; 翻译表条目本身不带空格)
+    std::string supportedTypes;
+    const auto  appendType = [&supportedTypes](std::string_view label) {
+        if (!supportedTypes.empty()) {
+            supportedTypes.push_back(' ');
+        }
+        supportedTypes += label;
+    };
+    if (imageInput_) {
+        appendType(tr("picker.image"));
+    }
+    if (audioInput_) {
+        appendType(tr("picker.audio"));
+    }
+    if (videoInput_) {
+        appendType(tr("picker.video"));
+    }
+    const std::string titleText = trf("picker.title", supportedTypes);
 
     Elements content;
 
-    // 若跨设备, 顶部渲染 Tab 切换按钮
+    // 若跨设备, 顶部渲染 Tab 切换按钮 (按钮两侧各留一格; 翻译表条目本身不带空格)
     if (isCrossDevice) {
-        auto localBtn = text(std::string(tr("picker.tab_local")));
+        auto localBtn = text(fmt::format(" {} ", tr("picker.tab_local")));
         if (activeTab_ == PickerTab::Local) {
             localBtn = localBtn | bold | bgcolor(theme.buttonActiveBgColor)
                        | color(theme.buttonActiveTextColor);
@@ -526,7 +534,7 @@ Element FilePickerOverlay::OnRender() {
         }
         localBtn = hits_.add(std::move(localBtn), std::string{kLocalTabHitId});
 
-        auto serverBtn = text(std::string(tr("picker.tab_server")));
+        auto serverBtn = text(fmt::format(" {} ", tr("picker.tab_server")));
         if (activeTab_ == PickerTab::Server) {
             serverBtn = serverBtn | bold | bgcolor(theme.buttonActiveBgColor)
                         | color(theme.buttonActiveTextColor);
@@ -544,9 +552,9 @@ Element FilePickerOverlay::OnRender() {
         content.push_back(tuiSurfaceGapRow(theme.surfaceColor));
     }
 
-    // 路径行
+    // 路径行 (标签后留一格再跟目录; 翻译表条目本身不带空格)
     auto pathLine = hbox({
-        text(std::string(tr("picker.path"))) | color(theme.hintColor),
+        text(fmt::format("{} ", tr("picker.path"))) | color(theme.hintColor),
         paragraph(curTab.currentDir) | color(theme.normalColor) | xflex_shrink,
     });
     content.push_back(pathLine);
