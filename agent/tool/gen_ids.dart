@@ -280,7 +280,7 @@ String generateBroadcastIds(_Ids ids) {
     ..writeln('/// 频道的职责划分 (见 docs/zh-cn/design/events.md 与 plugins.md):')
     ..writeln('/// - **功能埋点里的通知频道** (`agentxx.agent.notify.*`): 见 `agentxx_point_ids.h`;')
     ..writeln('/// - **生命周期通知** (本头): "某一刻发生了什么", 没有等待者、没有值语义;')
-    ..writeln('/// - **事件中心的值事件** (`agentxx.agent.event.*` / `agentxx.agent.async.done`):')
+    ..writeln('/// - **事件中心的值事件** (`agentxx.agent.event.*` / `agentxx.protect.event.*`):')
     ..writeln('///   由事件中心自己发布, 名字规则在 `agentxx/event/naming.h`, 不在本头。')
     ..writeln('///')
     ..writeln('/// 插件自建频道用短名 (`declare_broadcast` 的 `id` 不给前缀), 主程序会补成')

@@ -123,13 +123,13 @@ uint32_t eventModelCapacity(const EventHub::Config& cfg) {
     return static_cast<uint32_t>(std::min<uint64_t>(size, verify::EventModule::kMaxCapacity));
 }
 
-/// 定时源事件名前缀 (`agentxx.agent.event.timer.`)
-constexpr std::string_view kTimerEventPrefix = "agentxx.agent.event.timer.";
+/// 定时源事件名前缀 (`agentxx.protect.event.timer.`)
+constexpr std::string_view kTimerEventPrefix = "agentxx.protect.event.timer.";
 
-/// 定时源事件名: `agentxx.agent.event.timer.<名字>`
+/// 定时源事件名: `agentxx.protect.event.timer.<名字>`
 /// - 两种写法都接受: 完整事件名, 或只是 `<名字>` (以及旧习惯的 `timer.<名字>`)
 std::string timerEventName(std::string_view name) {
-    if (name.starts_with(naming::kAgentEventPrefix)) {
+    if (name.starts_with(naming::kProtectRoot)) {
         return std::string{name};
     }
     constexpr std::string_view kTimerSegment{"timer."};
@@ -140,7 +140,7 @@ std::string timerEventName(std::string_view name) {
     return std::string{kTimerEventPrefix} + std::string{shortName};
 }
 
-/// 定时源短名 (`agentxx.agent.event.timer.` 之后的那个名字)
+/// 定时源短名 (`agentxx.protect.event.timer.` 之后的那个名字)
 std::string timerShortName(std::string_view eventName) {
     if (eventName.starts_with(kTimerEventPrefix)) {
         return std::string{eventName.substr(kTimerEventPrefix.size())};
@@ -148,11 +148,11 @@ std::string timerShortName(std::string_view eventName) {
     return std::string{eventName};
 }
 
-/// 是否是后台任务结果事件 (`agentxx.agent.async.*`)
+/// 是否是后台任务结果事件 (`agentxx.protect.event.async.*`)
 /// - 这类值由框架自己产出 (工具输出 / 子代理回答), 投递时按"已完成的事"处理:
 ///   会话空闲时即使停在暂停态 (上一轮失败/取消留下的) 也要把它放进上下文
 bool isAsyncResultEvent(std::string_view eventName) {
-    return eventName.starts_with(naming::kAgentAsyncPrefix);
+    return eventName.starts_with(naming::kProtectAsyncPrefix);
 }
 
 /// 后台任务结果正文的投递由 `AsyncWorkManager` 直接交给会话 (见 `finishEntry`),
@@ -367,12 +367,11 @@ std::string_view publishRoleName(PublishRole role) {
 
 namespace {
 
-/// 框架自己的事件段 (`agentxx.agent.event.*` / `agentxx.agent.async.*`)
+/// 框架自己的事件段 (`agentxx.protect.event.*`)
 /// - 段内的记录由多个内置源共同使用 (轮次 / 工具结束 / 定时器 / 后台任务),
 ///   不能因为某一条记录先被别人建了就拦住内置源
 bool isFrameworkEventName(std::string_view name) {
-    return name.starts_with(naming::kAgentEventPrefix)
-           || name.starts_with(naming::kAgentAsyncPrefix);
+    return name.starts_with(naming::kProtectEventPrefix);
 }
 
 /// 掩码里是否开了某一类发布者
@@ -419,14 +418,14 @@ bool mayPublish(const EventRecord& rec, std::string_view publisherOwner) {
 bool mayCreateByPublish(std::string_view name, std::string_view publisherOwner) {
     switch (publishRoleOf(publisherOwner)) {
         case PublishRole::Model:
-            // 模型只能在自建事件段里建, 且不能占内建保留子段
+            // 模型只能在自建事件段里建, 且不能占框架保留段
             return name.starts_with(naming::kAgentEventPrefix)
-                   && !naming::isReservedEventSegment(name);
+                   && !naming::isProtectedName(name);
         case PublishRole::Plugin:
             return naming::isPluginTopic(name);
         case PublishRole::Builtin:
             return name.starts_with(naming::kAgentEventPrefix)
-                   || name.starts_with(naming::kAgentAsyncPrefix);
+                   || naming::isProtectedName(name);
     }
     return false;
 }

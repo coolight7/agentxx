@@ -45,7 +45,7 @@ namespace agentxx {
 namespace nodes {
 namespace {
 
-/// 工具执行事件 (总线 typed 事件 + 事件中心的 `agentxx.agent.event.tool.end.<工具名>` 值)
+/// 工具执行事件 (总线 typed 事件 + 事件中心的 `agentxx.protect.event.tool.end.<工具名>` 值)
 ///
 /// - 两条路都是"先问有没有人关心再发": 没有订阅者/没人等时零开销 —— 工具调用是
 ///   热路径 (一轮可能几十次), 不能每次都构造事件
@@ -109,7 +109,7 @@ asio::awaitable<void> publishToolEvent(
                 );
             }
             if (ctx->eventHub) {
-                const auto hubEvent = fmt::format("agentxx.agent.event.tool.end.{}", toolName);
+                const auto hubEvent = fmt::format("agentxx.protect.event.tool.end.{}", toolName);
                 if (ctx->eventHub->wants(hubEvent)) {
                     std::string err;
                     if (!ctx->eventHub->publishValue(

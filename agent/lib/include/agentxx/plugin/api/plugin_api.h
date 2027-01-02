@@ -1508,7 +1508,7 @@ typedef void(PLUGINXX_CALL* AgentxxPluginAsyncWorkEventFn)(
 ///
 /// 后台任务只有一种: 把一次工具调用放到后台跑。语义与 C++ 侧
 /// `agentxx::agent::AsyncWorkSpec` 一致: 提交即入队, 结果发到固定事件
-/// `agentxx.agent.async.done` (值里用 `asyncId` 区分), 标识不另传。
+/// `agentxx.protect.event.async.done` (值里用 `asyncId` 区分), 标识不另传。
 /// 字段全是可选/有默认; 新字段只能追加在尾部 (读取方用 `specSizeOk` 判)。
 /// 要起带自定义配置的后台 agent 会话, 用会话入口建 `subagent` 会话并发输入。
 typedef struct AgentxxPluginAsyncWorkSpec {
@@ -1721,7 +1721,7 @@ typedef struct AgentxxPluginRuntimeInterface {
 
     /* ---- 后台任务 (v2 尾部追加, v3 起改为异步操作约定) ---- */
 
-    /// 提交一个后台工具任务 (入队即返回; 结果发到 `agentxx.agent.async.done`)
+    /// 提交一个后台工具任务 (入队即返回; 结果发到 `agentxx.protect.event.async.done`)
     /// - 只校验参数, 不因额度/排队被拒 (额度只影响何时起跑)
     /// - 完成时 `payload` 是框架分配的 id (`async-<n>`)
     /// - 插件禁用/卸载时本实例提交的任务会被取消 (终态照常记录)

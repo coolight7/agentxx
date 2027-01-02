@@ -310,7 +310,7 @@ Useful for passing large content between tool calls without repeating it in mess
           ToolPrompt{
               .depict =
                   R"_(Run a message on an agent session and return when the turn that includes the message finishes.
-This tool is asynchronous-only: a direct call fails. Start it with `agentxx_async_run` (`tool:"agentxx_agent_run"`, the arguments below in `args`); the background task runs the agent session and its result arrives later as an input starting with `[Event] agentxx.agent.async.done`.
+This tool is asynchronous-only: a direct call fails. Start it with `agentxx_async_run` (`tool:"agentxx_agent_run"`, the arguments below in `args`); the background task runs the agent session and its result arrives later as an input starting with `[Event] agentxx.protect.event.async.done`.
 The agent session keeps its own message context, so it cannot see this conversation; its final text reply becomes the task result.
 
 ## Notes
@@ -383,12 +383,12 @@ The agent session keeps its own message context, so it cannot see this conversat
 - An event belongs to whoever created it; by default only that owner may publish to it.
 - The creator decides at creation time whether everyone may publish too (`public_publish`).
 - You may target any valid event name: if the event exists and does not allow you, the call fails and tells you why.
-- Creating an event is limited to `agentxx.agent.event.<name>` for you (the `turn.` / `tool.` / `subagent.` / `timer.` / `host.` segments belong to built-in sources and cannot be created).
+- Creating an event is limited to `agentxx.agent.event.<name>` for you; names under `agentxx.protect.*` belong to the framework and cannot be used.
 - Background task results do not need this tool: `agentxx_async_run` delivers them by itself; use `agentxx_async_query` / `agentxx_async_await` / `agentxx_async_manager` for tasks.)_",
               .args =
                   {
                       {"event",
-                       R"_(Full event name: `agentxx.agent.event.<name>`, `agentxx.agent.async.<name>` or `plugin.<plugin name>.<name>`. Never auto-completed; letters, digits, `.`, `_`, `-`; max 128 chars.)_"},
+                       R"_(Full event name: `agentxx.agent.event.<name>` or `plugin.<plugin name>.<name>`. Never auto-completed; letters, digits, `.`, `_`, `-`; max 128 chars.)_"},
                       {"value",
                        "Any JSON value to publish; a string is published as plain text."},
                       {"end",

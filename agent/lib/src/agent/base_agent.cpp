@@ -108,7 +108,7 @@ namespace {
 
 /// 事件中心: 只在"有人等"时发布内建事件
 ///
-/// `agentxx.agent.event.turn.*` / `.tool.end.*` 每轮、每次工具调用都会产生;
+/// `agentxx.protect.event.turn.*` / `.tool.end.*` 每轮、每次工具调用都会产生;
 /// 没人等它们时建记录只会白占内存, 因此先问 hub 要不要 (已有记录或有挂起的等待才算要)。
 /// - `owner`: 记录来源 (`core:turn` / `tool` / `subagent` / `timer`), 进诊断与 `opt=list`
 void publishHubValueIfWanted(
@@ -137,7 +137,7 @@ void publishHubValueIfWanted(
 ///
 /// - 只在有驱动端 (`Session::inputSink`) 时提升: 无驱动端时没人接, 留在原处
 /// - 提升后不再写回待注入队列 (避免自己又留在原地)
-/// - 来源里有后台任务结果 (`agentxx.agent.async.*`) 时连带解除暂停: 这类结果必须
+/// - 来源里有后台任务结果 (`agentxx.protect.event.async.*`) 时连带解除暂停: 这类结果必须
 ///   进上下文, 而会话可能因为上一轮失败/取消停在暂停态 (那样的队列不会自己继续)
 void rolloverLeftoverNextStepInputs(
     const std::shared_ptr<agentxx::agent::Session>& session,
@@ -162,7 +162,7 @@ void rolloverLeftoverNextStepInputs(
         }
         text += input.text;
         if (agentxx::agent::eventNameOfInputSource(input.source)
-                .starts_with(agentxx::events::naming::kAgentAsyncPrefix)) {
+                .starts_with(agentxx::events::naming::kProtectAsyncPrefix)) {
             hasAsyncResult = true;
         }
     }
@@ -1819,7 +1819,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
         };
         publishHubValueIfWanted(
             agentContext,
-            "agentxx.agent.event.turn.start",
+            "agentxx.protect.event.turn.start",
             "core:turn",
             std::move(turnStartValue)
         );
@@ -2292,7 +2292,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
         };
         publishHubValueIfWanted(
             agentContext,
-            "agentxx.agent.event.turn.end",
+            "agentxx.protect.event.turn.end",
             "core:turn",
             std::move(turnEndValue)
         );

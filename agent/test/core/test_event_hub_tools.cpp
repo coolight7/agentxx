@@ -284,7 +284,7 @@ asio::awaitable<void> test_publish_permissions() {
         == agentxx::events::PublishMask::Any
     );
     XX_TEST_EXPECT_TRUE(fx->hub->publishValue(evName("shared"), Json{2}, "plugin:demo", &pluginErr));
-    // 框架自己的事件段 (`agentxx.agent.event.*`) 内置源始终可以发布
+    // 公开后内置源也能发
     XX_TEST_EXPECT_TRUE(fx->hub->publishValue(evName("shared"), Json{3}, "core:turn", &pluginErr));
 
     // 别家的事件: 没放开 model 时工具发布被拒
@@ -354,13 +354,13 @@ asio::awaitable<void> test_tool_errors() {
     XX_TEST_EXPECT_TRUE(missing.starts_with("[threw] "));
     XX_TEST_EXPECT_TRUE(contains(missing, "nothing to end"));
 
-    // 内建保留子段不能被模型创建
-    auto reserved = co_await execTool(
+    // 框架保留段 (`agentxx.protect.*`) 不能被模型创建
+    auto protectCreate = co_await execTool(
         *fx->tool,
-        Json{{"event", evName("turn.start")}, {"value", 1}, {"sessionId", fx->sessionId}}
+        Json{{"event", protectEvName("turn.start")}, {"value", 1}, {"sessionId", fx->sessionId}}
     );
-    XX_TEST_EXPECT_TRUE(reserved.starts_with("[threw] "));
-    XX_TEST_EXPECT_TRUE(contains(reserved, "may not create"));
+    XX_TEST_EXPECT_TRUE(protectCreate.starts_with("[threw] "));
+    XX_TEST_EXPECT_TRUE(contains(protectCreate, "may not create"));
 
     // 插件族的事件只能由插件建
     auto pluginCreate = co_await execTool(

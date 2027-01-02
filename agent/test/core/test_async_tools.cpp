@@ -1721,7 +1721,7 @@ asio::awaitable<void> test_tool_result_offloaded_once() {
     {
         std::string delivered;
         for (const auto& item : fx->sink->texts) {
-            if (contains(item, "[Event] agentxx.agent.async.done")) {
+            if (contains(item, "[Event] agentxx.protect.event.async.done")) {
                 delivered = item;
             }
         }
@@ -1760,7 +1760,7 @@ asio::awaitable<void> test_tool_result_offloaded_once() {
     {
         std::string delivered;
         for (const auto& item : fx->sink->texts) {
-            if (contains(item, "[Event] agentxx.agent.async.done")) {
+            if (contains(item, "[Event] agentxx.protect.event.async.done")) {
                 delivered = item;
             }
         }
@@ -1778,7 +1778,7 @@ asio::awaitable<void> test_await_single_delivery() {
 
     agentxx::tools::AsyncRunTool   run{fx->ctx()};
     agentxx::tools::AsyncAwaitTool awaitTool{fx->ctx()};
-    const std::string              asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string              asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
     std::string                    asyncId;
     std::string                    awaitText;
 
@@ -1841,7 +1841,7 @@ asio::awaitable<void> test_await_after_notify_returns_body() {
 
     agentxx::tools::AsyncRunTool   run{fx->ctx()};
     agentxx::tools::AsyncAwaitTool awaitTool{fx->ctx()};
-    const std::string              asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string              asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
     std::string                    asyncId;
 
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
@@ -2014,7 +2014,7 @@ asio::awaitable<void> test_manager_cancel_claims_result() {
 
     agentxx::tools::AsyncRunTool     run{fx->ctx()};
     agentxx::tools::AsyncManagerTool manager{fx->ctx()};
-    const std::string                asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string                asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
     std::string                      asyncId;
     std::string                      cancelText;
 

@@ -303,7 +303,7 @@ one-shot input) and the subagent `AgentHost::spawnOneTask`. The core runs the sa
 
 - get the session and bind the io thread; plugin turn boundary (`flushPendingCleanup` / `onTurnBegin` / `onTurnEnd`)
 - session bus: reuse it when it already exists (a subagent may have set the parent session bus or its own fixed responders for the HIL policy), otherwise create one; when the request carries an `io`, register the endpoint on the bus; an empty `session->io` means headless
-- metrics `noteTurnStart`, turn start time, `agentxx.agent.event.turn.start` (event hub and `EventAgentTurnStart`)
+- metrics `noteTurnStart`, turn start time, `agentxx.protect.event.turn.start` (event hub and `EventAgentTurnStart`)
 - `EventBridge`: translates graph events into view history rows, tps statistics and bus events; the extra callback in the request is forwarded first as `origCb` (internal paths collect the reply text, subagents publish progress)
 - `selectModel`; check leftover `savedGraphData` and rebuild the recovered interrupt result
 - input: `UserText` converts the text to UTF-8, moves oversized text to the share store, checks and prepares attachments, writes the user view row and the session context, then `persistNow("user-input")`; `Messages` optionally writes user messages as view rows and then replaces the session context with `replaceMessages`

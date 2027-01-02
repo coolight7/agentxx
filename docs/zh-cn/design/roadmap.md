@@ -263,7 +263,7 @@
 - 2026-11-05: JOB-1~JOB-12 中的“后台任务”部分实施（`resource/history/async-work/plan.md`）：
   `agentxx_subagent` 去掉 `async`/`event_name` 参数，改由 `async_work.enable` 控制；新增
   `agentxx::agent::AsyncWorkManager`（每队列 FIFO + 额度，不设全局/深度上限）、
-  单一结果事件 `agentxx.agent.async.done` + `EventWaitSpec::match` 定向等待、
+  单一结果事件 `agentxx.protect.event.async.done` + `EventWaitSpec::match` 定向等待、
   事件工具新增 `works` 与 `id`；测试模块 `async_work`。剩下的作业表/进度/
   配额车道等仍按原计划单独立项（见 [events.md](events.md) 第 13 节“未做的事项”）。
 - 2026-11-06: 后台任务补齐 `kind=tool`（异步工具）: 模型侧新增 `agentxx_tool_async`

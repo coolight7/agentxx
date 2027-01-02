@@ -492,7 +492,7 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
     const size_t turnsBefore = fx->turnCount();
 
     // 后台任务结果 (取消终态) 投递: 空闲 -> 解除暂停并开新一轮
-    const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
     XX_TEST_EXPECT_TRUE(
         watchFor(fx, agentxx::events::EventWaitSpec{
                        .event         = asyncDone,
@@ -540,7 +540,7 @@ asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
     }));
 
     // 请求已发出后再塞残留输入: 本轮不会再有 modelcall, 只能靠轮末补入下一轮提升
-    const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
     agentxx::agent::MessageQueueItem leftover;
     leftover.text = "[Event] " + asyncDone
                     + "\n[Info]\nmode: first\nwait: w-1\nstatus: value\n[Content]\n"

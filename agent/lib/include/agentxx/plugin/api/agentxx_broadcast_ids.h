@@ -5,7 +5,7 @@
 /// 频道的职责划分 (见 docs/zh-cn/design/events.md 与 plugins.md):
 /// - **功能埋点里的通知频道** (`agentxx.agent.notify.*`): 见 `agentxx_point_ids.h`;
 /// - **生命周期通知** (本头): "某一刻发生了什么", 没有等待者、没有值语义;
-/// - **事件中心的值事件** (`agentxx.agent.event.*` / `agentxx.agent.async.done`):
+/// - **事件中心的值事件** (`agentxx.agent.event.*` / `agentxx.protect.event.*`):
 ///   由事件中心自己发布, 名字规则在 `agentxx/event/naming.h`, 不在本头。
 ///
 /// 插件自建频道用短名 (`declare_broadcast` 的 `id` 不给前缀), 主程序会补成
@@ -23,7 +23,7 @@ namespace broadcasts {
 inline constexpr std::string_view AgentRoundStart = "agentxx.agent.round.start";
 
 /// 后台任务结束 (主程序发布, `cache: latest`): 载荷里用 `asyncId` 区分是哪一条
-inline constexpr std::string_view AgentAsyncDone = "agentxx.agent.async.done";
+inline constexpr std::string_view AgentAsyncDone = "agentxx.protect.event.async.done";
 
 /// 客户端接入 (服务端端点发布, 无缓存): chatbot / planning 一类插件用它判断"有人在看"
 inline constexpr std::string_view AgentClientAttached = "agentxx.agent.host.client_attached";

@@ -2635,7 +2635,7 @@ asio::awaitable<void> test_host_subagent_async_task_view_not_leaked() {
             if (m.value("role", std::string{}) != "user") {
                 continue;
             }
-            if (m.value("content", std::string{}).find("agentxx.agent.async.done")
+            if (m.value("content", std::string{}).find("agentxx.protect.event.async.done")
                 != std::string::npos) {
                 subagentGotAsyncEvent = true;
             }
@@ -2644,7 +2644,7 @@ asio::awaitable<void> test_host_subagent_async_task_view_not_leaked() {
     XX_TEST_EXPECT_TRUE(subagentGotAsyncEvent);
 
     // 主会话端点没有收到后台任务的展示消息; 主会话展示历史里也没有事件输入行
-    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "agentxx.agent.async.done"));
+    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "agentxx.protect.event.async.done"));
     if (parentSession) {
         for (const auto& vm : parentSession->viewWindow()) {
             XX_TEST_EXPECT_FALSE(vm.role == agentxx::agent::ViewMessage::Role::Event);

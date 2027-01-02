@@ -79,7 +79,8 @@ enum class DeliverResult : uint8_t { Queued, Deferred, Dropped };
 /// 事件定义 (登记一个事件源)
 struct EventDefineSpec {
     /// 事件名 (= 总线主题)
-    /// - 内置源与模型自建: `agentxx.agent.event.<名字>`
+    /// - 模型自建: `agentxx.agent.event.<名字>`
+    /// - 内置源: `agentxx.protect.event.<名字>` (框架保留段 `agentxx.protect.*`)
     /// - 插件: `plugin.<插件名>.<名字>` (框架校验, 不补前缀)
     std::string name;
     EventKind   kind = EventKind::Stream;
@@ -163,7 +164,7 @@ struct EventWaitSpec {
     bool notifyOnTimeout = true;
     /// 暂停态 (上一轮失败/中断) 是否解除暂停
     /// - 默认 false: 走"积压消息不自动继续"同一语义, 由调用方显式要求唤醒
-    /// - 后台任务结果事件 (`agentxx.agent.async.*`) 不看这个字段: 投递时一律按
+    /// - 后台任务结果事件 (`agentxx.protect.event.async.*`) 不看这个字段: 投递时一律按
     ///   "结果必须进上下文"处理 (会话空闲就解除暂停, 轮末提升为下一轮时不置暂停)
     bool unpausePaused = false;
     /// 会话在跑一轮时直接丢弃这次投递 (插件触发器的 DROP_IF_BUSY 语义)
@@ -242,9 +243,9 @@ std::string publishMaskText(PublishMask mask);
 bool mayPublish(const EventRecord& rec, std::string_view publisherOwner);
 
 /// 发布者能否通过"第一次发布"同时把这条事件建出来
-/// - 模型: 只能 `agentxx.agent.event.*` 且不占内建保留子段
+/// - 模型: 只能 `agentxx.agent.event.*` 且不占 `agentxx.protect.*`
 /// - 插件: 只能 `plugin.*` (框架不补前缀)
-/// - 内置源: `agentxx.agent.event.*` 与 `agentxx.agent.async.*`
+/// - 内置源: `agentxx.agent.event.*` 与 `agentxx.protect.*`
 bool mayCreateByPublish(std::string_view name, std::string_view publisherOwner);
 
 /// 一次发布的统计结果 (工具用它给出有意义的结果文本)
@@ -290,7 +291,7 @@ struct EventHubStats {
 ///
 /// 与 `EventBus` 的分工 (`bus` 负责"通知", 本类负责"值、状态与领取"):
 /// - 事件名就是总线主题 (命名规则见 `agentxx/event/naming.h`):
-///   内置源用 `agentxx.agent.event.*` 直接调 [publishValue] (不经总线),
+///   内置源用 `agentxx.protect.event.*` 直接调 [publishValue] (不经总线),
 ///   插件往总线发 `plugin.<插件名>.*` 字符串即等于往事件中心发值 (`attachBus` 前缀订阅)
 /// - 等待满足后把值渲染成 [EventDelivery] 交给登记方给的目标回调 (投递决策在目标回调里)
 /// - 生命周期事件发布回总线 (`agentxx.agent.hub.value` / `agentxx.agent.hub.ended`),
@@ -452,7 +453,7 @@ public:
     }
 
     /// 该事件是否有人关心 (已有记录, 或存在挂起的等待)
-    /// - 供 `agentxx.agent.event.turn.*` / `agentxx.agent.event.tool.end.*` 这类内建源
+    /// - 供 `agentxx.protect.event.turn.*` / `agentxx.protect.event.tool.end.*` 这类内建源
     ///   判断"值得不值得发": 没人等就不建记录, 否则每轮/每次工具调用都会留一条空记录
     /// - 总线桥也只收"有人关心"的主题: 插件发到 `plugin.*` 的普通消息不当成值事件
     bool wants(std::string_view name) const;
@@ -526,12 +527,12 @@ public:
     );
 
     // -------------------------------------------------------------------
-    // 定时源 (`agentxx.agent.event.timer.*`)
+    // 定时源 (`agentxx.protect.event.timer.*`)
     // -------------------------------------------------------------------
 
-    /// 建立/重设一个一次性或周期定时源; 到点向 `agentxx.agent.event.timer.<名字>` 发布一个值
+    /// 建立/重设一个一次性或周期定时源; 到点向 `agentxx.protect.event.timer.<名字>` 发布一个值
     /// - `args`:
-    ///     - [name]       完整事件名 (`agentxx.agent.event.timer.<名字>`) 或只是 `<名字>`
+    ///     - [name]       完整事件名 (`agentxx.protect.event.timer.<名字>`) 或只是 `<名字>`
     ///     - [afterMs]    首次触发延迟 (必须 > 0)
     ///     - [intervalMs] > 0 = 周期触发; 0 = 一次性
     /// - `return` false = 参数非法 (名字不合法/延迟非正)
@@ -589,7 +590,7 @@ private:
 
     struct TimerSource {
         std::shared_ptr<asio::steady_timer> timer;
-        std::string                         eventName; ///< `agentxx.agent.event.timer.<name>`
+        std::string                         eventName; ///< `agentxx.protect.event.timer.<name>`
         int64_t                             intervalMs = 0;
         int64_t                             nextFireMs = 0;
         uint64_t                            fired      = 0;
@@ -792,7 +793,7 @@ std::string renderEventValuesText(
 
 /// 值里"产物正文"的字段名 (空 = 该事件的值就是别人的 JSON, 不做解释)
 ///
-/// 只有框架自己的后台任务结果事件 (`agentxx.agent.async.*`) 把多行正文塞在 JSON 字符串里
+/// 只有框架自己的后台任务结果事件 (`agentxx.protect.event.async.*`) 把多行正文塞在 JSON 字符串里
 /// (`content` = 工具输出 / 子代理回答): 这些字段按原文给出, 不经 JSON 转义。
 /// 其余事件 (包括插件事件与模型 `agentxx_async_emit` 发的自定义 JSON) 的值一律原样输出,
 /// 以免把别人自定义的 JSON 改成另一种文本格式。

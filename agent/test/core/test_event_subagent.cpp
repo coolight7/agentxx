@@ -226,7 +226,7 @@ bool contains(std::string_view hay, std::string_view needle) {
 }
 
 /// 异步任务结果事件名 (单一事件名, 靠值里的 `asyncId` 区分任务)
-constexpr std::string_view kAsyncDone = "agentxx.agent.async.done";
+constexpr std::string_view kAsyncDone = "agentxx.protect.event.async.done";
 
 } // namespace
 

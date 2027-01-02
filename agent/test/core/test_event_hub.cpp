@@ -175,13 +175,18 @@ bool contains(std::string_view hay, std::string_view needle) {
     return hay.find(needle) != std::string_view::npos;
 }
 
-/// 内置值事件全名前缀: 事件中心事件名就是总线主题, 内置源统一在 `agentxx.agent.event.` 段
+/// 模型自建事件全名前缀: 事件中心事件名就是总线主题, 模型自建的事件在 `agentxx.agent.event.` 段
 inline constexpr std::string_view kEventPrefix = agentxx::events::naming::kAgentEventPrefix;
 
-/// 拼一个内置值事件全名 (`agentxx.agent.event.<rest>`)
+/// 拼一个模型自建事件全名 (`agentxx.agent.event.<rest>`)
 /// - 名字必须写全 (框架只校验不补前缀), 所以测试里统一经这个 helper 拼
 std::string ev(std::string_view rest) {
     return std::string{kEventPrefix} + std::string{rest};
+}
+
+/// 拼一个框架保留段事件全名 (`agentxx.protect.event.<rest>`)
+std::string pev(std::string_view rest) {
+    return std::string{agentxx::events::naming::kProtectEventPrefix} + std::string{rest};
 }
 
 /// 一次性取走会话里待注入的事件输入正文
@@ -451,7 +456,7 @@ asio::awaitable<void> test_hub_text_format() {
     // 后台任务结果事件: `content` 是产物正文 (工具输出/子代理回答), 按原文单独给出,
     // 其余字段仍是同一个 JSON; 自定义 JSON 事件则完全不解释字段
     XX_TEST_EXPECT_EQ(
-        agentxx::events::eventTextPayloadField("agentxx.agent.async.done"),
+        agentxx::events::eventTextPayloadField("agentxx.protect.event.async.done"),
         std::string_view{"content"}
     );
     XX_TEST_EXPECT_TRUE(agentxx::events::eventTextPayloadField(ev("build.done")).empty());
@@ -464,7 +469,7 @@ asio::awaitable<void> test_hub_text_format() {
     XX_TEST_EXPECT_EQ(
         agentxx::events::renderEventValuesText(
             std::vector<Json>{asyncValue},
-            agentxx::events::eventTextPayloadField("agentxx.agent.async.done")
+            agentxx::events::eventTextPayloadField("agentxx.protect.event.async.done")
         ),
         std::string{"{\"asyncId\":\"async-7\",\"hasError\":false}\ncontent:\nline1\nline2"}
     );
@@ -476,7 +481,7 @@ asio::awaitable<void> test_hub_text_format() {
     XX_TEST_EXPECT_EQ(
         agentxx::events::renderEventValuesText(
             std::vector<Json>{oddValue},
-            agentxx::events::eventTextPayloadField("agentxx.agent.async.done")
+            agentxx::events::eventTextPayloadField("agentxx.protect.event.async.done")
         ),
         oddValue.dump()
     );
@@ -915,8 +920,8 @@ asio::awaitable<void> test_hub_timer_source() {
     fx->sink->busy = true;
 
     EventWaitSpec spec;
-    // 定时源事件名: `agentxx.agent.event.timer.<名字>`
-    spec.event         = ev("timer.tick");
+    // 定时源事件名: `agentxx.protect.event.timer.<名字>`
+    spec.event         = pev("timer.tick");
     spec.mode          = "each";
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
@@ -929,7 +934,7 @@ asio::awaitable<void> test_hub_timer_source() {
     {
         auto inputs = takeEventInputs(fx->session);
         XX_TEST_EXPECT_TRUE(inputs.size() == 1);
-        XX_TEST_EXPECT_TRUE(contains(inputs.front(), "[Event] " + ev("timer.tick")));
+        XX_TEST_EXPECT_TRUE(contains(inputs.front(), "[Event] " + pev("timer.tick")));
         // 定时源的值对象按 JSON 原样给出 (框架事件也不解释字段)
         XX_TEST_EXPECT_TRUE(contains(inputs.front(), "\"firedAtMs\":"));
     }
@@ -1040,17 +1045,18 @@ asio::awaitable<void> test_hub_naming() {
     XX_TEST_EXPECT_TRUE(naming::pluginNameOfTopic("plugin.demo.panel") == "demo");
     XX_TEST_EXPECT_TRUE(naming::pluginNameOfTopic("agentxx.agent.turn.start").empty());
 
-    // 值事件: 内置 `agentxx.agent.event.*` 与插件族; 强类型主题不算
+    // 值事件: 模型自建 `agentxx.agent.event.*`、框架事件段 `agentxx.protect.event.*` 与插件族; 强类型主题不算
     XX_TEST_EXPECT_TRUE(naming::isEventName(ev("build.done")));
     XX_TEST_EXPECT_TRUE(naming::isEventName("plugin.demo.build.done"));
+    XX_TEST_EXPECT_TRUE(naming::isEventName(pev("turn.start")));
     XX_TEST_EXPECT_FALSE(naming::isEventName("agentxx.agent.turn.start"));
     XX_TEST_EXPECT_FALSE(naming::isEventName("agentxx.client.host.client_interfaces"));
 
-    // 保留子段归框架 (模型/插件建事件时拒绝)
-    XX_TEST_EXPECT_TRUE(naming::isReservedEventSegment(ev("turn.start")));
-    XX_TEST_EXPECT_TRUE(naming::isReservedEventSegment(ev("tool.end.x")));
-    XX_TEST_EXPECT_FALSE(naming::isReservedEventSegment(ev("build.done")));
-    XX_TEST_EXPECT_FALSE(naming::isReservedEventSegment("plugin.demo.turn.start"));
+    // 框架保留段归框架 (模型/插件建事件时拒绝)
+    XX_TEST_EXPECT_TRUE(naming::isProtectedName(pev("turn.start")));
+    XX_TEST_EXPECT_TRUE(naming::isProtectedName("agentxx.protect.event.tool.end.x"));
+    XX_TEST_EXPECT_FALSE(naming::isProtectedName(ev("build.done")));
+    XX_TEST_EXPECT_FALSE(naming::isProtectedName("plugin.demo.turn.start"));
 
     std::string err;
     XX_TEST_EXPECT_TRUE(naming::validateEventName(ev("ok.name_1-2")));
@@ -1065,8 +1071,9 @@ asio::awaitable<void> test_hub_naming() {
     XX_TEST_EXPECT_FALSE(naming::validateEventName(std::string(200, 'a'), &err));
     XX_TEST_EXPECT_TRUE(contains(err, "too long"));
 
-    // 内置事件名校验 (内建源用; 必须在 `agentxx.agent.event.` 段)
+    // 内置事件名校验 (内建源用; 在 `agentxx.agent.event.` 或 `agentxx.protect.*` 段)
     XX_TEST_EXPECT_TRUE(naming::validateAgentEventName(ev("turn.start")));
+    XX_TEST_EXPECT_TRUE(naming::validateAgentEventName(pev("timer.tick")));
     XX_TEST_EXPECT_FALSE(naming::validateAgentEventName("plugin.demo.x", &err));
 
     // 插件写侧: 只要落在插件族里 (不限定插件名), 且不补前缀
@@ -1183,7 +1190,7 @@ asio::awaitable<void> test_hub_async_result_passthrough() {
     for (int i = 1; i <= 30; ++i) {
         body += fmt::format("line{}\n", i);
     }
-    const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
 
     // kind=tool: 结果正文由工具层负责压缩, 这里原样给出 (只有一个工具层提示, 不是两个)
     {
@@ -1259,7 +1266,7 @@ asio::awaitable<void> test_hub_async_result_unpauses_idle_session() {
     }
 
     // 后台任务结果: 必须解除暂停 (否则它要等用户下次发消息才被取走)
-    const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    const std::string asyncDone{agentxx::events::naming::kProtectAsyncDoneEvent};
     XX_TEST_EXPECT_TRUE(fx->watch(EventWaitSpec{
                                       .event         = asyncDone,
                                       .mode          = "first",

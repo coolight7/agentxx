@@ -22,7 +22,7 @@
 | | `EventBus` | `EventHub`（本文） |
 |---|---|---|
 | 语义 | 通知，发了就完 | **有状态**：每个名字有一份记录，含历史值、是否已结束、等待数 |
-| 名字 | 主题字符串，多方约定 | 事件名，与总线主题是**同一个字符串**，有三族前缀与保留子段校验 |
+| 名字 | 主题字符串，多方约定 | 事件名，与总线主题是**同一个字符串**，有三族前缀与 `agentxx.protect.*` 保留段校验 |
 | 订阅 | 类型化模板订阅 / 前缀订阅 | 等待句柄（`w-3`），可查询、可取消、可回放 |
 | 结果去处 | 订阅者自己处理 | 统一翻译成**会话输入**（`[Event] ...`） |
 | 生命周期 | 无 | 记录可结束、可过期、可移除；等待可超时 |
@@ -39,10 +39,12 @@ hub 通过组合使用总线：它**只订阅 `plugin.` 前缀**，因此**插�
 | 内置 client 端 | `agentxx.client.<域>...` | 客户端主程序 |
 | 插件 | `plugin.<插件名>.<自由部分>` | 该插件自己 |
 
-带值、可等待、可回放的值事件用两段：内置的在 `agentxx.agent.event.` 段，与
-`agentxx.agent.turn.start` 这类强类型主题分开，避免同一主题两种载荷；
-后台任务的完成事件是唯一例外，固定在 `agentxx.agent.async.done`（见第 8 节），
-插件直接用自己那一族。**框架只校验不补前缀**：名字不在自己那一族里就报错。
+带值、可等待、可回放的值事件单独占段：模型自建的在 `agentxx.agent.event.` 段，与
+`agentxx.agent.turn.start` 这类强类型主题分开，避免同一主题两种载荷；框架自己用的名字
+放在 `agentxx.protect.*` 保留段（事件中心占 `agentxx.protect.event.`，后台任务完成事件
+`agentxx.protect.event.async.done` 也在这里，见第 8 节）；插件直接用自己那一族。
+**框架只校验不补前缀**：名字不在自己那一族里就报错；模型、插件与配置里的名字不能以
+`agentxx.protect.` 开头。
 
 ## 2. 三个对象
 
@@ -143,7 +145,7 @@ stateDiagram-v2
 
 - **暂停态**，即上一轮失败或中断留下的暂停，默认不自动解除：事件输入照常入队但不唤醒；
   等待显式要求 `unpause=true` 才解除，这与"积压消息不自动继续执行"是同一语义；
-- **后台任务结果例外**：`agentxx.agent.async.*` 的投递一律按"结果必须进上下文"处理 ——
+- **后台任务结果例外**：`agentxx.protect.event.async.*` 的投递一律按"结果必须进上下文"处理 ——
   空闲时即使队列停在暂停态也解除暂停开新一轮；轮次在跑时，若结果落在最后一次模型调用之后、
   轮末才被提升为下一轮输入，该条目带 `resumeRequested` 标记，轮末按"失败/中断"收尾时
   因此不置暂停。否则这类结果只能等用户下次发消息才被顺带执行，表现为"异步结果总是要等
@@ -192,7 +194,7 @@ label: ...
   - 本次投递没有值时, 段标记写 `[Content: empty]`, 不再留一个空的 `[Content]` 与 `(no value)` 占位;
     标记常量见 `agentxx/event/text_sections.h`, 展示端也按它跳过预览。这与命令工具的空段
     `[StdOut: empty]` / `[StdErr: empty]` 是同一种写法, 一眼看出“这一段为空”
-  - **唯一例外**: 框架自己的后台任务结果事件, 即 `agentxx.agent.async.*`, 把产物正文放在
+  - **唯一例外**: 框架自己的后台任务结果事件, 即 `agentxx.protect.event.async.*`, 把产物正文放在
     `content` 字段里, 内容可能是工具输出或子代理回答, 本身也许就是 JSON 文本。该字段按原文单独
     给出, 写成 `content:` 一行加原文, 其余字段仍是同一个 JSON。原文即原文, 不经 JSON 转义,
     也不会把正文里的 JSON 重新排版, 见 [eventTextPayloadField]；
@@ -216,7 +218,7 @@ label: ...
 后台任务完成时的应答文本如下。`agentxx_async_run` 返回的只是受理信息, 结果由它自己投递:
 
 ```text
-[Event] agentxx.agent.async.done
+[Event] agentxx.protect.event.async.done
 [Info]
 mode: first
 wait: -
@@ -298,7 +300,7 @@ status: value
 
 **结果怎么回到会话**：只有一条路径 —— 任务收尾时由 `AsyncWorkManager::finishEntry`
 直接交给会话, 调用的是 `makeSessionEventTarget` 生成的投递回调, 规则同第 4 节；事件
-`agentxx.agent.async.done` 仍然发布, 但只是广播给插件与外部订阅者, 不再负责投递。
+`agentxx.protect.event.async.done` 仍然发布, 但只是广播给插件与外部订阅者, 不再负责投递。
 
 - `notify`（默认 `true`）：收尾时直接投递一条 `[Event] ... / [Content] ...` 输入，
   与旧行为同一形态, 界面、协议、轮末提升的 source 前缀判断都不变；
@@ -308,7 +310,7 @@ status: value
   等待登记只在内存里，终态即清空，不是持久状态；
 - `agentxx_async_manager {opt:"cancel"}` 同理**接管结果**, 即 `cancel(..., claimResult=true)`
   在条目上置一次标记）：取消说明已经在该工具结果里逐条给出，收尾时不再往会话插一条
-  `[Event] agentxx.agent.async.done`；广播事件照发，插件与外部订阅者不受影响；
+  `[Event] agentxx.protect.event.async.done`；广播事件照发，插件与外部订阅者不受影响；
 - await 是“读”不是“消费”：任务已结束时再 await 会再返回一份正文, 这是工具语义,
   与模型重复调用其他读取类工具一致）；`notify:false` 的任务没有自动投递，await 照常给；
 - 投递失败时, 无论是会话关停、背压丢弃还是无驱动端, 都只记 WARN 与 `dropped` 计数, 不重试；
@@ -332,7 +334,7 @@ status: value
 - `end: true` → 收尾这条流；两个都没给是参数错误。
 
 事件不存在时，只有**有创建资格**的调用方才能同时建出来，建出来的是流式事件，归属 `tool`：
-模型只能在 `agentxx.agent.event.<名字>` 里建，且不能占框架保留子段；插件只能在 `plugin.*` 里建。
+模型只能在 `agentxx.agent.event.<名字>` 里建，不能用 `agentxx.protect.*`；插件只能在 `plugin.*` 里建。
 
 发布权限由**创建它的那一方**决定，参数是一个布尔值：
 
@@ -341,7 +343,7 @@ status: value
 | 不写（默认） | 只有创建者能发、能收尾 |
 | `public_publish: true` | 插件、内置源与其它模型调用都能发 |
 
-补充规则：框架自己的事件段 `agentxx.agent.event.*` / `agentxx.agent.async.*` 内置源始终可以发,
+补充规则：`agentxx.protect.event.*` 段（框架自己的事件）内置源始终可以发,
 同一段被轮次、工具结束、定时器与后台任务共用；插件族记录不受这条照顾。
 `public_publish` 与 `label` 只在**创建**那一次生效，事件已存在时按它自己的定义来。
 
@@ -353,14 +355,14 @@ status: value
 
 | 事件名 | 何时有值 | 值 |
 |---|---|---|
-| `agentxx.agent.event.turn.start` | 轮次开始 | `sessionId` |
-| `agentxx.agent.event.turn.end` | 轮次结束 | `sessionId`, `hasError`, `interrupted`, `durationMs`, `reason` |
-| `agentxx.agent.event.tool.end.<工具名>` | 一次工具调用结束 | 工具名、是否有错、结果字节数 |
-| `agentxx.agent.async.done` | 一条后台任务结束, 含成功、失败与取消 | `asyncId`, `name`, `content`, `hasError`, `canceled`, `errorMessage`, `creatorSessionId`, `startedAtMs`, `finishedAtMs` |
-| `agentxx.agent.event.timer.<名字>` | 定时源, 来自插件 `register_timer` 或内部安排 | `timer` 与触发时间 |
+| `agentxx.protect.event.turn.start` | 轮次开始 | `sessionId` |
+| `agentxx.protect.event.turn.end` | 轮次结束 | `sessionId`, `hasError`, `interrupted`, `durationMs`, `reason` |
+| `agentxx.protect.event.tool.end.<工具名>` | 一次工具调用结束 | 工具名、是否有错、结果字节数 |
+| `agentxx.protect.event.async.done` | 一条后台任务结束, 含成功、失败与取消 | `asyncId`, `name`, `content`, `hasError`, `canceled`, `errorMessage`, `creatorSessionId`, `startedAtMs`, `finishedAtMs` |
+| `agentxx.protect.event.timer.<名字>` | 定时源, 来自插件 `register_timer` 或内部安排 | `timer` 与触发时间 |
 
-这些子段 `turn.` / `tool.` / `async.` / `timer.` / `host.` 归框架占用：
-模型与插件建自己的事件时不能占, 订阅侧不受限。
+框架自己用的名字都在 `agentxx.protect.*` 保留段：模型与插件建自己的事件时不能以它开头,
+订阅侧不受限。
 
 内置源**只在有人等时**才发布, 先问 `hub->wants(名字)`, 因此没人用时不产生记录与开销。
 生命周期事件同时仍按原样发布到类型化总线 `Topic::AgentTurnStart/End`、`ToolCallStart/End`,
@@ -387,15 +389,15 @@ status: value
   -> 工具结果文本: Async started, id=async-7 / tool=<工具名>
      后续还有通知/时限说明 (结果默认自己回来, 也可 query/await/manager)
   -> 队列 (默认按创建者) 有名额时后台跑; 失败/取消同样发布
-  -> 结果值发到固定事件名 agentxx.agent.async.done, 值里用 asyncId 区分是哪一条
+  -> 结果值发到固定事件名 agentxx.protect.event.async.done, 值里用 asyncId 区分是哪一条
   -> 提交时就替会话登记了一条 next-step 定向等待: 轮次在跑 -> 下一次模型调用前插入;
      轮次已结束 -> 入队并开新一轮
 ```
 
 要点：
 
-- **单一事件名**：结果统一发 `agentxx.agent.async.done`, 值事件族新增
-  `agentxx.agent.async.` 段, 不再按任务名/序号生成事件名。等待靠
+- **单一事件名**：结果统一发 `agentxx.protect.event.async.done`, 值事件族在
+  `agentxx.protect.event.async.` 段, 不再按任务名/序号生成事件名。等待靠
   `EventWaitSpec::match` 过滤, 值形如 `{"asyncId":"async-7"}`, 不匹配的值**不消耗**等待,
   带过滤的等待也不随事件结束收尾（别人的任务结束不代表我那条有结果）；
 - **结果值形状**：`{asyncId, name, content, hasError, canceled, errorMessage,
@@ -523,7 +525,7 @@ status: value
 ### 8.2 取消是怎么做的
 
 **排队中**, 含延时中：锁内把条目从队列里移除，然后立刻按终态收尾 —— 状态 `canceled`、
-发 `agentxx.agent.async.done`、通知界面、给队列补位。等待方立即拿到结果，
+发 `agentxx.protect.event.async.done`、通知界面、给队列补位。等待方立即拿到结果，
 不会有“取消了但 `await` 还在等”的空窗。
 
 **运行中**：置这个任务的 `neograph::graph::CancelToken`，同时叫醒等待方。工具是从创建者身上
@@ -627,12 +629,12 @@ status: value
 
 ### 12.2 事件中心的值事件与模型侧
 
-- 事件中心自己发布的内置值事件仍在 `agentxx.agent.event.*` 段, 含轮次 / 工具结束 / 定时器,
-  与 `agentxx.agent.async.done` 段, 含后台任务结果; 插件可以订阅同名的广播频道观察它们；
+- 事件中心自己发布的内置值事件都在 `agentxx.protect.event.*` 段, 含轮次 / 工具结束 / 定时器
+  与后台任务结果; 插件可以订阅同名的广播频道观察它们；
 - 模型侧发布用 `agentxx_async_emit`：可以指向任意合法事件名, 如 `agentxx.agent.event.*`、
-  `agentxx.agent.async.*`、`plugin.<名>.*`, 能不能发由该事件的 `publishMask` 决定, 见 6.1；
-  模型**自建**事件仍限在 `agentxx.agent.event.*` 且不占框架保留子段
-  `turn.` / `tool.` / `subagent.` / `timer.` / `host.`；等待的分组标签 `groupKey`
+  `agentxx.protect.event.*`、`plugin.<名>.*`, 能不能发由该事件的 `publishMask` 决定, 见 6.1；
+  模型**自建**事件仍限在 `agentxx.agent.event.*` 且不能用 `agentxx.protect.*`；
+  等待的分组标签 `groupKey`
   约定：主程序 agent 用 `session:<sessionId>`，插件可用 `plugin:<插件名>:<子分组>`
   或沿用同一格式；`listWaits` / `cancelWaitsOfGroup` 按标签精确过滤，标签不参与投递路由；
 - 模型不再自己挂等待：后台任务结果由 `agentxx_async_run` 主动送回，要单拿一条用

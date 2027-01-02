@@ -2881,7 +2881,7 @@ plugin:
 | | `emit_event(topic, payload)` | 发一条 `std::string` 事件 (任意线程, 立即返回) |
 | 定时 | `register_timer(spec)` | 一次性 / 周期; 受理后经 `payload` 交回 timer id |
 | | `unregister_timer(id)` | 注销定时器 |
-| 后台任务 (v2) | `submit_async_work(spec)` | 提交后台任务; 结果发到固定事件 `agentxx.agent.async.done`, 标识用交回的 `asyncId` |
+| 后台任务 (v2) | `submit_async_work(spec)` | 提交后台任务; 结果发到固定事件 `agentxx.protect.event.async.done`, 标识用交回的 `asyncId` |
 | | `cancel_async_work(id)` | 只能取消本实例提交的 (别人的任务按 `invalid_argument` 失败) |
 | | `get_async_work(id)` / `list_async_work(session_id)` | 任务表查询; `session_id` 空 = 本实例提交的全部; 查不到/别人的按 `not_found` 失败 |
 
@@ -2911,7 +2911,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
   (对象归图引擎, 任务期间锁住 `AgentContext::engine`), 插件工具与动态注册的工具在该根的
   工具注册表里; 两处都找不到时任务按失败收尾; 参数原样转交 (执行层补 `sessionId` /
   `tool_call_id`); 权限在**提交时**按目标工具问一次;
-- 结果统一发 `agentxx.agent.async.done` (值里用 `asyncId` 区分); 模型侧的读取入口是
+- 结果统一发 `agentxx.protect.event.async.done` (值里用 `asyncId` 区分); 模型侧的读取入口是
   `agentxx_async_query` / `agentxx_async_await` (不再经事件发布工具);
 - `cancel/get/list` 都**只能碰本实例提交的** (`owner = plugin:<实例名>`): 取消别人的按
   `invalid_argument` 失败, 查别人的按 `not_found` 失败; 插件禁用/卸载时主程序按 owner
@@ -3072,7 +3072,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 |---|---|
 | 收到一条消息就当输入插入会话 (无值/无状态) | `agentxx_agent_runtime` 的 `register_trigger` / `register_timer` (§19) |
 | "某频道的值变了"：插件之间互相通知、跨端数据、自己维护的值 | **本节的广播表** |
-| 主程序自己的轮次/工具/后台任务事件 | 订阅同名广播频道（`agentxx.agent.*`、`agentxx.agent.async.done`） |
+| 主程序自己的轮次/工具/后台任务事件 | 订阅同名广播频道（`agentxx.agent.*`、`agentxx.protect.event.async.done`） |
 | 需要结果或补丁 | 能力表 (§8.2) 或业务表（工具/提示词/…） |
 
 事件中心 (`agentxx/event/hub.*`) 保留为**主程序内部**的"记录 + 等待 + 投递给会话"机制：
@@ -3195,12 +3195,11 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 
 ### 21.2 值事件段
 
-事件中心的事件名**就是**总线主题: 内置值事件统一在 `agentxx.agent.event.` 段
-(`agentxx.agent.event.turn.start` / `.tool.end.<工具名>` / `.timer.<名字>`),
-唯一例外是后台任务的完成事件 `agentxx.agent.async.done` (见
-[events.md](events.md) 第 8 节), 它们与 `agentxx.agent.turn.start` 这类强类型主题分开,
-避免同一主题两种载荷; 插件值事件直接用自己的族。`turn.` / `tool.` / `async.` / `timer.` /
-`host.` 五个子段归框架, 模型与插件建事件时不能占。
+事件中心的事件名**就是**总线主题: 模型自建的值事件在 `agentxx.agent.event.` 段,
+框架自己用的名字在 `agentxx.protect.*` 保留段 (事件中心占 `agentxx.protect.event.`:
+`agentxx.protect.event.turn.start` / `.tool.end.<工具名>` / `.timer.<名字>` / `.async.done`),
+它们与 `agentxx.agent.turn.start` 这类强类型主题分开, 避免同一主题两种载荷; 插件值事件
+直接用自己的族。模型与插件建事件时不能用 `agentxx.protect.*`。
 
 ### 21.3 跨端主题 (agent ↔ client)
 
@@ -3214,9 +3213,9 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 线上结构 `WirePluginData{topic,data}` / `WirePluginDataUp{topic,data}` (线协议 v6),
 客户端插件事件回调载荷也是 `{topic,data}`; 订阅方按主题全名认领自己关心的那几条。
 
-注意 `agentxx.client.*` 只在**总线**上用, 不是事件中心的值事件: 事件中心只收内置
-`agentxx.agent.event.*` 与 `plugin.<名>.*`, 所以“让模型能等的值”要么是内置源、
-要么由插件用自己的族发布。
+注意 `agentxx.client.*` 只在**总线**上用, 不是事件中心的值事件: 事件中心只收
+`agentxx.agent.event.*`、`agentxx.protect.event.*` 与 `plugin.<名>.*`, 所以“让模型能等的值”
+要么是内置源、要么由插件用自己的族发布。
 
 ### 21.4 功能埋点 id
 

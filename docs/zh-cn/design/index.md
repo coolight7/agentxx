@@ -245,10 +245,10 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   会话，空闲开新一轮、在跑则插到下一次模型调用前；
 - “往会话塞一轮输入”统一经 `SessionInputSink`，由会话运行时 `SessionRuntime` 实现，
   弱引用登记在 `Session::inputSink`，保证一个会话同一时刻只有一个驱动者；
-- 内置事件源：`agentxx.agent.event.turn.start` / `.turn.end` / `.tool.end.<工具名>` /
+- 内置事件源：`agentxx.protect.event.turn.start` / `.turn.end` / `.tool.end.<工具名>` /
   `.timer.<名字>`，只在有人等时发布；
-- 后台任务的结果统一发 `agentxx.agent.async.done`，它是唯一落在 `agentxx.agent.event.` 段外的
-  内置值事件，值里用 `asyncId` 区分是哪一条，没有 `kind` 字段。
+- 后台任务的结果统一发 `agentxx.protect.event.async.done`，和上面几条同属框架保留段
+  `agentxx.protect.event.`；值里用 `asyncId` 区分是哪一条，没有 `kind` 字段。
 
 后台任务由 `agentxx::agent::AsyncWorkManager` 管，它由 `AgentHost` 的 `AsyncWorkService` 持有，见
 `agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`：任务表 + 每队列 FIFO + 额度，
@@ -266,7 +266,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 靠 `AsyncWake`，不再轮询。
 **结果回到会话只有一条路径**：任务收尾时 `AsyncWorkManager::finishEntry` 直接交给
 会话，走 `makeSessionEventTarget` 的投递回调，规则同 [events.md](events.md) 第 4 节，
-`source` 仍是 `event:agentxx.agent.async.done`；`agentxx_async_await` 在任务未结束时先挂一张
+`source` 仍是 `event:agentxx.protect.event.async.done`；`agentxx_async_await` 在任务未结束时先挂一张
 等待登记 `AsyncResultTicket`，与任务表用同一把锁，收尾时正文交给等待方、本次不再投递；
 任务早已结束时 await 直接读任务表，再给一份是工具语义。事件本身只做广播，
 不再负责会话投递。
@@ -474,7 +474,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - 会话获取与 io 线程绑定；插件轮次边界 (`flushPendingCleanup` / `onTurnBegin` / `onTurnEnd`)
 - 会话总线：已有就复用 (子代理可能已按 HIL 策略设好父会话总线或自己的固定应答器)，
   没有就新建；请求带 `io` 时把端点注册到总线；`session->io` 为空表示 headless
-- 指标 `noteTurnStart`、轮次开始时间、`agentxx.agent.event.turn.start` (事件中心与
+- 指标 `noteTurnStart`、轮次开始时间、`agentxx.protect.event.turn.start` (事件中心与
   `EventAgentTurnStart`)
 - `EventBridge`：图事件转成展示历史写入、tps 统计与总线事件；请求的额外回调作为
   `origCb` 先转发 (内部路径收集正文，子代理发布进度)

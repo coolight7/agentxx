@@ -121,7 +121,7 @@ struct Topic {
 
     /// ===== 单向事件: 事件中心生命周期 =====
     /// 值到达 / 流结束: EventHubValue / EventHubEnded
-    /// - 在 `agentxx.agent.hub.` 段, 不在事件中心收值的 `agentxx.agent.event.` 段里,
+    /// - 在 `agentxx.agent.hub.` 段, 不在事件中心收值的 `agentxx.agent.event.` / `agentxx.protect.event.` 段里,
     ///   因此不会被事件中心自己的前缀订阅再吃回去
     inline static constexpr std::string_view HubValue{"agentxx.agent.hub.value"};
     inline static constexpr std::string_view HubEnded{"agentxx.agent.hub.ended"};
@@ -555,7 +555,7 @@ struct EventCompactContextDone {
 
 /// ===== 事件中心 (EventHub) 生命周期 =====
 /// - 主题 `agentxx.agent.hub.value` / `agentxx.agent.hub.ended`, 不在事件中心收值的
-///   `agentxx.agent.event.` 段里, 因此不会被事件中心自己的前缀订阅再吃回去 (不自激)
+///   `agentxx.agent.event.` / `agentxx.protect.event.` 段里, 因此不会被事件中心自己的前缀订阅再吃回去 (不自激)
 /// - 想观测"谁发布了什么值"的插件/UI 订阅这两个主题即可
 struct EventHubValue {
     /// 事件名 (= 总线主题)

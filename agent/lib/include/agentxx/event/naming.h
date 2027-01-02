@@ -25,9 +25,13 @@ namespace naming {
 /// 框架**只校验不补前缀**: 名字不在所属族里就报错, 由插件自己写全名。
 ///
 /// 事件中心的事件名与总线主题是**同一个字符串**: 事件中心直接按主题收值
-/// (`plugin.` 前缀), 内置值事件统一放在 `agentxx.agent.event.` 段,
-/// 与 `agentxx.agent.turn.start` 这类强类型主题分开, 避免同一个主题被
-/// 两种载荷类型共用。
+/// (`plugin.` 前缀)。
+/// - 模型自建的事件放在 `agentxx.agent.event.<名字>`;
+/// - 框架内部保留的名字放在 `agentxx.protect.*` 段, 各组件自己划分子段
+///   (事件中心用 `agentxx.protect.event.*`); 模型、插件与配置都不能用这段。
+///
+/// `agentxx.agent.event.<名字>` 与 `agentxx.agent.turn.start` 这类强类型主题
+/// 分开, 避免同一个主题被两种载荷类型共用。
 
 /// 内置命名根 (agent 端与 client 端共用)
 inline constexpr std::string_view kBuiltinRoot = "agentxx.";
@@ -41,15 +45,24 @@ inline constexpr std::string_view kClientRoot = "agentxx.client.";
 /// 插件命名根
 inline constexpr std::string_view kPluginRoot = "plugin.";
 
-/// 事件中心的值事件段 (内置源与模型自建事件)
+/// 模型自建事件段 (`agentxx.agent.event.<名字>`)
 inline constexpr std::string_view kAgentEventPrefix = "agentxx.agent.event.";
 
-/// 内置异步任务的结果事件段 (框架保留: 后台任务完成值都发在这一段)
-/// - 已实现: `agentxx.agent.async.done` (单事件名, 靠值里的 `asyncId` 区分任务)
-inline constexpr std::string_view kAgentAsyncPrefix = "agentxx.agent.async.";
+/// 框架保留段 (`agentxx.protect.*`)
+/// - 组件内部用的名字都放在这一段下面, 组件之间自己划分子段
+/// - 模型、插件与配置里的名字不能以它开头
+inline constexpr std::string_view kProtectRoot = "agentxx.protect.";
+
+/// 事件中心的框架事件段 (`agentxx.protect.event.*`)
+inline constexpr std::string_view kProtectEventPrefix = "agentxx.protect.event.";
+
+/// 内置异步任务的结果事件段 (`agentxx.protect.event.async.*`)
+/// - 已实现: `agentxx.protect.event.async.done` (单事件名, 靠值里的 `asyncId` 区分任务)
+inline constexpr std::string_view kProtectAsyncPrefix = "agentxx.protect.event.async.";
 
 /// 后台任务结果事件名 (所有任务都发这一条, 靠值里的 `asyncId` 区分)
-inline constexpr std::string_view kAgentAsyncDoneEvent = "agentxx.agent.async.done";
+inline constexpr std::string_view kProtectAsyncDoneEvent =
+    "agentxx.protect.event.async.done";
 
 /// 后台任务结果事件的归属标记 (发布方与日志用)
 /// - 事件现在只是广播: 结果回到会话由 `AsyncWorkManager::finishEntry` 直接做
@@ -63,15 +76,11 @@ inline constexpr std::string_view kClientPluginDataPrefix = "agentxx.client.plug
 /// 名字最大长度 (字符数, 按字节计; 主题与事件名同一上限)
 inline constexpr size_t kMaxNameLength = 128;
 
-/// 内置值事件里保留给框架的子段
-/// - 模型/插件都不能用这些子段建自己的事件, 否则与内建源同名混淆
-inline constexpr std::string_view kReservedEventSegments[] = {
-    "turn.",
-    "tool.",
-    "subagent.",
-    "timer.",
-    "host.",
-};
+/// 名字是否落在框架保留段 (`agentxx.protect.*`) 里
+/// - 模型、插件与配置里的名字据此拒绝, 框架内部组件可以使用
+inline bool isProtectedName(std::string_view name) {
+    return name.size() > kProtectRoot.size() && name.starts_with(kProtectRoot);
+}
 
 /// 名字语法检查 (只检查名字本身: 长度/字符集/段结构)
 /// - 字符集: `[A-Za-z0-9._-]`
@@ -194,36 +203,21 @@ inline bool validateClientPluginWriteTopic(std::string_view topic, std::string* 
     return false;
 }
 
-/// 事件中心值事件名: 内置段 (`agentxx.agent.event.*`) / 异步任务段
-/// (`agentxx.agent.async.*`) 或插件族 (`plugin.<名>.*`)
-/// - 内置 agent 主题里只有这两段是值事件, 其余是强类型主题
+/// 事件中心值事件名: 模型自建段 (`agentxx.agent.event.*`) /
+/// 框架事件段 (`agentxx.protect.event.*`) 或插件族 (`plugin.<名>.*`)
+/// - 内置 agent 主题里只有这些段是值事件, 其余是强类型主题
 inline bool isEventName(std::string_view name) {
     if (name.size() > kAgentEventPrefix.size() && name.starts_with(kAgentEventPrefix)) {
         return true;
     }
-    if (name.size() > kAgentAsyncPrefix.size() && name.starts_with(kAgentAsyncPrefix)) {
+    if (name.size() > kProtectEventPrefix.size() && name.starts_with(kProtectEventPrefix)) {
         return true;
     }
     return isPluginTopic(name);
 }
 
-/// 值事件是否落在框架保留的内置子段里 (`turn.` / `tool.` / `subagent.` / ...)
-/// - 模型与插件建事件时据此拒绝, 内建源自己发布时不查
-inline bool isReservedEventSegment(std::string_view name) {
-    if (!name.starts_with(kAgentEventPrefix)) {
-        return false;
-    }
-    const auto rest = name.substr(kAgentEventPrefix.size());
-    for (const auto segment : kReservedEventSegments) {
-        if (rest.starts_with(segment)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /// 事件中心的事件名校验 (定义/发布/等待三处共用)
-/// - 名字必须是 `agentxx.agent.event.*` / `agentxx.agent.async.*` 或 `plugin.<插件名>.*`
+/// - 名字必须是 `agentxx.agent.event.*`、`agentxx.protect.event.*` 或 `plugin.<插件名>.*`
 inline bool validateEventName(std::string_view name, std::string* err = nullptr) {
     if (!validateNameSyntax(name, err)) {
         return false;
@@ -232,15 +226,14 @@ inline bool validateEventName(std::string_view name, std::string* err = nullptr)
         return true;
     }
     if (err) {
-        *err = "event name must be `agentxx.agent.event.<name>` or "
-               "`agentxx.agent.async.<name>` (built in) or `plugin.<plugin name>.<name>` "
-               "(plugin)";
+        *err = "event name must be `agentxx.agent.event.<name>` (yours) or "
+               "`plugin.<plugin name>.<name>` (plugin)";
     }
     return false;
 }
 
-/// 内置 agent 端值事件名 (`agentxx.agent.event.*`, 不计保留段)
-/// - 内建事件源与框架自建事件用; 模型建事件时另加 [isReservedEventSegment] 检查
+/// 内置事件名: 模型自建段 (`agentxx.agent.event.*`) 或框架保留段 (`agentxx.protect.*`)
+/// - 内建事件源与框架自建事件用; 模型建事件时另检查 [isProtectedName]
 inline bool validateAgentEventName(std::string_view name, std::string* err = nullptr) {
     if (!validateNameSyntax(name, err)) {
         return false;
@@ -248,8 +241,11 @@ inline bool validateAgentEventName(std::string_view name, std::string* err = nul
     if (name.starts_with(kAgentEventPrefix) && name.size() > kAgentEventPrefix.size()) {
         return true;
     }
+    if (isProtectedName(name)) {
+        return true;
+    }
     if (err) {
-        *err = "built-in event name must be `agentxx.agent.event.<name>`";
+        *err = "built-in event name must be `agentxx.agent.event.<name>` or `agentxx.protect.*`";
     }
     return false;
 }

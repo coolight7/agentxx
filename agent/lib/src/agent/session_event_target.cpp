@@ -25,11 +25,11 @@ int64_t systemNowMs() {
                                     .count());
 }
 
-/// 是否是后台任务结果事件 (`agentxx.agent.async.*`)
+/// 是否是后台任务结果事件 (`agentxx.protect.event.async.*`)
 /// - 这类值由框架自己产出 (工具输出 / 子代理回答), 投递时按"已完成的事"处理:
 ///   会话空闲时即使停在暂停态 (上一轮失败/取消留下的) 也要把它放进上下文
 bool isAsyncResultEvent(std::string_view eventName) {
-    return eventName.starts_with(naming::kAgentAsyncPrefix);
+    return eventName.starts_with(naming::kProtectAsyncPrefix);
 }
 
 } // namespace
@@ -148,7 +148,7 @@ EventTarget makeSessionEventTargetImpl(
         if (!busy) {
             // 空闲: 有驱动端就开新一轮 (没有"下一次 modelcall"可言), 否则写待注入输入等
             if (sink) {
-                // 后台任务结果 (`agentxx.agent.async.*`) 是"已经跑完的事"的产物, 必须进
+                // 后台任务结果 (`agentxx.protect.event.async.*`) 是"已经跑完的事"的产物, 必须进
                 // 上下文: 会话若因上一轮失败/取消停在暂停态, 也要解除暂停把它跑起来,
                 // 否则它只能躺在队列里等到用户下次发消息 (那时才被顺带取走)
                 const bool unpause = d.unpausePaused || isAsyncResultEvent(d.eventName);

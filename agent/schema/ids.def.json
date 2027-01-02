@@ -75,7 +75,7 @@
     },
     {
       "name": "AgentAsyncDone",
-      "id": "agentxx.agent.async.done",
+      "id": "agentxx.protect.event.async.done",
       "doc": ["后台任务结束 (主程序发布, `cache: latest`): 载荷里用 `asyncId` 区分是哪一条"]
     },
     {

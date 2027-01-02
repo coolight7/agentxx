@@ -13,7 +13,7 @@ namespace agent {
 namespace {
 
 /// 结果事件名 (单一事件名, 靠值里的 `asyncId` 区分是哪一条任务)
-constexpr std::string_view kAsyncDoneEvent = agentxx::events::naming::kAgentAsyncDoneEvent;
+constexpr std::string_view kAsyncDoneEvent = agentxx::events::naming::kProtectAsyncDoneEvent;
 
 /// 结果事件与任务表的归属标记 (`plugin.` 之外的自有标记, 只用于日志/诊断)
 constexpr std::string_view kAsyncOwner = agentxx::events::naming::kAgentAsyncNotifyOwner;

@@ -53,7 +53,7 @@ std::string renderOneValue(const Json& value, std::string_view textPayloadField)
 
 std::string_view eventTextPayloadField(std::string_view eventName) {
     // 后台任务结果事件把工具输出 / 子代理回答放在 `content` 里 (多行文本)
-    if (eventName.starts_with(naming::kAgentAsyncPrefix)) {
+    if (eventName.starts_with(naming::kProtectAsyncPrefix)) {
         return kAsyncResultTextField;
     }
     // 其余一律不解释字段: 值可能是插件/模型自定义的 JSON

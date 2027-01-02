@@ -116,7 +116,7 @@ struct AsyncWorkSpec {
     ///   `agentxx_async_manager {opt:"delay", delayMs:0}`)
     std::chrono::milliseconds delay{0};
 
-    /// 结果: 事件名固定 `agentxx.agent.async.done`, 此处只决定是否额外投递会话
+    /// 结果: 事件名固定 `agentxx.protect.event.async.done`, 此处只决定是否额外投递会话
     /// - 空 = 不投递; `next-step` / `inject` / `next-turn`
     std::string notifyDelivery;
 
@@ -243,7 +243,7 @@ public:
     AsyncWorkSubmitResult submit(AsyncWorkSpec spec, std::shared_ptr<AgentContext> creator);
 
     /// 取消单条 (运行中 → 置取消令牌并叫醒等待方; 排队中 → 直接出队并按终态收尾)
-    /// - 两种情形都发结果事件 (`agentxx.agent.async.done`), 等它的人不会挂到自己的超时
+    /// - 两种情形都发结果事件 (`agentxx.protect.event.async.done`), 等它的人不会挂到自己的超时
     /// - `claimResult` 为真时接管结果: 收尾仍发广播事件, 但**不再投递给创建者会话**
     ///   (调用方已经在自己的工具结果里写清了取消, 再插一条事件消息就是重复)
     bool cancel(std::string_view asyncId, bool claimResult = false);
@@ -353,7 +353,7 @@ private:
 
     /// 任务收尾 (唯一入口): 任务表 + 结果事件 + 界面通知 + 提交方回调 + 队列补位
     /// - `runner` (正常/失败/取消)、排队中被取消、排队超时三条路径都走它
-    /// - 只有它发 `agentxx.agent.async.done`: 否则等它的人 (await / notify) 会挂到超时
+    /// - 只有它发 `agentxx.protect.event.async.done`: 否则等它的人 (await / notify) 会挂到超时
     void finishEntry(
         std::string_view entryId,
         bool             hasError,
