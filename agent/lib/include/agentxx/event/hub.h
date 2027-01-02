@@ -84,7 +84,7 @@ struct EventDefineSpec {
     /// - 插件: `plugin.<插件名>.<名字>` (框架校验, 不补前缀)
     std::string name;
     EventKind   kind = EventKind::Stream;
-    /// 来源: `tool` / `core:turn` / `subagent` / `timer` / `plugin:<插件名>`
+    /// 来源: `tool` / `agentxx.turn` / `subagent` / `timer` / `plugin:<插件名>`
     std::string owner;
     /// 一行说明 (`list` 与诊断展示; 插件声明时给模型看的说明也在这)
     std::string description;
@@ -381,7 +381,7 @@ public:
     bool define(const EventDefineSpec& spec, std::string* err = nullptr);
     /// 发布一个值 (`owner` 省略时按名字推断: 插件族 → `plugin:<插件名>`, 其余 → 原样保留)
     bool publishValue(std::string_view name, Json value, std::string* err = nullptr);
-    /// 发布一个值并显式给出归属 (内置事件源用: `core:turn` / `tool` / `subagent` / `timer`)
+    /// 发布一个值并显式给出归属 (内置事件源用: `agentxx.turn` / `tool` / `subagent` / `timer`)
     bool publishValue(
         std::string_view name,
         Json             value,

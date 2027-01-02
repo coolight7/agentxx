@@ -175,9 +175,9 @@ Remember: Skills make you more capable and consistent. When in doubt, check if a
 
 public:
 
-    /// 段落键与归属 (注册表内唯一)
-    inline static constexpr std::string_view kSectionKey   = "skills";
-    inline static constexpr std::string_view kSectionOwner = "core:skills";
+    /// 段落键与归属 (注册表内唯一; 两边都用 `agentxx.` 前缀)
+    inline static constexpr std::string_view kSectionKey   = "agentxx.skills";
+    inline static constexpr std::string_view kSectionOwner = "agentxx.skills";
 
     SkillMiddlewareHandle(
         const std::vector<std::string>&             in_initSkillDirPaths,

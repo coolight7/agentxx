@@ -231,7 +231,7 @@ int32_t PointBase::addImpl(ImplSpec spec) {
         return -1;
     }
     if (spec.owner.empty()) {
-        spec.owner = spec.layer == ImplLayer::Core ? std::string{"core:unknown"}
+        spec.owner = spec.layer == ImplLayer::Core ? std::string{"agentxx.unknown"}
                                                    : std::string{"plugin:unknown"};
     }
     // 优先级越界: 裁剪到上下限并记一条警告 (不拒绝登记)

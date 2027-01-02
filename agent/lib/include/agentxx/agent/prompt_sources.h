@@ -79,9 +79,9 @@ struct PromptRefreshContext {
 /// - `perSession = true` 的来源文本随会话变化 (如按会话工作目录解析的相对路径),
 ///   注册表按 sessionId 各存一份; false 只存一份, 全体会话共享
 struct PromptSource {
-    /// 段落键 (全局唯一, 如 "memory" / "skills")
+    /// 段落键 (全局唯一, 如 "agentxx.memory" / "agentxx.skills")
     std::string key;
-    /// 归属 (如 "core:memory"), 用于撤销与诊断
+    /// 归属 (如 "agentxx.memory"), 用于撤销与诊断
     std::string owner;
     /// 段内顺序 (小者在前; 同 order 按键名)
     int order = 0;

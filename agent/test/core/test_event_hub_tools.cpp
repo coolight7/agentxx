@@ -285,7 +285,7 @@ asio::awaitable<void> test_publish_permissions() {
     );
     XX_TEST_EXPECT_TRUE(fx->hub->publishValue(evName("shared"), Json{2}, "plugin:demo", &pluginErr));
     // 公开后内置源也能发
-    XX_TEST_EXPECT_TRUE(fx->hub->publishValue(evName("shared"), Json{3}, "core:turn", &pluginErr));
+    XX_TEST_EXPECT_TRUE(fx->hub->publishValue(evName("shared"), Json{3}, "agentxx.turn", &pluginErr));
 
     // 别家的事件: 没放开 model 时工具发布被拒
     agentxx::events::EventDefineSpec pluginOwned;
@@ -294,7 +294,7 @@ asio::awaitable<void> test_publish_permissions() {
     std::string defineErr;
     XX_TEST_EXPECT_TRUE(fx->hub->define(pluginOwned, &defineErr));
     // 插件族的事件不由框架段管: 内置源同样要看权限
-    XX_TEST_EXPECT_FALSE(fx->hub->publishValue("plugin.demo.task", Json{9}, "core:turn", &pluginErr));
+    XX_TEST_EXPECT_FALSE(fx->hub->publishValue("plugin.demo.task", Json{9}, "agentxx.turn", &pluginErr));
     auto denied = co_await execTool(
         *fx->tool,
         Json{{"event", "plugin.demo.task"}, {"value", 1}, {"sessionId", fx->sessionId}}

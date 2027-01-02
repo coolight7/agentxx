@@ -89,9 +89,9 @@ public:
     ///   放在哪里、怎么取"), 详细内容按需读取, 不要每轮整篇注入
     inline static constexpr size_t kOversizeWarnChars = 8000;
 
-    /// 段落键与归属 (注册表内唯一)
-    inline static constexpr std::string_view kSectionKey   = "memory";
-    inline static constexpr std::string_view kSectionOwner = "core:memory";
+    /// 段落键与归属 (注册表内唯一; 两边都用 `agentxx.` 前缀)
+    inline static constexpr std::string_view kSectionKey   = "agentxx.memory";
+    inline static constexpr std::string_view kSectionOwner = "agentxx.memory";
 
     MemoryFileMiddlewareHandle(
         const std::vector<std::string>&             in_memoryFilePaths,

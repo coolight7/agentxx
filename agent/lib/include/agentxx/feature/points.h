@@ -62,9 +62,9 @@ inline constexpr std::string_view kMediaDetect = "agentxx.agent.media.detect";
 ///   `allow` / `deny`; 空串、`null` 或解码失败按没意见继续下一个实现
 inline constexpr std::string_view kInterrupt = "agentxx.agent.interrupt";
 
-/// 核心实现归属 (清单里的 `by` / `owner` 取值)
-inline constexpr std::string_view kOwnerCountTokens = "core:context:tokenEstimate";
-inline constexpr std::string_view kOwnerSummarize   = "core:context:summarize";
+/// 核心实现归属 (清单里的 `by` / `owner` 取值; 内置实现用 `agentxx.` 开头)
+inline constexpr std::string_view kOwnerCountTokens = "agentxx.context.token_estimate";
+inline constexpr std::string_view kOwnerSummarize   = "agentxx.context.summarize";
 
 } // namespace points
 

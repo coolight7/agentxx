@@ -110,7 +110,7 @@ namespace {
 ///
 /// `agentxx.protect.event.turn.*` / `.tool.end.*` 每轮、每次工具调用都会产生;
 /// 没人等它们时建记录只会白占内存, 因此先问 hub 要不要 (已有记录或有挂起的等待才算要)。
-/// - `owner`: 记录来源 (`core:turn` / `tool` / `subagent` / `timer`), 进诊断与 `opt=list`
+/// - `owner`: 记录来源 (`agentxx.turn` / `tool` / `subagent` / `timer`), 进诊断与 `opt=list`
 void publishHubValueIfWanted(
     const std::shared_ptr<AgentContext>& ctx,
     std::string_view                     event,
@@ -1820,7 +1820,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
         publishHubValueIfWanted(
             agentContext,
             "agentxx.protect.event.turn.start",
-            "core:turn",
+            "agentxx.turn",
             std::move(turnStartValue)
         );
         if (agentContext->bus
@@ -2293,7 +2293,7 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
         publishHubValueIfWanted(
             agentContext,
             "agentxx.protect.event.turn.end",
-            "core:turn",
+            "agentxx.turn",
             std::move(turnEndValue)
         );
         if (agentContext->bus

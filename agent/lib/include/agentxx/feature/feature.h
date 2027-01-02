@@ -129,7 +129,7 @@ struct PointOptions {
 /// 实现在运行期收到的调用上下文 (核心实现直接拿到它)
 struct ImplContext {
     std::string point; ///< 功能埋点 id
-    std::string owner; ///< 本实现的归属 (`plugin:<名>` / `host:<名>` / `core:<域>:<实现>`)
+    std::string owner; ///< 本实现的归属 (`plugin:<名>` / `host:<名>` / `agentxx.<域>.<实现>`)
     std::string caller;          ///< 调用方 (空串 = 应用自己)
     bool        viaCall = false; ///< true = 外部主动调用 (零副作用约定)
     std::string identity;        ///< 本次身份
@@ -260,7 +260,7 @@ template<class TValue>
 struct FeatureResult {
     CallError             error = CallError::None;
     std::optional<TValue> value;
-    std::string           by; ///< 谁给的 (`core:<域>:<实现>` / `plugin:<名>` / `host:<名>`)
+    std::string           by; ///< 谁给的 (`agentxx.<域>.<实现>` / `plugin:<名>` / `host:<名>`)
     std::string           identity; ///< 本次身份 (调用方可据此自己缓存)
     bool                  fromCache = false;
     int64_t               ms        = 0;
@@ -572,7 +572,7 @@ public:
         identityOf_(std::move(identityOf)) {}
 
     /// 登记核心实现 (层 `core`)
-    /// - `owner` 形如 `core:<域>:<实现>`; 同一 `owner` 重复登记为覆盖
+    /// - `owner` 形如 `agentxx.<域>.<实现>`; 同一 `owner` 重复登记为覆盖
     /// - 核心实现不参与 `implTimeoutMs` (同进程直调, 不涉及跨边界等待)
     void addCoreImpl(std::string owner, int32_t priority, CoreImplFn fn) {
         for (auto& item : coreImpls_) {

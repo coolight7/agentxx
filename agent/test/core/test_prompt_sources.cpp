@@ -246,7 +246,7 @@ asio::awaitable<TestResult> run_prompt_source_tests() {
         // 文本随会话工作目录变化 (与记忆文件的相对路径解析同构)
         PromptSource src;
         src.key        = "memory";
-        src.owner      = "core:memory";
+        src.owner      = "agentxx.memory";
         src.order      = 100;
         src.perSession = true;
         src.timeout    = std::chrono::milliseconds{500};

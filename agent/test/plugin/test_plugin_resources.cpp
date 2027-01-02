@@ -833,7 +833,10 @@ mcp:
 
         // 释放中间件: 来源一并撤销 (build 里捕获了 this)
         memHandle.reset();
-        XX_TEST_EXPECT_FALSE(ctx->promptSources->removeSource("memory", "core:memory"));
+        XX_TEST_EXPECT_FALSE(ctx->promptSources->removeSource(
+            agentxx::middleware::MemoryFileMiddlewareHandle::kSectionKey,
+            agentxx::middleware::MemoryFileMiddlewareHandle::kSectionOwner
+        ));
     }
 
     // 清理临时目录并等待后台协程收尾
