@@ -38,19 +38,26 @@ std::string SkillMiddlewareHandle::formatSkillsMetadataList() {
     std::string oss;
     for (const auto& item : skillCache.skillData) {
         // 来源展示给模型: 同名技能已按优先级裁决, 每个名字一条
+        // 元数据里没填的字段不输出: 空标签对模型没有信息
+        std::string meta = fmt::format(
+            "  - source: {}\n",
+            item.second.source.empty() ? std::string{"builtin"} : item.second.source
+        );
+        if (!item.second.compatibility.empty()) {
+            meta += fmt::format("  - compatibility: {}\n", item.second.compatibility);
+        }
+        const auto allowedTools = utilxx_base::stringVectorJoin(item.second.allowed_tools);
+        if (!allowedTools.empty()) {
+            meta += fmt::format("  - allowed-tools: {}\n", allowedTools);
+        }
         oss += fmt::format(
             R"_(
 - **{}** Skill: {}
-  - source: {}
-  - compatibility: {}
-  - allowed-tools: {}
-  - Read file `{}` for full instructions
+{}  - Read file `{}` for full instructions
 )_",
             item.second.name,
             item.second.description,
-            item.second.source.empty() ? std::string{"builtin"} : item.second.source,
-            item.second.compatibility,
-            utilxx_base::stringVectorJoin(item.second.allowed_tools),
+            meta,
             fmt::format("{}/SKILL.md", item.first)
         );
     }

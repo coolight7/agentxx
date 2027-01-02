@@ -102,20 +102,20 @@ constexpr std::string_view kCoreBehaviorPrompt = R"_(## Core Behavior
 - Provide accurate, well-structured answers with concrete examples.
 )_";
 
-/// 技能使用说明 (内置附加段 `skill`)
+/// 技能使用说明 (内置附加段 `agentxx.skill`)
 constexpr std::string_view kSkillUsagePrompt = R"_(## How to Use Skills (Progressive Disclosure)
 
 Skills follow a progressive disclosure pattern — you see their name and description,
 but only read full instructions when needed:
 
 1. **Recognize when a skill applies**: Check if the user's task matches a skill's description.
-2. **Read the skill's full instructions**: Use `file read tool` on the skill path.
+2. **Read the skill's full instructions**: Use your file read tool on the skill path.
    It reads the whole file by default; only set `offset`/`limit` if the file is very large.
 3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples.
 4. **Access supporting files**: Skills may include helper scripts, configs, or reference docs — use absolute paths.
 
 ### When to Use Skills
-- User's request matches a skill's domain (e.g., "analyse X" → `data-analyse` skill).
+- The user's request matches a skill's domain.
 - You need specialized knowledge or structured workflows.
 - A skill provides proven patterns for complex tasks.
 
@@ -124,10 +124,10 @@ Skills may contain Python scripts or other executables. Always use absolute path
 
 ### Example Workflow
 User: "Can you analyse the latest developments in quantum computing?"
-1. Check available skills → see "data-analyse" skill with its path.
-2. Read the full skill file via `file read tool`.
-3. Follow the skill's research workflow (search → organize → synthesize).
-4. Use any helper scripts with absolute paths.
+1. Look through the available skills for one whose description matches the request, and note its path.
+2. Read that skill's SKILL.md in full with your file read tool.
+3. Follow the workflow described in SKILL.md (for example search → organize → synthesize).
+4. Run any helper scripts it names with absolute paths.
 
 When in doubt, check if a skill exists for the task.
 )_";
@@ -170,36 +170,8 @@ Your (LLM/Agent) name is `momoxx/沫沫`.
         {std::string{kSectionRuntime}, std::string{kCoreRuntimePrompt}},
         {std::string{kSectionWorkDir}, std::string{kCoreWorkDirPrompt}},
         {std::string{kSectionBehavior}, std::string{kCoreBehaviorPrompt}},
-        {
-         "agentxx.skill", R"_(## How to Use Skills (Progressive Disclosure)
-
-Skills follow a progressive disclosure pattern — you see their name and description,
-but only read full instructions when needed:
-
-1. **Recognize when a skill applies**: Check if the user's task matches a skill's description.
-2. **Read the skill's full instructions**: Use `file read tool` on the skill path.
-   It reads the whole file by default; only set `offset`/`limit` if the file is very large.
-3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples.
-4. **Access supporting files**: Skills may include helper scripts, configs, or reference docs — use absolute paths.
-
-### When to Use Skills
-- User's request matches a skill's domain (e.g., "analyse X" → `data-analyse` skill)
-- You need specialized knowledge or structured workflows
-- A skill provides proven patterns for complex tasks
-
-### Executing Skill Scripts
-Skills may contain Python scripts or other executables. Always use absolute paths from the skill list.
-
-### Example Workflow
-User: "Can you analyse the latest developments in quantum computing?"
-1. Check available skills → see "data-analyse" skill with its path
-2. Read the full skill file via `file read tool`
-3. Follow the skill's research workflow (search → organize → synthesize)
-4. Use any helper scripts with absolute paths
-
-When in doubt, check if a skill exists for the task.
-)_",
-         },
+        // 静态技能使用说明只有一个来源 (kSkillUsagePrompt); 技能清单由 skill 中间件按配置注入
+        {"agentxx.skill", std::string{kSkillUsagePrompt}},
     },
     kGitWorktreePrompt(R"_(
 ## Git Worktree Mode
