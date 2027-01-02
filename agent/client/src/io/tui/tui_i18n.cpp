@@ -356,6 +356,17 @@ constexpr TuiI18nEntry kTable[] = {
     {"msg.tipLevelInfo",                "Info",                                                                          "信息"                                                                                                   },
     {"msg.tipLevelWarn",                "Warn",                                                                          "警告"                                                                                                   },
     {"msg.tipLevelError",               "Error",                                                                         "错误"                                                                                                   },
+ // 轮次统计提示展开态的多行字段 (每项一行, 前缀两个空格与工具展开体对齐)
+    {"msg.turnModel",                   "  Model: {}",                                                                    "  模型: {}"                                                                                              },
+    {"msg.turnTps",                     "  Speed: {}",                                                                    "  速度: {}"                                                                                              },
+    {"msg.turnDuration",                "  Duration: {}",                                                                 "  耗时: {}"                                                                                              },
+    {"msg.turnTime",                    "  Time: {}",                                                                     "  时间: {}"                                                                                              },
+    {"msg.turnTotalTokens",             "  Total tokens: {}",                                                            "  总量: {}"                                                                                              },
+    {"msg.turnCachedTokens",            "  Cached: {}",                                                                   "  缓存: {}"                                                                                              },
+    {"msg.turnInputTokens",             "  Input: {}",                                                                    "  输入: {}"                                                                                              },
+    {"msg.turnOutputTokens",            "  Output: {}",                                                                   "  输出: {}"                                                                                              },
+    {"msg.turnCacheHitRate",            "  Cache hit: {}",                                                                "  缓存命中率: {}"                                                                                       },
+    {"msg.turnCompactions",             "  Context compactions: {}",                                                      "  上下文压缩: {} 次"                                                                                 },
  // 事件中心投递的输入: 用户消息头部标出来源事件 (来源字段由服务端给出, 不解析正文);
   // 前缀与事件名分开, 前缀用高亮色、折叠时事件名再弱化
     {"msg.eventPrefix",                 " [Event] ",                                                                     " [事件] "                                                                                               },

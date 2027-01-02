@@ -7,6 +7,7 @@
 #include "agentxx/base/input_types.h"
 #include "agentxx/util/invisible_text.h"
 #include "agentxx/util/tool_result.h"
+#include "fmt/format.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/string_util.h"
 #include <cstdint>
@@ -23,7 +24,7 @@ namespace agent {
 /// 设计: 通用字段 (role/text/时间戳/折叠) 平铺, 角色专属字段按 role 放入
 /// optional 子结构, 避免单结构背负所有角色的字段:
 /// - Role::Tool:      tool (toolName/toolCallId/toolResult/toolFinished/diff)
-/// - Role::Tip:       tip (tipLevel/running/interrupt)
+/// - Role::Tip:       tip (tipLevel/running/interrupt/turnStats)
 ///
 /// 角色只决定**展示**形态, 与 LLM 上下文里的角色无关: 事件中心投递的输入在上下文里
 /// 仍是 user 消息, 展示历史里是 Role::Event (见 [roleOfInputSource])。
@@ -86,6 +87,26 @@ struct ViewMessage {
     };
 
     // ---- Role::Tip 专属 ----
+    /// 轮次统计提示的结构化数据 (轮次结束时由 agent 写入)
+    /// - 展示端据此特化渲染; text 里同时保留一份单行摘要, 供不认识本字段的对端显示
+    /// - 耗时与时间取自消息自身的 durationMs / startTimeMs (完成时刻 = 两者之和)
+    struct TurnStats {
+        /// 本轮使用 (最后使用) 的模型名; 空 = 没有模型名
+        std::string modelName;
+        /// 本轮 LLM API 平均生成速度 (token/s, 估算值); 0 = 本轮无流式输出
+        double tps = 0.0;
+        /// 本轮输入 (prompt) token 合计; 含命中缓存与写入缓存的输入
+        int64_t promptTokens = 0;
+        /// 本轮输出 (completion) token 合计
+        int64_t completionTokens = 0;
+        /// 本轮合计 (prompt + completion)
+        int64_t totalTokens = 0;
+        /// 本轮其中命中 prompt 缓存的 token 合计 (命中率 = 它与 promptTokens 之比)
+        int64_t cachedPromptTokens = 0;
+        /// 本轮触发上下文压缩的次数
+        uint32_t compactionCount = 0;
+    };
+
     struct TipData {
         TipLevel tipLevel = TipLevel::Info;
         /// 提示对应的工作仍在进行 (典型: "正在压缩上下文")
@@ -98,6 +119,8 @@ struct ViewMessage {
         /// 等待用户处理的中断 (没有时为 nullopt)
         /// - 客户端看到有值时按中断提示渲染状态, 不渲染可点击表单
         std::optional<TipInterrupt> interrupt = std::nullopt;
+        /// 轮次统计提示的结构化数据 (没有时为 nullopt)
+        std::optional<TurnStats> turnStats = std::nullopt;
     };
 
     // ---- Role::Think 专属 ----
@@ -187,7 +210,7 @@ struct ViewMessage {
             case Role::Event:
                 return true;
             case Role::Tip:
-                if (tip && tip->interrupt.has_value()) {
+                if (tip && (tip->interrupt.has_value() || tip->turnStats.has_value())) {
                     return true;
                 }
                 return !agentxx::util::isVisuallyBlank(text);
@@ -212,6 +235,42 @@ struct ViewMessage {
     /// - User/System/Assistant/Event 没有专属子结构, 对应成员保持为空
     static ViewMessage fromJson(const utilxx_base::Json& j);
 };
+
+/// 轮次统计提示的单行摘要: 「模型 · 速度 · 耗时 · 时间」
+/// - 折叠态预览与 Tip 的回退文本 (text) 共用, 保持旧版单行格式
+/// - 空模型名与 0 速度直接省略, 不留下空的分隔符
+///
+/// - `args`:
+///     - [stats]      结构化轮次统计
+///     - [startTimeMs] 轮次开始时间 (毫秒时间戳)
+///     - [durationMs]  轮次耗时 (毫秒)
+///
+/// - `return` 拼好的单行摘要文本
+inline std::string viewMessageTurnStatsSummary(
+    const ViewMessage::TurnStats& stats,
+    int64_t                       startTimeMs,
+    int64_t                       durationMs
+) {
+    std::string out;
+    auto        append = [&out](std::string_view part) {
+        if (part.empty()) {
+            return;
+        }
+        if (!out.empty()) {
+            out += " · ";
+        }
+        out.append(part);
+    };
+    if (!stats.modelName.empty()) {
+        append(stats.modelName);
+    }
+    if (stats.tps > 0.0) {
+        append(fmt::format("{:.1f}t/s", stats.tps));
+    }
+    append(utilxx_base::formatDurationMilliseconds(durationMs));
+    append(utilxx_base::formatTimestampMilliseconds(startTimeMs + durationMs));
+    return out;
+}
 
 /// 会话列表条目摘要 (会话选择弹窗展示用)
 /// - sessionId:     会话唯一标识
@@ -640,6 +699,32 @@ inline utilxx_base::Json ViewMessage::toJson() const {
             }
             t["interrupt"] = std::move(it);
         }
+        if (tip->turnStats) {
+            const auto&       ts  = *tip->turnStats;
+            utilxx_base::Json tsj = utilxx_base::Json::object();
+            if (!ts.modelName.empty()) {
+                tsj["model"] = ts.modelName;
+            }
+            if (ts.tps > 0.0) {
+                tsj["tps"] = ts.tps;
+            }
+            if (ts.promptTokens != 0) {
+                tsj["prompt_tokens"] = ts.promptTokens;
+            }
+            if (ts.completionTokens != 0) {
+                tsj["completion_tokens"] = ts.completionTokens;
+            }
+            if (ts.totalTokens != 0) {
+                tsj["total_tokens"] = ts.totalTokens;
+            }
+            if (ts.cachedPromptTokens != 0) {
+                tsj["cached_prompt_tokens"] = ts.cachedPromptTokens;
+            }
+            if (ts.compactionCount != 0) {
+                tsj["compaction_count"] = static_cast<int64_t>(ts.compactionCount);
+            }
+            t["turn_stats"] = std::move(tsj);
+        }
         j["tip"] = std::move(t);
     }
     if (think) {
@@ -717,6 +802,20 @@ inline ViewMessage ViewMessage::fromJson(const utilxx_base::Json& j) {
                     );
                     in.resultText  = ij.value("result_text", std::string{});
                     s.interrupt    = std::move(in);
+                }
+                if (tj.contains("turn_stats") && tj["turn_stats"].is_object()) {
+                    const auto&             tsj = tj["turn_stats"];
+                    ViewMessage::TurnStats ts;
+                    ts.modelName          = tsj.value("model", std::string{});
+                    ts.tps                = tsj.value("tps", 0.0);
+                    ts.promptTokens       = tsj.value("prompt_tokens", int64_t{0});
+                    ts.completionTokens   = tsj.value("completion_tokens", int64_t{0});
+                    ts.totalTokens        = tsj.value("total_tokens", int64_t{0});
+                    ts.cachedPromptTokens = tsj.value("cached_prompt_tokens", int64_t{0});
+                    ts.compactionCount    = static_cast<uint32_t>(
+                        tsj.value("compaction_count", int64_t{0})
+                    );
+                    s.turnStats = std::move(ts);
                 }
             }
             m.tip = std::move(s);

@@ -1059,6 +1059,13 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
     // 运行中标记: 界面在折叠标记处显示加载动画, 结束更新时清除
     vm.tip->running = true;
     vm.collapsed    = true;
+    // 本轮触发的压缩次数: 只在新建本次压缩提示时加一 (自动压缩中断恢复后复用
+    // 同一条提示消息, 不重复计数)
+    auto noteTurnCompaction = [&]() {
+        if (session->contextStats) {
+            ++session->contextStats->turnCompactionCount;
+        }
+    };
     if (mode == CompactionMode::Auto) {
         const std::string pendingTipId
             = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<std::string>(
@@ -1067,6 +1074,7 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
             );
         if (pendingTipId.empty()) {
             vm.id = session->appendViewMessage(vm);
+            noteTurnCompaction();
             agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<std::string>(
                 sessionId,
                 agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId,
@@ -1083,6 +1091,7 @@ asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
         }
     } else {
         vm.id = session->appendViewMessage(vm);
+        noteTurnCompaction();
         // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
         session->flushViewMessages();
     }

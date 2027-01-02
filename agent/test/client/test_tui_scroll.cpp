@@ -2471,6 +2471,82 @@ TestResult testTuiScroll() {
     }
 
     {
+        // 场景 9e: 轮次统计提示: 折叠态仍显示 模型 · 速度 · 耗时 · 时间 四个数值;
+        // 展开态改为多行, 增加本轮 token 用量 (总量/缓存/输入/输出/命中率)
+        // 与上下文压缩次数
+        ScrollFixture f;
+        const int64_t turnStartMs    = 1700000000000LL;
+        const int64_t turnDurationMs = 83000;
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            auto m            = std::make_shared<TUIMessage>();
+            m->role           = TUIMessage::Role::Tip;
+            m->tip            = TUIMessage::TipData{};
+            m->collapsed      = true;
+            m->startTimeMs    = turnStartMs;
+            m->durationMs     = turnDurationMs;
+            TUIMessage::TurnStats stats;
+            stats.modelName          = "turn-model-x";
+            stats.tps                = 154.1;
+            stats.promptTokens       = 10240;
+            stats.completionTokens   = 2048;
+            stats.totalTokens        = 12288;
+            stats.cachedPromptTokens = 8192;
+            stats.compactionCount    = 2;
+            m->tip->turnStats        = stats;
+            m->text = agentxx::agent::viewMessageTurnStatsSummary(
+                stats,
+                turnStartMs,
+                turnDurationMs
+            );
+            pushRow(st, std::move(*m));
+        });
+        f.render();
+        f.render();
+        const std::string collapsed = stripAnsiCodes(f.render());
+        XX_TEST_EXPECT_TRUE(
+            collapsed.find("+ [Tip] · turn-model-x · 154.1t/s · 1m23s · ")
+            != std::string::npos
+        );
+        // 折叠态不展示 token 与压缩明细
+        XX_TEST_EXPECT_TRUE(collapsed.find("Total tokens") == std::string::npos);
+        XX_TEST_EXPECT_TRUE(collapsed.find("Context compactions") == std::string::npos);
+
+        // 点击 header 展开
+        bool clicked = false;
+        for (const auto& box : f.comp->collapsibleBoxes()) {
+            if (box.IsEmpty()) {
+                continue;
+            }
+            ftxui::Mouse mouse;
+            mouse.button = ftxui::Mouse::Left;
+            mouse.motion = ftxui::Mouse::Released;
+            mouse.x      = (box.x_min + box.x_max) / 2;
+            mouse.y      = (box.y_min + box.y_max) / 2;
+            clicked      = f.comp->OnEvent(ftxui::Event::Mouse("", mouse));
+            break;
+        }
+        XX_TEST_EXPECT_TRUE(clicked);
+        const std::string expanded = stripAnsiCodes(f.render());
+        XX_TEST_EXPECT_TRUE(expanded.find("- [Tip]") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Model: turn-model-x") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Speed: 154.1t/s") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Duration: 1m23s") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(
+            expanded.find(
+                "Time: "
+                + utilxx_base::formatTimestampMilliseconds(turnStartMs + turnDurationMs)
+            )
+            != std::string::npos
+        );
+        XX_TEST_EXPECT_TRUE(expanded.find("Total tokens: 12K") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Cached: 8K") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Input: 10K") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Output: 2K") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Cache hit: 80.0%") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(expanded.find("Context compactions: 2") != std::string::npos);
+    }
+
+    {
         // 场景 10: 多行单换行 (cmark softbreak) 的 markdown 消息 —— 高度估算
         // 必须与渲染语义一致 (段内换行合并为空格), 不得按 \n 计数。
         //

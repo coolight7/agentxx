@@ -1845,6 +1845,12 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_TRUE(vm.text.find("\n\n[Result]\n\nS_ViewMsg") != std::string::npos);
         // 压缩结束的消息不再带运行中标记 (界面据此撤下加载动画)
         XX_TEST_EXPECT_TRUE(vm.tip.has_value() && !vm.tip->running);
+        // 压缩提示不是轮次统计提示; 本轮触发的压缩次数计一次
+        XX_TEST_EXPECT_FALSE(vm.tip->turnStats.has_value());
+        XX_TEST_EXPECT_TRUE(sess->contextStats != nullptr);
+        if (sess->contextStats) {
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnCompactionCount, uint32_t{1});
+        }
     }
 
     // --- T21. 手动触发 compactSessionContext 压缩 ---
@@ -1872,6 +1878,12 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_TRUE(vm.text.starts_with("Summarized LLM Context "));
         // 手动压缩同样把摘要正文接在结果行之后 (空行分隔)
         XX_TEST_EXPECT_TRUE(vm.text.find("\n\n[Result]\n\nS_Manual") != std::string::npos);
+        // 手动压缩也计入触发次数 (轮开始时会清零, 不影响下一轮统计)
+        auto sess2 = env->session();
+        XX_TEST_EXPECT_TRUE(sess2 != nullptr && sess2->contextStats != nullptr);
+        if (sess2 && sess2->contextStats) {
+            XX_TEST_EXPECT_EQ(sess2->contextStats->turnCompactionCount, uint32_t{1});
+        }
     }
 
     // ==================== 新增: 无工具压缩 + 压缩后仍超限回退 ====================

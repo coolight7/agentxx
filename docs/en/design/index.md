@@ -1430,7 +1430,7 @@ NeoGraph GraphEngine (run_stream_async)
 **TPS (Token/s) Generation Rate Tracking** (`EventBridge` owns an `EventBridgeTps`; dual-level statistics):
 - Stream Level (Windowed Pushing): Timed from the start of each ModelCall stream (first token after node start), pushing the average rate of the **most recent window** every `tpsPushIntervalSec_` (default 1s) (tokens in window / window duration, reflecting real-time speed rather than cumulative average).
 - The current rate lives in `ContextStats::tps` (the single source for the UI): a window without new tokens keeps the previous value, and it is cleared only when the stream ends (node end / error / next turn). Every other stats push (per-second background-task refresh, tool results, compression, rename) carries that value, so the status bar speed does not blink during a model call.
-- Turn Level (TurnEnd Reporting): Cumulative estimated tokens across all ModelCalls in a turn divided by cumulative streaming duration, embedded in the TurnEnd Delta and rendered in turn summary banners.
+- Turn Level (TurnEnd Reporting): Cumulative estimated tokens across all ModelCalls in a turn divided by cumulative streaming duration, embedded in the TurnEnd Delta and written into the structured fields of the turn summary tip (`TipData::turnStats`). The same data also carries the turn's token usage (total / cached / input / output, accumulated in `ContextStats::turnUsage` and reset at each turn start) and context compaction count (`ContextStats::turnCompactionCount`); the tip's `text` keeps the single-line summary (`model · tps · duration · time`) as a fallback for peers that do not know the structured fields.
 - Token estimation uses `countTokensForUtf8Str` (matching `SummarizationMiddleware`: ASCII ≈ 4 chars/token, non-ASCII ≈ 1.1 chars/token; internal fallback if summarization is absent).
 
 #### 4. EventBus Strongly-Typed Events
@@ -2242,8 +2242,9 @@ EventBus (Event Bus)
 - Role-specific optional sub-structures:
   - Tool: `ToolData` (`toolName`, `toolCallId`, `toolResult`, `diff`, `toolFinished`).
   - Think: `ThinkData` (`reasoningTokens`, `isEncrypted`).
-  - Tip: `TipData` (`tipLevel`: `Info`/`Warning`/`Error`, `interrupt` optional)
+  - Tip: `TipData` (`tipLevel`: `Info`/`Warning`/`Error`, `running`, `interrupt` optional, `turnStats` optional)
     - `TipInterrupt {interruptId, status (pending / handled / canceled / timeout / invalid), node, handle, resultText}`: waiting tip for an interrupt (not clickable); later status changes only update this row
+    - `TurnStats {modelName, tps, promptTokens, completionTokens, totalTokens, cachedPromptTokens, compactionCount}`: structured data of the turn summary tip (JSON `tip.turn_stats` with fields `model` / `tps` / `prompt_tokens` / `completion_tokens` / `total_tokens` / `cached_prompt_tokens` / `compaction_count`); the UI renders it specially while older peers still read the `text` single-line summary
   - Removed: `Role::Interrupt` / `InterruptData` / `InterruptStatus` (replaced by the pending interrupt table + Tip)
 - Serialization: `toJson`/`fromJson` shared between Wire Sync and chained hashing.
 

@@ -375,6 +375,73 @@ bool isInterruptTip(const TUIMessage& msg) {
     return msg.role == TUIMessage::Role::Tip && msg.tip && msg.tip->interrupt.has_value();
 }
 
+/// 带结构化轮次统计的提示消息 (轮次结束时插入)
+bool hasTurnStatsTip(const TUIMessage& msg) {
+    return msg.role == TUIMessage::Role::Tip && msg.tip && msg.tip->turnStats.has_value();
+}
+
+/// 轮次统计提示折叠态的单行摘要 (模型 · 速度 · 耗时 · 时间)
+std::string turnStatsSummaryOf(const TUIMessage& msg) {
+    if (!hasTurnStatsTip(msg)) {
+        return {};
+    }
+    return agentxx::agent::viewMessageTurnStatsSummary(
+        *msg.tip->turnStats,
+        msg.startTimeMs,
+        msg.durationMs
+    );
+}
+
+/// 轮次统计提示展开态的多行文本: 每项一行, 含本轮 token 用量与上下文压缩次数
+std::string turnStatsExpandedTextOf(const TUIMessage& msg) {
+    if (!hasTurnStatsTip(msg)) {
+        return {};
+    }
+    const auto& stats    = *msg.tip->turnStats;
+    auto        sizeText = [](int64_t value) -> std::string {
+        return utilxx_base::formatSize(static_cast<size_t>(std::max<int64_t>(0, value)));
+    };
+    std::vector<std::string> lines;
+    lines.reserve(10);
+    lines.push_back(trf(
+        "msg.turnModel",
+        stats.modelName.empty() ? std::string{"-"} : stats.modelName
+    ));
+    lines.push_back(trf(
+        "msg.turnTps",
+        stats.tps > 0.0 ? fmt::format("{:.1f}t/s", stats.tps) : std::string{"-"}
+    ));
+    lines.push_back(
+        trf("msg.turnDuration", utilxx_base::formatDurationMilliseconds(msg.durationMs))
+    );
+    lines.push_back(trf(
+        "msg.turnTime",
+        utilxx_base::formatTimestampMilliseconds(msg.startTimeMs + msg.durationMs)
+    ));
+    lines.push_back(trf("msg.turnTotalTokens", sizeText(stats.totalTokens)));
+    lines.push_back(trf("msg.turnCachedTokens", sizeText(stats.cachedPromptTokens)));
+    lines.push_back(trf("msg.turnInputTokens", sizeText(stats.promptTokens)));
+    lines.push_back(trf("msg.turnOutputTokens", sizeText(stats.completionTokens)));
+    const std::string hitRate
+        = stats.promptTokens > 0
+              ? fmt::format(
+                    "{:.1f}%",
+                    100.0 * static_cast<double>(stats.cachedPromptTokens)
+                        / static_cast<double>(stats.promptTokens)
+                )
+              : std::string{"-"};
+    lines.push_back(trf("msg.turnCacheHitRate", hitRate));
+    lines.push_back(trf("msg.turnCompactions", stats.compactionCount));
+    std::string out;
+    for (const auto& line : lines) {
+        if (!out.empty()) {
+            out.push_back('\n');
+        }
+        out += line;
+    }
+    return out;
+}
+
 } // namespace
 
 size_t MessageListComponent::attachmentListLinesOf(const TUIMessage& msg) {
@@ -1061,6 +1128,11 @@ uint64_t MessageListComponent::itemKey(size_t index) {
             h = combine(h, m.tip->interrupt->node.size());
             h = combine(h, m.tip->interrupt->handle.size());
         }
+        // 轮次统计提示: 结构化字段参与特征, 防止地址重用 (ABA) 误命中旧缓存
+        if (m.role == TUIMessage::Role::Tip && m.tip && m.tip->turnStats) {
+            h = combine(h, static_cast<uint64_t>(m.tip->turnStats->totalTokens));
+            h = combine(h, static_cast<uint64_t>(m.tip->turnStats->compactionCount));
+        }
         if (m.role == TUIMessage::Role::Think) {
             h = combine(h, static_cast<uint64_t>(TUISettings::instance().tailThinkingMode()));
             const bool isTailMsg = (index + 1 == st.messages().size() && !hasStreamingToken(st));
@@ -1238,9 +1310,18 @@ size_t MessageListComponent::quickHeight(size_t index, int width) {
                     contentLines = 1;
                     break;
                 }
-                // 折叠: 仅 header 行; 展开: header + 内容
-                // (展开内容走 renderMarkdown, 同 Assistant/Think 用 markdown 语义估算)
-                contentLines = msg.collapsed ? 1 : 1 + estimateMarkdownLines(msg.text, width);
+                // 折叠: 仅 header 行
+                if (msg.collapsed) {
+                    contentLines = 1;
+                    break;
+                }
+                if (hasTurnStatsTip(msg)) {
+                    // 轮次统计提示: 展开为多行纯文本 (每项一行)
+                    contentLines = 1 + estimateLines(turnStatsExpandedTextOf(msg), width);
+                } else {
+                    // 展开内容走 renderMarkdown, 同 Assistant/Think 用 markdown 语义估算
+                    contentLines = 1 + estimateMarkdownLines(msg.text, width);
+                }
                 break;
             case TUIMessage::Role::Tool: {
                 if (msg.collapsed) {
@@ -2185,23 +2266,31 @@ Element MessageListComponent::buildMessageBlock(
                                  + static_cast<int>(markdown::utf8_display_width(sep))
                                  + attachmentCountColumnsOf(msg);
                 header.push_back(text(sep) | color(contentColor) | theme.dim());
-                const int budget = collapsedPreviewBudget(maxWidth, prefixCols);
+                const int         budget      = collapsedPreviewBudget(maxWidth, prefixCols);
+                const std::string previewText = hasTurnStatsTip(msg) ? turnStatsSummaryOf(msg)
+                                                                    : msg.text;
                 header.push_back(
-                    text(oneLinePreview(msg.text, static_cast<size_t>(budget)))
+                    text(oneLinePreview(previewText, static_cast<size_t>(budget)))
                     | color(contentColor) | theme.dim() | xflex_shrink
                 );
                 appendAttachmentCount(header, msg, theme);
             }
             lines.push_back(hbox(std::move(header)));
             if (expanded) {
-                // 展开态正文按 markdown 渲染 (与 Assistant/Think 同一套实现):
-                // 压缩提示的 `[Result]` 段就是摘要原文, 里面常有标题/列表/代码块
-                auto [el, builder]
-                    = renderMarkdown(msg.text, contentColor, theme.markdownTheme, maxWidth);
-                if (builder) {
-                    mdBuilders.push_back(std::move(builder));
+                if (hasTurnStatsTip(msg)) {
+                    // 轮次统计提示: 展开为多行纯文本, 每项一行 (模型/速度/耗时/时间、
+                    // 本轮 token 用量与缓存命中率、上下文压缩次数)
+                    lines.push_back(renderPlainText(turnStatsExpandedTextOf(msg), contentColor));
+                } else {
+                    // 展开态正文按 markdown 渲染 (与 Assistant/Think 同一套实现):
+                    // 压缩提示的 `[Result]` 段就是摘要原文, 里面常有标题/列表/代码块
+                    auto [el, builder]
+                        = renderMarkdown(msg.text, contentColor, theme.markdownTheme, maxWidth);
+                    if (builder) {
+                        mdBuilders.push_back(std::move(builder));
+                    }
+                    lines.push_back(std::move(el));
                 }
-                lines.push_back(std::move(el));
                 appendAttachmentList(lines, msg, msgIndex);
             }
             return vbox(std::move(lines));

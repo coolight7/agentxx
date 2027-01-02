@@ -1747,6 +1747,12 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
     session->bindIoThread();
     session->assertIoThread();
 
+    // 本轮统计清零: 轮末的统计提示只报本轮用量与上下文压缩次数
+    if (session->contextStats) {
+        session->contextStats->turnUsage            = {};
+        session->contextStats->turnCompactionCount = 0;
+    }
+
     // 重启恢复中断: 图检查点里存着上次中断时的 graphData 时, 本轮跳过首跑直接进入
     // 中断处理循环 (重新询问还没处理的中断并 resume)
     // - 在轮次开始的各种登记之前判定: 恢复模式没有可恢复的状态时直接返回, 不留下一轮的痕迹
@@ -1851,15 +1857,22 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
     // 保证 viewMessages / Sync 恢复 / 持久化与展示内容一致。
     // - 内部路径与子代理 (无 IO 端点) 同样写入展示历史, 供后续查看会话内容
     auto insertMessageTip =
-        [&](std::string text, ViewMessage::TipLevel level, int64_t startMs = 0, int64_t durMs = 0) {
+        [&](std::string text,
+            ViewMessage::TipLevel level,
+            int64_t startMs = 0,
+            int64_t durMs = 0,
+            std::optional<ViewMessage::TurnStats> turnStats = std::nullopt) {
             if (!request.writeDisplayTips) {
                 return;
             }
             auto vm
                 = ViewMessage::makeText(ViewMessage::Role::Tip, std::move(text), startMs, durMs);
             vm.tip->tipLevel = level;
-            vm.collapsed     = true;
-            vm.id            = session->appendViewMessage(vm);
+            if (turnStats) {
+                vm.tip->turnStats = std::move(turnStats);
+            }
+            vm.collapsed = true;
+            vm.id        = session->appendViewMessage(vm);
             // 展示增量由提交后的日志派生：把这一条写出去，写成功才会发 InsertMessage
             session->flushViewMessages();
         };
@@ -2233,28 +2246,32 @@ asio::awaitable<BaseAgent::TurnOutcome> BaseAgent::runSessionTurnAsync(TurnReque
     eventBridge->finishTurn();
 
     // 轮次统计系统提示: 由 agent 线程插入会话历史并发送 WireDelta (原由 UI 端
-    // 在 TurnEnd 时自行构造), 模型名之后显示本轮 LLM API 平均生成速度;
-    // 必须在 flushViewMessages 之前插入, 确保提示消息写入磁盘持久化到 SQLite
+    // 在 TurnEnd 时自行构造)
+    // - 结构化数据写进 tip->turnStats: 模型名、本轮平均速度、本轮 token 用量与
+    //   上下文压缩次数; 展示端据此特化渲染 (TUI 折叠显示单行摘要, 展开显示多行)
+    // - text 保留基础数值的单行摘要 (模型 · 速度 · 耗时 · 时间), 供不认识 turnStats 的对端显示
+    // - 必须在 flushViewMessages 之前插入, 确保提示消息写入磁盘持久化到 SQLite
+    ViewMessage::TurnStats turnStats;
+    turnStats.modelName = agentContext->getSessionCurrentModelName(sessionId);
+    turnStats.tps       = turnTps;
+    if (session->contextStats) {
+        const auto& usage            = session->contextStats->turnUsage;
+        turnStats.promptTokens       = usage.promptTokens;
+        turnStats.completionTokens   = usage.completionTokens;
+        turnStats.totalTokens        = usage.totalTokens;
+        turnStats.cachedPromptTokens = usage.cachedPromptTokens;
+        turnStats.compactionCount    = session->contextStats->turnCompactionCount;
+    }
+    // 先拼摘要再传入: 与 std::move(turnStats) 分开两个语句, 避免同一次调用里
+    // 参数求值顺序不确定导致摘要读到已移走的字段
+    const std::string turnStatsText
+        = viewMessageTurnStatsSummary(turnStats, startTimeMs, durationMs);
     insertMessageTip(
-        [&]() {
-            std::string modelName = agentContext->getSessionCurrentModelName(sessionId);
-            if (turnTps > 0.0) {
-                if (modelName.empty()) {
-                    modelName = fmt::format("{:.1f}t/s", turnTps);
-                } else {
-                    modelName = fmt::format("{} · {:.1f}t/s", modelName, turnTps);
-                }
-            }
-            return fmt::format(
-                "{} · {} · {}",
-                std::move(modelName),
-                utilxx_base::formatDurationMilliseconds(durationMs),
-                utilxx_base::formatTimestampMilliseconds(startTimeMs + durationMs)
-            );
-        }(),
+        turnStatsText,
         ViewMessage::TipLevel::Info,
         startTimeMs,
-        durationMs
+        durationMs,
+        std::move(turnStats)
     );
 
     // 内建事件源: turn.end + 轮末补入下一轮

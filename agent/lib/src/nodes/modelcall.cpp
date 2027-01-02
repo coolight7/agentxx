@@ -318,9 +318,9 @@ asio::awaitable<neograph::ChatCompletion> ModelCallWrapNode::onReceiveToken(
                 return accountSessions->sessionStore->addUsage(accountSessionId, rec);
             });
         }
-        // 会话累计用量 (界面显示"本会话已消耗多少 token"): 与用量记录在同一处记账,
-        // 保证界面数字与写入磁盘记录使用同一套规则 (不持久化时界面照样有数字);
-        // 失败记录的用量为 0, 累加不影响结果
+        // 会话累计用量 (界面显示"本会话已消耗多少 token") 与本轮用量 (轮次统计
+        // 提示): 与用量记录在同一处记账, 保证界面数字与写入磁盘记录使用同一套规则
+        // (不持久化时界面照样有数字); 失败记录的用量为 0, 累加不影响结果
         if (accountSessions) {
             if (auto session = accountSessions->get(accountSessionId);
                 session && session->contextStats) {
@@ -329,6 +329,12 @@ asio::awaitable<neograph::ChatCompletion> ModelCallWrapNode::onReceiveToken(
                 totals.completionTokens   += rec.completionTokens;
                 totals.totalTokens        += rec.totalTokens;
                 totals.cachedPromptTokens += rec.cachedPromptTokens;
+
+                auto& turn = session->contextStats->turnUsage;
+                turn.promptTokens       += rec.promptTokens;
+                turn.completionTokens   += rec.completionTokens;
+                turn.totalTokens        += rec.totalTokens;
+                turn.cachedPromptTokens += rec.cachedPromptTokens;
             }
         }
     };

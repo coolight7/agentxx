@@ -2039,7 +2039,10 @@ neograph GraphEngine (run_stream_async)
   (后台任务每秒刷新、工具结果、压缩完成、改名) 都带上这份值, 状态栏的速度在
   模型调用期间不会闪一下
 - 轮级 (TurnEnd 展示): 一轮内所有 ModelCall 的累计估算 token / 累计流式耗时,
-  TurnEnd Delta 携带 tps 字段, 并显示在轮次统计系统提示中
+  TurnEnd Delta 携带 tps 字段, 并写入轮次统计提示的结构化数据 (`TipData::turnStats`);
+  同一份数据还包括本轮 token 用量 (总量 / 缓存 / 输入 / 输出, 在 `ContextStats::turnUsage`
+  里每轮开始时清零并在本轮累加) 与本轮上下文压缩次数 (`ContextStats::turnCompactionCount`)；
+  提示消息的 `text` 保留单行摘要 (`模型 · 速度 · 耗时 · 时间`) 作为回退文本
 - token 估算与 SummarizationMiddleware 共用 `countTokensForUtf8Str` 算法
   (ascii ≈ 4 字符/token, 非 ascii ≈ 1.1 字符/token; 无 summarization 时内置回退)
 
@@ -3046,8 +3049,9 @@ EventBus (事件总线)
 - 角色专属 optional 子结构:
   - Tool: ToolData {toolName, toolCallId, toolResult, diff (edit diff 预留), toolFinished}
   - Think: ThinkData {reasoningTokens, isEncrypted}
-  - Tip: TipData {tipLevel: Info/Warning/Error, interrupt (可选) }
+  - Tip: TipData {tipLevel: Info/Warning/Error, running, interrupt (可选), turnStats (可选) }
     - TipInterrupt {interruptId, status (pending / handled / canceled / timeout / invalid), node, handle, resultText}: 中断的等待提示 (不可点击), 后续状态变化只改这一条
+    - TurnStats {modelName, tps, promptTokens, completionTokens, totalTokens, cachedPromptTokens, compactionCount}: 轮次统计提示的结构化数据 (JSON `tip.turn_stats`, 字段 `model` / `tps` / `prompt_tokens` / `completion_tokens` / `total_tokens` / `cached_prompt_tokens` / `compaction_count`); 界面按它特化渲染, 旧对端继续读 `text` 单行摘要
   - 已删除: Role::Interrupt / InterruptData / InterruptStatus (改为待处理中断表 + Tip)
 - 序列化: toJson/fromJson 供 Wire Sync 与写入数据库共用; 对应 role 下保证子结构非空
 

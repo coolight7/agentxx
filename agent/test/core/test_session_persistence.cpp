@@ -1498,6 +1498,15 @@ static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
                             tipMsg.tip->tipLevel,
                             agentxx::agent::ViewMessage::TipLevel::Info
                         );
+                        XX_TEST_EXPECT_TRUE(tipMsg.tip->turnStats.has_value());
+                        if (tipMsg.tip->turnStats) {
+                            const auto& stats = *tipMsg.tip->turnStats;
+                            XX_TEST_EXPECT_EQ(stats.modelName, std::string{"test-model-xyz"});
+                            XX_TEST_EXPECT_TRUE(stats.tps > 0.0);
+                            XX_TEST_EXPECT_EQ(stats.promptTokens, int64_t{100});
+                            XX_TEST_EXPECT_EQ(stats.completionTokens, int64_t{50});
+                            XX_TEST_EXPECT_EQ(stats.totalTokens, int64_t{150});
+                        }
                     }
                 }
             }
@@ -1530,6 +1539,16 @@ static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
                             tipMsg.tip->tipLevel,
                             agentxx::agent::ViewMessage::TipLevel::Info
                         );
+                        // 结构化轮次统计随消息 JSON 一起写入数据库并恢复
+                        XX_TEST_EXPECT_TRUE(tipMsg.tip->turnStats.has_value());
+                        if (tipMsg.tip->turnStats) {
+                            const auto& stats = *tipMsg.tip->turnStats;
+                            XX_TEST_EXPECT_EQ(stats.modelName, std::string{"test-model-xyz"});
+                            XX_TEST_EXPECT_EQ(stats.promptTokens, int64_t{100});
+                            XX_TEST_EXPECT_EQ(stats.completionTokens, int64_t{50});
+                            XX_TEST_EXPECT_EQ(stats.totalTokens, int64_t{150});
+                            XX_TEST_EXPECT_EQ(stats.compactionCount, uint32_t{0});
+                        }
                     }
                 }
             }

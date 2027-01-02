@@ -117,6 +117,11 @@ asio::awaitable<TestResult> test_usage_ledger() {
             XX_TEST_EXPECT_EQ(usage.promptTokens, int64_t{137});
             XX_TEST_EXPECT_EQ(usage.completionTokens, int64_t{29});
             XX_TEST_EXPECT_EQ(usage.totalTokens, int64_t{166});
+            // 本轮用量: 首次轮次与累计用量一致
+            const auto& turnUsage = sess->contextStats->turnUsage;
+            XX_TEST_EXPECT_EQ(turnUsage.promptTokens, int64_t{137});
+            XX_TEST_EXPECT_EQ(turnUsage.completionTokens, int64_t{29});
+            XX_TEST_EXPECT_EQ(turnUsage.totalTokens, int64_t{166});
         }
 
         // ---- 会话重新加载: 累计用量由用量记录恢复 (跨进程重启后继续累计) ----
@@ -129,6 +134,38 @@ asio::awaitable<TestResult> test_usage_ledger() {
             XX_TEST_EXPECT_EQ(usage.completionTokens, int64_t{29});
             XX_TEST_EXPECT_EQ(usage.totalTokens, int64_t{166});
         }
+    }
+
+    // ---- 本轮用量: 每轮从零开始累计, 不沿用上一轮 ----
+    {
+        g_da_sim_prompt_tokens     = 200;
+        g_da_sim_completion_tokens = 40;
+        auto r1 = co_await agent.runTurnAsync("ledger_turn", "turn one", nullptr);
+        XX_TEST_EXPECT_FALSE(r1.hasError);
+        auto sess = agent.agentContext->sessions->get("ledger_turn");
+        XX_TEST_EXPECT_TRUE(sess != nullptr);
+        if (sess && sess->contextStats) {
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnUsage.promptTokens, int64_t{200});
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnUsage.completionTokens, int64_t{40});
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnUsage.totalTokens, int64_t{240});
+            XX_TEST_EXPECT_EQ(sess->contextStats->usage.totalTokens, int64_t{240});
+        }
+
+        g_da_sim_prompt_tokens     = 50;
+        g_da_sim_completion_tokens = 10;
+        auto r2 = co_await agent.runTurnAsync("ledger_turn", "turn two", nullptr);
+        XX_TEST_EXPECT_FALSE(r2.hasError);
+        if (sess && sess->contextStats) {
+            // 第二轮的本轮用量只含本轮 (已清零), 累计用量继续累加
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnUsage.promptTokens, int64_t{50});
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnUsage.completionTokens, int64_t{10});
+            XX_TEST_EXPECT_EQ(sess->contextStats->turnUsage.totalTokens, int64_t{60});
+            XX_TEST_EXPECT_EQ(sess->contextStats->usage.promptTokens, int64_t{250});
+            XX_TEST_EXPECT_EQ(sess->contextStats->usage.completionTokens, int64_t{50});
+            XX_TEST_EXPECT_EQ(sess->contextStats->usage.totalTokens, int64_t{300});
+        }
+        g_da_sim_prompt_tokens     = 137;
+        g_da_sim_completion_tokens = 29;
     }
 
     // ---- 失败轮次: API 持续失败也要留痕 (失败原因进用量记录) ----

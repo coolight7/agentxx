@@ -141,6 +141,14 @@ struct ContextStats {
     /// 本会话已消耗的 token 累计量
     SessionUsageTotals usage;
 
+    /// 本轮已消耗的 token 用量 (轮开始清零; 累加规则与 usage 相同)
+    /// - 轮末写入轮次统计提示 (ViewMessage::TurnStats)
+    /// - 子代理把用量记到父会话时也累加到父会话的本轮用量
+    SessionUsageTotals turnUsage;
+
+    /// 本轮触发的上下文压缩次数 (轮开始清零)
+    uint32_t turnCompactionCount{0};
+
     /// 会话标题 (空 = 未命名/尚未写入)
     /// - 来源是会话库的 `meta.title`: 首条用户消息的预览 (自动) 或用户改名
     /// - 随上下文统计一并发给界面 (WireContextStats::sessionTitle), 界面的信息

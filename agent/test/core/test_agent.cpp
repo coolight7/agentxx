@@ -1259,7 +1259,8 @@ asio::awaitable<void> test_agent_turn_system_message() {
     auto session = agent.agentContext->sessions->get("sysmsg_test");
     XX_TEST_EXPECT_TRUE(session != nullptr);
 
-    // viewMessages 应包含 Tip 轮次统计消息 (模型名 · t/s · 时长 · 时间)
+    // viewMessages 应包含 Tip 轮次统计消息: 结构化字段存模型名/速度/本轮用量/压缩次数,
+    // text 保留旧单行摘要 (模型名 · t/s · 时长 · 时间) 供老对端显示
     bool        foundStat = false;
     std::string statMsgId;
     for (const auto& vm : session->viewWindow()) {
@@ -1270,6 +1271,25 @@ asio::awaitable<void> test_agent_turn_system_message() {
             XX_TEST_EXPECT_TRUE(vm.text.find("t/s") != std::string::npos);
             XX_TEST_EXPECT_TRUE(vm.text.find("·") != std::string::npos);
             XX_TEST_EXPECT_TRUE(vm.durationMs > 0);
+            XX_TEST_EXPECT_TRUE(vm.tip.has_value() && vm.tip->turnStats.has_value());
+            if (vm.tip && vm.tip->turnStats) {
+                const auto& stats = *vm.tip->turnStats;
+                XX_TEST_EXPECT_EQ(stats.modelName, std::string{"test-sim"});
+                XX_TEST_EXPECT_TRUE(stats.tps > 0.0);
+                XX_TEST_EXPECT_EQ(stats.promptTokens, int64_t{100});
+                XX_TEST_EXPECT_EQ(stats.completionTokens, int64_t{50});
+                XX_TEST_EXPECT_EQ(stats.totalTokens, int64_t{150});
+                XX_TEST_EXPECT_EQ(stats.cachedPromptTokens, int64_t{0});
+                XX_TEST_EXPECT_EQ(stats.compactionCount, uint32_t{0});
+                XX_TEST_EXPECT_EQ(
+                    vm.text,
+                    agentxx::agent::viewMessageTurnStatsSummary(
+                        stats,
+                        vm.startTimeMs,
+                        vm.durationMs
+                    )
+                );
+            }
         }
     }
     XX_TEST_EXPECT_TRUE(foundStat);

@@ -837,6 +837,12 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
 - 头部形态与 Think/System 一致: 角色标签 + 可折叠标记, 折叠态其后接 `· ` 与单行预览,
   展开态下一行显示正文; 级别文本只对 Warning/Error 附加 (`[提示] 警告` / `[提示] 错误`),
   Info 不附加 (i18n 键 `msg.tipPrefix`, 旧格式里的 `#` 分隔符已去掉)
+- 轮次统计提示带结构化数据 (`TipData::turnStats`: 模型名、平均速度、本轮 token 用量、
+  上下文压缩次数): 折叠态预览由 [viewMessageTurnStatsSummary](/agent/lib/include/agentxx/agent/conversation_types.h)
+  按数据拼成 `模型 · 154.1t/s · 1m23s · 03:41:44` (与旧文本一致); 展开态不读 `text`,
+  改成多行纯文本 (`renderPlainText`, 每项一行): 模型、速度、耗时、时间、总量、缓存、输入、
+  输出、缓存命中率、上下文压缩次数 (i18n 键 `msg.turn*`)。高度估算对应地用 `estimateLines`。
+  没有 `turnStats` 的旧提示消息仍走下面的普通分支
 - 展开态正文按 **markdown** 渲染 (与 Assistant/Think 同一套 `renderMarkdown`: cmark-gfm 解析 +
   DomBuilder, DomBuilder 由 `mdBuilders` 持有到该块销毁): 压缩提示的 `[Result]` 段就是摘要
   原文, 里面是 `## Goal` 这类标题与列表, 按纯文本画会露出 `##` / `**` 标记
@@ -859,8 +865,9 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
   已超时 / 已失效), **不可点击、不可折叠**; 状态变化由服务端 update_message 覆盖同一条行
 - 从会话库读回的展示历史一律清掉该标记 (`SessionStore` 的 `clearRunningTipFlag`):
   进程在工作结束前退出时库里留下的是带标记的副本, 重启后没有对应工作在跑, 不该一直转
-- 相关测试: `agentxx_test tui_scroll` 的场景 9 / 9b / 9c / 9d (前缀与级别文本、不再带 `#`、
-  运行中点阵推进、结束后回到静态标记、展开态正文按 markdown 渲染)
+- 相关测试: `agentxx_test tui_scroll` 的场景 9 / 9b / 9c / 9d / 9e (前缀与级别文本、
+  不再带 `#`、运行中点阵推进、结束后回到静态标记、展开态正文按 markdown 渲染、
+  轮次统计折叠单行摘要与展开多行的 token / 压缩次数)
 
 ### 2.17 事件输入的展示角色 (`Role::Event`)
 
