@@ -487,26 +487,38 @@ void test_tui_state_message_queue_sync() {
     update.items.push_back(it1);
     update.items.push_back(it2);
 
+    // 模拟收到 WireMessageQueueUpdate: 队列镜像与展示列表一起由服务端快照重建
+    // (先手动展开一条, 快照替换后展开态应按条目 id 保留)
+    sharedState.mutate([](TUIRenderState& st) {
+        TUIPendingInput pi;
+        pi.id       = "q-1";
+        pi.text     = "old";
+        pi.expanded = true;
+        st.pendingInputs.push_back(std::move(pi));
+    });
     sharedState.mutate([&](TUIRenderState& st) {
-        st.pendingInputs.clear();
-        for (const auto& item : update.items) {
-            TUIPendingInput pi;
-            pi.id          = item.id;
-            pi.text        = item.text;
-            pi.model       = item.model;
-            pi.createdAtMs = item.createdAtMs;
-            st.pendingInputs.push_back(std::move(pi));
-        }
+        st.applyQueueSnapshot(update.items, "running");
     });
 
     auto snap = sharedState.readSnapshot();
+    XX_TEST_EXPECT_EQ(snap->queue.state(), std::string{"running"});
     XX_TEST_EXPECT_EQ(snap->pendingInputs.size(), size_t{2});
     if (snap->pendingInputs.size() == 2) {
         XX_TEST_EXPECT_EQ(snap->pendingInputs[0].id, std::string("q-1"));
         XX_TEST_EXPECT_EQ(snap->pendingInputs[0].text, std::string("msg 1"));
+        XX_TEST_EXPECT_TRUE(snap->pendingInputs[0].expanded); ///< 展开态按 id 保留
         XX_TEST_EXPECT_EQ(snap->pendingInputs[1].id, std::string("q-2"));
         XX_TEST_EXPECT_EQ(snap->pendingInputs[1].text, std::string("msg 2"));
+        XX_TEST_EXPECT_FALSE(snap->pendingInputs[1].expanded);
     }
+
+    // 只改队列状态 (空条目) 也要更新镜像状态 (不能被"两边都空"的提前返回跳过)
+    sharedState.mutate([](TUIRenderState& st) {
+        st.applyQueueSnapshot({}, "paused");
+    });
+    snap = sharedState.readSnapshot();
+    XX_TEST_EXPECT_TRUE(snap->pendingInputs.empty());
+    XX_TEST_EXPECT_TRUE(snap->queue.paused());
 }
 
 // ---------------------------------------------------------------------------

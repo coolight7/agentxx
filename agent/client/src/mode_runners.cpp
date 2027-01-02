@@ -623,7 +623,7 @@ static asio::awaitable<void> runRemoteTuiAsync(
     co_await pluginMgr->loadConfiguredClientPlugins(plugins);
 
     // TUI 立即启动: 初始 connState=Connecting, banner 显示"server-io 正在
-    // 启动中", 用户输入进入待发送队列 (不发送); 连接成败均不阻塞 TUI 界面
+    // 启动中", 此时发送输入会提示未就绪; 连接成败均不阻塞 TUI 界面
 
     // 连接流程 (失败可重试, 不退出 TUI):
     // - 每次尝试创建全新 transport (失败后的 transport 已 stopped/半初始化,

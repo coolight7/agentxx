@@ -302,6 +302,50 @@ struct TUIRenderState : TUISyncKeptState {
     /// 是否有未返回的会话列表分页请求 (预取去重, 防止滚动事件高频重复请求)
     bool sessionListLoadingMore = false;
 
+    /// 应用服务端下发的队列快照 (服务端是唯一权威，客户端不改本地队列数据)
+    /// - `queue` 镜像整份替换 (条目顺序与队列状态以服务端为准)
+    /// - `pendingInputs` 展示列表由镜像重建，界面展开态按条目 id (空则按正文) 保留
+    ///
+    /// - `args`:
+    ///     - [items] 服务端 `WireMessageQueueUpdate.items` 或 `WireSyncPayload.messageQueue`
+    ///     - [queueState] 队列状态文本 (`idle` / `running` / `paused` / `draining`; 空按 idle)
+    void applyQueueSnapshot(
+        const std::vector<agentxx::agent::MessageQueueItem>& items,
+        std::string_view                                     queueState
+    ) {
+        // 正在查看的条目不能被快照折回: 按 id (空则正文) 记下展开态
+        std::map<std::string, bool> expanded;
+        for (const auto& pi : pendingInputs) {
+            expanded[pi.id.empty() ? pi.text : pi.id] = pi.expanded;
+        }
+        std::vector<MessageQueueMirror::Entry> entries;
+        entries.reserve(items.size());
+        for (const auto& item : items) {
+            entries.push_back(MessageQueueMirror::Entry{
+                item.id,
+                item.text,
+                item.model,
+                item.attachments,
+                item.createdAtMs,
+            });
+        }
+        queue.applySnapshot(entries, queueState);
+        pendingInputs.clear();
+        for (const auto& entry : queue.entries()) {
+            TUIPendingInput pi;
+            pi.id          = entry.id;
+            pi.text        = entry.text;
+            pi.model       = entry.model;
+            pi.attachments = entry.attachments;
+            pi.createdAtMs = entry.createdAtMs;
+            const auto key = pi.id.empty() ? pi.text : pi.id;
+            if (auto it = expanded.find(key); it != expanded.end()) {
+                pi.expanded = it->second;
+            }
+            pendingInputs.push_back(std::move(pi));
+        }
+    }
+
     /// 获取当前活动模型的能力描述
     agentxx::agent::ModelCapabilityInfo currentModelCapability() const {
         std::string active = !pendingModel.empty() ? pendingModel : cachedModelName;

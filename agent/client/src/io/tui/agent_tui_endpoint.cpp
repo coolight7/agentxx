@@ -19,10 +19,9 @@ void TUIClientAgentIO::sendPluginUserInput(std::string text) {
     if (text.empty()) {
         return;
     }
-    // 与用户输入同排队语义 (见 start() 中 inputCfg.onSend 的分支逻辑):
+    // 与用户输入同一路径: 只把输入发给服务端, 是否排队与队列内容由服务端决定
+    // 并推送 (客户端不自己往队列里插入)
     // - 未连接 (Connecting/Failed): 丢弃并记日志
-    // - 流式中: 进待发送队列 (轮次结束后分发)
-    // - 空闲: 立即发送
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
@@ -80,8 +79,8 @@ void TUIClientAgentIO::notifyUserInputSent(const std::string& sessionId, const s
 //
 // 覆盖场景:
 // - 本地一体模式: TUI 启动后 agent 线程仍在 init() (MCP 连接等可能耗时数秒),
-//   期间 connState=Connecting, banner 显示"启动中", 用户输入进入待发送队列;
-//   LocalHostRuntime 会话驱动循环启动前经 onServerReady() 置 Connected 并刷新队列
+//   期间 connState=Connecting, banner 显示"启动中", 输入暂不允许发送 (提示未就绪);
+//   LocalHostRuntime 会话驱动循环启动前经 onServerReady() 置 Connected
 // - 远程模式: WS 连接握手期间 connState=Connecting; 连接失败置 Failed,
 //   banner 显示失败 + [重试] 按钮, 用户点击后 requestRetry() 唤醒连接协程重试
 // ---------------------------------------------------------------------------
@@ -331,6 +330,8 @@ void TUIClientAgentIO::sendUserInputLocked(
     // 待应用模型选择: 取走后随本条消息携带给 server-io (WireUserInput.model),
     // BaseAgent 执行新一轮会话时自动切换; 清空使模型选择仅对"选择之后发送的
     // 下一条消息"生效
+    // 队列由服务端维护: 这里只把输入发给服务端, 入队与队列内容由服务端推送
+    // (发送时不往本地队列里插入内容)
     std::string pendingModel = std::move(st.pendingModel);
     st.pendingModel.clear();
     if (transport_) {
@@ -354,43 +355,8 @@ void TUIClientAgentIO::onMessageQueueUpdate(const agentxx::agent::WireMessageQue
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
-        if (st.pendingInputs.empty() && update.items.empty()) {
-            return;
-        }
-        // 界面展开态按"条目 id(空则文本)"保留: 队列快照整体替换时不能让用户
-        // 正在查看的条目被折回
-        std::map<std::string, bool> expandedMap;
-        for (const auto& pi : st.pendingInputs) {
-            auto key         = pi.id.empty() ? pi.text : pi.id;
-            expandedMap[key] = pi.expanded;
-        }
-        // 服务端队列是唯一权威: 先应用快照 (含队列状态), 展示列表由镜像派生
-        std::vector<agentxx::client::MessageQueueMirror::Entry> entries;
-        entries.reserve(update.items.size());
-        for (const auto& item : update.items) {
-            entries.push_back(agentxx::client::MessageQueueMirror::Entry{
-                item.id,
-                item.text,
-                item.model,
-                item.attachments,
-                item.createdAtMs,
-            });
-        }
-        st.queue.applySnapshot(entries, update.state);
-        st.pendingInputs.clear();
-        for (const auto& entry : st.queue.entries()) {
-            TUIPendingInput pi;
-            pi.id          = entry.id;
-            pi.text        = entry.text;
-            pi.model       = entry.model;
-            pi.attachments = entry.attachments;
-            pi.createdAtMs = entry.createdAtMs;
-            auto key       = pi.id.empty() ? pi.text : pi.id;
-            if (expandedMap.count(key)) {
-                pi.expanded = expandedMap[key];
-            }
-            st.pendingInputs.push_back(std::move(pi));
-        }
+        // 服务端队列是唯一权威: 整份替换镜像与展示列表 (只有状态变化时也要更新)
+        st.applyQueueSnapshot(update.items, update.state);
     }
     postRedraw();
 }
@@ -818,18 +784,16 @@ void TUIClientAgentIO::onSessionRenameResult(
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
         if (ok) {
-            // 就地更新标题: 列表项与状态栏随下一帧刷新 (无需重新请求列表)
+            // 会话列表项的标题按应答就地更新 (列表数据来自本次请求, 不随推送变化;
+            // 无需重新请求列表)
             for (auto& s : st.sessionList) {
                 if (s.sessionId == sessionId) {
                     s.title = title;
                     break;
                 }
             }
-            // 改的是当前会话: 信息侧边栏顶部的标题同步更新
-            // (服务端也会回推一次标题, 这里让界面先跟随)
-            if (sessionId == currentSessionId()) {
-                st.sessionTitle = title;
-            }
+            // 当前会话的标题由服务端 session_title 推送更新 (服务端是唯一来源,
+            // 其他客户端改名时本端也走同一条推送)
         }
     }
     if (!ok) {
@@ -975,7 +939,8 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
     // 连接不再绑定会话: 本端只关注一个会话, 其他会话的同步在 onPeerMessage
     // 已经按会话 id 丢弃; 这里不再有"跟随服务端切换会话"
     // 增量补拉: 服务端只回补"客户端已持有序号之后"的消息,
-    // 按 msg.id 去重后追加到本地历史尾部, 不重置本地窗口 (也不清空待输入等状态)
+    // 按 msg.id 去重后追加到本地历史尾部, 不重置本地窗口
+    // (队列镜像仍按这条消息里的队列快照更新)
     if (payload.incremental) {
         onIncrementalSync(payload);
         return;
@@ -993,17 +958,8 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
                 = static_cast<const TUISyncKeptState&>(*prev);
             st->isStreaming = false;
 
-            // 消息队列同步 (服务端排队消息镜像)
-            st->pendingInputs.clear();
-            for (const auto& item : payload.messageQueue) {
-                TUIPendingInput pi;
-                pi.id          = item.id;
-                pi.text        = item.text;
-                pi.model       = item.model;
-                pi.attachments = item.attachments;
-                pi.createdAtMs = item.createdAtMs;
-                st->pendingInputs.push_back(std::move(pi));
-            }
+            // 消息队列同步 (服务端排队消息: 镜像与展示列表一起按快照重建)
+            st->applyQueueSnapshot(payload.messageQueue, payload.queueState);
 
             // 展示历史: 整体替换为服务端快照 (提示行与中断提示行也在快照里),
             // 中途接入时 payload.streaming 写入尾部流式项
@@ -1023,21 +979,6 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
             st->history.observeTailSeq(payload.lastViewSeq);
             if (st->replica.hasStream()) {
                 st->isStreaming = true;
-            }
-            // 队列镜像同步 (服务端排队消息镜像; 队列状态随快照到达)
-            {
-                std::vector<agentxx::client::MessageQueueMirror::Entry> entries;
-                entries.reserve(payload.messageQueue.size());
-                for (const auto& item : payload.messageQueue) {
-                    entries.push_back(agentxx::client::MessageQueueMirror::Entry{
-                        item.id,
-                        item.text,
-                        item.model,
-                        item.attachments,
-                        item.createdAtMs,
-                    });
-                }
-                st->queue.applySnapshot(entries, payload.queueState);
             }
             // 直接替换 (旧快照由 UI 线程持有, 自然释放)
             cur = std::move(*st);
@@ -1068,6 +1009,8 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
 /// - 按 msg.id 去重 (既有历史里已存在则跳过): 断线期间经 delta 已收到的消息
 ///   不会重复插入
 /// - 历史窗口起点保持不变 (只追加), 总数按服务端给出的值更新
+/// - 队列镜像与展示列表按消息里的 `messageQueue` / `queueState` 更新 (断线期间
+///   其他客户端改过队列也能跟上)
 /// - 若本地历史为空 (如首次接入即拿到增量, 不应发生), 退化为整体替换语义,
 ///   由调用方按普通 Sync 处理
 
@@ -1078,6 +1021,8 @@ void TUIClientAgentIO::onIncrementalSync(const agentxx::agent::WireSyncPayload& 
         auto&                       st = sharedState_.mutableState();
         if (!st.replica.rows().empty()) {
             const size_t messagesBefore = st.replica.rows().size();
+            // 队列快照顺带更新 (展示列表展开态保留)
+            st.applyQueueSnapshot(payload.messageQueue, payload.queueState);
             // 按 msg.id 去重后追加 (断线期间经 delta 已收到的行不会重复)
             st.replica.appendIncremental(payload);
             // 用户消息按正文长短定初始折叠状态 (新追加的行)

@@ -18,17 +18,6 @@ void MessageQueueMirror::applySnapshot(
     state_ = queueState.empty() ? std::string{"idle"} : std::string{queueState};
 }
 
-bool MessageQueueMirror::removeEntry(const std::string_view id) {
-    const auto it = std::find_if(entries_.begin(), entries_.end(), [id](const Entry& e) {
-        return e.id == id;
-    });
-    if (it == entries_.end()) {
-        return false;
-    }
-    entries_.erase(it);
-    return true;
-}
-
 void MessageQueueMirror::clear() {
     entries_.clear();
     state_ = "idle";

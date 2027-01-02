@@ -621,6 +621,47 @@ TestResult testTuiSurface() {
         checkNoFrameGlyphs(r, __LINE__);
         XX_TEST_EXPECT_TRUE(r.text.find("待发送消息队列") != std::string::npos);
         XX_TEST_EXPECT_TRUE(r.text.find("排队中的消息") != std::string::npos);
+
+        // 删除/清空只发请求 (回调), 不直接改本地队列: 内容等服务端推送快照更新
+        bool        clearCalled = false;
+        std::string deletedId;
+        comp->onClear([&] {
+            clearCalled = true;
+        });
+        comp->onDeleteItem([&](std::string id) {
+            deletedId = std::move(id);
+        });
+        auto clickChar = [&](const ProbeResult& pr, const std::string& ch) -> bool {
+            for (int y = 0; y < SurfaceFixture::kScreenH; ++y) {
+                for (int x = 0; x < SurfaceFixture::kScreenW; ++x) {
+                    if (pr.screen.CellAt(x, y).character != ch) {
+                        continue;
+                    }
+                    ftxui::Mouse m;
+                    m.button = ftxui::Mouse::Left;
+                    m.motion = ftxui::Mouse::Released;
+                    m.x      = x;
+                    m.y      = y;
+                    return comp->OnEvent(ftxui::Event::Mouse("", m));
+                }
+            }
+            return false;
+        };
+
+        XX_TEST_EXPECT_TRUE(clickChar(r, "✕"));
+        XX_TEST_EXPECT_EQ(deletedId, std::string{"p1"});
+        XX_TEST_EXPECT_EQ(
+            fx.sharedState.readSnapshot()->pendingInputs.size(),
+            size_t{1}
+        );
+
+        auto r2 = fx.probe(comp);
+        XX_TEST_EXPECT_TRUE(clickChar(r2, "清"));
+        XX_TEST_EXPECT_TRUE(clearCalled);
+        XX_TEST_EXPECT_EQ(
+            fx.sharedState.readSnapshot()->pendingInputs.size(),
+            size_t{1}
+        );
     }
 
     // ---- 上下文弹窗 (LLM Context) ----

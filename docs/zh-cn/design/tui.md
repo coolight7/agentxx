@@ -693,7 +693,7 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 |------|------|------|
 | `HistoryWindow` | [model/history_window.h](/agent/client/include/agentxx-client/io/tui/model/history_window.h) | 展示历史的已加载区间 `[windowStart, +loadedCount)`, "上方是否还有更早历史", 分页请求的去重与进行中标记; 页响应判定 (接受 / 空页 / 迟到会话 / 不连续页); 断线增量补拉的尾部**序号连续性** (首个/连续/断号/重复); 本地清理头部消息后的窗口记账 (`noteTrimmedHead`) |
 | 本地上限判定 | [model/message_window.h](/agent/client/include/agentxx-client/io/tui/model/message_window.h) | `kLocalMessageLimit` (视口在末尾时保留的展示消息条数, 默认 100)、`kLocalMessageViewportMargin` (视口上方额外保留的条数, 3) 与纯函数 `planLocalMessageTrim` (保留窗口 = max(末尾上限, 视口及其上方几条), 返回可清理的头部条数) |
-| `MessageQueueMirror` | [model/queue_mirror.h](/agent/client/include/agentxx-client/io/tui/model/queue_mirror.h) | 服务端排队输入的镜像 (整体快照 = 唯一权威), 按 id 删除/查找, 队列状态 (idle/running/paused/draining, 未知文本按 idle), **投递应答记账** (同一 requestId 只记一次, 容量上限按最旧淘汰) |
+| `MessageQueueMirror` | [model/queue_mirror.h](/agent/client/include/agentxx-client/io/tui/model/queue_mirror.h) | 服务端排队输入的镜像 (整体快照 = 唯一权威, 客户端不自己增删条目), 按 id 查找, 队列状态 (idle/running/paused/draining, 未知文本按 idle), **投递应答记账** (同一 requestId 只记一次, 容量上限按最旧淘汰) |
 
 它们都是**可拷贝的值类型**, 随渲染快照 (`TUIRenderState`) 一起复制, 因此 UI 线程读到的
 是本帧一致的一份状态; 端点只负责"发请求 / 渲染 / 提示"。
@@ -704,7 +704,10 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 - 本地条数上限: 见 §3.5 (只限条数不限字节; 末尾追加消息与增量补拉后判定, 头部插入
   (历史分页) 不触发清理; 分页请求进行中推迟清理, 请求结束后补做)。
 - 队列镜像: 快照应用时保留**界面展开态** (按条目 id/文本为键), 队列整体刷新不会把用户
-  正展开的条目折回; 投递应答的重复/迟到不会重复提示用户。
+  正展开的条目折回; 投递应答的重复/迟到不会重复提示用户。队列的展示列表
+  (`TUIRenderState::pendingInputs`) 由 `applyQueueSnapshot` 从镜像重建, `queue_update`、
+  `sync` 与增量补拉都走这一个入口; 弹窗的删除/清空只发请求, 本地列表等服务端推送更新,
+  发送消息也不往本地队列插入内容 (多客户端看到同一份队列)。
 - 边界纪律: 模型层不得包含 FTXUI/组件/端点头 (`boundaries` 测试模块有专门规则, 目录为空
   也判失败), 需要镜像的协议结构直接依赖 `agentxx/agent/io/*` 的数据定义。
 

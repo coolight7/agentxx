@@ -834,8 +834,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   - 模型选择器 (运行时切换)
   - 右侧边栏 (日志窗口 / 信息面板 / Planning 展示)
   - 待发送消息队列 (执行中排队，轮次结束自动派发; 队列由服务端按会话维护并经
-    MessageQueueUpdate 同步展示, 支持删除单条 / 清空队列 / 打断当前轮次立即执行首条
-    —— insert 按钮, 经 WireRemoveQueueItem/WireClearMessageQueue/WireInterruptAndRunNext)
+    MessageQueueUpdate 推送, 客户端只展示服务端推送的队列, 发送消息时不往本地队列插入内容,
+    删除/清空也等服务端推送更新, 多客户端看到同一份队列; 支持删除单条 / 清空队列 /
+    打断当前轮次立即执行首条 —— insert 按钮, 经 WireRemoveQueueItem/WireClearMessageQueue/WireInterruptAndRunNext)
   - 模型选择待应用机制: 模型选择弹窗确认后不即时切换, 而是随下一条发送的用户消息
     (WireUserInput.model) 携带, agent 执行新一轮时自动应用 (远程 --model 参数同路径);
     立即切换仍可经 WireSelectModel
@@ -959,7 +960,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     并右移历史窗口起点, 上滚可再按页拉回); 前插与整体同步不触发, 见
     [tui.md](tui.md) §3.5
   - 启动连接状态 (banner 提示): TUI 启动后消息列表 banner 按连接状态显示 ——
-    启动中 (Connecting, 输入进入待发送队列, 连接完成后自动发送) /
+    启动中 (Connecting, 输入暂不允许发送, 提示未就绪) /
     连接失败 (Failed, 显示"连接失败 + [重试]"可点击按钮重新连接) / 已连接 (正常输入);
     本地模式由 `LocalHostRuntime` 启动到就绪时回调 `onServerReady` 置就绪,
     远程模式由 mode_runners 连接协程驱动 (ConnState 存于 TUIRenderState::connState)

@@ -290,9 +290,8 @@ void testQueueMirror() {
     }
     XX_TEST_EXPECT_TRUE(q.find("nope") == nullptr);
 
-    // 删除一条 (本地乐观更新)
-    XX_TEST_EXPECT_TRUE(q.removeEntry("q-2"));
-    XX_TEST_EXPECT_FALSE(q.removeEntry("q-2")); ///< 再删返回 false
+    // 删除一条不再提供本地接口: 队列只按服务端快照更新 (快照整体替换)
+    q.applySnapshot({makeEntry("q-1", "first", 1000)}, "running");
     XX_TEST_EXPECT_EQ(q.size(), size_t{1});
     XX_TEST_EXPECT_TRUE(q.find("q-2") == nullptr);
 
