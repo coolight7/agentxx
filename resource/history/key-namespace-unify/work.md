@@ -6,7 +6,7 @@
 - [x] 3.2 提示词附加段键 `agentxx.*` / `plugin.*`
 - [x] 3.3 `core:` 归属改成 `agentxx.*`
 - [x] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
-- [ ] 3.5 MCP 命名空间加 `agentxx.` 前缀
+- [x] 3.5 MCP 命名空间加 `agentxx.` 前缀（提交 `e904b4d2`）
 - [ ] 3.6 内置 id 改 snake_case
 - [ ] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`
 - [ ] 3.8 放松插件 id 归属检查
@@ -127,11 +127,44 @@
 `wire_roundtrip`(380)、`wire_schema`(1080)、`plugin_sdk`(166)、`client_plugins`(1437)、
 `plugins`(764) 全过。
 
+## 3.5 MCP 命名空间加 `agentxx.` 前缀（已完成）
+
+改了这些位置：
+
+- `config_fragments.h` / `config_fragments.cpp`：新增 `normalizeMcpNamespace(raw, err)`：
+  已带 `agentxx.` 原样返回，其余补前缀；空名字、只写 `agentxx.`、落在 `agentxx.protect.*`
+  的返回空串并写 `err`。`parseMcpServerEntry()` 结尾规范化 `ns`，失败记 `XX_LOGW` 返回 false
+- 所有命名空间的入口都先规范化：
+  - `config_map.cpp` `readAgentMcpServers()`：JSON 对象分支（FFI）与 yaml 列表分支都规范化，
+    失败的记警告跳过，规范化后再查重
+  - `plugin_manager_runtime_config.cpp` `applyMcpServers()`：键规范化后写入 `mcpServerUrls`
+  - `resource_applier.cpp` `addMcpServer()` / `removeMcpServer()`：入口规范化，冲突提示、
+    `toolNamespace`、`appendComponentInfo.mcpTools` 与所有权记录都用全名
+  - `plugin_mount_resources.cpp` `registerMcpServer()` / `unregisterMcpServer()`：日志里的名字用全名
+- 测试：`test_config_map.cpp` 改查 `agentxx.web` / `agentxx.local`，新增规范化与保留段跳过的用例；
+  `test_config_keys.cpp` 的 `mcpProbe` 参数与 `mcp.list[].namespace` 探针改 `agentxx.tools`，
+  类型说明写清自动补前缀；`test_config_loader.cpp` 改查 `agentxx.fs` / `agentxx.git` / `agentxx.ok` /
+  `agentxx.ns1` / `agentxx.ns2`；`test_plugin_resources.cpp` 主配置里的 `yaml_ns` / `yaml_ns2`
+  与快照断言改全名
+- 文档：`docs/zh-cn/design/index.md` 与 `docs/en/design/index.md` 配置样例改 `agentxx.my_mcp` 并注明规则；
+  `docs/zh-cn/design/plugins.md` §10 加 MCP 命名空间一条、§21.5 加一条；`agentxx-config.yaml` 注释
+- 生成物：`AGENTXX_UPDATE_CONFIG_KEYS=1` 重跑 `config_keys`，`config-keys.json` 与
+  `docs/zh-cn/design/config-keys.md` 的 `mcp.list[].namespace` 说明更新
+
+验证：`windows_debug_build.bat --quick` 通过；`config_map`(119)、`config_loader`(471)、
+`plugin_resources`(121)、`config_keys`(208)、`boundaries`(26)、`plugin_sdk`(166)、
+`assembly_snapshot`(38)、`config_validation`(54)、`agent_host`(412)、`plugins`(764) 全过。
+
+注意：`plugins` 模块第一次与 `agent_host` 连着跑时第 38 段并发用例超时（`completed` 只到 1/1000），
+单独重跑 764 项全过，属偶发时序。
+
 ## 遗留事项
 
 - 已确认（2027-01-02）：
   - `agentxx.ui` 改名 `agentxx.client.ui_content`
   - MCP 命名空间前缀写成 `agentxx.<名字>`
   - 提示词附加段键的前缀检查按拒绝处理
+- MCP 命名空间带点会进工具名（`agentxx.my_mcp_<tool>`）：OpenAI 一类接口对工具名字符集有
+  要求时可能被上游拒；目前主程序不对工具名做字符替换，如遇到再加
 - `test_prompt_stability.cpp` 里的 `later` / `legacy-key` 是 JSON 往返用例（直写 `setAppendSection`
   与 `mergeFromJson`，不走插件入口），没有改
