@@ -472,8 +472,8 @@ public:
     /// 处理服务端握手确认 (记录服务端 deviceId 与 workDir)
     void onHelloAck(const agentxx::agent::WireHelloAck& ack);
 
-    /// 代发用户消息 (client io 线程; 与用户输入同排队语义: 未连接/流式中
-    /// 进 pendingInputs, 连接后按轮次分发; 发送后通知事件接收器)
+    /// 代发用户消息 (client io 线程; 与用户输入同一路径: 只把输入发给服务端,
+    /// 是否排队与队列内容由服务端推送; 发送后通知事件接收器)
     void sendPluginUserInput(std::string text);
 
     /// 跨端插件数据上行 (client io 线程): WirePluginDataUp → agent 侧插件
@@ -496,8 +496,7 @@ public:
     /// (TUIRenderState::connState)
     void setConnState(ConnState state);
 
-    /// ClientAgentIOBase::onServerReady 覆写: 置 Connected 并刷新待发送队列
-    /// (连接建立后由 mode_runners 调用)
+    /// ClientAgentIOBase::onServerReady 覆写: 置 Connected (连接建立后由 mode_runners 调用)
     void onServerReady() override;
 
     /// ClientAgentIOBase::onServerProgress 覆写: 更新 banner 当前启动步骤

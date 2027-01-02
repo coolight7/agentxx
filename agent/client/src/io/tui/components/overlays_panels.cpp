@@ -142,30 +142,30 @@ bool PendingInputsOverlay::handleClick(const Mouse& mouse) {
     const auto& info = hit->payload;
 
     if (info.kind == HitInfo::Kind::Clear) {
+        // 只向服务端发清空请求: 队列内容由服务端推送的 queue_update 更新
+        // (多客户端共用同一份队列, 客户端不自己改本地列表)
         if (onClear_) {
             onClear_();
         }
-        ctx_.state->mutate([](TUIRenderState& st) {
-            st.pendingInputs.clear();
-        });
         requestClose();
         return true;
     }
 
     // 条目: 按条目 id 定位 (列表重建后行下标可能变化)
+    if (info.kind == HitInfo::Kind::Delete) {
+        // 删除同样由服务端完成并推送快照
+        if (onDeleteItem_) {
+            onDeleteItem_(info.itemId);
+        }
+        return true;
+    }
+    // 条目本体: 展开/折叠是本地界面状态, 直接切换
     ctx_.state->mutate([&](TUIRenderState& st) {
         for (auto it = st.pendingInputs.begin(); it != st.pendingInputs.end(); ++it) {
             if (it->id != info.itemId) {
                 continue;
             }
-            if (info.kind == HitInfo::Kind::Delete) {
-                if (onDeleteItem_) {
-                    onDeleteItem_(info.itemId);
-                }
-                st.pendingInputs.erase(it);
-            } else {
-                it->expanded = !it->expanded;
-            }
+            it->expanded = !it->expanded;
             return;
         }
     });

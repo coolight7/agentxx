@@ -2827,6 +2827,112 @@ void test_tui_plugin_data_up_message_fields() {
     XX_TEST_EXPECT_TRUE(transport->sentMessages.empty());
 }
 
+/// 待发送消息队列只按服务端推送更新 (客户端不在本地插入/删除)
+/// - queue_update 到达: 队列镜像与展示列表按快照重建, 状态一起更新
+/// - 只有队列状态变化 (条目为空) 的 queue_update 也要更新队列状态
+/// - 增量同步消息里的 messageQueue / queueState 同样应用到本地队列
+void test_tui_queue_pushed_by_server() {
+    asio::io_context ioc;
+    auto             ex = ioc.get_executor();
+
+    auto tui = std::make_shared<TestableTuiClientIO>(ex, "session-1", TUITheme::darkTheme());
+
+    // 1. 服务端推来一条排队输入
+    agentxx::agent::WireMessageQueueUpdate update;
+    update.agentId   = "root";
+    update.sessionId = "session-1";
+    update.state     = "running";
+    update.items.push_back(agentxx::agent::MessageQueueItem{
+        .id          = "q-1",
+        .text        = "queued from client A",
+        .createdAtMs = 1000,
+    });
+    tui->onPeerMessage(agentxx::agent::WireMessage{update});
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_EQ(snap->pendingInputs.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(snap->queue.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(snap->queue.state(), std::string{"running"});
+        if (!snap->pendingInputs.empty()) {
+            XX_TEST_EXPECT_EQ(snap->pendingInputs[0].id, std::string{"q-1"});
+            XX_TEST_EXPECT_EQ(snap->pendingInputs[0].text, std::string{"queued from client A"});
+        }
+    }
+
+    // 2. 另一个客户端清空队列: 空条目 + 新状态的推送照样更新镜像状态
+    agentxx::agent::WireMessageQueueUpdate cleared;
+    cleared.agentId   = "root";
+    cleared.sessionId = "session-1";
+    cleared.state     = "paused";
+    tui->onPeerMessage(agentxx::agent::WireMessage{cleared});
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_TRUE(snap->pendingInputs.empty());
+        XX_TEST_EXPECT_EQ(snap->queue.state(), std::string{"paused"});
+    }
+    // 再推一次空条目 (队列仍为空, 只有状态变化): 不能被提前返回跳过
+    agentxx::agent::WireMessageQueueUpdate idle;
+    idle.agentId   = "root";
+    idle.sessionId = "session-1";
+    idle.state     = "idle";
+    tui->onPeerMessage(agentxx::agent::WireMessage{idle});
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->queue.state(), std::string{"idle"});
+
+    // 3. 增量同步: 断线期间其他客户端加的队列条目随增量快照到达
+    agentxx::agent::WireSyncPayload full;
+    full.agentId       = "root";
+    full.sessionId     = "session-1";
+    full.totalMessages = 1;
+    full.messages.push_back(agentxx::agent::ViewMessage::makeText(
+        agentxx::agent::ViewMessage::Role::User,
+        "history"
+    ));
+    tui->pushSync(full);
+
+    agentxx::agent::WireSyncPayload incremental;
+    incremental.agentId       = "root";
+    incremental.sessionId     = "session-1";
+    incremental.incremental   = true;
+    incremental.totalMessages = 1;
+    incremental.queueState    = "running";
+    incremental.messageQueue.push_back(agentxx::agent::MessageQueueItem{
+        .id          = "q-2",
+        .text        = "from another client",
+        .createdAtMs = 2000,
+    });
+    tui->pushSync(incremental);
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_EQ(snap->pendingInputs.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(snap->queue.state(), std::string{"running"});
+        if (!snap->pendingInputs.empty()) {
+            XX_TEST_EXPECT_EQ(snap->pendingInputs[0].id, std::string{"q-2"});
+            XX_TEST_EXPECT_EQ(snap->pendingInputs[0].text, std::string{"from another client"});
+        }
+    }
+
+    // 4. 发送消息不直接往本地队列插入内容: 只发出 WireUserInput, 本地队列
+    // 保持服务端上次推送的快照 (新条目等服务端 queue_update 推送)
+    auto transport = std::make_shared<MockTestTransport>();
+    tui->setTransport(transport);
+    tui->setConnState(ConnState::Connected);
+    transport->sentMessages.clear();
+    tui->sendPluginUserInput("hello from client");
+    bool sawInput = false;
+    for (const auto& msg : transport->sentMessages) {
+        if (auto* in = std::get_if<agentxx::agent::WireUserInput>(&msg)) {
+            sawInput = true;
+            XX_TEST_EXPECT_EQ(in->text, std::string{"hello from client"});
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawInput);
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_EQ(snap->pendingInputs.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(snap->pendingInputs[0].id, std::string{"q-2"});
+    }
+}
+
 TestResult testTuiSettings() {
     g_tui_settings_passed = 0;
     g_tui_settings_failed = 0;
@@ -2883,6 +2989,7 @@ TestResult testTuiSettings() {
     test_tui_focus_reply_matched_by_reqid();
     test_tui_plugin_data_up_message_fields();
     test_tui_sync_keeps_session_independent_state();
+    test_tui_queue_pushed_by_server();
 
     return TestResult{g_tui_settings_passed, g_tui_settings_failed};
 }
