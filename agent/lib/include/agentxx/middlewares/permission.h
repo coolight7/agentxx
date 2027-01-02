@@ -25,9 +25,11 @@ public:
 ///
 /// - 规则表、权限模式、授权策略与会话隔离边界都在 [PermissionGroupState] 里:
 ///   同一根 agent 下的会话与派生 agent 共用一份, 所以主会话的改动立即对派生
-///   会话生效; 本中间件只保存工具权限声明与注册到总线的服务
+///   会话生效; 本中间件只向总线注册会话隔离订阅
 /// - 判定顺序见 [PermissionGroupState::explainTargetRaw]; 需要询问的场合经会话
 ///   总线问界面, 应答可以"记住本次选择"
+/// - 工具访问路径前自己来查: 只读判定用 [decidePaths], 会弹卡片询问的用
+///   [askPathPermissions]
 class PermissionMiddlewareHandle : public BaseMiddlewareHandle<PermissionMiddlewareState> {
 protected:
 public:
@@ -42,68 +44,7 @@ public:
         return *group_;
     }
 
-    /// 声明工具权限限制 (插件在注册工具后经 PluginManager 调用)
-    /// - 同工具重复声明为覆盖 (插件重新 start 时按新声明生效)
-    /// - 未声明的工具不参与权限判定 (权限检查直接放行), 与仅加载部分插件的
-    ///   场景一致: 工具权限随工具来源 (插件) 走
-    void registerToolPermission(std::string_view toolName, ToolPermissionSpec spec);
-
-    /// 撤销工具权限声明 (工具注销/插件禁用卸载时由 PluginManager 调用)
-    /// `return` 是否存在被撤销的声明
-    bool unregisterToolPermission(std::string_view toolName);
-
-    /// 查询工具权限声明 (未声明返回 nullptr)
-    const ToolPermissionSpec* toolPermission(std::string_view toolName) const;
-
-    /// 按已声明的权限判定工具调用是否允许 (未声明权限的工具直接放行)
-    /// - 工具调用的统一权限入口: 权限检查服务 (service.permission.check) 与
-    ///   直接判定的调用方都走这里
-    asio::awaitable<bool> checkToolPermission(std::string_view toolName, utilxx_base::Json& args);
-
-    /// 同上; [reasonOut] 非空时写入判定理由 (拒绝理由或放行说明);
-    /// [askOut] 非空时写入这次判定有没有询问、结果如何
-    asio::awaitable<bool> checkToolPermission(
-        std::string_view   toolName,
-        utilxx_base::Json& args,
-        std::string*       reasonOut,
-        PermissionAskInfo* askOut = nullptr
-    );
-
-    /// 按声明判定工具调用是否允许 (目标按声明从 args 解析, 依次判定全部目标)
-    /// - 声明无目标或目标参数缺省/为空: 退化为工具级判定 (见 [checkTargetPermission])
-    /// - [reasonOut] 非空时写入拒绝/放行理由 (来自最后参与判定的目标)
-    /// - [askOut] 非空时写入这次判定有没有询问、结果如何
-    /// - 判定通过时把结论记入策略模块（绑定当前策略代次）
-    asio::awaitable<bool> checkToolPermission(
-        std::string_view          toolName,
-        utilxx_base::Json&        args,
-        const ToolPermissionSpec& spec,
-        std::string*              reasonOut = nullptr,
-        PermissionAskInfo*        askOut    = nullptr
-    );
-
-    /// 判定单个目标是否允许 (权限规则统一入口)
-    /// - 依次: 工作区隔离写拒绝 → 配置拒绝路径 → 会话有效授权策略 → 规则表命中
-    ///   (ALLOW/DENY/INTERRUPT) → [noRuleOperator] 决定
-    /// - 需要询问时经会话总线询问 (target 为空表示工具级询问)
-    ///
-    /// - `args`:
-    ///     - [toolName] 被检查的工具名 (询问时下发给外部授权者)
-    ///     - [args]     tool 调用参数 (取 sessionId 定位会话与总线; 原样下发)
-    ///     - [scope]    规则作用域: [FilesystemPermissionREAD] / [FilesystemPermissionWRITE]
-    ///     - [target]   受约束目标 (已规范化的绝对路径或文本, 与规则匹配时一致)
-    ///     - [category] 权限分类文本 (询问卡片显示; 空 = 按作用域生成)
-    ///     - [askOut]   非空时写入这一次有没有询问、结果如何
-    asio::awaitable<bool> checkTargetPermission(
-        std::string_view   toolName,
-        utilxx_base::Json& args,
-        size_t             scope,
-        std::string_view   target,
-        std::string_view   category = {},
-        PermissionAskInfo* askOut   = nullptr
-    );
-
-    /// 权限分类文本: 声明未指定 category 时按作用域生成
+    /// 权限分类文本: 未指定 category 时按作用域生成
     static std::string_view defaultCategory(size_t scope);
 
     /// 判定单个路径目标 (纯只读判定: 不发起询问、不产生中断、不修改任何状态)
@@ -127,6 +68,20 @@ public:
     std::vector<PathDecision>
         decidePaths(const std::vector<std::string>& paths, size_t scope, std::string_view sessionId)
             const;
+
+    /// 批量判定并询问路径权限 (供插件接口 ask_paths 使用)
+    /// - 逐条按规则判定: `Allow` / `Deny` 直接给结论; `Ask` 的（去重后）合并成一次询问
+    ///   （一张权限卡片列出这批路径）, 应答覆盖整批
+    /// - 返回与 `paths` 等长的判定: 不再含 `Ask`（允许记 `Allow`, 拒绝或无人应答记 `Deny`）
+    /// - `toolName` / `category` / `argumentsJson` 随询问下行（卡片头行与中断处理链看它们）
+    asio::awaitable<std::vector<PathDecision>> askPathPermissions(
+        std::string_view                toolName,
+        std::string_view                sessionId,
+        size_t                          scope,
+        std::string_view                category,
+        std::string_view                argumentsJson,
+        const std::vector<std::string>& paths
+    );
 
     /// 注册一条文件系统规则 (路径先规范化)
     void setFilesystemPermission(std::string_view path, PermissionOperator op, size_t index);
@@ -185,15 +140,6 @@ public:
     /// - ask / all_ask 未命中规则时询问，pass 放行，deny 拒绝
     void applyPermissionMode(agentxx::agent::PermissionMode mode);
 
-    /// 批准之后、派发之前核对判定代次 (判定之后策略没有变过)
-    /// - 判定绑定的代次记在权限组里（见 checkToolPermission），规则/模式/授权策略
-    ///   任一变化都会推进代次；代次变了旧判定按过期处理，这里只上报，不改产品行为
-    asio::awaitable<void> onToolcallArgsAfterApprovalFunc(
-        const neograph::graph::NodeInput& in,
-        std::string_view                  toolName,
-        utilxx_base::Json&                args
-    ) override;
-
     // ---------------- worktree 会话隔离边界 (仅 io 线程调用) ----------------
 
     /// 设置/更新指定会话的隔离边界 (worktree 绑定时由 agentxx_git_worktree 调用)
@@ -224,34 +170,13 @@ public:
     /// 等价单参版本)
     std::string normalizePermissionPath(std::string_view path, std::string_view sessionId) const;
 
-    /// 经会话总线发起权限询问, 并按应答处理"记住本次选择"
-    /// - 无 prompter (无 IO 端点注册应答) 或被拒绝时返回 false
-    /// - 应答携带 [events::RespPermission::remember] 时, 为本目标注册允许/拒绝
-    ///   规则 (作用域由 [scope] 决定), 后续同目标及其子路径不再询问
-    ///
-    /// - `args`:
-    ///     - [toolName] 被检查的 tool 名 (询问时下发给外部授权者)
-    ///     - [args]  tool 调用参数 (取 sessionId 定位会话总线; 原样下发)
-    ///     - [scope] 规则作用域: [FilesystemPermissionREAD] / [FilesystemPermissionWRITE]
-    ///     - [target] 受约束目标 (已规范化的绝对路径, 与规则匹配时一致)
-    ///     - [category] 权限分类文本 (询问卡片显示; 空 = 按作用域生成)
-    ///     - [askOut]  非空时写入这次询问的结果
-    asio::awaitable<bool> requestPermission(
-        std::string_view   toolName,
-        utilxx_base::Json& args,
-        size_t             scope,
-        std::string        target,
-        std::string_view   category = {},
-        PermissionAskInfo* askOut   = nullptr
-    );
-
     ~PermissionMiddlewareHandle() override;
 
-    /// 在 EventBus 上注册权限检查服务与会话隔离订阅
-    /// - 须传入 **agent 全局总线** (agentContext->bus): 工具权限检查服务
-    ///   (service.permission.check) 与会话隔离事件 (worktree) 订阅都注册在此总线上
-    /// - 权限询问 (service.permission) 不同: 由 [requestPermission] 经**会话总线**
-    ///   (session->bus) 发起, 因为应答方是绑定到会话的 IO 端点
+    /// 在 EventBus 上注册会话隔离订阅
+    /// - 须传入 **agent 全局总线** (agentContext->bus): 会话隔离事件 (worktree) 订阅
+    ///   注册在此总线上
+    /// - 权限询问 (service.permission) 不同: 经**会话总线** (session->bus) 发起,
+    ///   因为应答方是绑定到会话的 IO 端点
     /// - 重复调用会先注销上一次注册 (见 unregisterFromBus)
     void registerOnBus(const std::shared_ptr<agentxx::events::EventBus>& bus);
 
@@ -259,6 +184,18 @@ public:
     void unregisterFromBus();
 
 private:
+    /// 一批目标共用一次询问 (askPathPermissions 的内部实现)
+    /// - 目标为空列表时不行任何事, 直接按授权策略/规则作答不询问
+    /// - 应答的 remember 给每个目标各注册一条规则; allowAll 切根默认授权策略
+    asio::awaitable<bool> requestPermissionForTargets(
+        std::string_view                toolName,
+        std::string_view                sessionId,
+        size_t                          scope,
+        std::string_view                category,
+        std::string_view                argumentsJson,
+        const std::vector<std::string>& targets
+    );
+
     /// 受检策略模块的路径判定 (PolicyModule::check_path) 与产品路径判定核对 (中等)
     void verifyPathVerdict(
         const PermissionDecision& decision,
@@ -266,19 +203,10 @@ private:
         std::string_view          sessionId
     ) const;
 
-    /// 按声明从参数解析受约束目标 (判定与执行前复验共用同一套规则)
-    /// - 路径目标按会话生效工作目录规范化为绝对路径; 文本目标原样; 空目标跳过
-    std::vector<std::string>
-        resolveDeclaredTargets(const utilxx_base::Json& args, const ToolPermissionSpec& spec) const;
-
-    /// <工具名, 权限声明> (插件注册工具后声明; 仅 io 线程读写, 与中间件链同线程模型)
-    std::map<std::string, ToolPermissionSpec, std::less<>> toolPermissions_{};
-
     /// 本 agent 使用的权限组 (同一根下共享一份; 根 agent 建新组)
     std::shared_ptr<PermissionGroupState> group_;
 
     std::weak_ptr<agentxx::events::EventBus> registeredBus_;
-    size_t                                   checkServerId_ = 0;
     size_t setIsolationSubId_   = 0;
     size_t clearIsolationSubId_ = 0;
 };

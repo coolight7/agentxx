@@ -346,7 +346,8 @@ void test_preset_permission_and_confirm_card() {
     XX_TEST_EXPECT_EQ(permCustom.header.segments[2].color, std::string("hint"));
 
     // 无目标 (工具级权限声明): 摘要不带 detail
-    const auto permNoTarget = preset::permissionCard("no_target_tool", "filesystem_write", {});
+    const auto permNoTarget =
+        preset::permissionCard("no_target_tool", "filesystem_write", std::string_view{});
     XX_TEST_EXPECT_TRUE(permNoTarget.summary.empty());
     XX_TEST_EXPECT_EQ(permNoTarget.header.segments.size(), size_t{3});
 
@@ -467,6 +468,69 @@ void test_preset_permission_and_confirm_card() {
 // ---------------------------------------------------------------------------
 // 结果约定与取值 helper
 // ---------------------------------------------------------------------------
+
+/// 多目标权限卡片: 一张卡片列出这批目标 (最多列前 20 条, 超出写 `• … (+N)`),
+/// 有目录目标时附生效范围提示行, 头行与控件同单目标
+void test_preset_permission_card_multi_targets() {
+    using namespace agentxx::middleware;
+
+    // 1. 三条目标 (含一条目录): 逐条列出 + 目录提示行; 摘要 = 首个目标 + 剩余数量
+    const std::vector<std::string> targets{"/tmp/a.txt", "/tmp/b.txt", "/tmp/c/"};
+    const auto                     card
+        = preset::permissionCard("agentxx_filesystem_list", "filesystem_read", targets);
+    XX_TEST_EXPECT_EQ(card.header.segments.size(), size_t{3});
+    XX_TEST_EXPECT_EQ(card.summary.detail, std::string("/tmp/a.txt (+2)"));
+    std::vector<std::string> hintTexts;
+    bool                     hasDirPrompt = false;
+    for (const auto& b : card.blocks) {
+        if (b.kind == "text" && b.color == "hint") {
+            if (b.textKey == "interrupt.rememberDir") {
+                hasDirPrompt = true;
+            } else {
+                hintTexts.push_back(b.text);
+            }
+        }
+    }
+    XX_TEST_EXPECT_EQ(hintTexts.size(), size_t{3});
+    if (hintTexts.size() == 3) {
+        XX_TEST_EXPECT_EQ(hintTexts[0], std::string("• /tmp/a.txt"));
+        XX_TEST_EXPECT_EQ(hintTexts[1], std::string("• /tmp/b.txt"));
+        XX_TEST_EXPECT_EQ(hintTexts[2], std::string("• /tmp/c/"));
+    }
+    XX_TEST_EXPECT_TRUE(hasDirPrompt);
+    XX_TEST_EXPECT_EQ(countControls(card, "checkbox"), size_t{2});
+    XX_TEST_EXPECT_TRUE(findControl(card, "buttons") != nullptr);
+
+    // 2. 非目录目标: 不附目录提示行
+    const auto filesOnly = preset::permissionCard(
+        "t",
+        "filesystem_read",
+        std::vector<std::string>{"/tmp/x.txt", "/tmp/y.txt"}
+    );
+    for (const auto& b : filesOnly.blocks) {
+        XX_TEST_EXPECT_FALSE(b.kind == "text" && b.textKey == "interrupt.rememberDir");
+    }
+
+    // 3. 超过 20 条: 只列前 20 条, 末行写剩余数量
+    std::vector<std::string> many;
+    for (int i = 0; i < 25; ++i) {
+        many.push_back("/tmp/f" + std::to_string(i));
+    }
+    const auto big = preset::permissionCard("t", "filesystem_read", many);
+    XX_TEST_EXPECT_EQ(big.summary.detail, std::string("/tmp/f0 (+24)"));
+    std::vector<std::string> lines;
+    for (const auto& b : big.blocks) {
+        if (b.kind == "text" && b.color == "hint") {
+            lines.push_back(b.text);
+        }
+    }
+    XX_TEST_EXPECT_EQ(lines.size(), size_t{21}); // 20 条目标 + 1 条剩余数量
+    if (lines.size() == 21) {
+        XX_TEST_EXPECT_EQ(lines.front(), std::string("• /tmp/f0"));
+        XX_TEST_EXPECT_EQ(lines[19], std::string("• /tmp/f19"));
+        XX_TEST_EXPECT_EQ(lines[20], std::string("• … (+5)"));
+    }
+}
 
 void test_result_contract_helpers() {
     using agentxx::middleware::interruptValueBool;
@@ -1139,6 +1203,7 @@ TestResult testInterruptUi() {
     test_ui_unknown_and_custom_fields();
     test_preset_input_form();
     test_preset_permission_and_confirm_card();
+    test_preset_permission_card_multi_targets();
     test_result_contract_helpers();
     test_plain_text_degrade();
     test_plain_text_extended_blocks();

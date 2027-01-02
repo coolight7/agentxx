@@ -1,6 +1,5 @@
 #pragma once
 
-#include "agentxx/verify/tool_module.h"
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -25,45 +24,9 @@ enum class PermissionOperator {
     INTERRUPT,
 };
 
-/// 工具权限目标来源 (工具权限声明的一部分; 见 [ToolPermissionSpec])
-enum class ToolPermissionTargetKind {
-    /// 无目标: 仅做工具级判定 (目标为空, 命中不到规则表, 由 noRuleOperator 决定)
-    None,
-
-    /// 路径: 参数值按会话工作目录规范化为绝对路径后匹配规则 (最长前缀匹配)
-    Path,
-
-    /// 文本: 参数值原样作为目标 (如命令/网址), 规则按精确或前缀文本匹配
-    Text,
-};
-
-/// 工具权限声明: 由插件在注册工具后声明自身工具的权限限制, 主程序据此解析目标
-/// 并执行统一规则判定 (白/黑名单、permission.mode 默认规则、记住的选择、
-/// 工作区隔离、授权策略)
-/// - 权限规则本身不在此结构内: 结构只描述"哪些参数是受约束目标", 判定规则
-///   与内置一致 (见 [PermissionMiddlewareHandle::checkTargetPermission])
-/// - 未声明权限的工具不参与权限判定 (直接放行): 无权限需求的工具无需任何声明
-struct ToolPermissionSpec {
-    /// 权限作用域 (规则表索引): [PermissionMiddlewareHandle::FilesystemPermissionREAD] /
-    /// [PermissionMiddlewareHandle::FilesystemPermissionWRITE]
-    size_t scope = 0;
-
-    /// 权限目标来源
-    ToolPermissionTargetKind targetKind = ToolPermissionTargetKind::None;
-
-    /// 目标参数名 (工具 args 中的字段名; 依次判定, 任一目标被拒绝即拒绝)
-    /// - 目标值按**参数实际 JSON 类型**处理: 字符串视为单个目标, 数组逐项判定
-    ///   (如 glob 的 `file_patterns`), 无需额外声明形态
-    std::vector<std::string> targetArgs{};
-
-    /// 权限分类文本 (权限询问卡片上显示; 空 = 按作用域生成)
-    std::string category{};
-};
-
 /// 目标权限判定结果 (三态)
-/// - 与"工具调用权限检查"完全一致, 区别仅在于 [Ask] 不在判定阶段发起询问:
-///   需要询问的场合由调用方决定 (工具调用检查会经总线询问用户, 路径查询接口
-///   则把它作为"未获批准"返回, 不弹任何界面)
+/// - 与权限询问用的规则同一套, 区别仅在于判定阶段不发起询问: 需要询问的场合由
+///   调用方决定 (只读查询把 [Ask] 作为"未获批准"返回; 询问入口会真的弹权限卡片)
 enum class PathDecision {
     /// 已明确拒绝: 配置黑名单 / 记住的拒绝规则 / 工作区隔离的写边界
     Deny,
@@ -122,14 +85,6 @@ struct SessionFsIsolation {
     std::string allowPath;
     /// 主检出仓库根 (规范化目录路径, 尾斜杠): 该子树内写操作拒绝 (读不受限)
     std::string denyWritePath;
-};
-
-/// 一次权限判定的询问情况（需要询问时记下结果，喂给受检工具模块的 `resolve_ask`）
-struct PermissionAskInfo {
-    /// 这一次判定是否走了询问（包括没有 prompter 而不能问的场合）
-    bool               asked   = false;
-    /// 询问的结果
-    verify::AskOutcome outcome = verify::AskOutcome::Unavailable;
 };
 
 } // namespace middleware

@@ -268,8 +268,6 @@ public:
         size_t graphNodeCount = 0;
         /// 事件订阅数
         size_t eventSubCount = 0;
-        /// 已声明权限限制的工具数
-        size_t permissionToolCount = 0;
         /// 统一注册清单: 各项的合计 (0 = 已回到基线)
         size_t registrationTotal = 0;
         /// 其中的提示词键占用数

@@ -530,6 +530,21 @@ InterruptUi confirmCard(const ConfirmCardOptions& opts) {
 
 InterruptUi
     permissionCard(std::string_view toolName, std::string_view category, std::string_view target) {
+    std::vector<std::string> targets;
+    if (!target.empty()) {
+        targets.emplace_back(target);
+    }
+    return permissionCard(toolName, category, targets);
+}
+
+InterruptUi permissionCard(
+    std::string_view                toolName,
+    std::string_view                category,
+    const std::vector<std::string>& targets
+) {
+    /// 多目标卡片最多逐条列出的目标数 (超出只写剩余数量)
+    constexpr size_t kPermissionCardMaxTargets = 20;
+
     InterruptUi ui;
     // 头行三段: 权限标记 + 工具名 + 权限名 (客户端只按分段数据渲染)
     InterruptUiSegment badge;
@@ -562,20 +577,33 @@ InterruptUi
 
     // 折叠摘要: 已处理的中断消息折叠成一行时, 分段沿用头行三段, 目标路径放 detail
     // (折叠行恒为一行, 客户端按剩余列宽截断)
-    if (!target.empty()) {
-        ui.summary.detail = std::string{target};
+    if (!targets.empty()) {
+        ui.summary.detail = targets.size() == 1
+                                ? targets.front()
+                                : fmt::format("{} (+{})", targets.front(), targets.size() - 1);
     }
 
     // 目标描述 (受约束路径等): 硬折行, 避免无空格长路径不换行/被压为 0 宽
     // - 目录目标 (规范化路径带尾斜杠; 见 PermissionMiddlewareHandle::
     //   normalizePermissionPath): 规则按最长前缀匹配覆盖该目录及其全部子目录与文件;
     //   点击授权或完全授权均表示同时授权子目录, 紧随目标描述后提示生效范围
-    // - 无目标 (工具级权限声明, 如无参数目标的工具): 不下发目标描述块
-    const bool isDirTarget = !target.empty() && target.back() == '/';
-    if (!target.empty()) {
-        ui.blocks.push_back(textBlock(fmt::format("• {}", target), "hint", 2, true));
+    // - 多目标时逐条列出 (最多列 kPermissionCardMaxTargets 条, 超出只在末行写剩余数量)
+    // - 无目标 (例如目标为空): 不下发目标描述块
+    const bool anyDirTarget = std::any_of(
+        targets.begin(),
+        targets.end(),
+        [](const std::string& t) { return !t.empty() && t.back() == '/'; }
+    );
+    const size_t shown = std::min(targets.size(), kPermissionCardMaxTargets);
+    for (size_t i = 0; i < shown; ++i) {
+        ui.blocks.push_back(textBlock(fmt::format("• {}", targets[i]), "hint", 2, true));
     }
-    if (isDirTarget) {
+    if (targets.size() > shown) {
+        ui.blocks.push_back(
+            textBlock(fmt::format("• … (+{})", targets.size() - shown), "hint", 2, true)
+        );
+    }
+    if (anyDirTarget) {
         ui.blocks.push_back(textBlockKey("interrupt.rememberDir", {}, "hint", 2, true));
     }
     ui.blocks.push_back(gapBlock(1));

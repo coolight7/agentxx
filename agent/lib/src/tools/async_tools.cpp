@@ -491,29 +491,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
         toolArgs["tool_call_id"] = callId;
     }
 
-    // 权限: 后台执行不再经过 ToolcallWrapNode, 因此在**提交前**按真正的目标工具与参数
-    // 问一次 (与前台同一套权限中间件, 该询问用户时照旧询问)
-    if (state.ctx->bus) {
-        auto resp = co_await state.ctx->bus->request<
-            agentxx::events::RequestToolPermissionCheck,
-            agentxx::events::RespToolPermissionCheck>(
-            agentxx::events::Topic::ToolPermissionCheck,
-            agentxx::events::RequestToolPermissionCheck{
-                .agentName
-                = state.ctx->agentConfig ? state.ctx->agentConfig->agentName : std::string{},
-                .sessionId = sessionId,
-                .toolName  = toolName,
-                .arguments = toolArgs,
-            },
-            std::chrono::milliseconds{0}
-        );
-        if (resp.has_value() && !resp->allow) {
-            co_return agentxx::util::ToolResult::fail(
-                resp->reason.empty() ? fmt::format("permission denied: `{}`", toolName)
-                                     : fmt::format("permission denied: {}", resp->reason)
-            );
-        }
-    }
+    // 权限由目标工具自己在执行时检查 (与前台工具调用同一套规则)
 
     agentxx::agent::AsyncWorkSpec spec;
     /// 任务目标行: 让模型一眼看出这次后台跑的是哪个工具

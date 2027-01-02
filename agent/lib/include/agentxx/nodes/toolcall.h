@@ -2,7 +2,6 @@
 
 #include "agentxx/nodes/wrap_handle.h"
 #include "agentxx/util/tool_result.h"
-#include "agentxx/verify/tool_module.h"
 #include "utilxx_base/json.h"
 #include <set>
 #include <string>
@@ -71,7 +70,7 @@ public:
         /// 重复调用标识 key 与是否命中循环检测
         std::string repeatKey{};
         bool        repeatHit = false;
-        /// 无需执行执行体时的最终结果 (命中中断缓存 / 工具不存在 / 权限拒绝 /
+        /// 无需执行执行体时的最终结果 (命中中断缓存 / 工具不存在 /
         /// 重复调用被用户拒绝 / 中断占位); 有值即直接作为结果 (状态由它自己的 status 表达)
         /// - `text` 是**已排版**的正文 (产生处经 formattedShortCircuit 处理过:
         ///   失败带 `[Error: ...]`, 中断/取消的空文本补占位), 写消息时不再二次包裹
@@ -85,10 +84,6 @@ public:
         /// 本调用是否在 prepare 阶段触发了中断 (重复调用确认): 结果为
         /// `[Interrupt]` 占位并带 Interrupt 标记, 交给控制流处理
         bool interrupted = false;
-        /// 权限判定是否向用户发过询问，以及询问的结果
-        /// - 受检工具模块的 `resolve_ask` 就用这两个字段（询问过才记）
-        bool               permissionAsked = false;
-        verify::AskOutcome askOutcome      = verify::AskOutcome::Unavailable;
         /// 本调用在 assistant 消息的 tool_calls 里的下标
         /// - 受检模块 verify::ToolModule 用它当调用标记: 取消与缺失列表返回的就是这个下标
         /// - 凭据不放在这里 (PreparedToolCall 会被拷进并发批次), 留在 baseRun 的局部表里
@@ -101,8 +96,8 @@ public:
     };
 
     /// prepare 阶段: 工具查找 (静态表 → 动态插件注册表) + 参数注入与类型修正 +
-    /// 权限检查 + 连续重复调用确认
-    /// - 全程串行执行, 保持与模型声明相同的顺序 (权限询问与 HIL 顺序稳定)
+    /// 连续重复调用确认
+    /// - 全程串行执行, 保持与模型声明相同的顺序 (HIL 询问顺序稳定)
     /// - `return` 是否需要执行执行体 (false 时 [PreparedToolCall::shortCircuit] 为结果)
     /// - 取消 (CanceledException) 与中断 (NodeInterrupt) 照常向外传播
     asio::awaitable<bool> prepareToolCall(

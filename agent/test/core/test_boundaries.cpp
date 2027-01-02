@@ -967,7 +967,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
          "mount_root|unmount_root|open_channel|close_channel|send_input|cancel|select_model|respond_interrupt|get_channel_state|get_context_messages|list_runtime|register_trigger|unregister_trigger|emit_event|register_timer|unregister_timer|submit_async_work|cancel_async_work|get_async_work|list_async_work"
         },
         {"AgentxxPluginPermissionInterface",
-         "register_tool_permission|unregister_tool_permission|check_paths"                                                                                                                                                                                                                                                                                                    },
+         "check_paths|ask_paths"                                                                                                                                                                                                                                                                                                                                           },
         {"AgentxxPluginPromptInterface",      "get_prompt|set_prompt|get_tool_prompt"                                                                                                                                                                                                                                                                                              },
         {"AgentxxPluginResourcesInterface",
          "register_skill_dir|unregister_skill_dir|register_memory_file|unregister_memory_file|register_mcp_server|unregister_mcp_server|get_own_resources"

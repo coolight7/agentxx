@@ -106,18 +106,33 @@ void SessionIO::registerSessionBus(std::shared_ptr<agentxx::events::EventBus> se
             // 原样转发权限上下文给客户端 (记住权限选择时使用):
             // - category: 权限分类 ("filesystem_read" / "filesystem_write")
             // - target:   受约束目标 (已标准化的绝对路径, 与中间件与规则匹配时一致)
+            // - targets:  批量询问的目标列表 (一次性询问多个目标时才有)
             arg.arg = utilxx_base::Json{
                 {"category", req.category},
                 {"target",   req.target  },
             };
+            if (!req.targets.empty()) {
+                auto targets = utilxx_base::Json::array();
+                for (const auto& item : req.targets) {
+                    targets.push_back(item);
+                }
+                arg.arg["targets"] = std::move(targets);
+            }
             // 中断 UI 描述 (预设模板生成): 权限卡片形态由此描述数据决定, 客户端
             // 不含任何 permission 分支 —— 与普通中断共用同一套通用渲染/交互实现;
             // 结果控件: decision (允许 "true" / 拒绝 "false") + remember (勾选项)
-            arg.ui = agentxx::middleware::preset::permissionCard(
-                req.toolName,
-                req.category,
-                req.target
-            );
+            // - 批量询问时一张卡片列出这批目标 (最多显示的条数见预设模板说明)
+            arg.ui = req.targets.empty()
+                         ? agentxx::middleware::preset::permissionCard(
+                               req.toolName,
+                               req.category,
+                               req.target
+                           )
+                         : agentxx::middleware::preset::permissionCard(
+                               req.toolName,
+                               req.category,
+                               req.targets
+                           );
 
             auto result = co_await this->requestInterrupt(
                 req.sessionId,

@@ -106,6 +106,53 @@ std::string normalizePath(std::string_view workDir, std::string_view path) {
     return pathToUtf8(value.lexically_normal());
 }
 
+/// 路径权限检查 (**协程形态**): 允许或拿不到权限结论时返回空串, 否则返回拒绝原因
+/// - `paths` 是本次调用要访问的路径 (已按会话工作目录解析); 空路径不参与查询
+///   (可选参数没给时不进权限询问);
+/// - 未获批准的合并成一次权限询问 (ask_paths), 应答覆盖这批路径;
+/// - 主程序未加载权限中间件时查询不可用 (返回空数组), 跳过检查保持原行为。
+asio::awaitable<std::string> pathPermissionProblem(
+    TavPluginCtx&                   ctx,
+    const ScopeRef&                 agentRef,
+    PermissionScope                 scope,
+    std::string_view                toolName,
+    std::string_view                argsJson,
+    std::string_view                sessionId,
+    const std::vector<std::string>& paths,
+    std::string_view                what
+) {
+    std::vector<std::string> query;
+    query.reserve(paths.size());
+    for (const auto& path : paths) {
+        if (!path.empty()) {
+            query.push_back(path);
+        }
+    }
+    if (query.empty()) {
+        co_return std::string{};
+    }
+    auto decisions = co_await askPathPermissionsAsync(
+        ctx,
+        agentRef,
+        scope,
+        std::string{sessionId},
+        std::string{toolName},
+        std::string{argsJson},
+        query
+    );
+    if (decisions.size() != query.size()) {
+        co_return std::string{};
+    }
+    for (size_t i = 0; i < query.size(); ++i) {
+        if (decisions[i] != PathDecision::Allow) {
+            co_return "permission denied: the " + std::string{what}
+                      + " is not permitted by the current permission rules: " + query[i]
+                      + ". Choose a path the rules allow, or ask the user to allow it first.";
+        }
+    }
+    co_return std::string{};
+}
+
 /// 按种类挑模型：给了名字就校验种类；没给时要求该种类只有一个候选
 const ModelSpec* pickModel(
     const TavConfig&   config,
@@ -882,69 +929,87 @@ asio::awaitable<void> mountSetupAsync(
             "Generate an image with a local stable-diffusion.cpp model and save it as PNG. "
             "Returns the written file paths as JSON.",
             schema,
-            onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
-                ArgReader    reader(argsJson);
-                ImageRequest request;
-                request.prompt         = reader.get<std::string>("prompt").value_or("");
-                request.negativePrompt = reader.get<std::string>("negative_prompt").value_or("");
-                request.outputPath     = normalizePath(workDir, reader.get<std::string>("output_path").value_or(""));
-                if (request.prompt.empty()) {
-                    return ToolResult::fail("prompt is required");
-                }
-                if (request.outputPath.empty()) {
-                    return ToolResult::fail("output_path is required");
-                }
-                // 0 / 负数表示没指定，让模型 args 里的选项表键决定
-                request.width      = static_cast<int32_t>(reader.get<int64_t>("width").value_or(0));
-                request.height     = static_cast<int32_t>(reader.get<int64_t>("height").value_or(0));
-                request.steps      = static_cast<int32_t>(reader.get<int64_t>("steps").value_or(0));
-                request.batchCount = static_cast<int32_t>(reader.get<int64_t>("batch_count").value_or(0));
-                request.cfgScale   = static_cast<float>(reader.get<double>("cfg_scale").value_or(-1.0));
-                if (const auto seed = reader.get<int64_t>("seed"); seed) {
-                    request.seed = *seed;
-                }
-                request.sampler = reader.get<std::string>("sampling_method").value_or("");
-
-                std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Image, reader.get<std::string>("model").value_or(""), error);
-                if (spec == nullptr) {
-                    return ToolResult::fail(error);
-                }
-                JobOutcome outcome = runJob(
+            [config, timeoutMs, agentRef](TavPluginCtx& c, std::string_view argsJson, std::string_view tid, std::string_view workDir, const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
+                ArgReader pathReader(argsJson);
+                // 输出文件写权限: 未获批准时询问
+                auto problem = co_await pathPermissionProblem(
                     c,
-                    std::string{kToolImage},
-                    spec->name,
-                    [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
-                        if (!resident.image) {
-                            out.error = "model is not an image model";
-                            return;
-                        }
-                        ImageResult result;
-                        std::string generateError;
-                        if (!resident.image->generate(request, result, jobCancel, generateError)) {
-                            out.error    = generateError;
-                            out.canceled = jobCancel();
-                            return;
-                        }
-                        utilxx_base::Json json = utilxx_base::Json::object();
-                        utilxx_base::Json paths = utilxx_base::Json::array();
-                        for (const auto& path : result.paths) {
-                            paths.push_back(path);
-                        }
-                        json["paths"]  = std::move(paths);
-                        json["width"]  = result.width;
-                        json["height"] = result.height;
-                        out.ok         = true;
-                        out.output     = json.dump(2);
-                    },
-                    timeoutMs,
-                    cancel,
-                    error
+                    agentRef,
+                    PermissionScope::Write,
+                    kToolImage,
+                    argsJson,
+                    tid,
+                    {normalizePath(workDir, pathReader.get<std::string>("output_path").value_or(""))},
+                    "output file"
                 );
-                return toToolResult(outcome, cancel);
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                std::string argsCopy{argsJson};
+                std::string workDirCopy{workDir};
+                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                    ArgReader    reader(argsCopy);
+                    ImageRequest request;
+                    request.prompt         = reader.get<std::string>("prompt").value_or("");
+                    request.negativePrompt = reader.get<std::string>("negative_prompt").value_or("");
+                    request.outputPath     = normalizePath(workDirCopy, reader.get<std::string>("output_path").value_or(""));
+                    if (request.prompt.empty()) {
+                        return ToolResult::fail("prompt is required");
+                    }
+                    if (request.outputPath.empty()) {
+                        return ToolResult::fail("output_path is required");
+                    }
+                    // 0 / 负数表示没指定，让模型 args 里的选项表键决定
+                    request.width      = static_cast<int32_t>(reader.get<int64_t>("width").value_or(0));
+                    request.height     = static_cast<int32_t>(reader.get<int64_t>("height").value_or(0));
+                    request.steps      = static_cast<int32_t>(reader.get<int64_t>("steps").value_or(0));
+                    request.batchCount = static_cast<int32_t>(reader.get<int64_t>("batch_count").value_or(0));
+                    request.cfgScale   = static_cast<float>(reader.get<double>("cfg_scale").value_or(-1.0));
+                    if (const auto seed = reader.get<int64_t>("seed"); seed) {
+                        request.seed = *seed;
+                    }
+                    request.sampler = reader.get<std::string>("sampling_method").value_or("");
+
+                    std::string      error;
+                    const ModelSpec* spec = pickModel(*config, ModelKind::Image, reader.get<std::string>("model").value_or(""), error);
+                    if (spec == nullptr) {
+                        return ToolResult::fail(error);
+                    }
+                    JobOutcome outcome = runJob(
+                        c,
+                        std::string{kToolImage},
+                        spec->name,
+                        [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
+                            if (!resident.image) {
+                                out.error = "model is not an image model";
+                                return;
+                            }
+                            ImageResult result;
+                            std::string generateError;
+                            if (!resident.image->generate(request, result, jobCancel, generateError)) {
+                                out.error    = generateError;
+                                out.canceled = jobCancel();
+                                return;
+                            }
+                            utilxx_base::Json json = utilxx_base::Json::object();
+                            utilxx_base::Json paths = utilxx_base::Json::array();
+                            for (const auto& path : result.paths) {
+                                paths.push_back(path);
+                            }
+                            json["paths"]  = std::move(paths);
+                            json["width"]  = result.width;
+                            json["height"] = result.height;
+                            out.ok         = true;
+                            out.output     = json.dump(2);
+                        },
+                        timeoutMs,
+                        cancel,
+                        error
+                    );
+                    return toToolResult(outcome, cancel);
+                });
             })
         );
-        co_await registerWritePathPermissionAsync(ctx, agentRef, kToolImage, "output_path");
     }
 
     // ---- 视频生成 ----
@@ -971,80 +1036,98 @@ asio::awaitable<void> mountSetupAsync(
             "Generate a video (with its soundtrack when the model produces one) with a local stable-diffusion.cpp model "
             "and save it to a file. Returns the written file path, size, frame rate, frame count and audio info as JSON.",
             schema,
-            onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
-                ArgReader    reader(argsJson);
-                VideoRequest request;
-                request.prompt         = reader.get<std::string>("prompt").value_or("");
-                request.negativePrompt = reader.get<std::string>("negative_prompt").value_or("");
-                request.outputPath     = normalizePath(workDir, reader.get<std::string>("output_path").value_or(""));
-                if (request.prompt.empty()) {
-                    return ToolResult::fail("prompt is required");
-                }
-                if (request.outputPath.empty()) {
-                    return ToolResult::fail("output_path is required");
-                }
-                request.width       = static_cast<int32_t>(reader.get<int64_t>("width").value_or(0));
-                request.height      = static_cast<int32_t>(reader.get<int64_t>("height").value_or(0));
-                request.fps         = static_cast<int32_t>(reader.get<int64_t>("fps").value_or(0));
-                request.videoFrames = static_cast<int32_t>(reader.get<int64_t>("video_frames").value_or(0));
-                request.steps       = static_cast<int32_t>(reader.get<int64_t>("steps").value_or(0));
-                request.cfgScale    = static_cast<float>(reader.get<double>("cfg_scale").value_or(-1.0));
-                if (const auto seed = reader.get<int64_t>("seed"); seed) {
-                    request.seed = *seed;
-                }
-                request.sampler = reader.get<std::string>("sampling_method").value_or("");
-                // 没直接给帧数时用时长算：秒数 x 帧率（模型会再按自家网格对齐）
-                const double seconds = reader.get<double>("seconds").value_or(0.0);
-                if (request.videoFrames <= 0 && seconds > 0.0 && request.fps > 0) {
-                    request.videoFrames = static_cast<int32_t>(seconds * static_cast<double>(request.fps) + 0.5);
-                }
-
-                std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Video, reader.get<std::string>("model").value_or(""), error);
-                if (spec == nullptr) {
-                    return ToolResult::fail(error);
-                }
-                JobOutcome outcome = runJob(
+            [config, timeoutMs, agentRef](TavPluginCtx& c, std::string_view argsJson, std::string_view tid, std::string_view workDir, const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
+                ArgReader pathReader(argsJson);
+                // 输出文件写权限: 未获批准时询问
+                auto problem = co_await pathPermissionProblem(
                     c,
-                    std::string{kToolVideo},
-                    spec->name,
-                    [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
-                        if (!resident.video) {
-                            out.error = "model is not a video model";
-                            return;
-                        }
-                        VideoResult result;
-                        std::string generateError;
-                        if (!resident.video->generate(request, result, jobCancel, generateError)) {
-                            out.error    = generateError;
-                            out.canceled = jobCancel();
-                            return;
-                        }
-                        utilxx_base::Json json = utilxx_base::Json::object();
-                        json["path"]    = result.path;
-                        json["width"]   = result.width;
-                        json["height"]  = result.height;
-                        json["fps"]     = result.fps;
-                        json["frames"]  = result.frames;
-                        json["seconds"] = result.seconds;
-                        if (result.hasAudio) {
-                            utilxx_base::Json audio = utilxx_base::Json::object();
-                            audio["sample_rate"] = result.audioSampleRate;
-                            audio["channels"]    = result.audioChannels;
-                            audio["seconds"]     = result.audioSeconds;
-                            json["audio"]        = std::move(audio);
-                        }
-                        out.ok     = true;
-                        out.output = json.dump(2);
-                    },
-                    timeoutMs,
-                    cancel,
-                    error
+                    agentRef,
+                    PermissionScope::Write,
+                    kToolVideo,
+                    argsJson,
+                    tid,
+                    {normalizePath(workDir, pathReader.get<std::string>("output_path").value_or(""))},
+                    "output file"
                 );
-                return toToolResult(outcome, cancel);
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                std::string argsCopy{argsJson};
+                std::string workDirCopy{workDir};
+                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                    ArgReader    reader(argsCopy);
+                    VideoRequest request;
+                    request.prompt         = reader.get<std::string>("prompt").value_or("");
+                    request.negativePrompt = reader.get<std::string>("negative_prompt").value_or("");
+                    request.outputPath     = normalizePath(workDirCopy, reader.get<std::string>("output_path").value_or(""));
+                    if (request.prompt.empty()) {
+                        return ToolResult::fail("prompt is required");
+                    }
+                    if (request.outputPath.empty()) {
+                        return ToolResult::fail("output_path is required");
+                    }
+                    request.width       = static_cast<int32_t>(reader.get<int64_t>("width").value_or(0));
+                    request.height      = static_cast<int32_t>(reader.get<int64_t>("height").value_or(0));
+                    request.fps         = static_cast<int32_t>(reader.get<int64_t>("fps").value_or(0));
+                    request.videoFrames = static_cast<int32_t>(reader.get<int64_t>("video_frames").value_or(0));
+                    request.steps       = static_cast<int32_t>(reader.get<int64_t>("steps").value_or(0));
+                    request.cfgScale    = static_cast<float>(reader.get<double>("cfg_scale").value_or(-1.0));
+                    if (const auto seed = reader.get<int64_t>("seed"); seed) {
+                        request.seed = *seed;
+                    }
+                    request.sampler = reader.get<std::string>("sampling_method").value_or("");
+                    // 没直接给帧数时用时长算：秒数 x 帧率（模型会再按自家网格对齐）
+                    const double seconds = reader.get<double>("seconds").value_or(0.0);
+                    if (request.videoFrames <= 0 && seconds > 0.0 && request.fps > 0) {
+                        request.videoFrames = static_cast<int32_t>(seconds * static_cast<double>(request.fps) + 0.5);
+                    }
+
+                    std::string      error;
+                    const ModelSpec* spec = pickModel(*config, ModelKind::Video, reader.get<std::string>("model").value_or(""), error);
+                    if (spec == nullptr) {
+                        return ToolResult::fail(error);
+                    }
+                    JobOutcome outcome = runJob(
+                        c,
+                        std::string{kToolVideo},
+                        spec->name,
+                        [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
+                            if (!resident.video) {
+                                out.error = "model is not a video model";
+                                return;
+                            }
+                            VideoResult result;
+                            std::string generateError;
+                            if (!resident.video->generate(request, result, jobCancel, generateError)) {
+                                out.error    = generateError;
+                                out.canceled = jobCancel();
+                                return;
+                            }
+                            utilxx_base::Json json = utilxx_base::Json::object();
+                            json["path"]    = result.path;
+                            json["width"]   = result.width;
+                            json["height"]  = result.height;
+                            json["fps"]     = result.fps;
+                            json["frames"]  = result.frames;
+                            json["seconds"] = result.seconds;
+                            if (result.hasAudio) {
+                                utilxx_base::Json audio = utilxx_base::Json::object();
+                                audio["sample_rate"] = result.audioSampleRate;
+                                audio["channels"]    = result.audioChannels;
+                                audio["seconds"]     = result.audioSeconds;
+                                json["audio"]        = std::move(audio);
+                            }
+                            out.ok     = true;
+                            out.output = json.dump(2);
+                        },
+                        timeoutMs,
+                        cancel,
+                        error
+                    );
+                    return toToolResult(outcome, cancel);
+                });
             })
         );
-        co_await registerWritePathPermissionAsync(ctx, agentRef, kToolVideo, "output_path");
     }
 
 #endif
@@ -1064,64 +1147,82 @@ asio::awaitable<void> mountSetupAsync(
             kToolAsr,
             "Transcribe a local WAV file to text with a local audio.cpp model (speech recognition).",
             schema,
-            onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
-                ArgReader  reader(argsJson);
-                AsrRequest request;
-                request.audioPath = normalizePath(
-                    workDir,
-                    reader.get<std::string>("audio_path").value_or("")
-                );
-                request.language  = reader.get<std::string>("language").value_or("");
-                if (request.audioPath.empty()) {
-                    return ToolResult::fail("audio_path is required");
-                }
-                std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Asr, reader.get<std::string>("model").value_or(""), error);
-                if (spec == nullptr) {
-                    return ToolResult::fail(error);
-                }
-                // 模型 args 里的会话选项由引擎合并；这里只处理工具级覆盖
-                const std::string vadPath = normalizePath(workDir, reader.get<std::string>("vad_path").value_or(""));
-                if (!vadPath.empty()) {
-                    const std::string family = spec->family.empty() ? "sense_asr" : spec->family;
-                    request.options.emplace_back(family + ".vad_model_path", vadPath);
-                }
-                JobOutcome outcome = runJob(
+            [config, timeoutMs, agentRef](TavPluginCtx& c, std::string_view argsJson, std::string_view tid, std::string_view workDir, const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
+                ArgReader pathReader(argsJson);
+                // 输入文件读权限: 未获批准的合并成一次询问 (vad_path 可空, 空的不进查询)
+                auto problem = co_await pathPermissionProblem(
                     c,
-                    std::string{kToolAsr},
-                    spec->name,
-                    [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
-                        if (!resident.audio) {
-                            out.error = "model is not an audio model";
-                            return;
-                        }
-                        AsrResult   result;
-                        std::string runError;
-                        if (!resident.audio->transcribe(request, result, jobCancel, runError)) {
-                            out.error    = runError;
-                            out.canceled = jobCancel();
-                            return;
-                        }
-                        utilxx_base::Json json = utilxx_base::Json::object();
-                        json["text"] = result.text;
-                        if (!result.language.empty()) {
-                            json["language"] = result.language;
-                        }
-                        if (result.seconds > 0.0) {
-                            json["seconds"] = result.seconds;
-                        }
-                        out.ok     = true;
-                        out.output = json.dump(2);
-                    },
-                    timeoutMs,
-                    cancel,
-                    error
+                    agentRef,
+                    PermissionScope::Read,
+                    kToolAsr,
+                    argsJson,
+                    tid,
+                    {normalizePath(workDir, pathReader.get<std::string>("audio_path").value_or("")),
+                     normalizePath(workDir, pathReader.get<std::string>("vad_path").value_or(""))},
+                    "input file"
                 );
-                return toToolResult(outcome, cancel);
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                std::string argsCopy{argsJson};
+                std::string workDirCopy{workDir};
+                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                    ArgReader  reader(argsCopy);
+                    AsrRequest request;
+                    request.audioPath = normalizePath(
+                        workDirCopy,
+                        reader.get<std::string>("audio_path").value_or("")
+                    );
+                    request.language  = reader.get<std::string>("language").value_or("");
+                    if (request.audioPath.empty()) {
+                        return ToolResult::fail("audio_path is required");
+                    }
+                    std::string      error;
+                    const ModelSpec* spec = pickModel(*config, ModelKind::Asr, reader.get<std::string>("model").value_or(""), error);
+                    if (spec == nullptr) {
+                        return ToolResult::fail(error);
+                    }
+                    // 模型 args 里的会话选项由引擎合并；这里只处理工具级覆盖
+                    const std::string vadPath = normalizePath(workDirCopy, reader.get<std::string>("vad_path").value_or(""));
+                    if (!vadPath.empty()) {
+                        const std::string family = spec->family.empty() ? "sense_asr" : spec->family;
+                        request.options.emplace_back(family + ".vad_model_path", vadPath);
+                    }
+                    JobOutcome outcome = runJob(
+                        c,
+                        std::string{kToolAsr},
+                        spec->name,
+                        [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
+                            if (!resident.audio) {
+                                out.error = "model is not an audio model";
+                                return;
+                            }
+                            AsrResult   result;
+                            std::string runError;
+                            if (!resident.audio->transcribe(request, result, jobCancel, runError)) {
+                                out.error    = runError;
+                                out.canceled = jobCancel();
+                                return;
+                            }
+                            utilxx_base::Json json = utilxx_base::Json::object();
+                            json["text"] = result.text;
+                            if (!result.language.empty()) {
+                                json["language"] = result.language;
+                            }
+                            if (result.seconds > 0.0) {
+                                json["seconds"] = result.seconds;
+                            }
+                            out.ok     = true;
+                            out.output = json.dump(2);
+                        },
+                        timeoutMs,
+                        cancel,
+                        error
+                    );
+                    return toToolResult(outcome, cancel);
+                });
             })
         );
-        co_await registerReadPathPermissionAsync(ctx, agentRef, kToolAsr, "audio_path");
-        co_await registerReadPathPermissionAsync(ctx, agentRef, kToolAsr, "vad_path");
     }
 
     // ---- 语音合成 ----
@@ -1141,61 +1242,92 @@ asio::awaitable<void> mountSetupAsync(
             "Synthesize speech from text with a local audio.cpp model (text to speech) and save it as WAV. "
             "Models that need a voice accept voice_id (built-in name) or voice_ref (reference WAV).",
             schema,
-            onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
-                ArgReader    reader(argsJson);
-                TtsRequest   request;
-                request.text       = reader.get<std::string>("text").value_or("");
-                request.language   = reader.get<std::string>("language").value_or("");
-                request.voiceId    = reader.get<std::string>("voice_id").value_or("");
-                request.voicePath  = normalizePath(
-                    workDir,
-                    reader.get<std::string>("voice_ref").value_or("")
-                );
-                request.outputPath = normalizePath(workDir, reader.get<std::string>("output_path").value_or(""));
-                if (request.text.empty()) {
-                    return ToolResult::fail("text is required");
-                }
-                if (request.outputPath.empty()) {
-                    return ToolResult::fail("output_path is required");
-                }
-                std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Tts, reader.get<std::string>("model").value_or(""), error);
-                if (spec == nullptr) {
-                    return ToolResult::fail(error);
-                }
-                JobOutcome outcome = runJob(
+            [config, timeoutMs, agentRef](TavPluginCtx& c, std::string_view argsJson, std::string_view tid, std::string_view workDir, const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
+                ArgReader pathReader(argsJson);
+                // 输出文件写权限: 未获批准时询问
+                auto problem = co_await pathPermissionProblem(
                     c,
-                    std::string{kToolTts},
-                    spec->name,
-                    [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
-                        if (!resident.audio) {
-                            out.error = "model is not an audio model";
-                            return;
-                        }
-                        TtsResult   result;
-                        std::string runError;
-                        if (!resident.audio->speak(request, result, jobCancel, runError)) {
-                            out.error    = runError;
-                            out.canceled = jobCancel();
-                            return;
-                        }
-                        utilxx_base::Json json = utilxx_base::Json::object();
-                        json["path"]        = result.path;
-                        json["sample_rate"] = result.sampleRate;
-                        json["channels"]    = result.channels;
-                        json["seconds"]     = result.seconds;
-                        out.ok     = true;
-                        out.output = json.dump(2);
-                    },
-                    timeoutMs,
-                    cancel,
-                    error
+                    agentRef,
+                    PermissionScope::Write,
+                    kToolTts,
+                    argsJson,
+                    tid,
+                    {normalizePath(workDir, pathReader.get<std::string>("output_path").value_or(""))},
+                    "output file"
                 );
-                return toToolResult(outcome, cancel);
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                // 参考音频读权限: 未获批准时询问 (voice_ref 可空, 空的不进查询)
+                auto inputProblem = co_await pathPermissionProblem(
+                    c,
+                    agentRef,
+                    PermissionScope::Read,
+                    kToolTts,
+                    argsJson,
+                    tid,
+                    {normalizePath(workDir, pathReader.get<std::string>("voice_ref").value_or(""))},
+                    "reference audio file"
+                );
+                if (!inputProblem.empty()) {
+                    co_return ToolResult::fail(std::move(inputProblem));
+                }
+                std::string argsCopy{argsJson};
+                std::string workDirCopy{workDir};
+                co_return co_await offloadAsync(c, [config, timeoutMs, argsCopy, workDirCopy, cancel]() -> ToolResult {
+                    ArgReader    reader(argsCopy);
+                    TtsRequest   request;
+                    request.text       = reader.get<std::string>("text").value_or("");
+                    request.language   = reader.get<std::string>("language").value_or("");
+                    request.voiceId    = reader.get<std::string>("voice_id").value_or("");
+                    request.voicePath  = normalizePath(
+                        workDirCopy,
+                        reader.get<std::string>("voice_ref").value_or("")
+                    );
+                    request.outputPath = normalizePath(workDirCopy, reader.get<std::string>("output_path").value_or(""));
+                    if (request.text.empty()) {
+                        return ToolResult::fail("text is required");
+                    }
+                    if (request.outputPath.empty()) {
+                        return ToolResult::fail("output_path is required");
+                    }
+                    std::string      error;
+                    const ModelSpec* spec = pickModel(*config, ModelKind::Tts, reader.get<std::string>("model").value_or(""), error);
+                    if (spec == nullptr) {
+                        return ToolResult::fail(error);
+                    }
+                    JobOutcome outcome = runJob(
+                        c,
+                        std::string{kToolTts},
+                        spec->name,
+                        [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
+                            if (!resident.audio) {
+                                out.error = "model is not an audio model";
+                                return;
+                            }
+                            TtsResult   result;
+                            std::string runError;
+                            if (!resident.audio->speak(request, result, jobCancel, runError)) {
+                                out.error    = runError;
+                                out.canceled = jobCancel();
+                                return;
+                            }
+                            utilxx_base::Json json = utilxx_base::Json::object();
+                            json["path"]        = result.path;
+                            json["sample_rate"] = result.sampleRate;
+                            json["channels"]    = result.channels;
+                            json["seconds"]     = result.seconds;
+                            out.ok     = true;
+                            out.output = json.dump(2);
+                        },
+                        timeoutMs,
+                        cancel,
+                        error
+                    );
+                    return toToolResult(outcome, cancel);
+                });
             })
         );
-        co_await registerWritePathPermissionAsync(ctx, agentRef, kToolTts, "output_path");
-        co_await registerReadPathPermissionAsync(ctx, agentRef, kToolTts, "voice_ref");
     }
 #endif
 

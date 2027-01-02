@@ -2315,16 +2315,12 @@ private:
             def("removeMemoryFile", B_REMOVE_MEMORY_FILE, 1);
             def("addMcpServer", B_ADD_MCP_SERVER, 1);
             def("removeMcpServer", B_REMOVE_MCP_SERVER, 1);
-            // 与 C++ 插件 SDK 同名同义的查询/声明接口
+            // 与 C++ 插件 SDK 同名同义的查询接口
             def("scope", B_SCOPE, 0);
             def("getConfig", B_GET_CONFIG, 0);
             def("getPluginArgs", B_GET_PLUGIN_ARGS, 0);
             def("getLanguage", B_GET_LANGUAGE, 0);
             def("setLanguage", B_SET_LANGUAGE, 1);
-            def("registerToolPermission", B_REGISTER_TOOL_PERMISSION, 1);
-            def("unregisterToolPermission", B_UNREGISTER_TOOL_PERMISSION, 1);
-            def("registerReadPathPermission", B_REGISTER_READ_PATH_PERMISSION, 2);
-            def("registerWritePathPermission", B_REGISTER_WRITE_PATH_PERMISSION, 2);
             // 网络 (`agentxx.net`): 与 C++ 插件 SDK 同名; 结果对象里 `ok` 是业务结论
             // - netCall / netFetch / netDownload / netHttpServe / netInfo 返回 Promise
             // - netWsConnect / netWsSend / netWsClose / netHttpRespond 提交即返回

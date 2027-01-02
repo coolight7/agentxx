@@ -160,7 +160,6 @@ void appendMountPluginEntries(const AgentContext& ctx, utilxx_base::Json& plugin
         item["tools"]          = v.tools;
         item["tool_count"]     = v.tools.size();
         item["graph_node_count"]      = v.graphNodeCount;
-        item["permission_tools"]      = v.permissionToolCount;
         // 统一注册清单合计: 0 = 该实例当前没有向本 agent 贡献任何注册
         item["registration_total"]    = v.registrationTotal;
         item["prompt_key_count"]      = v.promptKeyCount;
@@ -781,11 +780,10 @@ std::vector<std::string> renderAssemblySnapshot(const utilxx_base::Json& snapsho
         if (mount.contains("plugins") && mount["plugins"].is_array()) {
             for (const auto& p : mount["plugins"]) {
                 add(fmt::format(
-                    "  - {} tools={} graphNodes={} permTools={} features={}/{} total={}",
+                    "  - {} tools={} graphNodes={} features={}/{} total={}",
                     p.value("name", std::string{}),
                     p.value("tool_count", 0),
                     p.value("graph_node_count", 0),
-                    p.value("permission_tools", 0),
                     p.value("feature_point_count", 0),
                     p.value("feature_impl_count", 0),
                     p.value("registration_total", 0)

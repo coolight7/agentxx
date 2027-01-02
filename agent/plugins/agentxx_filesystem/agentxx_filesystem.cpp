@@ -275,47 +275,81 @@ inline PathFilterFn makeDecidedPathFilter(
     };
 }
 
-/// 目标路径的写权限复核 (**协程形态**): 允许时返回空串, 否则返回拒绝原因
-/// - 声明的权限目标只能给一个参数, 所以 `dst` 在工具内用只读三态查询判定
-///   (Deny/Ask 都不执行): 避免把文件写到被规则拒绝的目录里
-/// - 主程序未加载权限中间件时查询不可用 (返回空), 此时跳过复核保持原行为
-static asio::awaitable<std::string> destinationProblem(
-    FsPluginCtx&      ctx,
-    ScopeRef          ref,
-    std::string       sessionId,
-    std::string       workDir,
-    std::string       dst
+/// 路径权限检查 (**协程形态**): 允许时返回空串, 否则返回拒绝原因
+///
+/// - `paths` 是本次调用要访问的路径 (已按会话工作目录解析成绝对路径, 与工具实际
+///   访问的路径一致): 已明确允许/拒绝的直接给结论, 未获批准的合并成一次权限询问
+///   (ask_paths), 应答覆盖这批路径;
+/// - 主程序未加载权限中间件时查询不可用 (返回空数组), 跳过检查保持原行为;
+/// - `what` 是拒绝文案里的目标名称 (如 `path` / `source or destination path`)。
+static asio::awaitable<std::string> pathPermissionProblem(
+    FsPluginCtx&                     ctx,
+    ScopeRef                         ref,
+    PermissionScope                  scope,
+    std::string_view                 toolName,
+    std::string_view                 argumentsJson,
+    std::string                      sessionId,
+    const std::vector<std::string>&  paths,
+    std::string_view                 what
 ) {
-    auto dstAbs    = agentxx_fs_plugin::detail::wsAbs(workDir, dst);
-    auto decisions = co_await agentxx::plugin::checkPathDecisionsAsync(
+    if (paths.empty()) {
+        co_return std::string{};
+    }
+    // 空路径不参与查询: 可选参数没给时不进权限询问
+    std::vector<std::string> query;
+    query.reserve(paths.size());
+    for (const auto& path : paths) {
+        if (!path.empty()) {
+            query.push_back(path);
+        }
+    }
+    if (query.empty()) {
+        co_return std::string{};
+    }
+    auto decisions = co_await agentxx::plugin::askPathPermissionsAsync(
         ctx,
         ref,
-        agentxx::plugin::PermissionScope::Write,
+        scope,
         std::move(sessionId),
-        std::vector<std::string>{std::move(dstAbs)}
+        std::string{toolName},
+        std::string{argumentsJson},
+        query
     );
-    if (decisions.empty()) {
-        // 权限查询不可用 (主程序未加载权限中间件或调用失败): 跳过复核, 保持原行为
+    if (decisions.size() != query.size()) {
+        // 权限查询不可用 (主程序未加载权限中间件或调用失败): 跳过检查, 保持原行为
         co_return std::string{};
     }
-    if (decisions.size() == 1 && decisions.front() == agentxx::plugin::PathDecision::Allow) {
-        co_return std::string{};
+    for (size_t i = 0; i < query.size(); ++i) {
+        if (decisions[i] == PathDecision::Allow) {
+            continue;
+        }
+        co_return fmt::format(
+            "permission denied: the {} is not permitted by the current permission rules: {}. "
+            "Choose a path the rules allow, or ask the user to allow it first.",
+            what,
+            query[i]
+        );
     }
-    co_return fmt::format(
-        "destination path is not permitted by the current rules: {}. Choose a destination that is "
-        "allowed (for example inside the working directory), or ask the user to allow it first.",
-        dst
-    );
+    co_return std::string{};
 }
 
 /// 模式类工具的路径权限复核 (**两段式**; 阻塞体与表调用的分工见 [PathRecorder])
 ///
 /// - `run` 是阻塞工具体: `(const PathFilterFn&) -> ToolResult`, 由本函数跑两遍;
+/// - 枚举出的条目先逐条判定 (check_paths): 已明确允许/拒绝的直接出结论;
+///   未获批准 (ASK) 的合并成**一次**权限询问 (ask_paths), 应答覆盖这批条目;
+///   询问失败或无人应答时这些条目按未获批准过滤 (fail-closed);
 /// - 查询不可用 (长度不符) 或候选太多时退回"不做逐项复核", 与原来"查询不可用就
 ///   跳过过滤"的降级行为一致。
 template<typename Ctx, typename RunFn>
-static asio::awaitable<ToolResult>
-    runWithPathPermissions(Ctx& ctx, ScopeRef ref, std::string sessionId, RunFn run) {
+static asio::awaitable<ToolResult> runWithPathPermissions(
+    Ctx&             ctx,
+    ScopeRef         ref,
+    std::string      sessionId,
+    std::string_view toolName,
+    std::string_view argumentsJson,
+    RunFn            run
+) {
     PathRecorder recorder;
     bool         tooManyPaths = false;
     ToolResult   firstResult  = ToolResult::ok(std::string{});
@@ -338,19 +372,68 @@ static asio::awaitable<ToolResult>
         // 最终结果, 不再跑第二遍
         co_return firstResult;
     }
-    auto allowed = co_await agentxx::plugin::filterPathPermissionsAsync(
+    // 候选路径上限 (PathRecorder::capacity = 8192) 小于单批查询上限 (16384),
+    // 所以一次查完全部候选
+    auto decisions = co_await agentxx::plugin::checkPathDecisionsAsync(
         ctx,
         ref,
         agentxx::plugin::PermissionScope::Read,
-        std::move(sessionId),
+        sessionId,
         recorder.paths
     );
-    if (allowed.size() != recorder.paths.size()) {
+    if (decisions.size() != recorder.paths.size()) {
         // 主程序未加载权限中间件或调用失败: 跳过过滤, 保持原行为
         XX_LOGW("filesystem: path permission query unavailable, path filtering skipped");
         co_return co_await agentxx::plugin::offloadAsync(ctx, [&] {
             return run(PathFilterFn{});
         });
+    }
+    // 未获批准的条目合并成一次询问 (本次工具调用的全部条目一次问完);
+    // 重复路径只进一次询问
+    {
+        std::vector<std::string>                askPaths;
+        std::vector<size_t>                     askIndexes;
+        std::unordered_map<std::string, size_t> askSeen;
+        for (size_t i = 0; i < decisions.size(); ++i) {
+            if (decisions[i] != agentxx::plugin::PathDecision::Ask) {
+                continue;
+            }
+            const auto& path = recorder.paths[i];
+            if (askSeen.emplace(path, askPaths.size()).second) {
+                askPaths.push_back(path);
+            }
+            askIndexes.push_back(i);
+        }
+        if (!askPaths.empty()) {
+            auto asked = co_await agentxx::plugin::askPathPermissionsAsync(
+                ctx,
+                ref,
+                agentxx::plugin::PermissionScope::Read,
+                sessionId,
+                std::string{toolName},
+                std::string{argumentsJson},
+                askPaths
+            );
+            if (asked.size() == askPaths.size()) {
+                // 应答覆盖整批: 允许的记 Allow, 拒绝的记 Deny
+                std::unordered_map<std::string, size_t> askedIndexOf;
+                askedIndexOf.reserve(askPaths.size());
+                for (size_t i = 0; i < askPaths.size(); ++i) {
+                    askedIndexOf.emplace(askPaths[i], i);
+                }
+                for (const auto index : askIndexes) {
+                    const auto it = askedIndexOf.find(recorder.paths[index]);
+                    decisions[index] = it == askedIndexOf.end()
+                                           ? agentxx::plugin::PathDecision::Deny
+                                           : asked[it->second];
+                }
+            }
+            // 询问不可用或失败: Ask 保持原样, 下面按未获批准过滤 (fail-closed)
+        }
+    }
+    std::vector<uint8_t> allowed(decisions.size(), 0);
+    for (size_t i = 0; i < decisions.size(); ++i) {
+        allowed[i] = decisions[i] == agentxx::plugin::PathDecision::Allow ? 1 : 0;
     }
     auto filter = makeDecidedPathFilter(std::move(recorder.paths), std::move(allowed));
     co_return co_await agentxx::plugin::offloadAsync(ctx, [&] {
@@ -359,12 +442,10 @@ static asio::awaitable<ToolResult>
 }
 
 /// 注册事务 (挂载的实际内容); 失败由主程序按拒绝处理并回滚。
-/// - `ref` 为本次挂载的 agent 引用, 工具注册与权限声明都记在该 agent 名下
+/// - `ref` 为本次挂载的 agent 引用, 工具注册记在该 agent 名下
+/// - 每个读写路径的工具在访问前自己查权限 (见 [pathPermissionProblem] / [runWithPathPermissions]),
+///   具体判定 (白/黑名单、permission.mode、记住的选择、工作区隔离) 由主程序权限中间件执行
 static asio::awaitable<void> fsSetupAsync(FsPluginCtx& ctx, ScopeRef ref) {
-    // 说明: 每个工具注册后立即声明其权限限制 (目标参数 `path`, 读/写作用域),
-    // 具体判定 (白/黑名单、permission.mode、记住的选择、工作区隔离) 由主程序
-    // 权限中间件执行; 未声明的工具不参与权限判定 (直接放行)
-
     // 1. List
     auto listSchema
         = (co_await schemaOfAsync(ctx, kNameList))
@@ -412,10 +493,27 @@ static asio::awaitable<void> fsSetupAsync(FsPluginCtx& ctx, ScopeRef ref) {
             std::string workDirStr(workDir);
             std::string tidStr(tid);
             auto        token = cancel;
+            // 参数路径先查一次: 被拒绝时连枚举都不做 (候选太多时的降级会跳过逐项过滤);
+            // 列出的条目再由 runWithPathPermissions 逐项复核
+            auto problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kNameList,
+                args_json,
+                tidStr,
+                {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                "path"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
             co_return co_await runWithPathPermissions(
                 c,
                 ref,
                 tidStr,
+                kNameList,
+                args_json,
                 [&args, &c, ref, token, tidStr, workDirStr](const PathFilterFn& filter) {
                     return fileListExecute(
                         args.raw(),
@@ -432,9 +530,6 @@ static asio::awaitable<void> fsSetupAsync(FsPluginCtx& ctx, ScopeRef ref) {
         0,
         kReadOnlyFlags
     );
-    // 列表按读取类工具处理: 声明 `path` (可为通配模式) 决定是否询问一次;
-    // 列出的条目 (含 recursive 逐层展开结果) 在工具内逐项复核权限后才输出
-    co_await registerReadPathPermissionAsync(ctx, ref, kNameList, "path");
 
     // 2. Read
     auto readSchema
@@ -460,10 +555,10 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             kNameRead,
             kDepictRead,
             readSchema,
-            [](FsPluginCtx&,
-               std::string_view args_json,
-               std::string_view,
-               std::string_view workDir,
+            [ref](FsPluginCtx&               c,
+               std::string_view           args_json,
+               std::string_view           tid,
+               std::string_view           workDir,
                const PluginxxCancelToken*) -> asio::awaitable<ToolResult> {
                 ArgReader args(args_json);
                 auto      path = args.require<std::string>("path");
@@ -472,6 +567,20 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
                 }
                 // 局部量: 其生命周期覆盖整个 co_await (异步读完整文件/逐行读)
                 std::string workDirStr(workDir);
+                std::string tidStr(tid);
+                auto        problem = co_await pathPermissionProblem(
+                    c,
+                    ref,
+                    PermissionScope::Read,
+                    kNameRead,
+                    args_json,
+                    tidStr,
+                    {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                    "path"
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
                 co_return co_await fileReadExecuteAsync(args.raw(), workDirStr);
             },
             0,
@@ -484,25 +593,42 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             kNameRead,
             kDepictRead,
             readSchema,
-            agentxx::plugin::onWorkerAsync([ref](FsPluginCtx&               c,
+            [ref](FsPluginCtx&               c,
                std::string_view           args_json,
                std::string_view           tid,
                std::string_view           workDir,
-               const PluginxxCancelToken* cancel) {
+               const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
                 ArgReader args(args_json);
                 auto      path = args.require<std::string>("path");
                 if (!args.ok()) {
-                    return ToolResult::fail(args.errorMessage());
+                    co_return ToolResult::fail(args.errorMessage());
                 }
-                return fileReadExecute(args.raw(), std::string(workDir), [&] {
-                    return pluginxx_cancel_is_requested(cancel) != 0 || c.sessionCanceled(ref.ptr(), tid);
+                std::string workDirStr(workDir);
+                std::string tidStr(tid);
+                auto        problem = co_await pathPermissionProblem(
+                    c,
+                    ref,
+                    PermissionScope::Read,
+                    kNameRead,
+                    args_json,
+                    tidStr,
+                    {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                    "path"
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                co_return co_await agentxx::plugin::offloadAsync(c, [&] {
+                    return fileReadExecute(args.raw(), workDirStr, [&c, ref, cancel, tidStr] {
+                        return pluginxx_cancel_is_requested(cancel) != 0
+                               || c.sessionCanceled(ref.ptr(), tidStr);
+                    });
                 });
-            }),
+            },
             0,
             kReadFlags
         );
     }
-    co_await registerReadPathPermissionAsync(ctx, ref, kNameRead, "path");
 
     // 2.1 读取媒体
     auto readMediaSchema
@@ -529,6 +655,19 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             std::string workDirStr(workDir);
             std::string tidStr(tid);
             auto        token = cancel;
+            auto        problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kNameReadMedia,
+                args_json,
+                tidStr,
+                {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                "path"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
             // 读文件 + 编码是阻塞工作, 交给工作池; 返回值带附件 (多模态)
             co_return co_await agentxx::plugin::offloadAsync(c, [&] {
                 return fileReadMediaExecute(args.raw(), workDirStr, [&c, ref, token, tidStr] {
@@ -540,7 +679,6 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         0,
         kReadOnlyFlags
     );
-    co_await registerReadPathPermissionAsync(ctx, ref, kNameReadMedia, "path");
 
     // 3. Write
     auto writeSchema
@@ -574,6 +712,19 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
                 }
                 std::string tidStr(tid);
                 std::string workDirStr(workDir);
+                auto        problem = co_await pathPermissionProblem(
+                    c,
+                    ref,
+                    PermissionScope::Write,
+                    kNameWrite,
+                    args_json,
+                    tidStr,
+                    {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                    "path"
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
                 IsCanceledFn isCanceled = [&c, ref, tidStr, cancel]() {
                     return pluginxx_cancel_is_requested(cancel) != 0
                            || c.sessionCanceled(ref.ptr(), tidStr);
@@ -590,26 +741,43 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             kNameWrite,
             kDepictWrite,
             writeSchema,
-            agentxx::plugin::onWorkerAsync([ref](FsPluginCtx&               c,
+            [ref](FsPluginCtx&               c,
                std::string_view           args_json,
                std::string_view           tid,
                std::string_view           workDir,
-               const PluginxxCancelToken* cancel) {
+               const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
                 ArgReader args(args_json);
                 auto      path    = args.require<std::string>("path");
                 auto      content = args.require<std::string>("content");
                 if (!args.ok()) {
-                    return ToolResult::fail(args.errorMessage());
+                    co_return ToolResult::fail(args.errorMessage());
                 }
-                return fileWriteExecute(args.raw(), std::string(workDir), [&] {
-                    return pluginxx_cancel_is_requested(cancel) != 0 || c.sessionCanceled(ref.ptr(), tid);
+                std::string workDirStr(workDir);
+                std::string tidStr(tid);
+                auto        problem = co_await pathPermissionProblem(
+                    c,
+                    ref,
+                    PermissionScope::Write,
+                    kNameWrite,
+                    args_json,
+                    tidStr,
+                    {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                    "path"
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                co_return co_await agentxx::plugin::offloadAsync(c, [&] {
+                    return fileWriteExecute(args.raw(), workDirStr, [&c, ref, cancel, tidStr] {
+                        return pluginxx_cancel_is_requested(cancel) != 0
+                               || c.sessionCanceled(ref.ptr(), tidStr);
+                    });
                 });
-            }),
+            },
             0,
             kWriteFlags
         );
     }
-    co_await registerWritePathPermissionAsync(ctx, ref, kNameWrite, "path");
 
     // 4. Edit
     // 两种写法: 多段 `edits: [{old_str,new_str}, ...]` (推荐, 一次改多处) 与
@@ -658,6 +826,19 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
                 }
                 std::string tidStr(tid);
                 std::string workDirStr(workDir);
+                auto        problem = co_await pathPermissionProblem(
+                    c,
+                    ref,
+                    PermissionScope::Write,
+                    kNameEdit,
+                    args_json,
+                    tidStr,
+                    {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                    "path"
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
                 IsCanceledFn isCanceled = [&c, ref, tidStr, cancel]() {
                     return pluginxx_cancel_is_requested(cancel) != 0
                            || c.sessionCanceled(ref.ptr(), tidStr);
@@ -672,29 +853,45 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             kNameEdit,
             kDepictEdit,
             editSchema,
-            agentxx::plugin::onWorkerAsync([ref](FsPluginCtx&               c,
+            [ref](FsPluginCtx&               c,
                std::string_view           args_json,
                std::string_view           tid,
                std::string_view           workDir,
-               const PluginxxCancelToken* cancel) {
+               const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
                 ArgReader args(args_json);
                 auto      path = args.require<std::string>("path");
                 if (!args.ok()) {
-                    return ToolResult::fail(args.errorMessage());
+                    co_return ToolResult::fail(args.errorMessage());
                 }
-                return fileEditExecute(args.raw(), std::string(workDir), [&] {
-                    return pluginxx_cancel_is_requested(cancel) != 0 || c.sessionCanceled(ref.ptr(), tid);
+                std::string workDirStr(workDir);
+                std::string tidStr(tid);
+                auto        problem = co_await pathPermissionProblem(
+                    c,
+                    ref,
+                    PermissionScope::Write,
+                    kNameEdit,
+                    args_json,
+                    tidStr,
+                    {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                    "path"
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+                co_return co_await agentxx::plugin::offloadAsync(c, [&] {
+                    return fileEditExecute(args.raw(), workDirStr, [&c, ref, cancel, tidStr] {
+                        return pluginxx_cancel_is_requested(cancel) != 0
+                               || c.sessionCanceled(ref.ptr(), tidStr);
+                    });
                 });
-            })
+            }
         );
     }
-    co_await registerWritePathPermissionAsync(ctx, ref, kNameEdit, "path");
 
     // 5. Glob
-    // 权限限制: 先按 `file_patterns` (数组) 声明读权限 —— 这决定"是否询问用户一次"
-    // (目标是模式表达的扫描起点); 模式实际展开出的路径在工具内用
-    // makeReadPathFilter 逐项复核 (拒绝/未获批准的路径不进入结果), 防止
-    // `**` 之类模式绕过针对子目录的拒绝规则
+    // 权限: 先按 `file_patterns` 查一次读权限 (模式表达的扫描起点); 模式实际展开出
+    // 的路径再由 runWithPathPermissions 逐项复核 (拒绝/未获批准的路径不进入结果),
+    // 防止 `**` 之类模式绕过针对子目录的拒绝规则
     auto globSchema = (co_await schemaOfAsync(ctx, kNameGlob))
                           .stringArray(
                               "file_patterns",
@@ -728,10 +925,25 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             std::string workDirStr(workDir);
             std::string tidStr(tid);
             auto        token = cancel;
+            auto        problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kNameGlob,
+                args_json,
+                tidStr,
+                patterns,
+                "file_patterns"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
             co_return co_await runWithPathPermissions(
                 c,
                 ref,
                 tidStr,
+                kNameGlob,
+                args_json,
                 [&args, &c, ref, token, tidStr, workDirStr](const PathFilterFn& filter) {
                     return fileGlobExecute(
                         args.raw(),
@@ -748,7 +960,6 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         0,
         kReadOnlyFlags
     );
-    co_await registerReadPathPermissionAsync(ctx, ref, kNameGlob, "file_patterns");
 
     // 6. Grep
     auto grepSchema = (co_await schemaOfAsync(ctx, kNameGrep))
@@ -794,10 +1005,25 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             std::string workDirStr(workDir);
             std::string tidStr(tid);
             auto        token = cancel;
+            auto        problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Read,
+                kNameGrep,
+                args_json,
+                tidStr,
+                patterns,
+                "file_patterns"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
             co_return co_await runWithPathPermissions(
                 c,
                 ref,
                 tidStr,
+                kNameGrep,
+                args_json,
                 [&args, &c, ref, token, tidStr, workDirStr](const PathFilterFn& filter) {
                     return fileGrepExecute(
                         args.raw(),
@@ -814,9 +1040,6 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         0,
         kReadOnlyFlags
     );
-    // 权限限制: 同 glob —— 按 `file_patterns` (数组) 声明读权限决定是否询问,
-    // 扫描出的文件在工具内逐项复核后才读取 (被拒/未获批准的文件不读)
-    co_await registerReadPathPermissionAsync(ctx, ref, kNameGrep, "file_patterns");
 
     // 7. Move
     auto moveSchema = (co_await schemaOfAsync(ctx, kNameMove))
@@ -844,7 +1067,18 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             }
             std::string workDirStr(workDir);
             std::string tidStr(tid);
-            auto        problem = co_await destinationProblem(c, ref, tidStr, workDirStr, dst);
+            // 源与目标一起查写权限: 未获批准的合并成一次询问
+            auto problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Write,
+                kNameMove,
+                args_json,
+                tidStr,
+                {agentxx_fs_plugin::detail::wsAbs(workDirStr, src),
+                 agentxx_fs_plugin::detail::wsAbs(workDirStr, dst)},
+                "source or destination path"
+            );
             if (!problem.empty()) {
                 co_return ToolResult::fail(std::move(problem));
             }
@@ -859,9 +1093,6 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         0,
         kWriteFlags
     );
-    // 权限限制: 声明 `src` (被移动的路径) 为写入目标决定是否询问一次;
-    // `dst` 在工具内用只读查询复核 (见 destinationProblem)
-    co_await registerWritePathPermissionAsync(ctx, ref, kNameMove, "src");
 
     // 8. Copy
     auto copySchema = (co_await schemaOfAsync(ctx, kNameCopy))
@@ -889,7 +1120,18 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             }
             std::string workDirStr(workDir);
             std::string tidStr(tid);
-            auto        problem = co_await destinationProblem(c, ref, tidStr, workDirStr, dst);
+            // 同 move: 源与目标一起查写权限
+            auto problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Write,
+                kNameCopy,
+                args_json,
+                tidStr,
+                {agentxx_fs_plugin::detail::wsAbs(workDirStr, src),
+                 agentxx_fs_plugin::detail::wsAbs(workDirStr, dst)},
+                "source or destination path"
+            );
             if (!problem.empty()) {
                 co_return ToolResult::fail(std::move(problem));
             }
@@ -904,8 +1146,6 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         0,
         kWriteFlags
     );
-    // 权限限制: 同 move
-    co_await registerWritePathPermissionAsync(ctx, ref, kNameCopy, "src");
 
     // 9. Remove
     auto removeSchema = (co_await schemaOfAsync(ctx, kNameRemove))
@@ -919,25 +1159,41 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
         kNameRemove,
         kDepictRemove,
         removeSchema,
-        agentxx::plugin::onWorkerAsync([ref](FsPluginCtx&               c,
+        [ref](FsPluginCtx&               c,
            std::string_view           args_json,
            std::string_view           tid,
            std::string_view           workDir,
-           const PluginxxCancelToken* cancel) {
+           const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
             ArgReader args(args_json);
             auto      path = args.require<std::string>("path");
             if (!args.ok()) {
-                return ToolResult::fail(args.errorMessage());
+                co_return ToolResult::fail(args.errorMessage());
             }
-            return fileRemoveExecute(args.raw(), std::string(workDir), [&] {
-                return pluginxx_cancel_is_requested(cancel) != 0 || c.sessionCanceled(ref.ptr(), tid);
+            std::string workDirStr(workDir);
+            std::string tidStr(tid);
+            auto        problem = co_await pathPermissionProblem(
+                c,
+                ref,
+                PermissionScope::Write,
+                kNameRemove,
+                args_json,
+                tidStr,
+                {agentxx_fs_plugin::detail::wsAbs(workDirStr, path)},
+                "path"
+            );
+            if (!problem.empty()) {
+                co_return ToolResult::fail(std::move(problem));
+            }
+            co_return co_await agentxx::plugin::offloadAsync(c, [&] {
+                return fileRemoveExecute(args.raw(), workDirStr, [&c, ref, cancel, tidStr] {
+                    return pluginxx_cancel_is_requested(cancel) != 0
+                           || c.sessionCanceled(ref.ptr(), tidStr);
+                });
             });
-        }),
+        },
         0,
         kWriteFlags
     );
-    // 删除是写操作: 声明 `path` 为写入目标 (同 write/edit)
-    co_await registerWritePathPermissionAsync(ctx, ref, kNameRemove, "path");
 
     co_return;
 }
@@ -954,7 +1210,7 @@ static void fsStop(FsPluginCtx&, const PluginxxOperatorNotify* notify, PluginxxS
     return;
 }
 
-/// 挂载: 把 9 个文件系统工具与它们的权限声明注册到本 agent 名下
+/// 挂载: 把 9 个文件系统工具注册到本 agent 名下 (工具访问路径前自己查权限)
 /// - 返回值是本次挂载的用户数据 (无 per-agent 状态, 返回 nullptr)
 static void* fsMount(
     FsPluginCtx&                       ctx,
@@ -974,7 +1230,7 @@ static void* fsMount(
         return later.provider();
     }
     const AgentRef agentRef(*spec);
-    // 注册事务交给协程: 每个工具/权限都是"提交 + co_await", 全部生效后再放行挂载
+    // 注册事务交给协程: 每个工具都是"提交 + co_await", 全部生效后再放行挂载
     ctx.spawn([later, agentRef](FsPluginCtx& c, OpCtl&) -> asio::awaitable<void> {
         try {
             co_await fsSetupAsync(c, agentRef);
@@ -987,7 +1243,7 @@ static void* fsMount(
     return later.provider();
 }
 
-/// 卸载: 无 per-agent 状态需要释放 (工具与权限声明由主程序按记录撤销)
+/// 卸载: 无 per-agent 状态需要释放 (工具由主程序按记录撤销)
 static void fsUnmount(
     FsPluginCtx&,
     void*                         userData,

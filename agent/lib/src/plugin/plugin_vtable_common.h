@@ -8,9 +8,12 @@
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
+#include "agentxx/util/exception.h"
+#include "asio/co_spawn.hpp"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -198,6 +201,117 @@ inline PluginxxOperatorHandle* asyncScopedTableCall(
             return work(inst, mgr, static_cast<const PluginxxScopeRef&>(ref));
         }
     );
+}
+
+/// 需要等协程结果的表操作
+///
+/// 与 [startTableOp] 是同一套完成通道 (`OpCore`), 差别只在工作体要挂起等协程:
+/// - 受理阶段在调用线程做: 校验引用形状、取实例上下文、建 OpCore 并登记完成回调;
+/// - 之后投递到主程序 IO 线程: 复核作用域引用并启动协程 `work`;
+/// - 协程结束时用 `onDoneCore` 交回结果 (成功带 payload 文本, 异常按失败带原因)。
+///
+/// 引用指向的挂载是否存在、序号是否过期只能在 IO 线程判, 因此这两种情况按
+/// "受理后失败" 交回 (与 [asyncScopedTableCall] 一致)。
+///
+/// 协程运行期间只强引用实例与管理器 (不放 admission lease): 卸载不必等一次长
+/// 会话跑完; 完成回调仍由 `callbackOwner` 投回插件执行线程并取执行 lease。
+template<typename Work>
+PluginxxOperatorHandle* deferredScopedTableCall(
+    const PluginxxHost*      host,
+    const PluginxxScopeRef*  agent,
+    PluginxxOperatorCallback cb,
+    void*                    ud,
+    PluginxxString*          error_out,
+    std::string              label,
+    Work&&                   work
+) {
+    ScopeRefKeep scope{agent};
+    if (!scope.valid) {
+        setTableOpError(error_out, "agent reference is invalid");
+        return nullptr;
+    }
+    auto call = enterHost(host);
+    if (!call.ok()) {
+        setTableOpError(error_out, "plugin runtime is unavailable");
+        return nullptr;
+    }
+    auto ex = call.manager()->ioExecutor();
+    if (!ex) {
+        setTableOpError(error_out, "plugin runtime has no IO executor");
+        return nullptr;
+    }
+    std::shared_ptr<OpCore> core;
+    try {
+        core = OpCore::createDetached(call.manager()->runtime(), label, call.inst);
+        core->setCallback(cb, ud);
+        core->accept();
+    } catch (const std::exception& e) {
+        setTableOpError(error_out, e.what());
+        return nullptr;
+    } catch (...) {
+        setTableOpError(error_out, "plugin operation could not be accepted");
+        return nullptr;
+    }
+    auto handle = core->handle();
+    auto inst   = call.inst;
+    auto mgr    = call.mgr;
+    try {
+        call.manager()->postToIo(
+            [mgr, inst, core, scope, ex, work = std::forward<Work>(work)]() mutable {
+                auto ref = scope.ref();
+                if (!scopeOk(mgr.get(), &ref)) {
+                    core->pluginFailure("agent reference is invalid");
+                    return;
+                }
+                asio::co_spawn(
+                    ex,
+                    [mgr, inst, core, scope, work = std::move(work)]() mutable
+                        -> asio::awaitable<void> {
+                        int32_t     status = PLUGINXX_OPERATOR_OK;
+                        std::string payload;
+                        try {
+                            auto ref = scope.ref();
+                            payload  = co_await work(*mgr, ref);
+                        } catch (const std::exception& e) {
+                            status  = PLUGINXX_OPERATOR_FAILED;
+                            payload = e.what();
+                        } catch (...) {
+                            status  = PLUGINXX_OPERATOR_FAILED;
+                            payload = "plugin operation failed unexpectedly";
+                        }
+                        const PluginxxStringView view{
+                            payload.data(),
+                            static_cast<uint64_t>(payload.size())
+                        };
+                        OpCore::onDoneCore(core.get(), status, &view);
+                        co_return;
+                    },
+                    [core](std::exception_ptr ep) {
+                        if (!ep) {
+                            return;
+                        }
+                        agentxx::util::catchError(
+                            [&]() {
+                                std::rethrow_exception(ep);
+                            },
+                            [&](std::string errmsg) {
+                                core->pluginFailure(errmsg);
+                            }
+                        );
+                    }
+                );
+            }
+        );
+    } catch (const std::exception& e) {
+        core->reject();
+        setTableOpError(error_out, e.what());
+        return nullptr;
+    } catch (...) {
+        core->reject();
+        setTableOpError(error_out, "plugin runtime IO executor is stopped");
+        return nullptr;
+    }
+    return handle;
 }
 
 /// 只读查询类异步入口: 工作体返回文本, 作为 `payload` 交回

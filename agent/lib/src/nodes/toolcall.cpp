@@ -152,7 +152,7 @@ std::string formatToolResultText(const agentxx::util::ToolResult& result) {
 }
 
 /// 短路径定案 (未执行就出结果) 的正文排版
-/// - 短路径包括: 中断缓存命中 / 工具不存在 / 权限拒绝 / 重复调用被拒 / 参数 JSON
+/// - 短路径包括: 中断缓存命中 / 工具不存在 / 重复调用被拒 / 参数 JSON
 ///   解析失败 / 准备阶段异常 / 中断占位
 /// - `PreparedToolCall::shortCircuit` 的正文约定是"已排版文本" (缓存命中项存的就是
 ///   上一轮的结果正文), 因此排版必须在**产生**短路径结果时完成: 漏掉这一步, 模型
@@ -455,10 +455,9 @@ size_t ToolcallWrapNode::toolParallelLimit() const {
 
 namespace {
 
-/// prepare 阶段的执行体无关部分: 参数类型修正 + 权限检查 + 连续重复调用确认
-/// - 全程串行执行 (权限询问与 HIL 询问按模型声明顺序发生), 不写会话、不执行工具
-/// - `return` 无需执行执行体时的结果 (权限拒绝 / 重复调用被用户拒绝), 状态为 `Failed`
-/// - [out] 非空时写入这次权限判定有没有询问、结果如何 (受检工具模块的 resolve_ask 用)
+/// prepare 阶段的执行体无关部分: 参数类型修正 + 连续重复调用确认
+/// - 全程串行执行 (HIL 询问按模型声明顺序发生), 不写会话、不执行工具
+/// - `return` 无需执行执行体时的结果 (重复调用被用户拒绝), 状态为 `Failed`
 /// - 取消 (CanceledException) 与中断 (NodeInterrupt) 照常抛出, 由调用方按控制流处理
 asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentCtxPtr,
@@ -466,8 +465,7 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
     utilxx_base::Json&                                   args,
     const std::shared_ptr<neograph::graph::CancelToken>& cancelToken,
     bool                                                 repeatCallTriggered,
-    std::string_view                                     repeatCallKey,
-    ToolcallWrapNode::PreparedToolCall*                  out = nullptr
+    std::string_view                                     repeatCallKey
 ) {
     (void)cancelToken;
     {
@@ -477,42 +475,6 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
             ToolcallWrapNode::autoFixArgsType(tool->get_definition(), args);
         } catch (const std::exception& e) {
             XX_LOGW("Toolcall auto-fix arg type failed: {}", e.what());
-        }
-    }
-    {
-        // 权限检查 (经 EventBus 请求 service.permission.check, 未配置权限服务时默认放行)
-        // - 拒绝理由随响应返回 (decision/reason/rule/target), 一并回给模型,
-        //   便于模型与用户理解"为什么被拒绝"而不是只看到一句 permission denied
-        if (agentCtxPtr && agentCtxPtr->bus) {
-            auto resp
-                = co_await agentCtxPtr->bus
-                      ->request<events::RequestToolPermissionCheck, events::RespToolPermissionCheck>(
-                          events::Topic::ToolPermissionCheck,
-                          events::RequestToolPermissionCheck{
-                              .agentName = agentCtxPtr->agentConfig
-                                               ? agentCtxPtr->agentConfig->agentName
-                                               : std::string{},
-                              .sessionId = args.value("sessionId", std::string{}),
-                              .toolName  = tool->get_name(),
-                              .arguments = args,
-                          },
-                          std::chrono::milliseconds{0}
-                      );
-            if (resp.has_value()) {
-                if (out != nullptr) {
-                    out->permissionAsked = resp->asked;
-                    out->askOutcome      = resp->askOutcome;
-                }
-                if (!resp->allow) {
-                    // 拒绝原因只写内容, 不自带方括号标记: 执行层统一套 `[Error: ...]`
-                    if (resp->reason.empty()) {
-                        co_return agentxx::util::ToolResult::fail("permission denied");
-                    }
-                    co_return agentxx::util::ToolResult::fail(
-                        fmt::format("permission denied: {}", resp->reason)
-                    );
-                }
-            }
         }
     }
     {
@@ -668,7 +630,7 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
     out.name = out.tool->get_name();
 
     // 只能异步启动的工具 (启动方式 `asynchronous_only`, 如 `agentxx_agent_run`):
-    // 模型直接调用按失败返回, 不询问权限也不执行; 提示改用 `agentxx_async_run`
+    // 模型直接调用按失败返回, 不执行; 提示改用 `agentxx_async_run`
     if (agentxx::tools::launchModeOf(*out.tool)
         == agentxx::tools::LaunchMode::AsynchronousOnly) {
         out.shortCircuit = formattedShortCircuit(agentxx::util::ToolResult::fail(fmt::format(
@@ -696,15 +658,14 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
     out.args         = std::move(args);
     out.parallelSafe = isParallelSafeTool(*out.tool);
 
-    // 参数修正 + 权限检查 + 重复调用确认 (可能挂起等待用户, 全程串行)
+    // 参数修正 + 重复调用确认 (可能挂起等待用户, 全程串行)
     auto shortCircuit = co_await prepareToolInvocation(
         agentCtxPtr,
         out.tool,
         out.args,
         cancelToken,
         out.repeatHit,
-        out.repeatKey,
-        &out
+        out.repeatKey
     );
     if (shortCircuit.has_value()) {
         out.shortCircuit = formattedShortCircuit(std::move(*shortCircuit));
@@ -721,7 +682,7 @@ asio::awaitable<agentxx::util::ToolResult>
     auto*       tool = prepared.tool;
     const auto& args = prepared.args;
 
-    // 权限检查/重复确认可能 co_await 挂起过, 执行 tool 前检查取消检查点
+    // 重复确认可能 co_await 挂起过, 执行 tool 前检查取消检查点
     if (prepared.cancelToken) {
         prepared.cancelToken->throw_if_cancelled("before tool execution");
     }
@@ -829,7 +790,7 @@ asio::awaitable<std::optional<neograph::ChatMessage>> ToolcallWrapNode::runPrepa
     tool_msg.extra["startTimeMs"] = prepared.startMs;
 
     if (prepared.shortCircuit.has_value()) {
-        // 无需执行: 中断缓存命中 / 工具不存在 / 权限拒绝 / 重复调用被拒 / 中断占位
+        // 无需执行: 中断缓存命中 / 工具不存在 / 重复调用被拒 / 中断占位
         // - `shortCircuit.text` 在产生处已按状态排版 (见 formattedShortCircuit),
         //   缓存命中项存的本来就是上一轮的结果正文, 这里原样写入, 不再二次包裹
         const auto& cached = *prepared.shortCircuit;
@@ -1172,8 +1133,7 @@ asio::awaitable<agentxx::util::ToolResult> ToolcallWrapNode::execTool(
         prepared.args,
         prepared.cancelToken,
         prepared.repeatHit,
-        prepared.repeatKey,
-        &prepared
+        prepared.repeatKey
     );
     if (shortCircuit.has_value()) {
         // 参数被修正过也要写回 (调用方可能继续使用 args)
@@ -1441,86 +1401,6 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             }
         }
     };
-    // 询问后允许: 判定为「询问」并记下询问凭据, 再喂入「允许一次」的结果 (签发一次性授权)
-    auto askAllowedCall = [&](size_t index) {
-        if constexpr (verify::kRuntimeChecks) {
-            if (!callTokens[index]) {
-                return;
-            }
-            std::optional<verify::AskToken> askToken;
-            const auto                      askDecide
-                = toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken);
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "toolcall verify decide(ask)",
-                askDecide,
-                "index={}",
-                index
-            );
-            if (askDecide != verify::Code::Ok || !askToken) {
-                return;
-            }
-            const auto resolved = toolModule.resolve_ask(
-                *askToken,
-                verify::AskOutcome::AllowedOnce,
-                &callGrants[index]
-            );
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "toolcall verify resolve_ask",
-                resolved,
-                "index={}",
-                index
-            );
-            if (resolved == verify::Code::Ok && callGrants[index]) {
-                verifyToolCallPhase(
-                    toolModule,
-                    *callTokens[index],
-                    verify::CallPhase::GrantIssued,
-                    "resolve_ask(allowed)",
-                    index
-                );
-            }
-        }
-    };
-    // 询问后被拒 / 问不到人: 判定为「询问」, 再喂入询问结果 (终态: 询问被拒)
-    auto askRejectedCall = [&](size_t index, verify::AskOutcome outcome) {
-        if constexpr (verify::kRuntimeChecks) {
-            if (!callTokens[index]) {
-                return;
-            }
-            std::optional<verify::AskToken> askToken;
-            const auto                      askDecide
-                = toolModule.decide(*callTokens[index], verify::ToolDecision::Ask, 0, &askToken);
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "toolcall verify decide(ask)",
-                askDecide,
-                "index={}",
-                index
-            );
-            if (askDecide != verify::Code::Ok || !askToken) {
-                return;
-            }
-            const auto resolved = toolModule.resolve_ask(*askToken, outcome, nullptr);
-            verify::checkf(
-                verify::CheckLevel::Low,
-                "toolcall verify resolve_ask",
-                resolved,
-                "index={}",
-                index
-            );
-            if (resolved == verify::Code::Ok) {
-                verifyToolCallPhase(
-                    toolModule,
-                    *callTokens[index],
-                    verify::CallPhase::AskRejected,
-                    "resolve_ask(rejected)",
-                    index
-                );
-            }
-        }
-    };
     // 执行前派发: 授权只能派发一次
     auto dispatchCall = [&](size_t index) {
         if constexpr (verify::kRuntimeChecks) {
@@ -1660,7 +1540,7 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
 
     // ---- 工具调用执行: prepare (串行) → run (受限并发) → finalize (串行) ----
     //
-    // - prepare/finalize 串行: 权限询问与重复调用确认按模型声明顺序发生, 询问与
+    // - prepare/finalize 串行: 重复调用确认按模型声明顺序发生, 询问与
     //   HIL 语义与顺序执行时完全一致
     // - run 只对**声明并行安全**的执行体并发 (见 XXToolBase::supportsParallel):
     //   连续的可并行调用合成一批 (上限 [AgentConfig::toolParallelMaxConcurrency]),
@@ -1708,7 +1588,7 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 co_return false;
             },
             [&](std::string errinfo) -> asio::awaitable<bool> {
-                // 参数解析/权限服务等普通异常: 作为本次调用的结果, 不影响同批其他调用
+                // 参数解析等普通异常: 作为本次调用的结果, 不影响同批其他调用
                 prepared.shortCircuit
                     = formattedShortCircuit(agentxx::util::ToolResult::fail(errinfo));
                 co_return true;
@@ -1734,23 +1614,12 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             isInterrupt           = true;
         }
         // 受检模块: 有短路结果的调用不再执行, 直接判定为拒绝; 其余签发一次性授权
-        // - 权限判定经过询问的: 记成「询问」再喂询问结果 (允许一次 → 授权; 否则终态)
-        // - 询问已允许但之后被别的阶段短路 (重复调用确认 / 中断): 这一条不执行, 记为拒绝
         // prepareToolCall 入口会重置 out，调用下标在这里写回
         prepared.declaredIndex = declaredIndex;
         if (prepared.shortCircuit.has_value()) {
-            if (prepared.permissionAsked
-                && prepared.askOutcome != verify::AskOutcome::AllowedOnce) {
-                askRejectedCall(declaredIndex, prepared.askOutcome);
-            } else {
-                denyCall(declaredIndex);
-            }
+            denyCall(declaredIndex);
         } else {
-            if (prepared.permissionAsked) {
-                askAllowedCall(declaredIndex);
-            } else {
-                grantCall(declaredIndex);
-            }
+            grantCall(declaredIndex);
             // 批准后的参数修改入口: 授权之后、派发之前, 按中间件链顺序调用
             // - 修改不重新判定、不作废授权 (授权只认"这次调用被批准过")
             // - 每个中间件改了参数都记一条审计日志: 中间件名 + 改前改后的参数摘要

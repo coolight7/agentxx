@@ -1502,9 +1502,9 @@ asio::awaitable<void> BaseAgent::initMiddleware() {
                 );
             }
         }
-        // 工具权限限制由工具来源方声明: 插件在注册工具后经
-        // agentxx.agent.permission 接口表声明 (见 PluginManager::registerToolPermission),
-        // 本中间件按声明解析目标并执行上面注册的规则; 未声明的工具不参与权限判定
+        // 权限判定与询问都在权限中间件里: 插件的读写工具在访问路径前经
+        // agentxx.agent.permission 接口表 (check_paths / ask_paths) 自查, 本中间件
+        // 按已注册的规则与授权策略判定并弹权限卡片询问
         permission->registerOnBus(agentContext->bus);
         agentContext->middlewareHandleContext->handles.push_back(permission);
     }

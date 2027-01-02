@@ -149,15 +149,12 @@ enum {
     AGENTXX_ABI_VALUE_SCHEDULER_DRIVER_OFFSET             = 18,
     AGENTXX_ABI_VALUE_SCHEDULER_DRIVER_CANCEL_OFFSET      = 19,
     AGENTXX_ABI_VALUE_CAPABILITIES_INTERFACE_VERSION          = 20,
-    AGENTXX_ABI_VALUE_PERMISSION_SPEC_SIZE                = 21,
-    AGENTXX_ABI_VALUE_PERMISSION_SPEC_ARGS_OFFSET         = 22,
-    AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_SIZE               = 23,
-    AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_VERSION            = 24,
-    AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_SIZE          = 25,
-    AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_PATHS_OFFSET  = 26,
-    AGENTXX_ABI_VALUE_PERMISSION_DECISION_ASK             = 27,
-    AGENTXX_ABI_VALUE_PERMISSION_SPEC_SIZE_OFFSET         = 28,
-    AGENTXX_ABI_VALUE_VALUE_COUNT                         = 29
+    AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_SIZE               = 21,
+    AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_VERSION            = 22,
+    AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_SIZE          = 23,
+    AGENTXX_ABI_VALUE_PERMISSION_PATH_QUERY_PATHS_OFFSET  = 24,
+    AGENTXX_ABI_VALUE_PERMISSION_DECISION_ASK             = 25,
+    AGENTXX_ABI_VALUE_VALUE_COUNT                         = 26
 };
 
 /// C 侧看到的 `sizeof`/`offsetof`/版本号取值。
@@ -205,10 +202,6 @@ uint64_t agentxx_test_abi_value(int32_t id) {
             return (uint64_t)offsetof(PluginxxSchedulerInterface, cancel_driver);
         case AGENTXX_ABI_VALUE_CAPABILITIES_INTERFACE_VERSION:
             return (uint64_t)PLUGINXX_INTERFACE_CAPABILITIES_VERSION;
-        case AGENTXX_ABI_VALUE_PERMISSION_SPEC_SIZE:
-            return (uint64_t)sizeof(AgentxxPluginToolPermissionSpec);
-        case AGENTXX_ABI_VALUE_PERMISSION_SPEC_ARGS_OFFSET:
-            return (uint64_t)offsetof(AgentxxPluginToolPermissionSpec, target_arg);
         case AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_SIZE:
             return (uint64_t)sizeof(AgentxxPluginPermissionInterface);
         case AGENTXX_ABI_VALUE_PERMISSION_INTERFACE_VERSION:
@@ -219,8 +212,6 @@ uint64_t agentxx_test_abi_value(int32_t id) {
             return (uint64_t)offsetof(AgentxxPluginPermissionPathQuery, paths);
         case AGENTXX_ABI_VALUE_PERMISSION_DECISION_ASK:
             return (uint64_t)AGENTXX_PLUGIN_PERMISSION_DECISION_ASK;
-        case AGENTXX_ABI_VALUE_PERMISSION_SPEC_SIZE_OFFSET:
-            return (uint64_t)offsetof(AgentxxPluginToolPermissionSpec, struct_size);
         default:
             return UINT64_MAX;
     }
@@ -246,16 +237,16 @@ int32_t agentxx_test_abi_c_probe(void) {
         return 5; /* 未知编号必须返回哨兵值 */
     }
     /* 协程驱动表: 版本/大小/函数指针齐备 */
-    /* 工具权限声明: 结构体 8 字节对齐 + 版本 2 (v2 起全部成员带 agent 引用) */
-    if (AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION != 3) {
+    /* 路径权限接口表: 版本 5 + 表长 8 字节对齐 (v5 删掉工具权限声明成员, 基线与最低版本重置) */
+    if (AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION != 5
+        || AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_MIN_VERSION
+               != AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION) {
         return 92;
     }
-    if (sizeof(AgentxxPluginToolPermissionSpec) % 8 != 0
-        || sizeof(AgentxxPluginPermissionInterface) % 8 != 0) {
+    if (sizeof(AgentxxPluginPermissionInterface) % 8 != 0) {
         return 93;
     }
-    if (AGENTXX_PLUGIN_PERMISSION_SCOPE_READ == AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE
-        || AGENTXX_PLUGIN_PERMISSION_TARGET_NONE == AGENTXX_PLUGIN_PERMISSION_TARGET_PATH) {
+    if (AGENTXX_PLUGIN_PERMISSION_SCOPE_READ == AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE) {
         return 94; /* 枚举取值必须互不相同 */
     }
     /* 路径权限批量查询: 结构体 8 字节对齐 + 三态取值互不相同且与判定语义一致 */
@@ -266,6 +257,10 @@ int32_t agentxx_test_abi_c_probe(void) {
         || AGENTXX_PLUGIN_PERMISSION_DECISION_ALLOW == AGENTXX_PLUGIN_PERMISSION_DECISION_ASK
         || AGENTXX_PLUGIN_PERMISSION_DECISION_DENY == AGENTXX_PLUGIN_PERMISSION_DECISION_ASK) {
         return 96;
+    }
+    /* 批量询问入参: 结构体 8 字节对齐 (v4 表尾追加 ask_paths 的入参) */
+    if (sizeof(AgentxxPluginPermissionAskPathsQuery) % 8 != 0) {
+        return 97;
     }
     return 0;
 }

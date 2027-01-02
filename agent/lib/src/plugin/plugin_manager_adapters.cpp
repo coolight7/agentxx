@@ -321,8 +321,6 @@ int PluginMount::unregisterTool(PluginInstance* inst, PluginxxStringView name) {
     }
     entryOf(inst).tools.names.erase(it);
     toolRegistry()->unregisterTool(toolName);
-    // 工具注销后其权限声明一并撤销: 避免残留声明影响后续同名工具
-    unregisterToolPermission(inst, toolName);
     entryOf(inst).tools.objects.erase(
         std::remove_if(
             entryOf(inst).tools.objects.begin(),
@@ -334,130 +332,6 @@ int PluginMount::unregisterTool(PluginInstance* inst, PluginxxStringView name) {
         entryOf(inst).tools.objects.end()
     );
     XX_LOGI("Plugin `{}` unregistered tool `{}`", inst->name, toolName);
-    return AGENTXX_RESULT_OK;
-}
-
-int PluginMount::registerToolPermission(
-    PluginInstance*                        inst,
-    const AgentxxPluginToolPermissionSpec* spec
-) {
-    if (!inst || !spec || agentxx::plugin::PluginStringView::empty(spec->tool_name)) {
-        return AGENTXX_RESULT_ERROR_ARG;
-    }
-    // 长度门槛: 0 = 基线布局, 低于基线一律拒绝 (见 plugin_spec.h)
-    if (!agentxx::plugin::specSizeOk<AgentxxPluginToolPermissionSpec>(spec->struct_size)) {
-        XX_LOGW(
-            "Plugin `{}` register tool permission: stale spec struct_size {}",
-            inst->name,
-            static_cast<int>(spec->struct_size)
-        );
-        return AGENTXX_RESULT_ERROR_ARG;
-    }
-    // 执行期复查: 请求可能排在 IO 队列里, 等执行时实例已进入 Closing/Disabled。
-    if (!acceptsRegistration(inst)) {
-        XX_LOGW(
-            "Plugin `{}` register tool permission rejected: instance is closing or disabled",
-            inst->name
-        );
-        return AGENTXX_RESULT_ERROR_STATE;
-    }
-    std::string toolName{spec->tool_name.data, spec->tool_name.size};
-    // 只接受本实例注册过的工具: 防止插件为其他插件/内置工具声明权限
-    if (std::find(entryOf(inst).tools.names.begin(), entryOf(inst).tools.names.end(), toolName)
-        == entryOf(inst).tools.names.end()) {
-        XX_LOGW(
-            "Plugin `{}` register tool permission rejected: tool `{}` not owned by this plugin",
-            inst->name,
-            toolName
-        );
-        return AGENTXX_RESULT_ERROR_NOT_OWNER;
-    }
-    auto* permission = permissionMiddleware();
-    if (!permission) {
-        XX_LOGW(
-            "Plugin `{}` register tool permission `{}`: permission middleware not assembled",
-            inst->name,
-            toolName
-        );
-        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
-    }
-
-    // C ABI 声明 -> 中间件声明 (枚举值非法时拒绝, 避免插件笔误静默生效)
-    agentxx::middleware::ToolPermissionSpec decl;
-    switch (spec->scope) {
-        case AGENTXX_PLUGIN_PERMISSION_SCOPE_READ:
-            decl.scope = agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionREAD;
-            break;
-        case AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE:
-            decl.scope = agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE;
-            break;
-        default:
-            XX_LOGW(
-                "Plugin `{}` register tool permission `{}`: invalid scope {}",
-                inst->name,
-                toolName,
-                static_cast<int>(spec->scope)
-            );
-            return AGENTXX_RESULT_ERROR_ARG;
-    }
-    switch (spec->target_kind) {
-        case AGENTXX_PLUGIN_PERMISSION_TARGET_NONE:
-            decl.targetKind = agentxx::middleware::ToolPermissionTargetKind::None;
-            break;
-        case AGENTXX_PLUGIN_PERMISSION_TARGET_PATH:
-            decl.targetKind = agentxx::middleware::ToolPermissionTargetKind::Path;
-            break;
-        case AGENTXX_PLUGIN_PERMISSION_TARGET_TEXT:
-            decl.targetKind = agentxx::middleware::ToolPermissionTargetKind::Text;
-            break;
-        default:
-            XX_LOGW(
-                "Plugin `{}` register tool permission `{}`: invalid target kind {}",
-                inst->name,
-                toolName,
-                static_cast<int>(spec->target_kind)
-            );
-            return AGENTXX_RESULT_ERROR_ARG;
-    }
-    if (!agentxx::plugin::PluginStringView::empty(spec->target_arg)) {
-        decl.targetArgs.emplace_back(spec->target_arg.data, spec->target_arg.size);
-    }
-    if (!agentxx::plugin::PluginStringView::empty(spec->category)) {
-        decl.category.assign(spec->category.data, spec->category.size);
-    }
-    permission->registerToolPermission(toolName, std::move(decl));
-    if (std::find(
-            entryOf(inst).permissions.tools.begin(),
-            entryOf(inst).permissions.tools.end(),
-            toolName
-        )
-        == entryOf(inst).permissions.tools.end()) {
-        entryOf(inst).permissions.tools.push_back(toolName);
-    }
-    XX_LOGI("Plugin `{}` registered tool permission for `{}`", inst->name, toolName);
-    extensionNoteRegistration(inst);
-    return AGENTXX_RESULT_OK;
-}
-
-int PluginMount::unregisterToolPermission(PluginInstance* inst, PluginxxStringView toolName) {
-    if (!inst || agentxx::plugin::PluginStringView::empty(toolName)) {
-        return AGENTXX_RESULT_ERROR_ARG;
-    }
-    std::string name = svToStr(toolName);
-    auto        it   = std::find(
-        entryOf(inst).permissions.tools.begin(),
-        entryOf(inst).permissions.tools.end(),
-        name
-    );
-    if (it == entryOf(inst).permissions.tools.end()) {
-        return AGENTXX_RESULT_ERROR_NOT_FOUND;
-    }
-    entryOf(inst).permissions.tools.erase(it);
-    // 中间件未加载时无声明可撤销 (禁用/卸载阶段始终调用本函数做收尾)
-    if (auto* permission = permissionMiddleware()) {
-        permission->unregisterToolPermission(name);
-    }
-    XX_LOGI("Plugin `{}` unregistered tool permission for `{}`", inst->name, name);
     return AGENTXX_RESULT_OK;
 }
 
@@ -511,6 +385,56 @@ int PluginMount::checkPermissionPaths(
         }
     }
     return AGENTXX_RESULT_OK;
+}
+
+asio::awaitable<int> PluginMount::askPermissionPaths(
+    int32_t                         scope,
+    std::string_view                sessionId,
+    std::string_view                toolName,
+    std::string_view                argumentsJson,
+    const std::vector<std::string>& paths,
+    std::vector<int32_t>&           outDecisions
+) {
+    if (paths.empty()) {
+        co_return AGENTXX_RESULT_ERROR_ARG;
+    }
+    size_t permissionScope = 0;
+    switch (scope) {
+        case AGENTXX_PLUGIN_PERMISSION_SCOPE_READ:
+            permissionScope
+                = agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionREAD;
+            break;
+        case AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE:
+            permissionScope
+                = agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE;
+            break;
+        default:
+            XX_LOGW("ask_paths `{}`: invalid scope {}", toolName, static_cast<int>(scope));
+            co_return AGENTXX_RESULT_ERROR_ARG;
+    }
+    // 权限中间件未加载: 无法判定也无法询问, 返回失败让调用方按未获批准处理
+    auto* permission = permissionMiddleware();
+    if (!permission) {
+        co_return AGENTXX_RESULT_ERROR_UNSUPPORTED;
+    }
+    auto decisions = co_await permission->askPathPermissions(
+        toolName,
+        sessionId,
+        permissionScope,
+        {},
+        argumentsJson,
+        paths
+    );
+    outDecisions.clear();
+    outDecisions.reserve(decisions.size());
+    for (auto decision : decisions) {
+        outDecisions.push_back(
+            decision == agentxx::middleware::PathDecision::Allow
+                ? AGENTXX_PLUGIN_PERMISSION_DECISION_ALLOW
+                : AGENTXX_PLUGIN_PERMISSION_DECISION_DENY
+        );
+    }
+    co_return AGENTXX_RESULT_OK;
 }
 
 // =====================================================================
@@ -844,7 +768,6 @@ PluginMount::RegistrationInventory PluginMount::registrationInventory(const Plug
             ++out.tools;
         }
     }
-    out.permissionTools    = entry->permissions.tools.size();
     out.eventSubscriptions = inst.subscriptions.size();
 
     for (const auto& graph : entry->graph.nodes) {

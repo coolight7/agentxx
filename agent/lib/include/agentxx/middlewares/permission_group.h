@@ -30,8 +30,8 @@ namespace middleware {
 
 /// 一个根 agent 的权限状态, 同一根下的会话与派生 agent 共用一份
 ///
-/// - 规则表 (白名单、黑名单、记住的选择)、权限模式、根默认授权策略、会话隔离边界
-///   与判定代次都在这里; 派生 agent 直接引用创建者的组, 不再在创建时复制一份,
+/// - 规则表 (白名单、黑名单、记住的选择)、权限模式、根默认授权策略与会话隔离边界
+///   都在这里; 派生 agent 直接引用创建者的组, 不再在创建时复制一份,
 ///   因此主会话的改动立即对派生会话生效
 /// - 授权策略按会话解析: 会话有自己的覆盖就用它, 没有就沿创建者会话往上找,
 ///   一路都没有覆盖就用根默认
@@ -141,15 +141,7 @@ public:
     /// 把一个会话的隔离边界抄给另一个会话 (派生会话时用; 来源没有边界时不做事)
     void copySessionIsolation(std::string_view fromSessionId, std::string_view toSessionId);
 
-    // ---------------- 判定代次 ----------------
-
-    /// 判定通过后把结论记进策略模块 (绑定当前策略代次)
-    /// - `subject` 是日志里的主题 (工具名)
-    void noteAllowedDecision(std::string_view sessionId, std::string_view subject);
-
-    /// 授权派发前核对判定代次: 判定之后策略没有变过
-    /// - 没经过判定的会话不核对
-    void verifyDecisionGeneration(std::string_view sessionId, std::string_view subject) const;
+    // ---------------- 受检策略模块核对 ----------------
 
     /// 受检模型的路径判定 (核对用): 按会话有效授权策略、是否被拒、是否在根内
     /// 与解析结果是否一致给出结论
@@ -205,9 +197,6 @@ private:
 
     /// <会话, 创建者会话>
     std::map<std::string, std::string, std::less<>> sessionCreators_;
-
-    /// <会话, 最近一次判定绑定的策略代次> (授权派发前核对用)
-    std::map<std::string, uint64_t, std::less<>> decisionGenBySession_;
 
     /// <sessionId, 隔离边界> (仅 io 线程读写)
     std::map<std::string, SessionFsIsolation, std::less<>> sessionIsolations_;

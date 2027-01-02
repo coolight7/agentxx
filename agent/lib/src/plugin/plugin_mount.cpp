@@ -709,15 +709,7 @@ void PluginMount::revokeEntry(Entry& entry) {
     removePromptContributions(inst->name);
     entry.prompt.keys.clear();
 
-    // ⑥ 工具权限声明: 工具不再可调用, 声明无需保留
-    if (auto* permission = permissionMiddleware(); permission != nullptr) {
-        for (const auto& name : entry.permissions.tools) {
-            permission->unregisterToolPermission(name);
-        }
-    }
-    entry.permissions.tools.clear();
-
-    // ⑧ 工具: 从注册表移除; 工具对象移入回收站, 保活仍在执行中的调用
+    // ⑥ 工具: 从注册表移除; 工具对象移入回收站, 保活仍在执行中的调用
     for (const auto& name : entry.tools.names) {
         toolRegistry()->unregisterTool(name);
     }
@@ -759,7 +751,6 @@ void PluginMount::clearInstanceRecords(PluginInstance* inst) {
         }
         entry->tools.names.clear();
         entry->tools.objects.clear();
-        entry->permissions.tools.clear();
         entry->graph.nodes.clear();
         entry->agentTypes.names.clear();
         entry->prompt.keys.clear();

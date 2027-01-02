@@ -1,7 +1,7 @@
 /// 插件开发 SDK (C++ header-only) —— agent 侧业务部分
 ///
 /// 包含本头即可写 agent 侧插件: `PluginBase` (实例上下文基类, 接口表聚合为 `AgentInterfaces`)、
-/// 工具注册与模式构建、图节点、agent 类型模板、工具权限声明、功能埋点实现行、
+/// 工具注册与模式构建、图节点、agent 类型模板、路径权限查询、功能埋点实现行、
 /// 会话运行时与后台任务便捷调用, 以及 `AGENTXX_AGENT_PLUGIN_*_EXPORT` 导出宏。
 ///
 /// 通用设施 (广播 / 网络 / 生命周期入口公共实现) 在 `plugin_kit.h`, 本头已包含它。
@@ -4149,142 +4149,38 @@ inline asio::awaitable<pluginxx::TableOpResult> unregisterAgentTypeAsync(
     );
 }
 
-/* ==================== 工具权限声明 ====================
+/* ==================== 路径权限查询与询问 ====================
  *
- * 工具权限限制由工具来源方 (插件) 在注册工具后声明: 声明"哪些参数是受约束
- * 目标"以及读/写作用域; 具体判定 (白/黑名单、permission.mode 默认规则、
- * 用户记住的选择、工作区隔离、完全授权) 由主程序权限中间件统一执行, 插件
- * 不参与判定。
+ * 工具访问路径前自己来查: 具体判定 (白/黑名单、permission.mode 默认规则、
+ * 用户记住的选择、工作区隔离、完全授权) 由主程序权限中间件统一执行, 插件只报路径。
  *
- * 典型用法 (文件系统类工具):
- *     co_await toolAsync(ctx, ref, "my_read", depict, schema, fn);
- *     co_await registerReadPathPermissionAsync(ctx, ref, "my_read", "path");
+ * - checkPathDecisionsAsync / filterPathPermissionsAsync: 纯只读判定 (Ask 表示
+ *   "未获批准", 不弹任何界面);
+ * - askPathPermissionsAsync: 判定并询问, 未获批准的路径合并成一次询问 (一张权限
+ *   卡片列出这批路径), 应答覆盖整批 (拒绝或无人应答都记 Deny)。
  *
- * 权限声明属于附加能力: 主程序未加载权限中间件时返回非 0, 插件可忽略 (工具
- * 照常可用, 只是不参与权限判定)。
+ * 典型用法 (访问路径前查一次将要访问的路径):
+ *     auto decisions = co_await askPathPermissionsAsync(
+ *         ctx, ref, PermissionScope::Write, sessionId, "my_write", argsJson, {absPath});
+ *     if (!decisions.empty() && decisions[0] != PathDecision::Allow) {
+ *         co_return ToolResult::fail("path is not permitted by the current permission rules");
+ *     }
+ *
+ * 权限查询属于附加能力: 主程序未加载权限中间件时返回空数组, 插件应跳过检查
+ * (工具照常可用, 保持原行为)。
  */
 
-/// 工具权限作用域 (读/写各自一套规则, 互不影响)
+/// 权限作用域 (读/写各自一套规则, 互不影响)
 enum class PermissionScope : int32_t {
     Read  = AGENTXX_PLUGIN_PERMISSION_SCOPE_READ,
     Write = AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE,
 };
 
-/// 工具权限目标来源
-enum class PermissionTarget : int32_t {
-    None = AGENTXX_PLUGIN_PERMISSION_TARGET_NONE,
-    Path = AGENTXX_PLUGIN_PERMISSION_TARGET_PATH,
-    Text = AGENTXX_PLUGIN_PERMISSION_TARGET_TEXT,
-};
-
-/// 工具权限声明 (字段含义见 C ABI 的 AgentxxPluginToolPermissionSpec)
-struct ToolPermissionSpec {
-    std::string_view toolName{};                     ///< 目标工具名 (须已注册)
-    PermissionScope  scope{PermissionScope::Read};   ///< 权限作用域
-    PermissionTarget target{PermissionTarget::None}; ///< 目标来源
-    /// 目标参数名 (args 字段名); 目标值按实际 JSON 类型处理: 字符串为单目标,
-    /// 数组 (如 `file_patterns`) 逐项判定
-    std::string_view targetArg{};
-    std::string_view category{}; ///< 权限分类文本 (空 = 按作用域生成)
-};
-
-/* ---- 工具权限声明 (asio 形态) ---- */
-
-/// 声明一条工具权限 (asio 形态)
-template<typename Ctx>
-inline asio::awaitable<pluginxx::TableOpResult> registerToolPermissionAsync(
-    Ctx&                      ctx,
-    const ScopeRef&           agent,
-    const ToolPermissionSpec& spec
-) {
-    if (spec.toolName.empty()) {
-        co_return detail::tableOpUnsupported();
-    }
-    AgentxxPluginToolPermissionSpec abiSpec{};
-    abiSpec.tool_name   = PluginStringView::from(spec.toolName);
-    abiSpec.scope       = static_cast<int32_t>(spec.scope);
-    abiSpec.target_kind = static_cast<int32_t>(spec.target);
-    abiSpec.target_arg  = PluginStringView::from(spec.targetArg);
-    abiSpec.struct_size = sizeof(AgentxxPluginToolPermissionSpec);
-    abiSpec.category    = PluginStringView::from(spec.category);
-    co_return co_await detail::tableOpAwaitAsync(
-        ctx,
-        [ctxPtr = &ctx, agent, abiSpec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
-            -> PluginxxOperatorHandle* {
-            if (!ctxPtr->host || !ctxPtr->iface.permission
-                || !ctxPtr->iface.permission->register_tool_permission) {
-                return nullptr;
-            }
-            auto ref = agent.raw();
-            return ctxPtr->iface.permission->register_tool_permission(
-                ctxPtr->host,
-                &ref,
-                &abiSpec,
-                cb,
-                ud,
-                err
-            );
-        }
-    );
-}
-
-/// 声明"路径参数 + 读作用域" (asio 形态)
-template<typename Ctx>
-inline asio::awaitable<pluginxx::TableOpResult> registerReadPathPermissionAsync(
-    Ctx&             ctx,
-    const ScopeRef&  agent,
-    std::string_view toolName,
-    std::string_view pathArg
-) {
-    ToolPermissionSpec spec;
-    spec.toolName  = toolName;
-    spec.scope     = PermissionScope::Read;
-    spec.target    = PermissionTarget::Path;
-    spec.targetArg = pathArg;
-    co_return co_await registerToolPermissionAsync(ctx, agent, spec);
-}
-
-/// 声明"路径参数 + 写作用域" (asio 形态)
-template<typename Ctx>
-inline asio::awaitable<pluginxx::TableOpResult> registerWritePathPermissionAsync(
-    Ctx&             ctx,
-    const ScopeRef&  agent,
-    std::string_view toolName,
-    std::string_view pathArg
-) {
-    ToolPermissionSpec spec;
-    spec.toolName  = toolName;
-    spec.scope     = PermissionScope::Write;
-    spec.target    = PermissionTarget::Path;
-    spec.targetArg = pathArg;
-    co_return co_await registerToolPermissionAsync(ctx, agent, spec);
-}
-
-
-/// 撤销工具权限声明 (工具注销/插件禁用卸载时由主程序自动撤销, 一般无需手动调用)
-template<typename Ctx>
-inline int32_t
-    unregisterToolPermission(const Ctx& ctx, const ScopeRef& agent, std::string_view toolName) {
-    if (!ctx.host || !ctx.iface.permission || !ctx.iface.permission->unregister_tool_permission) {
-        return AGENTXX_RESULT_ERROR_UNSUPPORTED;
-    }
-    if (toolName.empty()) {
-        return AGENTXX_RESULT_ERROR_ARG;
-    }
-    auto ref    = agent.raw();
-    auto nameSv = PluginStringView::from(toolName);
-    return ctx.iface.permission->unregister_tool_permission(ctx.host, &ref, &nameSv);
-}
-
-/* ---- 路径权限查询 (供模式/前缀参数工具逐项过滤) ----
+/* ---- 路径权限查询 (工具自查与枚举后逐项过滤) ----
  *
- * 用途: 声明式权限目标只能描述"扫描起点"(决定是否询问用户一次); 对 glob/grep
- * 这类模式参数, 模式展开后可能触及被拒绝的子目录, 因此工具在枚举出实际路径后
- * 还要逐项查询一次, 只处理已明确允许的路径。
- *
- * 判定三态 (见 PathDecision): 与工具调用权限检查同一套规则, 只是"需要询问"的场合
- * 返回 Ask 而**不发起任何询问/中断** (本查询纯只读)。
- * 工具侧约定: Deny 丢弃; Ask 表示"未获批准", 同样不应访问 (fail-closed)。
+ * 判定三态见 [PathDecision]: 只读查询把"需要询问"的场合返回 Ask 而不发起询问;
+ * 询问入口 (askPathPermissionsAsync) 会真的弹权限卡片。工具侧约定: 只读查询里
+ * Deny 丢弃; Ask 表示"未获批准", 同样不应访问 (fail-closed)。
  */
 
 /// 路径权限判定结果 (与 C ABI AGENTXX_PLUGIN_PERMISSION_DECISION_* 对应)
@@ -4296,13 +4192,6 @@ enum class PathDecision : int32_t {
 
 /// 单次路径权限查询的条数上限 (与主程序一致)
 inline constexpr size_t kPathDecisionMaxBatch = 16384;
-
-/* ---- 路径权限查询的协程形态 (asio) ----
- *
- * 阻塞体不能做表调用 (表调用只有协程形态), 所以模式类工具与写复核都要写成
- * `asio::awaitable` 体: 阻塞的枚举/文件操作经 `offloadAsync` 交给工作池,
- * 权限查询本身在协程里 `co_await` 下面这两个入口。
- */
 
 /// 批量查询路径权限 (**协程形态**; 不发起询问/不产生中断; 失败返回空数组)
 template<typename Ctx>
@@ -4431,6 +4320,82 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
         co_return std::vector<uint8_t>{};
     }
     co_return allowed;
+}
+
+/// 批量判定并询问路径权限 (**协程形态**): 未获批准的路径合并成一次询问
+///
+/// - 判定规则与 [checkPathDecisionsAsync] 一致; 区别是 `Ask` 的路径不再静默丟掉,
+///   而是（去重后）合并成一次权限询问, 用户应答覆盖这批路径
+/// - 工具访问路径前自查的入口: 一个路径也传一项; 枚举类工具 (list / glob / grep)
+///   用它把本次枚举出的全部条目一次问完
+///
+/// - 返回与 [paths] 等长的判定数组 (只有 `Allow` / `Deny`; 拒绝或无人应答都记 `Deny`);
+/// - 返回空数组 = 主程序未提供权限表、入参非法或调用失败:
+///   调用方拿不到结论, 按原行为跳过检查 (工具照常可用)
+template<typename Ctx>
+inline asio::awaitable<std::vector<PathDecision>> askPathPermissionsAsync(
+    Ctx&                     ctx,
+    ScopeRef                 agent,
+    PermissionScope          scope,
+    std::string              sessionId,
+    std::string              toolName,
+    std::string              argumentsJson,
+    std::vector<std::string> paths
+) {
+    if (!ctx.host || !ctx.iface.permission || !ctx.iface.permission->ask_paths
+        || paths.empty() || paths.size() > kPathDecisionMaxBatch) {
+        co_return std::vector<PathDecision>{};
+    }
+    const size_t expected = paths.size();
+    auto         r        = co_await tableOpAsync(
+        ctx,
+        [ctxPtr = &ctx,
+         agent     = std::move(agent),
+         scope,
+         sessionId = std::move(sessionId),
+         toolName  = std::move(toolName),
+         argumentsJson = std::move(argumentsJson),
+         paths     = std::move(paths)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+            -> PluginxxOperatorHandle* {
+            auto                            ref = agent.raw();
+            std::vector<PluginxxStringView> views;
+            views.reserve(paths.size());
+            for (const auto& path : paths) {
+                views.push_back(PluginStringView::from(path));
+            }
+            AgentxxPluginPermissionAskPathsQuery query{};
+            query.struct_size    = sizeof(AgentxxPluginPermissionAskPathsQuery);
+            query.scope          = static_cast<int32_t>(scope);
+            query.path_count     = static_cast<int32_t>(views.size());
+            query.session_id     = PluginStringView::from(sessionId);
+            query.tool_name      = PluginStringView::from(toolName);
+            query.arguments_json = PluginStringView::from(argumentsJson);
+            query.paths          = views.data();
+            return ctxPtr->iface.permission->ask_paths(ctxPtr->host, &ref, &query, cb, ud, err);
+        }
+    );
+    std::vector<PathDecision> out;
+    if (!r.ok()) {
+        co_return out;
+    }
+    // 完成时 payload 是判定数组的 JSON 文本 (与入参 paths 等长、顺序一致)
+    try {
+        auto arr = utilxx_base::Json::parse(std::string(r.text()));
+        if (arr.is_array()) {
+            out.reserve(arr.size());
+            for (const auto& item : arr) {
+                if (item.is_number_integer()) {
+                    out.push_back(static_cast<PathDecision>(item.get<int>()));
+                }
+            }
+        }
+    } catch (...) {
+        co_return std::vector<PathDecision>{};
+    }
+    if (out.size() != expected) {
+        co_return std::vector<PathDecision>{};
+    }
+    co_return out;
 }
 
 

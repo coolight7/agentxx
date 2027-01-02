@@ -1,13 +1,13 @@
-/// test_permission —— 权限判定理由与执行前目标复验
+/// test_permission —— 权限判定理由与批量路径询问
 ///
 /// 覆盖:
 /// - 判定理由 (PermissionReason): 同一套判定规则下每个分支都给出理由 ——
 ///   未解析的目标、工作区隔离写拒绝、配置显式拒绝(优先于完全授权)、完全授权、
 ///   命中规则、未命中规则按模式默认动作决定; 理由文本与命中规则/目标一并给出
-/// - 执行前目标复验: 判定阶段记录"已批准目标", 执行前用当前参数按同一套规则
-///   复验 —— 参数被改写时拒绝执行; 未声明权限的工具无约束
+/// - 批量路径询问 (askPathPermissions): 未获批准的路径合并成一次询问、判定
+///   不推进策略代次、授权策略直接作答、中断处理链作答
 /// - 判定规则正确性 (收窄用例集): 配置拒绝优先于完全授权、工作区隔离写拒绝
-///   优先于白名单、未声明权限的工具直接放行
+///   优先于白名单
 #include "agentxx-test/core/test_permission.h"
 
 #include "agentxx/agent/context.h"
@@ -45,19 +45,6 @@ std::shared_ptr<agentxx::agent::AgentContext> makePermContext() {
     ctx->agentConfig             = std::make_shared<agentxx::agent::AgentConfig>();
     ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
     return ctx;
-}
-
-/// 声明一个"路径目标 + 读作用域"的测试工具权限
-void declareReadTool(
-    const std::shared_ptr<PermissionMiddlewareHandle>& perm,
-    std::string_view                                   toolName
-) {
-    ToolPermissionSpec spec;
-    spec.scope      = PermissionMiddlewareHandle::FilesystemPermissionREAD;
-    spec.targetKind = ToolPermissionTargetKind::Path;
-    spec.targetArgs = {"path"};
-    spec.category   = "read";
-    perm->registerToolPermission(toolName, std::move(spec));
 }
 
 } // namespace
@@ -191,20 +178,22 @@ asio::awaitable<TestResult> run_permission_tests() {
     // ---------------- 判定与策略代次 ----------------
 
     {
-        declareReadTool(perm, "perm_test_read");
-
-        utilxx_base::Json args = utilxx_base::Json::object();
-        args["sessionId"]      = "sess-reverify";
-        args["tool_call_id"]   = "call-1";
-        args["path"]           = "./perm_test_base/allowed.txt";
-
         const uint64_t genBefore = perm->policy().policy_generation();
-        std::string    reason;
-        const bool     allow = co_await perm->checkToolPermission("perm_test_read", args, &reason);
-        XX_TEST_EXPECT_TRUE(allow);
-        // 判定通过的检查本身不改规则，因此不推进策略代次
+        // 判定与询问本身不改规则, 因此不推进策略代次
+        const auto decisions = co_await perm->askPathPermissions(
+            "perm_test_read",
+            "sess-reverify",
+            readScope,
+            {}, 
+            "{}",
+            {"./perm_test_base/allowed.txt"}
+        );
+        XX_TEST_EXPECT_EQ(decisions.size(), size_t{1});
+        if (decisions.size() == 1) {
+            XX_TEST_EXPECT_TRUE(decisions[0] == PathDecision::Allow);
+        }
         XX_TEST_EXPECT_EQ(perm->policy().policy_generation(), genBefore);
-        // 规则变更推进策略代次，旧代次上的判定按过期处理
+        // 规则变更推进策略代次
         perm->setFilesystemPermission(
             "./perm_test_base/allowed.txt",
             PermissionOperator::ALLOW,
@@ -212,37 +201,18 @@ asio::awaitable<TestResult> run_permission_tests() {
         );
         XX_TEST_EXPECT_TRUE(perm->policy().policy_generation() > genBefore);
 
-        // 未声明权限的工具: 直接放行 (收窄用例)
-        utilxx_base::Json unknownArgs = utilxx_base::Json::object();
-        unknownArgs["path"]           = "./perm_test_other/other.txt";
-        std::string unknownReason;
-        XX_TEST_EXPECT_TRUE(
-            co_await perm->checkToolPermission("no_such_tool", unknownArgs, &unknownReason)
-        );
-
-        // 声明过权限但被规则拒绍的工具: 判定不成立
-        utilxx_base::Json deniedArgs = utilxx_base::Json::object();
-        deniedArgs["sessionId"]      = "sess-reverify";
-        deniedArgs["tool_call_id"]   = "call-2";
-        deniedArgs["path"]           = "./perm_test_base/secret.txt";
-        std::string deniedReason;
-        XX_TEST_EXPECT_FALSE(
-            co_await perm->checkToolPermission("perm_test_read", deniedArgs, &deniedReason)
-        );
-        XX_TEST_EXPECT_FALSE(deniedReason.empty());
-
         // 批量路径查询 (check_paths 一致): 明确允许 / 明确拒绝 / 未获批准
         const std::vector<std::string> batch{
             "./perm_test_base/allowed.txt",
             "./perm_test_base/secret.txt",
             "./perm_test_other/file.txt",
         };
-        const auto decisions = perm->decidePaths(batch, readScope, "sess-reverify");
-        XX_TEST_EXPECT_EQ(decisions.size(), size_t{3});
-        if (decisions.size() == 3) {
-            XX_TEST_EXPECT_TRUE(decisions[0] == PathDecision::Allow);
-            XX_TEST_EXPECT_TRUE(decisions[1] == PathDecision::Deny);
-            XX_TEST_EXPECT_TRUE(decisions[2] == PathDecision::Ask);
+        const auto decisions2 = perm->decidePaths(batch, readScope, "sess-reverify");
+        XX_TEST_EXPECT_EQ(decisions2.size(), size_t{3});
+        if (decisions2.size() == 3) {
+            XX_TEST_EXPECT_TRUE(decisions2[0] == PathDecision::Allow);
+            XX_TEST_EXPECT_TRUE(decisions2[1] == PathDecision::Deny);
+            XX_TEST_EXPECT_TRUE(decisions2[2] == PathDecision::Ask);
         }
     }
 
@@ -450,28 +420,37 @@ asio::awaitable<TestResult> run_permission_tests() {
     // ---------------- 授权策略: 权限询问按策略直接作答 ----------------
 
     {
-        auto&             g    = perm->group();
-        utilxx_base::Json args = utilxx_base::Json::object();
-        args["sessionId"]      = "sess-auto-allow";
-        PermissionAskInfo ask;
+        auto& g = perm->group();
 
-        // allow: 直接允许 (没有会话总线也成立), 记为已允许一次
+        // allow: 直接允许 (没有会话总线也成立)
         g.setSessionAccessPolicy("sess-auto-allow", agentxx::base::AccessPolicy::Allow);
-        XX_TEST_EXPECT_TRUE(
-            co_await perm->requestPermission("auto_tool", args, readScope, "/tmp/x", "read", &ask)
+        auto allowed = co_await perm->askPathPermissions(
+            "auto_tool",
+            "sess-auto-allow",
+            readScope,
+            "read",
+            "{}",
+            {"/tmp/x"}
         );
-        XX_TEST_EXPECT_TRUE(ask.asked);
-        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::AllowedOnce);
+        XX_TEST_EXPECT_EQ(allowed.size(), size_t{1});
+        if (allowed.size() == 1) {
+            XX_TEST_EXPECT_TRUE(allowed[0] == PathDecision::Allow);
+        }
 
-        // deny: 直接拒绝, 记为已拒绝
-        args["sessionId"] = "sess-auto-deny";
+        // deny: 需要询问的改判拒绝
         g.setSessionAccessPolicy("sess-auto-deny", agentxx::base::AccessPolicy::Deny);
-        ask = PermissionAskInfo{};
-        XX_TEST_EXPECT_FALSE(
-            co_await perm->requestPermission("auto_tool", args, readScope, "/tmp/x", "read", &ask)
+        auto denied = co_await perm->askPathPermissions(
+            "auto_tool",
+            "sess-auto-deny",
+            readScope,
+            "read",
+            "{}",
+            {"/tmp/x"}
         );
-        XX_TEST_EXPECT_TRUE(ask.asked);
-        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::Rejected);
+        XX_TEST_EXPECT_EQ(denied.size(), size_t{1});
+        if (denied.size() == 1) {
+            XX_TEST_EXPECT_TRUE(denied[0] == PathDecision::Deny);
+        }
 
         g.setSessionAccessPolicy("sess-auto-allow", std::nullopt);
         g.setSessionAccessPolicy("sess-auto-deny", std::nullopt);
@@ -537,31 +516,32 @@ asio::awaitable<TestResult> run_permission_tests() {
 
         // 权限询问: 策略 ask 时由处理链作答, 不到总线, 不写规则表
         g.setRootAccessPolicy(agentxx::base::AccessPolicy::Ask);
-        utilxx_base::Json args = utilxx_base::Json::object();
-        args["sessionId"]      = "sess-chain-allow";
-        PermissionAskInfo ask;
-        const size_t      rulesBefore = g.ruleHistory().size();
-        XX_TEST_EXPECT_TRUE(
-            co_await perm->requestPermission("chain_tool", args, readScope, "/tmp/x", "read", &ask)
+        const size_t rulesBefore = g.ruleHistory().size();
+        auto         chainAllow  = co_await perm->askPathPermissions(
+            "chain_tool", "sess-chain-allow", readScope, "read", "{}", {"/tmp/x"}
         );
-        XX_TEST_EXPECT_TRUE(ask.asked);
-        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::AllowedOnce);
+        XX_TEST_EXPECT_EQ(chainAllow.size(), size_t{1});
+        if (chainAllow.size() == 1) {
+            XX_TEST_EXPECT_TRUE(chainAllow[0] == PathDecision::Allow);
+        }
         XX_TEST_EXPECT_EQ(g.ruleHistory().size(), rulesBefore);
 
-        args["sessionId"] = "sess-chain-deny";
-        ask               = PermissionAskInfo{};
-        XX_TEST_EXPECT_FALSE(
-            co_await perm->requestPermission("chain_tool", args, readScope, "/tmp/x", "read", &ask)
+        auto chainDeny = co_await perm->askPathPermissions(
+            "chain_tool", "sess-chain-deny", readScope, "read", "{}", {"/tmp/x"}
         );
-        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::Rejected);
+        XX_TEST_EXPECT_EQ(chainDeny.size(), size_t{1});
+        if (chainDeny.size() == 1) {
+            XX_TEST_EXPECT_TRUE(chainDeny[0] == PathDecision::Deny);
+        }
 
-        // 链上没人决定: 回到界面 (没有会话总线 → 记不可用并拒绝)
-        args["sessionId"] = "sess-chain-none";
-        ask               = PermissionAskInfo{};
-        XX_TEST_EXPECT_FALSE(
-            co_await perm->requestPermission("chain_tool", args, readScope, "/tmp/x", "read", &ask)
+        // 链上没人决定: 回到界面 (没有会话总线 → 拒绝)
+        auto chainNone = co_await perm->askPathPermissions(
+            "chain_tool", "sess-chain-none", readScope, "read", "{}", {"/tmp/x"}
         );
-        XX_TEST_EXPECT_TRUE(ask.outcome == verify::AskOutcome::Unavailable);
+        XX_TEST_EXPECT_EQ(chainNone.size(), size_t{1});
+        if (chainNone.size() == 1) {
+            XX_TEST_EXPECT_TRUE(chainNone[0] == PathDecision::Deny);
+        }
     }
 
     co_return TestResult{g_perm_passed, g_perm_failed};

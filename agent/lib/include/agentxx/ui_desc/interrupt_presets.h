@@ -266,6 +266,20 @@ InterruptUi confirmCard(const ConfirmCardOptions& opts);
 InterruptUi
     permissionCard(std::string_view toolName, std::string_view category, std::string_view target);
 
+/// 权限询问卡片 (多目标: 把一批目标合并成一次询问)
+/// - 用于一次工具调用枚举出多个待批准目标的场合 (如文件系统 list / glob / grep 的条目):
+///   一次询问列出这批目标, 应答覆盖整批
+/// - 目标行逐条列出 `• {target}`, 最多列前 20 条, 超出时末行写 `• … (+N)`
+///   (只提示数量, 不逐条列出; 请求本身仍带全部目标)
+/// - `summary.detail`: 单目标 = 该目标; 多目标 = `首个目标 (+N)`
+/// - 有任一目标为目录 (规范化路径带尾斜杠) 时附 `interrupt.rememberDir` 提示行
+/// - 头行与勾选/按钮与单目标版本一致
+InterruptUi permissionCard(
+    std::string_view                toolName,
+    std::string_view                category,
+    const std::vector<std::string>& targets
+);
+
 } // namespace preset
 } // namespace middleware
 } // namespace agentxx

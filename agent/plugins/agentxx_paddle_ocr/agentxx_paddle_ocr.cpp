@@ -341,7 +341,7 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     co_return;
 }
 
-/// 挂载事务：注册工具与权限声明
+/// 挂载事务：注册工具（访问图片前自己查读权限）
 static asio::awaitable<void>
     mountSetupAsync(PaddleOcrCtx& ctx, ScopeRef ref, std::shared_ptr<OcrConfig> config) {
     auto schema = (co_await schemaOfAsync(ctx, kToolName))
@@ -357,40 +357,48 @@ static asio::awaitable<void>
         kToolName,
         kToolDepict,
         schema,
-        onWorkerAsync(
-            [config](
-                PaddleOcrCtx&              c,
-                std::string_view           argsJson,
-                std::string_view,
-                std::string_view           workDir,
-                const PluginxxCancelToken* cancel
-            ) -> ToolResult {
-                OcrRequest request = parseRequest(argsJson);
-                if (request.image.empty()) {
-                    return ToolResult::fail("image is required");
-                }
-                if (request.workDir.empty()) {
-                    request.workDir = std::string{workDir};
-                }
+        [config, ref](
+            PaddleOcrCtx&              c,
+            std::string_view           argsJson,
+            std::string_view           tid,
+            std::string_view           workDir,
+            const PluginxxCancelToken* cancel
+        ) -> asio::awaitable<ToolResult> {
+            OcrRequest request = parseRequest(argsJson);
+            if (request.image.empty()) {
+                co_return ToolResult::fail("image is required");
+            }
+            if (request.workDir.empty()) {
+                request.workDir = std::string{workDir};
+            }
+            // 图片读权限: 未获批准时询问 (主程序未加载权限中间件时跳过)
+            const std::string image     = resolveImagePath(request);
+            auto              decisions = co_await askPathPermissionsAsync(
+                c,
+                ref,
+                PermissionScope::Read,
+                std::string{tid},
+                std::string{kToolName},
+                std::string{argsJson},
+                {image}
+            );
+            if (decisions.size() == 1 && decisions[0] != PathDecision::Allow) {
+                co_return ToolResult::fail(
+                    "permission denied: the image is not permitted by the current permission "
+                    "rules: "
+                    + image + ". Choose a path the rules allow, or ask the user to allow it first."
+                );
+            }
+            co_return co_await offloadAsync(c, [&c, request, cancel]() {
                 OcrOutcome outcome = runRequest(c, request, cancel);
                 if (!outcome.ok) {
                     return ToolResult::fail(outcome.error);
                 }
                 return ToolResult::ok(formatOcrText(outcome, request.withBoxes));
-            }
-        )
+            });
+        }
     );
 
-    // 工具读取本地图片路径：声明读作用域，由主程序权限中间件决定是否询问
-    auto permission = co_await registerReadPathPermissionAsync(ctx, ref, kToolName, "image");
-    if (!permission.ok()) {
-        ctx.log.info(
-            std::string{kPluginName} + ": path permission not registered ("
-            + (permission.accepted() ? std::string(permission.text())
-                                     : permission.startError)
-            + ")"
-        );
-    }
     co_return;
 }
 

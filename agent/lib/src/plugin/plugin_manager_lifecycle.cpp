@@ -442,7 +442,6 @@ PluginMount::RegistrationInventory PluginManager::registrationInventory(const Pl
         }
         const auto one           = mount->registrationInventory(inst);
         out.tools               += one.tools;
-        out.permissionTools     += one.permissionTools;
         out.mcpNamespaces       += one.mcpNamespaces;
         out.eventSubscriptions  += one.eventSubscriptions;
         out.capabilities        += one.capabilities;
@@ -1399,7 +1398,6 @@ void mergeMountView(
         }
     }
     view.graphNodeCount      += entry->graph.nodes.size();
-    view.permissionToolCount += entry->permissions.tools.size();
     const auto inventory      = mount.registrationInventory(inst);
     view.registrationTotal   += inventory.total();
     view.promptKeyCount      += inventory.promptKeys;

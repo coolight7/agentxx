@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace agentxx {
 namespace feature {
@@ -19,7 +20,7 @@ class Registry;
 /// 询问请求 (`agentxx.agent.interrupt`)
 ///
 /// 公共字段 (`sessionId` / `agentName`) 与两类询问的字段都可能出现: 权限询问填
-/// `toolName` / `category` / `target` / `argumentsJson`, 中断询问填 `interruptNode` /
+/// `toolName` / `category` / `target` / `targets` / `argumentsJson`, 中断询问填 `interruptNode` /
 /// `interruptValue` / `handleName` / `interruptArgsJson` / `resultId`; 序列化时
 /// 只写非空字段 (回调看哪些字段在就知道是哪类询问)。
 struct InterruptRequest {
@@ -31,8 +32,11 @@ struct InterruptRequest {
     // ---- 权限询问的字段 (来自 RequestPermission) ----
     std::string toolName;
     std::string category;
+    /// 受权限约束的单个目标 (批量询问时为空, 看 `targets`)
     std::string target;
     std::string argumentsJson;
+    /// 批量询问的目标 (把多个目标合并成一次权限询问时填写)
+    std::vector<std::string> targets;
 
     // ---- 中断询问的字段 (来自 RequestInterrupt) ----
     std::string interruptNode;

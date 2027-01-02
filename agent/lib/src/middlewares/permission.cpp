@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <unordered_map>
 
 namespace agentxx {
 namespace middleware {
@@ -180,221 +181,9 @@ bool PermissionMiddlewareHandle::isConfigDenied(std::string_view path, size_t in
     return group_->isConfigDenied(path, index);
 }
 
-/// 权限分类文本: 声明未指定 category 时按作用域生成
+/// 权限分类文本: 未指定 category 时按作用域生成
 std::string_view PermissionMiddlewareHandle::defaultCategory(size_t scope) {
     return scope == FilesystemPermissionWRITE ? "filesystem_write" : "filesystem_read";
-}
-
-/// 声明工具权限限制 (插件在注册工具后调用; 见 plugin_api.h 的
-/// agentxx.agent.permission 接口表)
-void PermissionMiddlewareHandle::registerToolPermission(
-    std::string_view   toolName,
-    ToolPermissionSpec spec
-) {
-    if (toolName.empty()) {
-        return;
-    }
-    toolPermissions_.insert_or_assign(std::string{toolName}, std::move(spec));
-}
-
-bool PermissionMiddlewareHandle::unregisterToolPermission(std::string_view toolName) {
-    return toolPermissions_.erase(std::string{toolName}) > 0;
-}
-
-const ToolPermissionSpec* PermissionMiddlewareHandle::toolPermission(std::string_view toolName
-) const {
-    auto it = toolPermissions_.find(toolName);
-    return it == toolPermissions_.end() ? nullptr : &it->second;
-}
-
-asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
-    std::string_view   toolName,
-    utilxx_base::Json& args
-) {
-    std::string reason;
-    co_return co_await checkToolPermission(toolName, args, &reason);
-}
-
-asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
-    std::string_view   toolName,
-    utilxx_base::Json& args,
-    std::string*       reasonOut,
-    PermissionAskInfo* askOut
-) {
-    // 未声明权限的工具不参与权限判定 (直接放行): 权限限制随工具来源 (插件) 走,
-    // 未加载/未声明的工具与无权限需求一致
-    const auto* spec = toolPermission(toolName);
-    if (!spec) {
-        if (reasonOut) {
-            *reasonOut = "tool declares no permission scope (unconstrained)";
-        }
-        co_return true;
-    }
-    co_return co_await checkToolPermission(toolName, args, *spec, reasonOut, askOut);
-}
-
-std::vector<std::string> PermissionMiddlewareHandle::resolveDeclaredTargets(
-    const utilxx_base::Json&  args,
-    const ToolPermissionSpec& spec
-) const {
-    std::vector<std::string> targets;
-    if (spec.targetKind == ToolPermissionTargetKind::None || spec.targetArgs.empty()) {
-        return targets;
-    }
-    const auto sessionId = args.value("sessionId", std::string{});
-    for (const auto& argName : spec.targetArgs) {
-        // 目标值按参数实际 JSON 类型处理: 数组逐项判定 (如 glob 的 file_patterns),
-        // 字符串视为单个目标; 数组为空/参数缺省时该参数不参与判定
-        std::vector<std::string> rawTargets;
-        if (args.contains(argName) && args[argName].is_array()) {
-            rawTargets = utilxx_base::jsonGetStringArray(args, argName);
-        } else {
-            auto raw = args.value(argName, std::string{});
-            if (!raw.empty()) {
-                rawTargets.push_back(std::move(raw));
-            }
-        }
-        for (const auto& raw : rawTargets) {
-            // 路径目标按会话生效工作目录规范化为绝对路径 (与工具实际访问路径
-            // 一致, 使注册的绝对路径规则也能匹配相对路径访问); 文本目标原样使用
-            std::string target;
-            if (spec.targetKind == ToolPermissionTargetKind::Path) {
-                target = normalizePermissionPath(raw, sessionId);
-            } else {
-                target = raw;
-            }
-            // 参数缺省/为空的目标不参与判定 (如可选路径参数未提供):
-            // 空目标命中不到任何规则, 判定结果恒为 noRuleOperator, 无意义
-            if (target.empty()) {
-                continue;
-            }
-            targets.push_back(std::move(target));
-        }
-    }
-    return targets;
-}
-
-asio::awaitable<bool> PermissionMiddlewareHandle::checkToolPermission(
-    std::string_view          toolName,
-    utilxx_base::Json&        args,
-    const ToolPermissionSpec& spec,
-    std::string*              reasonOut,
-    PermissionAskInfo*        askOut
-) {
-    // 无目标声明的工具: 工具级判定 (目标为空, 命中不到规则表, 由 noRuleOperator 决定)
-    if (spec.targetKind == ToolPermissionTargetKind::None || spec.targetArgs.empty()) {
-        PermissionAskInfo localAsk;
-        const bool        allow = co_await checkTargetPermission(
-            toolName,
-            args,
-            spec.scope,
-            {},
-            spec.category,
-            &localAsk
-        );
-        if (askOut) {
-            *askOut = localAsk;
-        }
-        if (reasonOut) {
-            *reasonOut = allow ? std::string{"allow"} : std::string{"denied"};
-        }
-        if (allow) {
-            // 判定结论记入策略模块（绑定当前策略代次）
-            group_->noteAllowedDecision(args.value("sessionId", std::string{}), toolName);
-        }
-        co_return allow;
-    }
-
-    // 按声明解析全部受约束目标 (判定与执行前复验同一套规则)
-    const auto sessionId = args.value("sessionId", std::string{});
-    const auto targets   = resolveDeclaredTargets(args, spec);
-    for (const auto& target : targets) {
-        const auto decision = explainTarget(target, spec.scope, sessionId);
-        XX_LOGD(
-            "Permission check: tool='{}' target='{}' session='{}' decision={} reason={}",
-            toolName,
-            target,
-            sessionId,
-            decision.decision == PathDecision::Allow
-                ? "allow"
-                : (decision.decision == PathDecision::Deny ? "deny" : "ask"),
-            decision.describe()
-        );
-        if (decision.decision == PathDecision::Deny && reasonOut) {
-            *reasonOut = decision.describe();
-        }
-        // 依次判定: 任一目标被拒绝即拒绝整个调用 (询问逐个进行)
-        PermissionAskInfo localAsk;
-        if (!co_await checkTargetPermission(
-                toolName,
-                args,
-                spec.scope,
-                target,
-                spec.category,
-                &localAsk
-            )) {
-            if (askOut) {
-                *askOut = localAsk;
-            }
-            co_return false;
-        }
-        if (askOut && localAsk.asked) {
-            *askOut = localAsk;
-        }
-    }
-
-    // 判定通过: 结论记入策略模块 (绑定当前策略代次; 授权本身由一次性 grant 表示,
-    // 不在这里保存已批准目标，判定之后改参数是预期行为)
-    group_->noteAllowedDecision(sessionId, toolName);
-    co_return true;
-}
-
-asio::awaitable<bool> PermissionMiddlewareHandle::checkTargetPermission(
-    std::string_view   toolName,
-    utilxx_base::Json& args,
-    size_t             index,
-    std::string_view   target,
-    std::string_view   category,
-    PermissionAskInfo* askOut
-) {
-    const auto sessionId = args.value("sessionId", std::string{});
-    if (target.empty()) {
-        // 工具级判定 (无目标): 规则表按空目标查询恒不命中, 直接按 noRuleOperator 处理
-        switch (group_->noRuleOperator) {
-            case PermissionOperator::ALLOW:
-                co_return true;
-            case PermissionOperator::DENY:
-                co_return false;
-            case PermissionOperator::INTERRUPT:
-                co_return co_await requestPermission(
-                    toolName,
-                    args,
-                    index,
-                    std::string{},
-                    category,
-                    askOut
-                );
-        }
-        co_return true;
-    }
-    switch (decideTarget(target, index, sessionId)) {
-        case PathDecision::Allow:
-            co_return true;
-        case PathDecision::Deny:
-            co_return false;
-        case PathDecision::Ask:
-            // 需要询问: 经总线询问外部授权者 (CLI/GUI/ACP 各注册自己的 prompter)
-            // - 无 prompter 注册时 request 返回 nullopt, 默认拒绝以保安全
-            co_return co_await requestPermission(
-                toolName,
-                args,
-                index,
-                std::string{target},
-                category,
-                askOut
-            );
-    }
-    co_return true;
 }
 
 PathDecision PermissionMiddlewareHandle::decideTarget(
@@ -550,52 +339,43 @@ std::vector<PathDecision> PermissionMiddlewareHandle::decidePaths(
     return decisions;
 }
 
-asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
-    std::string_view   toolName,
-    utilxx_base::Json& args,
-    size_t             index,
-    std::string        target,
-    std::string_view   category,
-    PermissionAskInfo* askOut
+asio::awaitable<bool> PermissionMiddlewareHandle::requestPermissionForTargets(
+    std::string_view                toolName,
+    std::string_view                sessionIdSv,
+    size_t                          scope,
+    std::string_view                category,
+    std::string_view                argumentsJsonSv,
+    const std::vector<std::string>& targets
 ) {
-    // 询问结果写给受检工具模块的 resolve_ask（问不到人的场合记为不可用）
-    auto noteAsk = [&](verify::AskOutcome outcome) {
-        if (askOut != nullptr) {
-            askOut->asked   = true;
-            askOut->outcome = outcome;
-        }
-    };
     auto ctxPtr = agentContext.lock();
     if (!ctxPtr) {
-        noteAsk(verify::AskOutcome::Unavailable);
         co_return false;
     }
-    auto sessionId = args.value("sessionId", std::string{});
+    std::string sessionId{sessionIdSv};
     // 授权策略为 allow / deny 时直接作答: 不问处理链, 也不发总线请求
-    // - 自动应答也算处理过询问, 按结果记进受检工具模块
     if (auto decided = accessPolicyAnswer(ctxPtr, sessionId); decided.has_value()) {
-        noteAsk(*decided ? verify::AskOutcome::AllowedOnce : verify::AskOutcome::Rejected);
         co_return *decided;
     }
     // 策略为 ask: 先问功能埋点处理链 (`agentxx.agent.interrupt`), 没人决定再发总线
     const std::string agentName
         = ctxPtr->agentConfig ? ctxPtr->agentConfig->agentName : std::string{};
-    // 分类文本: 工具声明的优先级高于按作用域生成的默认值
+    // 分类文本: 未指定时按作用域生成默认值
     const std::string categoryText
-        = std::string{category.empty() ? defaultCategory(index) : category};
-    const std::string argumentsJson = args.dump();
+        = std::string{category.empty() ? defaultCategory(scope) : category};
+    const std::string argumentsJson{argumentsJsonSv};
+    // 单个目标沿用 `target` 字段 (与旧行为一致), 多个目标填 `targets`
+    const bool batch = targets.size() > 1;
     {
         feature::InterruptRequest chainReq;
         chainReq.sessionId     = sessionId;
         chainReq.agentName     = agentName;
         chainReq.toolName      = std::string{toolName};
         chainReq.category      = categoryText;
-        chainReq.target        = target;
+        chainReq.target        = (batch || targets.empty()) ? std::string{} : targets.front();
+        chainReq.targets       = batch ? targets : std::vector<std::string>{};
         chainReq.argumentsJson = argumentsJson;
         if (auto chainAnswer = co_await askInterruptChain(ctxPtr, chainReq);
             chainAnswer.has_value()) {
-            noteAsk(*chainAnswer ? verify::AskOutcome::AllowedOnce
-                                 : verify::AskOutcome::Rejected);
             co_return *chainAnswer;
         }
     }
@@ -603,7 +383,6 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     auto bus       = session ? session->bus : nullptr;
     if (!bus) {
         // 无会话总线, 默认拒绝以保安全
-        noteAsk(verify::AskOutcome::Unavailable);
         co_return false;
     }
     // 不限制等待时间: 用户可能长时间未响应权限询问,
@@ -611,21 +390,20 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     auto resp = co_await bus->request<events::RequestPermission, events::RespPermission>(
         events::Topic::Permission,
         events::RequestPermission{
-            .agentName = agentName,
-            .sessionId = std::move(sessionId),
-            .toolName  = std::string{toolName},
+            .agentName     = agentName,
+            .sessionId     = std::move(sessionId),
+            .toolName      = std::string{toolName},
             .category      = categoryText,
-            .target        = target,
+            .target        = (batch || targets.empty()) ? std::string{} : targets.front(),
             .argumentsJson = argumentsJson,
+            .targets       = batch ? targets : std::vector<std::string>{},
         },
         std::chrono::milliseconds{0} // 0 = 不限制
     );
     if (!resp.has_value()) {
-        noteAsk(verify::AskOutcome::Unavailable);
         co_return false; // 无 prompter, 拒绝
     }
     const bool allow = resp->decision == events::RespPermission::Decision::Allow;
-    noteAsk(allow ? verify::AskOutcome::AllowedOnce : verify::AskOutcome::Rejected);
     // 记住本次选择: 应答者只回传用户意图 (RespPermission.remember), 规则表归权限组
     // 所有, 因此在此注册 —— 目录规则按最长前缀匹配自动覆盖其全部子目录与
     // 文件 (如 /data/proj 的规则对 /data/proj/src/main.cpp 生效)
@@ -633,18 +411,24 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     //   中间件订阅的是 agent 全局总线 (agentContext->bus), 事件不会到达, 表现为
     //   "勾选记住后下次访问仍反复询问"
     // - 规则表按根共享: 任一会话记住的选择对同一根下的所有会话生效
-    if (resp->remember && !target.empty()) {
-        setFilesystemPermission(
-            target,
-            allow ? PermissionOperator::ALLOW : PermissionOperator::DENY,
-            index
-        );
-        XX_LOGI(
-            "Permission: remembered {} rule for {} (index={})",
-            allow ? "ALLOW" : "DENY",
-            target,
-            index
-        );
+    // - 批量询问时给每个目标各注册一条规则
+    if (resp->remember) {
+        for (const auto& target : targets) {
+            if (target.empty()) {
+                continue;
+            }
+            setFilesystemPermission(
+                target,
+                allow ? PermissionOperator::ALLOW : PermissionOperator::DENY,
+                scope
+            );
+            XX_LOGI(
+                "Permission: remembered {} rule for {} (index={})",
+                allow ? "ALLOW" : "DENY",
+                target,
+                scope
+            );
+        }
     }
     // 选择启用"完全授权所有权限"并确认允许后, 把根默认授权策略切成 allow,
     // 后续不再询问权限 (配置文件中拒绝的路径仍保持拒绝)
@@ -655,18 +439,53 @@ asio::awaitable<bool> PermissionMiddlewareHandle::requestPermission(
     co_return allow;
 }
 
-asio::awaitable<void> PermissionMiddlewareHandle::onToolcallArgsAfterApprovalFunc(
-    const neograph::graph::NodeInput& /*in*/,
-    std::string_view toolName,
-    utilxx_base::Json& args
+asio::awaitable<std::vector<PathDecision>> PermissionMiddlewareHandle::askPathPermissions(
+    std::string_view                toolName,
+    std::string_view                sessionId,
+    size_t                          scope,
+    std::string_view                category,
+    std::string_view                argumentsJson,
+    const std::vector<std::string>& paths
 ) {
-    if constexpr (verify::kRuntimeChecks) {
-        // 授权派发前核对判定代次: 判定之后策略（规则、模式、授权策略）不能变过
-        // - 代次在判定时记下（见 noteAllowedDecision），之后任何变化都让它过期
-        // - 没经过权限判定的工具（没声明权限）不核对
-        group_->verifyDecisionGeneration(args.value("sessionId", std::string{}), toolName);
+    std::vector<PathDecision> decisions;
+    decisions.reserve(paths.size());
+    std::vector<std::string> askTargets;
+    std::vector<size_t>      askIndexes;
+    std::unordered_map<std::string, size_t> askSeen;
+    for (const auto& raw : paths) {
+        const auto normalized = normalizePermissionPath(raw, sessionId);
+        if (normalized.empty()) {
+            // 无法规范化: 不按已批准处理
+            decisions.push_back(PathDecision::Deny);
+            continue;
+        }
+        const auto decision = decideTarget(normalized, scope, sessionId);
+        decisions.push_back(decision);
+        if (decision != PathDecision::Ask) {
+            continue;
+        }
+        // 同一条路径只进一次询问 (重复条目共用一次回答)
+        if (askSeen.emplace(normalized, askTargets.size()).second) {
+            askTargets.push_back(normalized);
+        }
+        askIndexes.push_back(decisions.size() - 1);
     }
-    co_return;
+    if (askTargets.empty()) {
+        co_return decisions;
+    }
+    // 未获批准的路径合并成一次询问; 拒绝或问不到人时这些都按拒绝返回
+    const bool allowed = co_await requestPermissionForTargets(
+        toolName,
+        sessionId,
+        scope,
+        category,
+        argumentsJson,
+        askTargets
+    );
+    for (const auto index : askIndexes) {
+        decisions[index] = allowed ? PathDecision::Allow : PathDecision::Deny;
+    }
+    co_return decisions;
 }
 
 PermissionMiddlewareHandle::~PermissionMiddlewareHandle() {
@@ -681,41 +500,11 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
     unregisterFromBus();
     registeredBus_ = bus;
 
-    // 1. 注册权限检查服务端 (RequestToolPermissionCheck -> RespToolPermissionCheck)
-    // - 工具权限限制由工具来源方声明: 插件在注册工具后经 agentxx.agent.permission
-    //   接口表声明 (见 PluginManager::registerToolPermission), 本中间件据此判定
-    // - 未声明权限的工具不参与权限判定 (直接放行)
-    // - 判定理由 (decision/reason/rule/target) 随响应回给调用方, 供工具结果文本、
-    //   日志与诊断共用
-    checkServerId_
-        = bus->getRR<events::RequestToolPermissionCheck, events::RespToolPermissionCheck>(
-                 events::Topic::ToolPermissionCheck
-        )
-              .registerServer(
-                  [this](const events::RequestToolPermissionCheck& req, size_t)
-                      -> asio::awaitable<events::RespToolPermissionCheck> {
-                      utilxx_base::Json argsCopy = req.arguments;
-                      std::string       reason;
-                      PermissionAskInfo ask;
-                      auto allow
-                          = co_await checkToolPermission(req.toolName, argsCopy, &reason, &ask);
-                      co_return events::RespToolPermissionCheck{
-                          .allow      = allow,
-                          .reason     = std::move(reason),
-                          .asked      = ask.asked,
-                          .askOutcome = ask.outcome,
-                      };
-                  }
-              );
-
-    // 1b. 执行前目标复验服务已删除: 授权由一次性 grant 表示, 不存在
-    //     "批准目标 = 执行目标" 的比对（判定之后改参数由受检模块的授权语义涵盖）
-
-    // 2. 订阅会话隔离设置事件 (EventSetSessionIsolation)
+    // 1. 订阅会话隔离设置事件 (EventSetSessionIsolation)
     // - 发布方: agentxx_git_worktree (工具, 经 ctx->bus 即本总线发布)
     // - 注意: 文件系统规则 ("记住本次选择"/白黑名单) 不经总线注入 —— 记住选择由
-    //   询问应答 (RespPermission.remember) 在 [requestPermission] 内直接注册,
-    //   配置规则由 BaseAgent 启动时直接注册; 二者都在本中间件内完成, 无需事件
+    //   询问应答 (RespPermission.remember) 在 [requestPermissionForTargets] 内直接
+    //   注册, 配置规则由 BaseAgent 启动时直接注册; 二者都在本中间件内完成, 无需事件
     setIsolationSubId_
         = bus->get<events::EventSetSessionIsolation>(events::Topic::PermissionSetIsolation)
               .subscribe(
@@ -730,7 +519,7 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
                   }
               );
 
-    // 3. 订阅会话隔离清除事件 (EventClearSessionIsolation)
+    // 2. 订阅会话隔离清除事件 (EventClearSessionIsolation)
     clearIsolationSubId_
         = bus->get<events::EventClearSessionIsolation>(events::Topic::PermissionClearIsolation)
               .subscribe(
@@ -743,13 +532,6 @@ void PermissionMiddlewareHandle::registerOnBus(const std::shared_ptr<agentxx::ev
 
 void PermissionMiddlewareHandle::unregisterFromBus() {
     if (auto bus = registeredBus_.lock()) {
-        if (checkServerId_ != 0) {
-            bus->getRR<events::RequestToolPermissionCheck, events::RespToolPermissionCheck>(
-                   events::Topic::ToolPermissionCheck
-            )
-                .unregisterServer(checkServerId_);
-            checkServerId_ = 0;
-        }
         if (setIsolationSubId_ != 0) {
             bus->get<events::EventSetSessionIsolation>(events::Topic::PermissionSetIsolation)
                 .unsubscribe(setIsolationSubId_);

@@ -21,7 +21,7 @@
 /// ════════════════════════════════════════════════════════════════════
 /// - 插件框架的通用部分 (与主程序业务无关): `pluginxx/api/abi.h` / `pluginxx/api/tables.h`
 ///   (本头已包含, 插件源码只需包含本头即可拿到全部声明)
-/// - **本头只声明 agent 业务表**: 工具 (agentxx.agent.tools)、工具权限声明
+/// - **本头只声明 agent 业务表**: 工具 (agentxx.agent.tools)、工具权限查询
 ///   (agentxx.agent.permission)、会话访问
 ///   (agentxx.agent.session)、主模型配置 (agentxx.agent.model)、主程序提示词读写
 ///   (agentxx.agent.prompt)、会话资源贡献 (agentxx.agent.resources)、执行图
@@ -533,52 +533,30 @@ typedef struct AgentxxPluginControlInterface {
     );
 } AgentxxPluginControlInterface;
 
-/* ==================== 接口表: 工具权限声明 (agentxx.agent.permission) ==================== */
+/* ==================== 接口表: 工具权限查询 (agentxx.agent.permission) ==================== */
 
 #define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION             AGENTXX_TABLE_ID("agent_permission")
 /// v2: 全部成员增加 `agent` 参数 (权限中间件与工作区都是 per-agent)
 /// v3: 全部成员改成异步操作约定 (`check_paths` 的判定数组经 `payload` 以 JSON 数组交回);
 ///     基线与最低版本重置
-#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION     3
-#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_MIN_VERSION 3
+/// v4: 表尾追加 `ask_paths` (未获批准的路径合并成一次询问); 基线与最低版本重置
+/// v5: 删掉工具权限声明成员 (`register_tool_permission` / `unregister_tool_permission`)
+///     与 `AgentxxPluginToolPermissionSpec`: 工具不再声明目标参数, 访问前自己用
+///     `check_paths` / `ask_paths` 查权限; 基线与最低版本重置
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION     5
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_MIN_VERSION 5
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_BASELINE_SIZE sizeof(AgentxxPluginPermissionInterface)
+#define AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_BASELINE_SIZE \
+    sizeof(AgentxxPluginPermissionInterface)
 
 /// 权限作用域 (读/写各自一套规则表, 互不影响)
 #define AGENTXX_PLUGIN_PERMISSION_SCOPE_READ  1
 #define AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE 2
 
-/// 权限目标来源
-#define AGENTXX_PLUGIN_PERMISSION_TARGET_NONE 0 ///< 无目标 (仅工具级判定)
-#define AGENTXX_PLUGIN_PERMISSION_TARGET_PATH 1 ///< 参数值为路径 (按会话工作目录规范化后匹配规则)
-#define AGENTXX_PLUGIN_PERMISSION_TARGET_TEXT 2 ///< 参数值为普通文本 (如命令/网址; 原样匹配规则)
-
 /// 路径权限判定结果 (check_paths 出参; 三态)
 #define AGENTXX_PLUGIN_PERMISSION_DECISION_DENY  0 ///< 已明确拒绝 (黑名单/记住的拒绝/写边界)
 #define AGENTXX_PLUGIN_PERMISSION_DECISION_ALLOW 1 ///< 已明确允许 (白名单/工作目录/完全授权等)
 #define AGENTXX_PLUGIN_PERMISSION_DECISION_ASK   2 ///< 未获批准 (本查询不发起询问)
-
-/// 工具权限声明 (插件在注册工具后为自身工具声明权限限制; 由主程序统一判定)
-typedef struct AgentxxPluginToolPermissionSpec {
-    /// 目标工具名 (须为本实例已注册的工具)
-    PluginxxStringView tool_name;
-    /// 权限作用域 (AGENTXX_PLUGIN_PERMISSION_SCOPE_*)
-    int32_t scope;
-    /// 权限目标来源 (AGENTXX_PLUGIN_PERMISSION_TARGET_*)
-    int32_t target_kind;
-    /// 目标参数名 (工具 args JSON 中的字段名; TARGET_NONE 时可留空)
-    /// - 目标值按**参数实际 JSON 类型**处理: 字符串视为单个目标, 数组则逐项判定
-    ///   (无需声明形态)
-    PluginxxStringView target_arg;
-    /// 本结构体字节数 (sizeof(AgentxxPluginToolPermissionSpec)); 0 = 基线布局
-    uint32_t struct_size;
-    uint32_t _reserved; ///< 8 字节补齐
-    /// 权限分类文本 (权限询问卡片上显示; 留空则按作用域生成)
-    PluginxxStringView category;
-} AgentxxPluginToolPermissionSpec;
-
-/* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
-#define AGENTXX_PLUGIN_TOOL_PERMISSION_SPEC_BASELINE_SIZE sizeof(AgentxxPluginToolPermissionSpec)
 
 /// 路径权限批量查询入参 (check_paths; 三态判定, 不发起询问)
 typedef struct AgentxxPluginPermissionPathQuery {
@@ -598,37 +576,38 @@ typedef struct AgentxxPluginPermissionPathQuery {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_PLUGIN_PERMISSION_PATH_QUERY_BASELINE_SIZE sizeof(AgentxxPluginPermissionPathQuery)
 
+/// 批量路径权限询问入参 (ask_paths: 未获批准的路径合并成一次询问)
+typedef struct AgentxxPluginPermissionAskPathsQuery {
+    /// 本结构体字节数 (sizeof(AgentxxPluginPermissionAskPathsQuery)); 0 = 基线布局
+    uint32_t struct_size;
+    /// 权限作用域 (AGENTXX_PLUGIN_PERMISSION_SCOPE_READ / _WRITE)
+    int32_t scope;
+    /// paths 元素个数 (须 > 0 且不超过主程序上限)
+    int32_t  path_count;
+    uint32_t _reserved; ///< 8 字节补齐
+    /// 会话 (解析会话工作目录、工作区隔离边界与授权策略; 可为空)
+    PluginxxStringView session_id;
+    /// 工具名 (权限卡片头行与中断处理链看上它)
+    PluginxxStringView tool_name;
+    /// 工具调用参数 JSON (随询问下行; 可为空)
+    PluginxxStringView arguments_json;
+    /// 待查路径数组 (只读借用, 仅本次调用有效): 绝对路径优先; 相对路径按会话工作目录解析
+    const PluginxxStringView* paths;
+} AgentxxPluginPermissionAskPathsQuery;
+
+/* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
+#define AGENTXX_PLUGIN_PERMISSION_ASK_PATHS_QUERY_BASELINE_SIZE \
+    sizeof(AgentxxPluginPermissionAskPathsQuery)
+
 typedef struct AgentxxPluginPermissionInterface {
     int32_t version;      ///< 主程序填 AGENTXX_PLUGIN_INTERFACE_AGENT_PERMISSION_VERSION
     uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginPermissionInterface) 或更大的已知表长
 
-    /// 声明工具权限限制 (**异步**; 工具注册后调用, 同工具重复声明为覆盖)
-    /// - 未声明的工具不参与权限判定 (直接放行); 声明后由主程序按权限规则
-    ///   (白/黑名单、permission.mode、记住的选择、工作区隔离) 统一判定
-    /// - 权限声明属于附加能力: 主程序未加载权限中间件时完成回调给失败, 插件可忽略
-    PluginxxOperatorHandle*(PLUGINXX_CALL* register_tool_permission)(
-        const PluginxxHost*                    host,
-        const PluginxxScopeRef*                agent,
-        const AgentxxPluginToolPermissionSpec* spec,
-        PluginxxOperatorCallback               cb,
-        void*                                  ud,
-        PluginxxString*                        error_out
-    );
-    /// 撤销工具权限声明 (**异步**; 工具注销/插件禁用/卸载时由主程序自动撤销, 一般无需手动调用)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_tool_permission)(
-        const PluginxxHost*       host,
-        const PluginxxScopeRef*   agent,
-        const PluginxxStringView* tool_name,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-
     /// 批量查询路径权限判定 (**异步**; advisory, 只读已生效规则)
     /// - **不发起权限询问、不产生中断、不弹任何界面、不做阻塞等待**: 纯只读判定,
-    ///   用于支持模式/前缀参数的插件工具 (如 glob/grep) 在枚举出实际路径后逐项过滤
-    /// - 判定规则与工具调用权限检查一致 (工作区隔离 → 配置拒绝 → 会话有效授权策略
-    ///   → 规则表 → noRuleOperator); 区别仅在于"应询问(INTERRUPT)"以 ASK 返回而不询问
+    ///   用于工具在访问路径前自查, 或在枚举出实际路径后逐项过滤 (如 glob/grep)
+    /// - 判定规则: 工作区隔离 → 配置拒绝 → 会话有效授权策略 → 规则表 → noRuleOperator;
+    ///   区别仅在于"应询问(INTERRUPT)"以 ASK 返回而不询问
     /// - 工具侧建议: DENY 丢弃; ASK 表示"未获批准"同样不应访问 (按未批准处理)
     /// - 单次批量不宜过大, 建议按需分批 (如 512 项)
     ///
@@ -642,6 +621,28 @@ typedef struct AgentxxPluginPermissionInterface {
         PluginxxOperatorCallback                cb,
         void*                                   ud,
         PluginxxString*                         error_out
+    );
+
+    /// 批量判定并询问路径权限 (**异步**)
+    /// - 先逐条按规则判定: 已明确允许/拒绝的直接给结论; 未获批准 (ASK) 的路径
+    ///   **合并成一次询问** (一张权限卡片列出这批路径), 用户应答覆盖整批
+    /// - 工具访问路径前的自查入口: 一次查完本次要访问的全部路径 (只有一个路径时也是
+    ///   传一项), 未获批准的会问用户; 枚举类工具 (list / glob / grep) 也用它把本次
+    ///   枚举出的全部条目一次问完
+    /// - `remember` 给每个问到的路径各注册一条规则; `allowAll` 同单目标询问
+    /// - 判定规则与 `check_paths` 一致 (工作区隔离 → 配置拒绝 → 会话有效授权策略
+    ///   → 规则表 → noRuleOperator)
+    ///
+    /// 完成时 `payload` 是**判定数组的 JSON 文本** (与 `paths` 等长、顺序一致),
+    /// 元素为 `AGENTXX_PLUGIN_PERMISSION_DECISION_DENY` (0) 或 `ALLOW` (1):
+    /// 不再出现 ASK (拒绝或无人应答都记 DENY)。`status` 非 OK 时调用方按未获批准处理
+    PluginxxOperatorHandle*(PLUGINXX_CALL* ask_paths)(
+        const PluginxxHost* host,
+        const PluginxxScopeRef* agent,
+        const AgentxxPluginPermissionAskPathsQuery* query,
+        PluginxxOperatorCallback cb,
+        void* ud,
+        PluginxxString* error_out
     );
 } AgentxxPluginPermissionInterface;
 
