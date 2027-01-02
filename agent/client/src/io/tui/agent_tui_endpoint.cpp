@@ -784,18 +784,16 @@ void TUIClientAgentIO::onSessionRenameResult(
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
         if (ok) {
-            // 就地更新标题: 列表项与状态栏随下一帧刷新 (无需重新请求列表)
+            // 会话列表项的标题按应答就地更新 (列表数据来自本次请求, 不随推送变化;
+            // 无需重新请求列表)
             for (auto& s : st.sessionList) {
                 if (s.sessionId == sessionId) {
                     s.title = title;
                     break;
                 }
             }
-            // 改的是当前会话: 信息侧边栏顶部的标题同步更新
-            // (服务端也会回推一次标题, 这里让界面先跟随)
-            if (sessionId == currentSessionId()) {
-                st.sessionTitle = title;
-            }
+            // 当前会话的标题由服务端 session_title 推送更新 (服务端是唯一来源,
+            // 其他客户端改名时本端也走同一条推送)
         }
     }
     if (!ok) {

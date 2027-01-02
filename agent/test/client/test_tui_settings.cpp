@@ -1139,8 +1139,8 @@ void test_tui_model_change_broadcast_adopted() {
 // 权限状态 (Info 侧边栏授权按钮): wire 同步 + 点击切换
 // ---------------------------------------------------------------------------
 
-/// 服务端权限状态消息应写入帧状态 (按钮显示依据); 点击切换按钮应发送
-/// WireSetAccessPolicy 并立即在本地反映新状态 (乐观更新)
+/// 服务端权限状态消息应写入帧状态 (按钮显示依据); 点击切换按钮只发送
+/// WireSetAccessPolicy, 状态等服务端广播 permission_state 更新 (多客户端一致)
 void test_tui_permission_state_sync_and_toggle() {
     asio::io_context ioc;
     auto             ex = ioc.get_executor();
@@ -1164,11 +1164,11 @@ void test_tui_permission_state_sync_and_toggle() {
     });
     XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
 
-    // 4. 点击切换: 本地状态立即切换, 且发送 permission_set(allow)
+    // 4. 点击切换: 只发 permission_set(allow), 本地状态不自己改, 等服务端推送
     transport->sentMessages.clear();
     tui->refreshRenderContext();
     tui->toggleAccessPolicy();
-    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"allow"});
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
     bool sawSetAccessPolicy = false;
     for (const auto& msg : transport->sentMessages) {
         if (auto* set = std::get_if<agentxx::agent::WireSetAccessPolicy>(&msg)) {
@@ -1181,11 +1181,17 @@ void test_tui_permission_state_sync_and_toggle() {
     }
     XX_TEST_EXPECT_TRUE(sawSetAccessPolicy);
 
-    // 5. 再次点击: 切回询问态并发送 permission_set(ask)
+    // 服务端应用后广播 permission_state: 界面状态跟着更新
+    tui->onPeerMessage(agentxx::agent::WireMessage{
+        agentxx::agent::WirePermissionState{.agentId = "root", .accessPolicy = "allow"}
+    });
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"allow"});
+
+    // 5. 再次点击: 发 permission_set(ask), 同样等服务端推送后才变回询问态
     transport->sentMessages.clear();
     tui->refreshRenderContext();
     tui->toggleAccessPolicy();
-    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"allow"});
     sawSetAccessPolicy = false;
     for (const auto& msg : transport->sentMessages) {
         if (auto* set = std::get_if<agentxx::agent::WireSetAccessPolicy>(&msg)) {
@@ -1194,6 +1200,10 @@ void test_tui_permission_state_sync_and_toggle() {
         }
     }
     XX_TEST_EXPECT_TRUE(sawSetAccessPolicy);
+    tui->onPeerMessage(agentxx::agent::WireMessage{
+        agentxx::agent::WirePermissionState{.agentId = "root", .accessPolicy = "ask"}
+    });
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->accessPolicy, std::string{"ask"});
 
     // 6. 握手应答: 记下默认根 (权限状态随后由关注会话的推送带来, 不再单独查询)
     transport->sentMessages.clear();

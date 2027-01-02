@@ -782,15 +782,10 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
 
 void TUIClientAgentIO::toggleAccessPolicy() {
     // 按钮只在 allow 与 ask 之间切换; deny 来自创建参数或命令, 点了也回到 allow
-    const std::string current = (ctx_.frameState != nullptr) ? ctx_.frameState->accessPolicy : "ask";
+    const std::string current = sharedState_.readSnapshot()->accessPolicy;
     const bool        allow   = current != "allow";
-    // 乐观更新本地界面: 按钮即刻切换 (服务端应用后经 permission_state
-    // 广播真实状态, 二者一致)
-    {
-        std::lock_guard<std::mutex> lock(sharedState_.mutex());
-        auto&                       st = sharedState_.mutableState();
-        st.accessPolicy                = allow ? "allow" : "ask";
-    }
+    // 不本地改 accessPolicy: 服务端应用后广播 permission_state (含本根其他连接),
+    // 界面状态统一按推送更新, 多个客户端看到同一份授权策略
     if (transport_) {
         agentxx::agent::WireSetAccessPolicy set;
         set.agentId      = agentId();
@@ -799,7 +794,6 @@ void TUIClientAgentIO::toggleAccessPolicy() {
         sendToPeer(std::move(set));
     }
     uiToast(allow ? std::string{tr("toast.accessPolicyAllow")} : std::string{tr("toast.accessPolicyAsk")}, 0);
-    postRedraw();
 }
 
 } // namespace agentxx::client
