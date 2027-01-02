@@ -1105,7 +1105,7 @@ static void
     }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         if (error) {
-            PluginString::set(ctx.host, error, "agentxx_mediaxx start: host has no pluginxx.tasks");
+            PluginString::set(ctx.host, error, "agentxx_mediaxx start: host has no agentxx.tasks");
         }
         return;
     }
@@ -1137,7 +1137,7 @@ static void* mountEntry(
     }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         if (error) {
-            PluginString::set(ctx.host, error, "agentxx_mediaxx mount: host has no pluginxx.tasks");
+            PluginString::set(ctx.host, error, "agentxx_mediaxx mount: host has no agentxx.tasks");
         }
         return nullptr;
     }
@@ -1239,7 +1239,7 @@ static void mediaxxClientStart(
             PluginString::set(
                 ctx.host,
                 error,
-                "agentxx_mediaxx client start: host has no pluginxx.tasks"
+                "agentxx_mediaxx client start: host has no agentxx.tasks"
             );
         }
         return;

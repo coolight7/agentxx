@@ -336,7 +336,7 @@ static void* execMount(
     }
     auto later = finishLater(notify);
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
-        later.failed("agentxx_execute_command mount: host has no pluginxx.tasks (spawn unavailable)");
+        later.failed("agentxx_execute_command mount: host has no agentxx.tasks (spawn unavailable)");
         return later.provider();
     }
     const AgentRef agentRef(*spec);
@@ -426,7 +426,7 @@ static void execClientStart(
     auto later = finishLater(notify);
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         later.failed(
-            "agentxx_execute_command client start: host has no pluginxx.tasks (spawn unavailable)"
+            "agentxx_execute_command client start: host has no agentxx.tasks (spawn unavailable)"
         );
         return;
     }

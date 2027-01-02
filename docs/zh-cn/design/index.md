@@ -57,7 +57,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 
 - **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (库里的历史按 append-only 追加, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
   - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `get_context` / 插件查询等边界按需惰性生成
-  - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session3`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
+  - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx.agent.session` (IID `agent_session3`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖核对"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
 - **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑; 提示行与中断表单行也由服务端写入并以 insert_message / update_message 下发, 客户端不造本地行 (见下文 "展示历史 (viewMessages) 与客户端副本")
@@ -158,8 +158,8 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   `.agentxx/agent/worktrees/` 内, 其读写按已注册规则照常处理 (否则会话对自身工作区
   的写操作也会被拒绝); filesystem 工具的相对路径经 `normalizePermissionPath(path,
   sessionId)` 按 worktree 解析, 权限规则与实际访问路径稳定匹配
-- **插件流程跟随**: 插件接口表 `agentxx_agent_session` 的
-  `get_session_work_dir(host, agent, session_id)` (worktree 绑定优先, 为空回退默认会话工作目录; v3 之前挂在通用表 `pluginxx.config` 上); filesystem 插件
+- **插件流程跟随**: 插件接口表 `agentxx.agent.session` 的
+  `get_session_work_dir(host, agent, session_id)` (worktree 绑定优先, 为空回退默认会话工作目录; v3 之前挂在通用表 `agentxx.config` 上); filesystem 插件
   改为每次 execute 按注入的 sessionId 动态解析 (原 entry 时静态缓存),
   execute_command 插件同语义 —— 会话绑定后两个插件的路径基准即时切换
 - **子代理继承**: AgentHost 派生子代理时把父会话当前生效的工作目录写入子代理
@@ -180,7 +180,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 
 | 中间件 | 功能 |
 |--------|------|
-| **PermissionMiddleware** | 工具调用权限控制 (授权策略、权限组归属与会话继承见下一节)，经事件总线向用户请求授权 (HIL)。**工具在运行时自己查权限**: 工具在访问路径前自己调 `agentxx_agent_permission` 接口表的 `ask_paths` / `check_paths` (作用域 读/写, 见 [plugins.md](plugins.md) §8)，主程序不在调用前预检，也不保存声明表；中间件内不硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归权限组所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
+| **PermissionMiddleware** | 工具调用权限控制 (授权策略、权限组归属与会话继承见下一节)，经事件总线向用户请求授权 (HIL)。**工具在运行时自己查权限**: 工具在访问路径前自己调 `agentxx.agent.permission` 接口表的 `ask_paths` / `check_paths` (作用域 读/写, 见 [plugins.md](plugins.md) §8)，主程序不在调用前预检，也不保存声明表；中间件内不硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归权限组所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾，这段前缀稳定，可被上游 KV/前缀缓存命中 |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
@@ -216,7 +216,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 与配置键 `async_work.interrupt_policy` 已删除。
 
 权限询问可以一次带多个目标: `RequestPermission.targets` (单目标仍用 `target`)。插件接口
-`agentxx_agent_permission` 的 `ask_paths` 把一次工具调用枚举出的未获批准路径去重后合并成
+`agentxx.agent.permission` 的 `ask_paths` 把一次工具调用枚举出的未获批准路径去重后合并成
 一次询问 (一张权限卡片列出这批目标, 最多逐条显示 20 条), 应答覆盖整批: 允许的记允许,
 拒绝或无人应答都按拒绝; `remember` 给每个目标各注册一条规则。文件系统 `list` / `glob` /
 `grep` 的条目就是这样问的: 先 `check_paths` 三态判定, 未获批准的再交给 `ask_paths` 问一次。
@@ -1066,7 +1066,7 @@ AGENTXX_LOG_MODULES="plugin.=warn,plugin.agentxx_codegraph=debug" agentxx tui
 | **ScreenCapture** | 屏幕截图与流式捕获 (多屏支持; 插件 `agentxx_screen_capture`, 仅 Windows) |
 | **AudioStream** | 系统音频/麦克风/程序音频流捕获 (插件 `agentxx_audio_stream`, 全平台跳过构建: 实现未启用) |
 | **TextSelectionMonitor** | 系统级文本选择事件监听 (插件 `agentxx_text_selection_monitor`, 仅 Windows UI Automation) |
-| **CpuGpuMonitor** | CPU/内存/GPU 使用率查询 (插件 `agentxx_system_monitor`, Windows 经 PDH/DXGI、Linux/Android 解析 `/proc`+sysfs、macOS 经 mach `host_statistics` + IOKit `IOAccelerator`; 工具 + 周期采集 + client 侧渲染; 能力 `agentxx.system_usage` 给出当前系统负担快照 —— CPU/GPU 占用、内存与显存的占用率与**可用量/总量**) |
+| **CpuGpuMonitor** | CPU/内存/GPU 使用率查询 (插件 `agentxx_system_monitor`, Windows 经 PDH/DXGI、Linux/Android 解析 `/proc`+sysfs、macOS 经 mach `host_statistics` + IOKit `IOAccelerator`; 工具 + 周期采集 + client 侧渲染; 能力 `agentxx.agent.system_usage` / `agentxx.client.system_usage` 给出当前系统负担快照 —— CPU/GPU 占用、内存与显存的占用率与**可用量/总量**) |
 | **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`，也就是 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`；深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不写入磁盘 |
 
 
@@ -1116,7 +1116,7 @@ bash agent/script/cross_android_release_build.sh
   集中在 `agent/client/src/io/tui/tui_test_access.cpp`，只对该文件打开宏；正式程序不引用这些
   符号，链接静态库时不会带入它的目标文件。
 - `agentxx_chatbot_logic` / `agentxx_paddle_ocr_logic` / `agentxx_ggml_logic` 三个目标在
-  `agent/plugins/CMakeLists.txt` 里定义，导出包 `agentxx_plugin_logic`，内容是三个插件的纯逻辑实现，
+  `agent/plugins/CMakeLists.txt` 里定义，导出包 `agentxx.logic`，内容是三个插件的纯逻辑实现，
   插件动态库与测试链接同一份。
 - 测试直接包含的插件 `*_impl.h` 与纯逻辑头，涉及 `filesystem` / `execute_command` / `system` /
   `websearch` / `rag_search` / `string` / `math` / `chatbot` / `paddle_ocr` / `ggml`，由 lib
@@ -2763,7 +2763,7 @@ agent/
 │       ├── train/train.cpp        # 训练实现
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │
-├── test/                         # agentxx_test 测试程序 (链接安装前缀的 agentxx_client_static 与 agentxx_plugin_logic)
+├── test/                         # agentxx_test 测试程序 (链接安装前缀的 agentxx_client_static 与 agentxx.logic)
 │   ├── test.cpp                  # 测试入口: 模块注册与调度 (同步/异步模块分组)
 │   ├── core/                     # lib (agentxx 核心) 测试实现 (*.cpp)
 │   ├── plugin/                   # 插件测试实现 (*.cpp; dso_plugins/ 与 negative_compile/ 下为独立编译的用例源码)
@@ -2910,8 +2910,8 @@ agent/
 ├── plugins/                      # 插件 (独立动态库/目录, 仅依赖 plugin_api.h;
 │                                 #   编译产物统一输出到 exec/plugins/<插件名>/;
 │                                 #   CMakeLists.txt 另编出纯逻辑静态库 agentxx_*_logic 与测试用插件头,
-│                                 #   导出包 agentxx_plugin_logic)
-│   ├── cmake/agentxx_plugin_logicConfig.cmake.in # 导出包 agentxx_plugin_logic 的配置模板
+│                                 #   导出包 agentxx.logic)
+│   ├── cmake/agentxx.logicConfig.cmake.in # 导出包 agentxx.logic 的配置模板
 │   ├── example_plugin/           # 示例 C++ 插件 (双端): 工具/功能埋点订阅/事件/能力/client 入口
 │   ├── example_graph_node/       # Graph 扩展示例插件 (自定义节点类型 + set_graph_json 改图, 依赖 agent.graph 接口)
 │   ├── example_js/               # JS 示例插件 (C++ 壳 + plugin.js; depends: javascript_engine)
@@ -3147,8 +3147,8 @@ EventBus (事件总线)
 ## 附录 B: 插件系统 v1 要点 (详见 plugins.md)
 
 - COM 风格接口表查询: 核心 vtable 冻结 (alloc/free + query_interface; 原先放 strdup 的位置已移出 vtable, 改为基于 alloc 的头文件内联 `pluginxx_strdup`), 能力按 IID 字符串查询独立接口表 (每张表四件套: IID + `struct_size` + `version`/`_VERSION` + `_MIN_VERSION` + `_BASELINE_SIZE`; 判定 = `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE`); 插件级要求 `api_version >= PLUGINXX_MIN_API_VERSION`
-- Agent 侧 20 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx_plugin_net`) + 11 张业务表 (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除; 命令表 (`control`) 让插件注册与调用控制面命令; agent 类型模板表 (`agent_type`) 让插件登记 `plugin.<插件名>.<名字>` 形式的 `agent_type` (内置/代码注册走 `agentxx.<名字>`)
-- Client 侧 17 张接口表: 9 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel) + 1 张网络表 `agentxx_plugin_net` (两侧都提供) + 7 张业务表 (共享的声明式界面表 `agentxx.client.ui_content` 加 `agentxx.client.*` 六张: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
+- Agent 侧 20 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx.net`) + 11 张业务表 (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime / agent_type); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除; 命令表 (`control`) 让插件注册与调用控制面命令; agent 类型模板表 (`agent_type`) 让插件登记 `plugin.<插件名>.<名字>` 形式的 `agent_type` (内置/代码注册走 `agentxx.<名字>`)
+- Client 侧 17 张接口表: 9 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel) + 1 张网络表 `agentxx.net` (两侧都提供) + 7 张业务表 (共享的声明式界面表 `agentxx.client.ui_content` 加 `agentxx.client.*` 六张: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
 - 附加成员与结构体规则: 表成员只能追加在表尾 (基线不变 + `interfaceHas` 判定), 重排/改签名/删成员要换 IID; 跨边界结构体 (spec/input) 统一带 `struct_size` (填充方填长度, 读取方 `specSizeOk`/`specHas` 判定) —— 见 plugins.md §17
 - 现代 SDK (plugin_kit.h): 
   - `AGENTXX_AGENT_PLUGIN_EXPORT` / `AGENTXX_CLIENT_PLUGIN_EXPORT` 声明式导出宏, 自动包裹 C ABI 异常守卫与实例上下文生命周期
@@ -3209,5 +3209,5 @@ worktree 绑定是运行期经 `agentxx_git_worktree` 工具切换的临时状�
   - 内置段不被训练改写: 字符级变异与 LLM 补丁都按
     `AgentPrompt::isBuiltinSectionKey` (键名 `agentxx.` 前缀) 跳过
   - 表中**只放内置工具** (share_store / subagent / git_worktree); 插件工具的提示词写在插件自身字面量里
-    (少数插件经 `agentxx_agent_prompt` 接口表注入, 如 execute_command / codegraph / planning),
+    (少数插件经 `agentxx.agent.prompt` 接口表注入, 如 execute_command / codegraph / planning),
     表里仍保留“同名条目存在时覆盖插件提示词” (定制/本地化时可用)

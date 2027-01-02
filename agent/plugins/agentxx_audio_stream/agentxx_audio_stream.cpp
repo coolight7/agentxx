@@ -220,7 +220,7 @@ static void* audioStreamAgentMount(
         agentxx::plugin::PluginString::set(
             ctx.host,
             err,
-            "audio_stream mount: host has no pluginxx.tasks (spawn unavailable)"
+            "audio_stream mount: host has no agentxx.tasks (spawn unavailable)"
         );
         return nullptr;
     }

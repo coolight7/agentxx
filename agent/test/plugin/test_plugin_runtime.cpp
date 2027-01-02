@@ -1134,9 +1134,9 @@ TestResult testPluginRuntime() {
             return h->vtable->query_interface(h, &sv);
         };
         const auto* tasks
-            = static_cast<const PluginxxTasksInterface*>(interfaceOf(hostView, PLUGINXX_INTERFACE_TASKS));
+            = static_cast<const PluginxxTasksInterface*>(interfaceOf(hostView, AGENTXX_INTERFACE_TASKS));
         const auto* scheduler
-            = static_cast<const PluginxxSchedulerInterface*>(interfaceOf(hostView, PLUGINXX_INTERFACE_SCHEDULER)
+            = static_cast<const PluginxxSchedulerInterface*>(interfaceOf(hostView, AGENTXX_INTERFACE_SCHEDULER)
             );
         XX_TEST_EXPECT_TRUE(tasks != nullptr && tasks->register_task != nullptr);
         XX_TEST_EXPECT_TRUE(scheduler != nullptr && scheduler->sleep != nullptr);
@@ -2734,7 +2734,7 @@ TestResult testPluginRuntime() {
         auto*          host = f.provider->hostView();
         XX_TEST_EXPECT_TRUE(host != nullptr);
 
-        PluginxxStringView iid = PluginStringView::fromCstr(PLUGINXX_INTERFACE_SCHEDULER);
+        PluginxxStringView iid = PluginStringView::fromCstr(AGENTXX_INTERFACE_SCHEDULER);
         const auto*        runtime
             = static_cast<const PluginxxSchedulerInterface*>(xx_query_interface(host, &iid));
         XX_TEST_EXPECT_TRUE(runtime != nullptr);

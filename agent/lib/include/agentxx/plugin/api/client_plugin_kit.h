@@ -23,6 +23,9 @@ namespace plugin {
 /// coroutine/tasks/cancel/capabilities), 另加 client 自有表
 /// (`agentxx.client.*`: ui/session/wire/self/timer/keybind) 与网络表 (`agentxx.net`)。
 struct ClientInterfaces {
+    /// 通用表与形态表的 IID 集合 (插件框架通用表分发与 kit 兜底日志按它取)
+    using TableIds = agentxx::plugin::TableIds;
+
     /// 声明式界面 (`agentxx.client.ui_content`, 共享库的 `PluginxxUiInterface`): 声明项 / 内容 / 插件自建插槽 / 通知
     const PluginxxUiInterface*            ui       = nullptr;
     /// 客户端自有界面能力 (`agentxx.client.ui`): 命令 / toast / 工具装饰 / 动作回调 / overlay
@@ -30,8 +33,8 @@ struct ClientInterfaces {
     const AgentxxClientSessionInterface* session = nullptr; ///< "agentxx.client.session"
     const AgentxxClientWireInterface*    wire    = nullptr; ///< "agentxx.client.wire"
     const AgentxxClientSelfInterface*    self    = nullptr; ///< "agentxx.client.self"
-    const PluginxxJsonInterface*         json    = nullptr; ///< "pluginxx.json"
-    const PluginxxLogInterface*          log     = nullptr; ///< "pluginxx.log"
+    const PluginxxJsonInterface*         json    = nullptr; ///< "agentxx.json"
+    const PluginxxLogInterface*          log     = nullptr; ///< "agentxx.log"
     const AgentxxClientTimerInterface*   timer   = nullptr; ///< "agentxx.client.timer"
     const AgentxxClientKeybindInterface* keybind = nullptr; ///< "agentxx.client.keybind"
     /// 广播 (声明 / 发布 / 订阅 / 读当前值 / 结束): client 侧事件的唯一通道
@@ -45,18 +48,18 @@ struct ClientInterfaces {
     /// - 资源按插件实例记账: 禁用/卸载时整批收掉 (服务、连接、未完成请求)
     const PluginxxNetInterface* net = nullptr;
     /// 配置查询 (本插件条目参数 / 配置文件路径 / 语言)
-    const PluginxxConfigInterface* config = nullptr; ///< "pluginxx.config"
+    const PluginxxConfigInterface* config = nullptr; ///< "agentxx.config"
     /// 本主程序已加载的插件清单 (自描述查询)
-    const PluginxxPluginsInterface* plugins = nullptr; ///< "pluginxx.plugins"
+    const PluginxxPluginsInterface* plugins = nullptr; ///< "agentxx.plugins"
     /// 取消 (通用表): 每个异步操作句柄都能在这里取消
-    const PluginxxCancelInterface* cancel = nullptr; ///< "pluginxx.cancel"
+    const PluginxxCancelInterface* cancel = nullptr; ///< "agentxx.cancel"
     /// 调度 (通用表): 睡眠 / 卸载 / io 线程判定
-    const PluginxxSchedulerInterface* scheduler = nullptr; ///< "pluginxx.scheduler"
+    const PluginxxSchedulerInterface* scheduler = nullptr; ///< "agentxx.scheduler"
     /// 后台任务 (通用表): kit 的协程 `spawn` 用它登记取消
-    const PluginxxTasksInterface* tasks = nullptr; ///< "pluginxx.tasks"
+    const PluginxxTasksInterface* tasks = nullptr; ///< "agentxx.tasks"
     /// 能力 (通用表): 与 agent 侧同一张表, 客户端插件也能声明 / 登记 / 调用能力
     /// (`pluginxx::capabilityAsync` 等 kit 入口用 `CapabilitiesInterfaces` 聚合, 这里给查询入口)
-    const PluginxxCapabilitiesInterface* capabilities = nullptr; ///< "pluginxx.capabilities"
+    const PluginxxCapabilitiesInterface* capabilities = nullptr; ///< "agentxx.capabilities"
 
     /// 从主程序查询全部已知 client 侧接口表 (host 为空时返回全 NULL 聚合)
     static ClientInterfaces query(const PluginxxHost* host) {
@@ -69,20 +72,20 @@ struct ClientInterfaces {
         f.session = queryInterface<AgentxxClientSessionInterface>(host, AGENTXX_INTERFACE_CLIENT_SESSION);
         f.wire    = queryInterface<AgentxxClientWireInterface>(host, AGENTXX_INTERFACE_CLIENT_WIRE);
         f.self    = queryInterface<AgentxxClientSelfInterface>(host, AGENTXX_INTERFACE_CLIENT_SELF);
-        f.json    = queryInterface<PluginxxJsonInterface>(host, PLUGINXX_INTERFACE_JSON);
-        f.log     = queryInterface<PluginxxLogInterface>(host, PLUGINXX_INTERFACE_LOG);
+        f.json    = queryInterface<PluginxxJsonInterface>(host, AGENTXX_INTERFACE_JSON);
+        f.log     = queryInterface<PluginxxLogInterface>(host, AGENTXX_INTERFACE_LOG);
         f.timer   = queryInterface<AgentxxClientTimerInterface>(host, AGENTXX_INTERFACE_CLIENT_TIMER);
         f.keybind = queryInterface<AgentxxClientKeybindInterface>(host, AGENTXX_INTERFACE_CLIENT_KEYBIND);
         f.broadcasts
-            = queryInterface<PluginxxBroadcastsInterface>(host, PLUGINXX_INTERFACE_BROADCASTS);
-        f.net      = queryInterface<PluginxxNetInterface>(host, PLUGINXX_INTERFACE_NET);
-        f.config   = queryInterface<PluginxxConfigInterface>(host, PLUGINXX_INTERFACE_CONFIG);
-        f.plugins  = queryInterface<PluginxxPluginsInterface>(host, PLUGINXX_INTERFACE_PLUGINS);
-        f.cancel    = queryInterface<PluginxxCancelInterface>(host, PLUGINXX_INTERFACE_CANCEL);
-        f.scheduler = queryInterface<PluginxxSchedulerInterface>(host, PLUGINXX_INTERFACE_SCHEDULER);
-        f.tasks     = queryInterface<PluginxxTasksInterface>(host, PLUGINXX_INTERFACE_TASKS);
+            = queryInterface<PluginxxBroadcastsInterface>(host, AGENTXX_INTERFACE_BROADCASTS);
+        f.net      = queryInterface<PluginxxNetInterface>(host, AGENTXX_INTERFACE_NET);
+        f.config   = queryInterface<PluginxxConfigInterface>(host, AGENTXX_INTERFACE_CONFIG);
+        f.plugins  = queryInterface<PluginxxPluginsInterface>(host, AGENTXX_INTERFACE_PLUGINS);
+        f.cancel    = queryInterface<PluginxxCancelInterface>(host, AGENTXX_INTERFACE_CANCEL);
+        f.scheduler = queryInterface<PluginxxSchedulerInterface>(host, AGENTXX_INTERFACE_SCHEDULER);
+        f.tasks     = queryInterface<PluginxxTasksInterface>(host, AGENTXX_INTERFACE_TASKS);
         f.capabilities
-            = queryInterface<PluginxxCapabilitiesInterface>(host, PLUGINXX_INTERFACE_CAPABILITIES);
+            = queryInterface<PluginxxCapabilitiesInterface>(host, AGENTXX_INTERFACE_CAPABILITIES);
         return f;
     }
 };
@@ -1773,7 +1776,7 @@ private:
     utilxx_base::Json                  clientStateCache_ = utilxx_base::Json::object();
 };
 
-/// client 侧 create 阶段异常上报 (两侧统一用插件框架的 `pluginxx.log` 表)
+/// client 侧 create 阶段异常上报 (两侧统一用插件框架的 `agentxx.log` 表)
 inline void logClientCreateFailure(
     const PluginxxHost* host,
     std::string_view    plugin,
@@ -1782,7 +1785,7 @@ inline void logClientCreateFailure(
     if (!host || !host->vtable || !host->vtable->query_interface) {
         return;
     }
-    auto  iid = PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
+    auto  iid = PluginStringView::fromCstr(AGENTXX_INTERFACE_LOG);
     auto* iface
         = static_cast<const PluginxxLogInterface*>(host->vtable->query_interface(host, &iid));
     if (!iface || !iface->log) {

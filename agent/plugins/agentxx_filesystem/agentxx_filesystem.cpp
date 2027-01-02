@@ -1205,7 +1205,7 @@ static void* fsMount(
     }
     auto later = finishLater(notify);
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
-        later.failed("agentxx_filesystem mount: host has no pluginxx.tasks (spawn unavailable)");
+        later.failed("agentxx_filesystem mount: host has no agentxx.tasks (spawn unavailable)");
         return later.provider();
     }
     const AgentRef agentRef(*spec);
@@ -1486,7 +1486,7 @@ static void fsClientStart(FsClientCtx& ctx, const PluginxxOperatorNotify* notify
     auto later = finishLater(notify);
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         later.failed(
-            "agentxx_filesystem client start: host has no pluginxx.tasks (spawn unavailable)"
+            "agentxx_filesystem client start: host has no agentxx.tasks (spawn unavailable)"
         );
         return;
     }

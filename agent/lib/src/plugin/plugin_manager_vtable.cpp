@@ -3,6 +3,7 @@
 /// 各接口表的实现按表拆在同目录的 `plugin_vtable_<表>.cpp`; 本文件只留下
 /// `xx_alloc` / `xx_free`、`g_hostVtable` 与 `xx_query_interface` 的 IID 分发。
 #include "plugin_vtable_common.h"
+#include "agentxx/plugin/plugin_table_ids.h"
 
 namespace agentxx {
 namespace plugin {
@@ -44,10 +45,10 @@ const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const Pluginxx
     // 通用表 (log/json/config/plugins/events/scheduler/tasks/
     // cancel/capabilities) 由 cxx_pluginxx 提供 (见 pluginxx/host/tables_impl.h),
     // 主程序侧的业务表在下面逐个分发。
-    if (const void* generic = pluginxx::queryGenericPluginInterface<PluginInstance, PluginManager>(n)) {
+    if (const void* generic = pluginxx::queryGenericPluginInterface<PluginInstance, PluginManager, TableIds>(n)) {
         return generic;
     }
-    if (n == PLUGINXX_INTERFACE_NET) {
+    if (n == AGENTXX_INTERFACE_NET) {
         return vtableNetInterface();
     }
     if (n == AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS) {

@@ -247,7 +247,7 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
     const auto* clientUi
         = static_cast<const AgentxxClientUiInterface*>(queryInterface(host, AGENTXX_INTERFACE_CLIENT_UI));
     const auto* ui
-        = static_cast<const PluginxxUiInterface*>(queryInterface(host, PLUGINXX_INTERFACE_UI));
+        = static_cast<const PluginxxUiInterface*>(queryInterface(host, AGENTXX_INTERFACE_UI));
     if (!ui || !ui->register_entry || !ui->register_content || !ui->push_content) {
         return fail("client start: ui table missing declarative content members");
     }
@@ -310,7 +310,7 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
     }
 
     const auto* broadcasts
-        = static_cast<const PluginxxBroadcastsInterface*>(queryInterface(host, PLUGINXX_INTERFACE_BROADCASTS)
+        = static_cast<const PluginxxBroadcastsInterface*>(queryInterface(host, AGENTXX_INTERFACE_BROADCASTS)
         );
     if (!broadcasts || !broadcasts->subscribe_broadcast) {
         return fail("client start: broadcasts table missing subscribe_broadcast");

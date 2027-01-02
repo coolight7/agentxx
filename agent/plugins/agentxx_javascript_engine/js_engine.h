@@ -303,7 +303,7 @@ public:
     void setEngineHost(const PluginxxHost* host) {
         engineHost_ = host;
         if (host && host->vtable && host->vtable->query_interface) {
-            auto iidSv = agentxx::plugin::PluginStringView::fromCstr(PLUGINXX_INTERFACE_LOG);
+            auto iidSv = agentxx::plugin::PluginStringView::fromCstr(AGENTXX_INTERFACE_LOG);
             logInterface_
                 = static_cast<const PluginxxLogInterface*>(host->vtable->query_interface(host, &iidSv));
         }

@@ -101,12 +101,12 @@ void PluginManager::declareAppPoints() {
 }
 
 void PluginManager::declareAppCapabilities() {
-    // 官方 id (`agentxx.*`) 的声明由主程序给: 插件按名给它登记实现行,
+    // 官方 id (`agentxx.agent.*`) 的声明由主程序给: 插件按名给它登记实现行,
     // 没声明时框架直接拒绝 (`... is not declared by the application`)。
     // 形状取 `impls: many` + `merge: first`: 多个实现行并存, 第一个给出结果的生效,
     // 与功能埋点的取值语义一致 (后来的实现不会把前面的顶掉, 只多一个候选)。
     // 用全名: 类里有个同名的成员函数 `capabilities()`, 短名会先找到它
-    for (const auto id : agentxx::plugin::capabilities::kAppCapabilities) {
+    for (const auto id : agentxx::plugin::capabilities::kAgentAppCapabilities) {
         pluginxx::CapabilityDecl decl;
         decl.id     = std::string{id};
         decl.impls  = pluginxx::CapabilityImpls_e::Many;

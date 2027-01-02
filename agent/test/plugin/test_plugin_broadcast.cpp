@@ -123,7 +123,7 @@ const PluginxxBroadcastsInterface* broadcastTableOf(PluginInstance* inst) {
     }
     return agentxx::plugin::queryInterface<PluginxxBroadcastsInterface>(
         host,
-        PLUGINXX_INTERFACE_BROADCASTS
+        AGENTXX_INTERFACE_BROADCASTS
     );
 }
 

@@ -5,7 +5,7 @@
 ///   guardCall / guardCallVoid —— 本头包含它并把名字引入 `agentxx::plugin`,
 ///   插件源码书写 `agentxx::plugin::guardCall` 与拆分前一致;
 /// - client 侧日志表 (`agentxx.client.log`) 已删除, 两侧统一用插件框架的
-///   `pluginxx.log` 表, 因此本头不再需要额外重载。
+///   `agentxx.log` 表, 因此本头不再需要额外重载。
 ///
 /// 定位: 纯头文件内联设施, 编译进插件本体;
 /// 【非跨边界 ABI】, 第三方插件可不用本头而自行 try/catch。

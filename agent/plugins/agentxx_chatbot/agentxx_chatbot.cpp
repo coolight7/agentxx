@@ -104,7 +104,7 @@ constexpr const char* kClientAttachedTopic = "agentxx.agent.host.client_attached
 /// 单例, 与主程序那份互不相干; 本地 dispatcher 没有任何 sink, 于是插件里直接
 /// `XX_LOGI(...)` 的内容会被静默丢弃 (平台层/调度层全用 `XX_LOG*`, 联调时看不到
 /// 网关连接、状态变化等关键信息)。
-/// 本 sink 挂在本地 dispatcher 上, 把每条记录转给主程序的 `pluginxx.log` 接口。
+/// 本 sink 挂在本地 dispatcher 上, 把每条记录转给主程序的 `agentxx.log` 接口。
 class HostLogSink : public utilxx_base::ThreadedLogSink {
 public:
 
@@ -1817,7 +1817,7 @@ void chatbotStart(ChatbotCtx& ctx, const PluginxxOperatorNotify* notify, Pluginx
         return;
     }
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
-        PluginString::set(ctx.host, error, "start: host has no pluginxx.tasks (spawn unavailable)");
+        PluginString::set(ctx.host, error, "start: host has no agentxx.tasks (spawn unavailable)");
         return;
     }
     auto later = agentxx::plugin::finishLater(notify);
@@ -1967,7 +1967,7 @@ void* chatbotForAgent(
             PluginString::set(
                 ctx.host,
                 error,
-                "mount: host has no pluginxx.tasks (spawn unavailable)"
+                "mount: host has no agentxx.tasks (spawn unavailable)"
             );
             return nullptr;
         }

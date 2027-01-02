@@ -253,7 +253,7 @@ static void* ragMount(
         PluginString::set(
             ctx.host,
             error,
-            "agentxx_rag_search mount: host has no pluginxx.tasks (spawn unavailable)"
+            "agentxx_rag_search mount: host has no agentxx.tasks (spawn unavailable)"
         );
         return nullptr;
     }

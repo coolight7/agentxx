@@ -131,14 +131,14 @@ The plugin framework itself is split into a third standalone project, `agent/thi
 | `pluginxx/runtime/` | Host-side runtime: instance state machine / execution lease / delivery channel (`runtime.h`), coroutine driver tickets (`driver.h`), instance base + host control block (`instance_base.h`), manager base + vtable entry context (`manager_base.h`), unified operation driver (`op_driver.h`) |
 | `pluginxx/host/` | Generic host facilities: `loader.h` (dlopen/LoadLibrary), `manifest.h` (plugin.yaml / name inference / topological sort), `abi_util.h`, `capability_registry.h`, `event_bus.h`, `domain_hooks.h`, `host_core.h` (`PluginHostCore<InstanceT>`: generic table state and method implementations), `tables_impl.h` (C ABI entries + `queryGenericPluginInterface<I,M>`), `lifecycle.h` (`PluginHostLifecycle<InstanceT>`: the shared lifecycle implementation) |
 
-- **Generic tables are defined *and* implemented in the kernel** (log/json/config/plugins/events/scheduler/coroutine_runtime/tasks/cancel/capabilities): a host only implements `pluginxx::DomainHooks` (event back end, worker pool, config/language/session work dir/cancel state/plugin listing) and routes `query_interface` through `queryGenericPluginInterface` before dispatching its own domain tables.
+- **Generic tables' layouts and implementations live in the kernel** (log/json/config/plugins/events/scheduler/coroutine_runtime/tasks/cancel/capabilities); their **IIDs are defined by the host** (`agentxx/plugin/api/agentxx_table_ids.h` for the 9 generic tables, `agentxx_shared_table_ids.h` for the shared net / kind / ui_content tables) and handed to `queryGenericPluginInterface<InstanceT, ManagerT, TableIds>` through the host's `TableIds` type (`agentxx/plugin/plugin_table_ids.h`): a host only implements `pluginxx::DomainHooks` (event back end, worker pool, config/language/session work dir/cancel state/plugin listing) and routes `query_interface` through `queryGenericPluginInterface` before dispatching its own domain tables.
 - **The lifecycle implementation lives in the kernel** (`host/lifecycle.h`): library loading and entry-symbol validation, `create`/`start` transactions, enable/disable cascades, `stop` completion, inflight drain waiting, `destroy` + dlclose, failure rollback and close timeout retry all have exactly one implementation. A host supplies a few seams:
   - pure virtual: `selfRef()` (manager self reference; the kernel cannot inherit `enable_shared_from_this` itself without creating an ambiguous multi-base lookup with the host manager), `createInstance(name)`, `hostVtable()`;
   - optional overrides: `detachDomainRegistrations`, `clearDomainRegistrations`, `detachDomainOwnedResources`, `applyDeclaredResources`, `releaseInstanceResources`, `onInstanceEnabledChanged`, `onInstanceLoaded`/`onInstanceUnloaded`, `cascadeUnloadEnabledOnly`, `logTag`.
   - Both agentxx managers derive from it (`PluginManager` and `ClientPluginManager`). The client keeps its own *loading* path (dlopen offloaded to an internal thread pool, interface negotiation, dual agent/client entry probing) but shares unload/start-stop/cascade/close-wait with the agent side.
   - `destroyPlugin()` (destroy entry lookup + call + host control block retirement) lives on `pluginxx::PluginInstanceBase`; both instance classes only provide their own `pluginDestroySymbol()`.
 - **SDK layering**: the generic part lives in the kernel; the host business helpers are split by side into three headers under `agentxx/plugin/api/`: `plugin_kit.h` (shared: kernel name re-exports, blocking work `offloadAsync`, broadcast / net helpers, lifecycle entry helpers, `agentxx::ui` alias), `agent_plugin_kit.h` (tool registration / schema builder / graph nodes / path permission queries and asks / runtime / async work / `PluginBase`) and `client_plugin_kit.h` (client tables / UI components / `ClientPluginBase`). Dual-side plugins include both side headers.
-- Cross-boundary C names / struct names / IID strings are frozen: plugins compiled before the split still load into the new host unchanged.
+- Cross-boundary C names / struct names are frozen; table IIDs are defined by the host as dotted strings (`agentxx.<name>`, `agentxx.agent.<name>`, `agentxx.client.<name>`).
 
 ---
 
@@ -341,12 +341,15 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
    - **Capabilities registered on both sides**: a capability is a local RPC of "capability name
      + JSON payload", so the ones that do not depend on a side are registered on both (media
      handling (the 8 ffmpeg / ffprobe / analysis entries of `agentxx_mediaxx`), OCR
-     (`agentxx_paddle_ocr.ocr`), system load (`agentxx.system_usage`), the example
-     (`example.demo`)): both entries of the plugin register an implementation row under the
-     same name (client uses the same capability table through `ClientInterfaces::capabilities`),
-     and when the client host loads the plugin the row lands in the client host's capability
-     table (process-wide scope). Tools, prompts and feature points stay agent-only.
-     Official ids (`agentxx.*`) are declared first by each host (`declareAppCapabilities`).
+     (`agentxx_paddle_ocr.ocr`), system load (`agentxx.agent.system_usage` on the agent side /
+     `agentxx.client.system_usage` on the client side), the example (`example.demo`)): both
+     entries of the plugin register an implementation row (client uses the same capability table
+     through `ClientInterfaces::capabilities`), and when the client host loads the plugin the row
+     lands in the client host's capability table (process-wide scope). **Official capability ids
+     carry a per-side prefix** (`agentxx.agent.*` / `agentxx.client.*`): the same system load
+     capability has one name on each side, and both managers call `setOfficialPrefix` with their
+     own prefix at construction. Tools, prompts and feature points stay agent-only.
+     Official ids are declared first by each host (`declareAppCapabilities`).
    - **Declaration vs. entry symbols**: when the manifest declares a side but the library does
      not export that side's entry symbols, loading on that side is refused with the reason; when
      a plugin loads on one side while the manifest also declares the other side without the
@@ -363,26 +366,28 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
 ## 8. Agent-Side Interface Tables
 
 There are 20 agent-side tables: 11 **business tables** (`agentxx.agent.*`, implemented by the
-host) plus 9 **generic tables** (declared and implemented by the plugin framework, `<app>.*` —
-with the `agentxx` app name that is `agentxx.log`, `agentxx.broadcasts`, ...; querying
-`pluginxx.log` or `agentxx.agent.log` does not hit). One more table, `agentxx_plugin_net` (network,
-provided on both sides), is not counted in those 20.
+host) plus 9 **generic tables** (layout, version and baseline in the plugin framework's
+`pluginxx/api/tables.h`, implementation through its generic-table dispatch; the IIDs are
+defined by the host in `agentxx/plugin/api/agentxx_table_ids.h` as dotted strings: `agentxx.log`,
+`agentxx.broadcasts`, ...). Table IIDs are literal strings everywhere and no longer built from
+`PLUGINXX_APP_NAME`. One more table, `agentxx.net` (network, provided on both sides), is not
+counted in those 20.
 
 ### 8.1 Business tables (`agentxx.agent.*`, 11)
 
 | IID | Version | Capability |
 |---|---|---|
-| `agentxx_agent_tools` | 3 | `register_tool/unregister_tool`, `call_tool_async` (cross-plugin invocation; completion guaranteed posted to the IO thread; cancel goes through `agentxx.cancel.op_cancel`). v3: success is expressed by the final result status, the text carries no `[Error]` prefix. |
-| `agentxx_agent_permission` | 5 | `check_paths` (batched three-state path check, never asks/interrupts; follows the session effective access policy and the root-shared permission group) + `ask_paths` (v4, appended at the table tail: unapproved paths are merged into one permission ask whose answer covers the whole batch). Tools check permissions themselves at run time; the host does not pre-check. v5 removes `register_tool_permission` / `unregister_tool_permission` and `AgentxxPluginToolPermissionSpec`, resetting the baseline and minimum version (plugins built before v5 must be rebuilt); v4 added `ask_paths`; see §8.2 of the Chinese doc. |
-| `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (async since v4; v6 removed the `scope` parameter, so they read and write the session's own store by `session_id` + `ns`, see §8.1.3 of the Chinese doc) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). v7 appended `get_session_temp_dir(agent, session_id)` (the session temp directory `{system temp}/agentxx/{session id}/`; the path is built, never created) and set the baseline to that member's offset, so older plugins keep loading. v8 appended seven session control members — `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (session list with kind filter and paging, focus tracking, input delivery, cancel one turn, state query, create or continue an agent session); `MIN_VERSION` and the baseline stay unchanged and readers must gate them with `interfaceHas` (see §8.1.1 of the Chinese doc). The current IID is `agentxx_agent_session3` (v1 after the reset, v3 now): the store belongs to the session, removing the parameter changed the signature, so the table got a new IID and a reset version/struct size, and plugins using the shared store must be rebuilt. |
-| `agentxx_agent_model` | 2 | `get_config(agent)` (the agent's main model and related config JSON). |
-| `agentxx_agent_prompt` | 3 | `get_prompt/set_prompt` (host prompt read/write) + `get_tool_prompt(tool_name)` (per-tool prompt config JSON `{depict, args}`, host-level; moved here from the framework table in v3). |
-| `agentxx_agent_resources` | 2 | `register_skill_dir/memory_file/mcp_server` (initialization phase only) + `get_own_resources` (immutable after freeze). |
-| `agentxx_agent_graph` | 2 | Execution graph extensibility: `register_node_type/unregister_node_type` (custom node types injected into the per-agent `GraphRegistry`) + `get_graph_json/get_graph_name/set_graph_json` (inspect/modify the host execution graph, default name `agentxx.default`; applied during plugin load, consumed before the host builds the engine). **The graph state carries no conversation context**: `state_json` has no `messages` channel, only control channels and the read-only shadow channel `xx_messagesMeta`; use `agentxx_agent_session`'s `get_llm_messages` for content (or `append_llm_messages` to write), and note that a `messages` write is rejected as a write to an unknown channel (change the session through `agentxx_agent_runtime`'s `send_input` instead). Conditional edges use `xx_has_tool_calls`. |
-| `agentxx_agent_mount` | 1 | Mount queries (diagnostics): `list` (all mount summaries as a JSON array, each with agentId/agentName/workDir/language/mountSeq/plugins) + `get` (one summary by agent id, -1 when absent). |
-| `agentxx_agent_type` | 1 | Agent type templates (the `agent_type` values of `agentxx_agent_run`): `register_agent_type` / `unregister_agent_type`. Built-in / code-registered names are `agentxx.<name>`; plugin-registered names must be `plugin.<plugin name>.<name>` (the host only validates the shape). A registration belongs to the mount that received the `agent` reference and is removed on unmount / disable / unload. A non-empty `system_prompt` becomes the system prompt of new sessions; empty keeps the caller session's. See §8.1.4 of the Chinese doc. |
-| `agentxx_agent_runtime2` | 4 | Session runtime (a plugin mounts its own root and drives sessions): `mount_root/unmount_root` + `open_channel/close_channel` (one channel per session id) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer`. v2 appended four background-task members (`submit/cancel/get/list_async_work`); v3 made all 21 members async operations; v4 changed the IID to `agent_runtime2` (background tasks are tool tasks only, so the submit spec fields were reduced accordingly). See §19 of the Chinese doc. |
-| `agentxx_agent_control` | 1 | Command table: `register_command` (registers a command under `plugin.<plugin id>.<short name>`; the body runs either in the plugin thread via `execute` or through a capability/broadcast via `target_json`; the spec has a trailing `timeout_ms`: 0 = host default wait limit, <0 = unlimited, a plugin that accepts but never answers fails with `timeout`) + `unregister_command` (own commands only) + `call_command` (any command, builtin or from another plugin; source is recorded as `plugin.<plugin id>` with `fromLocal=false`, the nesting depth is the calling plugin's current handler depth plus one, nesting limit 8, re-entering itself returns `permission_denied`; a request `timeout_ms` of 0 uses the target command's `defaultTimeoutMs`). Plugins declare `remote_safe` / `local` (`local` only accepts local users and rejects plugin calls by default), the http/mcp/ffi/plugin outlets and `mcp_tool` (a separate MCP tool only when it is set and the command is `remote_safe`); disable / unload / detaching a mount removes all of the plugin's commands in that agent. See §8.1.2 of the Chinese doc. |
+| `agentxx.agent.tools` | 3 | `register_tool/unregister_tool`, `call_tool_async` (cross-plugin invocation; completion guaranteed posted to the IO thread; cancel goes through `agentxx.cancel.op_cancel`). v3: success is expressed by the final result status, the text carries no `[Error]` prefix. |
+| `agentxx.agent.permission` | 5 | `check_paths` (batched three-state path check, never asks/interrupts; follows the session effective access policy and the root-shared permission group) + `ask_paths` (v4, appended at the table tail: unapproved paths are merged into one permission ask whose answer covers the whole batch). Tools check permissions themselves at run time; the host does not pre-check. v5 removes `register_tool_permission` / `unregister_tool_permission` and `AgentxxPluginToolPermissionSpec`, resetting the baseline and minimum version (plugins built before v5 must be rebuilt); v4 added `ask_paths`; see §8.2 of the Chinese doc. |
+| `agentxx.agent.session` | 3 | `get_share_store/add_share_store` (async since v4; v6 removed the `scope` parameter, so they read and write the session's own store by `session_id` + `ns`, see §8.1.3 of the Chinese doc) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). v7 appended `get_session_temp_dir(agent, session_id)` (the session temp directory `{system temp}/agentxx/{session id}/`; the path is built, never created) and set the baseline to that member's offset, so older plugins keep loading. v8 appended seven session control members — `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (session list with kind filter and paging, focus tracking, input delivery, cancel one turn, state query, create or continue an agent session); `MIN_VERSION` and the baseline stay unchanged and readers must gate them with `interfaceHas` (see §8.1.1 of the Chinese doc). The store belongs to the session, so removing the parameter changed the signature and the table got a reset version/struct size; the legacy underscore IIDs (`agentxx_agent_session3` / `agentxx_agent_session2`) are no longer provided and plugins using the shared store must be rebuilt. |
+| `agentxx.agent.model` | 2 | `get_config(agent)` (the agent's main model and related config JSON). |
+| `agentxx.agent.prompt` | 3 | `get_prompt/set_prompt` (host prompt read/write) + `get_tool_prompt(tool_name)` (per-tool prompt config JSON `{depict, args}`, host-level; moved here from the framework table in v3). |
+| `agentxx.agent.resources` | 2 | `register_skill_dir/memory_file/mcp_server` (initialization phase only) + `get_own_resources` (immutable after freeze). |
+| `agentxx.agent.graph` | 2 | Execution graph extensibility: `register_node_type/unregister_node_type` (custom node types injected into the per-agent `GraphRegistry`) + `get_graph_json/get_graph_name/set_graph_json` (inspect/modify the host execution graph, default name `agentxx.default`; applied during plugin load, consumed before the host builds the engine). **The graph state carries no conversation context**: `state_json` has no `messages` channel, only control channels and the read-only shadow channel `xx_messagesMeta`; use `agentxx.agent.session`'s `get_llm_messages` for content (or `append_llm_messages` to write), and note that a `messages` write is rejected as a write to an unknown channel (change the session through `agentxx.agent.runtime`'s `send_input` instead). Conditional edges use `xx_has_tool_calls`. |
+| `agentxx.agent.mount` | 1 | Mount queries (diagnostics): `list` (all mount summaries as a JSON array, each with agentId/agentName/workDir/language/mountSeq/plugins) + `get` (one summary by agent id, -1 when absent). |
+| `agentxx.agent.agent_type` | 1 | Agent type templates (the `agent_type` values of `agentxx_agent_run`): `register_agent_type` / `unregister_agent_type`. Built-in / code-registered names are `agentxx.<name>`; plugin-registered names must be `plugin.<plugin name>.<name>` (the host only validates the shape). A registration belongs to the mount that received the `agent` reference and is removed on unmount / disable / unload. A non-empty `system_prompt` becomes the system prompt of new sessions; empty keeps the caller session's. See §8.1.4 of the Chinese doc. |
+| `agentxx.agent.runtime` | 4 | Session runtime (a plugin mounts its own root and drives sessions): `mount_root/unmount_root` + `open_channel/close_channel` (one channel per session id) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer`. v2 appended four background-task members (`submit/cancel/get/list_async_work`); v3 made all 21 members async operations; v4 reduced the submit spec fields (background tasks are tool tasks only); the IID is now the dotted `agentxx.agent.runtime`. See §19 of the Chinese doc. |
+| `agentxx.agent.control` | 1 | Command table: `register_command` (registers a command under `plugin.<plugin id>.<short name>`; the body runs either in the plugin thread via `execute` or through a capability/broadcast via `target_json`; the spec has a trailing `timeout_ms`: 0 = host default wait limit, <0 = unlimited, a plugin that accepts but never answers fails with `timeout`) + `unregister_command` (own commands only) + `call_command` (any command, builtin or from another plugin; source is recorded as `plugin.<plugin id>` with `fromLocal=false`, the nesting depth is the calling plugin's current handler depth plus one, nesting limit 8, re-entering itself returns `permission_denied`; a request `timeout_ms` of 0 uses the target command's `defaultTimeoutMs`). Plugins declare `remote_safe` / `local` (`local` only accepts local users and rejects plugin calls by default), the http/mcp/ffi/plugin outlets and `mcp_tool` (a separate MCP tool only when it is set and the command is `remote_safe`); disable / unload / detaching a mount removes all of the plugin's commands in that agent. See §8.1.2 of the Chinese doc. |
 
 Implementation split: the three members live in `agent/lib/src/plugin/plugin_vtable_control.cpp` and
 only validate argument shapes; command-table operations go through `PluginCommandPort`
@@ -392,11 +397,14 @@ only validate argument shapes; command-table operations go through `PluginComman
 
 ### 8.2 Generic tables (`agentxx.*`, 9)
 
-Declared and implemented by the plugin framework (C ABI entry in `pluginxx/host/tables_impl.h`
-→ `PluginHostCore`); the agent side and the client side each provide one copy, so plugins use
-the same calls on both ends. Both `AgentInterfaces` and `ClientInterfaces` carry a `capabilities`
-field (the same `PluginxxCapabilitiesInterface`), so either entry of a dual-sided plugin can
-declare, register and invoke capabilities.
+Layout, version and baseline live in the plugin framework (`pluginxx/api/tables.h`); the
+implementation comes from its generic-table dispatch (C ABI entry in `pluginxx/host/tables_impl.h`
+→ `PluginHostCore`), and the host defines the IIDs in `agentxx_table_ids.h` as dotted
+`agentxx.<table>` strings handed over through `TableIds` (`agentxx/plugin/plugin_table_ids.h`).
+The agent side and the client side each provide one copy, so plugins use the same calls on both
+ends. Both `AgentInterfaces` and `ClientInterfaces` carry a `capabilities` field (the same
+`PluginxxCapabilitiesInterface`), so either entry of a dual-sided plugin can declare, register
+and invoke capabilities.
 
 | IID | Version | Capability |
 |---|---|---|
@@ -406,12 +414,12 @@ declare, register and invoke capabilities.
 | `agentxx.coroutine_runtime` | 1 | Generic coroutine driver: `request_driver/cancel_driver/is_io_thread` (driver-ticket / wake protocol, see §15). |
 | `agentxx.plugins` | 1 | `list_plugins/get_plugin/get_own_info` (JSON; each `list_plugins` item carries `mount_count` / `mount_agents`). |
 | `agentxx.config` | 3 | `get_config/get_plugin_args/get_plugin_config_path/get_language/set_language` (`get_plugin_config_path` returns the normalized absolute path configured via YAML `config`, pointing to a file or a directory). Since v3 it carries no business members. |
-| `agentxx.cancel` | 3 | `op_cancel` (cancel one operation handle; every table with cancellable entries funnels here). Since v3 `is_canceled` moved to `agentxx_agent_session`. |
+| `agentxx.cancel` | 3 | `op_cancel` (cancel one operation handle; every table with cancellable entries funnels here). Since v3 `is_canceled` moved to `agentxx.agent.session`. |
 | `agentxx.json` | 1 | `json_get_string/json_escape`. |
 | `agentxx.log` | 1 | `log(level, msg)` (0: trace .. 4: error). |
 | `agentxx.tasks` | 1 | Host-managed background tasks: `register_task/cancel_task` (auto-registered by kit `spawn`; the host tracks the handle, holds the inflight count and receives `notify.done`, which may be called from any thread). |
 
-> Not counted in the 20: `agentxx_plugin_net` (v1) — `call / call_async / cancel`; HTTP / WebSocket /
+> Not counted in the 20: `agentxx.net` (v1) — `call / call_async / cancel`; HTTP / WebSocket /
 > TCP / UDP / HTTP server all go through `utilxx::NetHub` (see §22 of the Chinese doc).
 
 > **Built-in capabilities (callable by other plugins / the host side)**
@@ -425,16 +433,23 @@ declare, register and invoke capabilities.
 > holds its execution lease so unloading waits for the call). The FFI C API has no dedicated
 > capability entry point today.
 >
-> **Official ids (`agentxx.*`) are declared by the host first**: the list lives in
-> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h`. Value-type feature points share
-> that namespace (their list is `kValuePoints` in `agentxx_point_ids.h`) and have the same shape;
+> **Official ids (`agentxx.agent.*` / `agentxx.client.*`) are declared by the host first**: the
+> list lives in `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h` (split into
+> `kAgentAppCapabilities` / `kClientAppCapabilities`). Value-type feature points share the
+> namespace (their list is `kValuePoints` in `agentxx_point_ids.h`) and have the same shape;
 > notify-type feature points only declare a broadcast channel and are not in this header. The
 > declaration is always `impls: many` + `merge: first` + `impl` phase only: several
 > implementation rows may coexist, the first one that answers wins, and a later implementation
 > does not replace an earlier one. Plugins can only add implementation rows for such ids;
 > declaring one yourself is rejected (`register_capability: ... is not declared by the application`).
-> To add a new official capability, add a line to that header — `PluginManager` declares the whole
-> list at construction time (`declareAppCapabilities`).
+> To add a new official capability, add a line to that header — `PluginManager` /
+> `ClientPluginManager` declare their own side's list at construction time (`declareAppCapabilities`).
+>
+> Both managers call `setOfficialPrefix("agentxx.agent.")` / `setOfficialPrefix("agentxx.client.")`
+> at construction: when a plugin registers an official capability id outside its side's prefix,
+> the framework treats it as a plugin-private id and prefixes it with `plugin.<id>.`.
+> `PLUGINXX_APP_NAME` is still kept (the host overrides it to `agentxx`); it only decides
+> `PLUGINXX_APP_ID` and the framework's default official prefix `appIdPrefix()`, not table IIDs.
 >
 > The two attachment points (`agentxx.agent.media.prepare` / `.media.detect`, fields in
 > `agentxx/feature/points_media.h`) follow the same rule, with one detail: the request carries only
@@ -455,11 +470,12 @@ declare, register and invoke capabilities.
 > implementation or the UI decides; the chain is evaluated on the root registry, so an
 > implementation mounted on the root sees asks from derived sessions under the same root.
 >
-> - `agentxx.system_usage` (`agentxx_system_monitor`): snapshot of the current system load.
->   `method` does not branch (by convention `query`), arguments are ignored. **Registered on
->   both sides**: the agent row is added in the plugin `start`, the client row in the client
->   entry `create` (the client host declares the official capabilities at construction too).
->   Fields (usage in percent, capacities in MB):
+> - `agentxx.agent.system_usage` / `agentxx.client.system_usage` (`agentxx_system_monitor`):
+>   snapshot of the current system load. `method` does not branch (by convention `query`),
+>   arguments are ignored. **Registered on both sides**: the agent row is added in the plugin
+>   `start` under `agentxx.agent.system_usage`, the client row in the client entry `create`
+>   under `agentxx.client.system_usage` (the client host declares its own-side official
+>   capability at construction too). Fields (usage in percent, capacities in MB):
 >   - `cpu` / `cpu_cores`
 >   - `mem_total_mb` / `mem_used_mb` / `mem_available_mb` / `mem_percent`
 >   - `gpu_count` / `gpu_peak_percent`: GPU count and the maximum per-card usage
@@ -476,22 +492,24 @@ declare, register and invoke capabilities.
 
 ## 9. Client-Side Interface Tables
 
-17 tables: 9 **generic tables** (same set as the agent side: log / json / config / plugins /
-broadcasts / capabilities / scheduler / tasks / cancel) plus 1 **network table**
-(`agentxx.net`, provided on both sides) plus 7 business tables: the shared declarative UI
-table `agentxx.client.ui_content` and the six `agentxx.client.*` tables. Client events are broadcast channels
-now — the old `agentxx.client.events` / `.json` / `.log` tables are gone (the latter two use
-`agentxx.json` / `agentxx.log`).
+17 tables: 9 **generic tables** (same set and IIDs as the agent side, `agentxx.log` ...
+`agentxx.cancel`; the framework provides the layout and the host defines the IIDs in
+`agentxx_table_ids.h`) plus 1 **network table** (`agentxx.net`, provided on both sides, IID in
+`agentxx_shared_table_ids.h`) plus 7 business tables: the shared declarative UI table
+`agentxx.client.ui_content` (IID also in `agentxx_shared_table_ids.h`) and the six
+`agentxx.client.*` tables. Client events are broadcast channels now — the old
+`agentxx.client.events` / `.json` / `.log` tables are gone (the latter two use `agentxx.json` /
+`agentxx.log`).
 
 | IID | Version | Capability |
 |---|---|---|
 | `agentxx.client.ui_content` | 4 | Declarative UI, the plugin framework's `PluginxxUiInterface` shared with other applications: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (notification, same as a toast). Slots and broadcasts: §9.6 in the Chinese doc. |
-| `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 removed the tool-row callbacks (`register_tool_renderer / unregister_tool_renderer`) — a tool row is content on the `tool` slot; v5 removed the nine status-item / panel / Info-section members and their three handle types (those three places are content on the `status` / `panel` / `info` slots); v6 moved the declarative UI (entries / content / plugin-declared slots) to the shared table `agentxx.client.ui_content`. |
-| `agentxx_client_session` | 1 | `get_client_state` (snapshot JSON), `send_user_input`, `request_cancel`. |
-| `agentxx_client_wire` | 1 | `send_plugin_data(topic, json)` → published on the agent bus under the same topic (topic must be the full name `agentxx.client.plugin.<plugin name>.<event>`). |
-| `agentxx_client_self` | 1 | `get_own_info/get_plugin_args/get_plugin_config_path` (Returns normalized absolute path configured via YAML `config`). |
-| `agentxx_client_timer` | 1 | One-shot / periodic timers plus region visibility queries (pause policy: plugins.md §9.5 in the Chinese doc). |
-| `agentxx_client_keybind` | 1 | Global keybind register/unregister/list (normalization and priority: §9.6 in the Chinese doc). |
+| `agentxx.client.ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 removed the tool-row callbacks (`register_tool_renderer / unregister_tool_renderer`) — a tool row is content on the `tool` slot; v5 removed the nine status-item / panel / Info-section members and their three handle types (those three places are content on the `status` / `panel` / `info` slots); v6 moved the declarative UI (entries / content / plugin-declared slots) to the shared table `agentxx.client.ui_content`. |
+| `agentxx.client.session` | 1 | `get_client_state` (snapshot JSON), `send_user_input`, `request_cancel`. |
+| `agentxx.client.wire` | 1 | `send_plugin_data(topic, json)` → published on the agent bus under the same topic (topic must be the full name `agentxx.client.plugin.<plugin name>.<event>`). |
+| `agentxx.client.self` | 1 | `get_own_info/get_plugin_args/get_plugin_config_path` (Returns normalized absolute path configured via YAML `config`). |
+| `agentxx.client.timer` | 1 | One-shot / periodic timers plus region visibility queries (pause policy: plugins.md §9.5 in the Chinese doc). |
+| `agentxx.client.keybind` | 1 | Global keybind register/unregister/list (normalization and priority: §9.6 in the Chinese doc). |
 
 Client channels declared by the host at startup (subscribe directly, no `declare_broadcast`
 needed): `agentxx.client.session.id` (current session id string), `agentxx.client.model.name` (current model
@@ -594,13 +612,13 @@ The Agentxx client renders tool rows from declarative content. The TUI core is c
 ## 10. Session Resource Contributions (Skills / Memory / MCP)
 
 - **Declarative**: Resources declared alongside `plugin.yaml` in the plugin directory (applied via `AgentResourceApplier::applyDecls` upon successful entry, removed on unload/disable).
-- **Programmatic**: Dynamically registered/unregistered at runtime via the `agentxx_agent_resources` interface table (e.g. `agentxx_codegraph` registering index paths based on configuration args).
+- **Programmatic**: Dynamically registered/unregistered at runtime via the `agentxx.agent.resources` interface table (e.g. `agentxx_codegraph` registering index paths based on configuration args).
 - The host handles deduplication and lifecycle management for both declarative and programmatic resources (ownership semantics in `resource_applier.h`); failed items are tracked in `AppendComponentNotification` for UI reporting.
 
 ### Plugin Configuration Path (`config` field)
 
 - Each plugin entry in `agentxx-config.yaml` can specify a configuration directory or file path via `config` (supports `~`, `${VAR}`, and relative paths, normalized to absolute paths by the host).
-- Plugins query this path via `get_plugin_config_path` in `agentxx.agent.config` (agent side) or `agentxx_client_self` (client side), returning `NULL` when unconfigured. Plugins can determine file type and load accordingly (e.g. scanning `*.yaml` files or reading a specific file).
+- Plugins query this path via `get_plugin_config_path` in `agentxx.agent.config` (agent side) or `agentxx.client.self` (client side), returning `NULL` when unconfigured. Plugins can determine file type and load accordingly (e.g. scanning `*.yaml` files or reading a specific file).
 - Typical usage: `config: ${AGENTXX_WORK_DIR}/config/my_plugin.yaml` or `config: ./my_plugin_config/` (relative to work directory); wrapped conveniently as `PluginBase::configPath()` in the SDK.
 
 ---
@@ -630,7 +648,7 @@ Agentxx maintains a single unified C++ plugin infrastructure. JavaScript script 
 | Plugin | Description |
 |---|---|
 | `example_plugin` | Comprehensive native C++ example (the three tool body kinds, call_tool/sleep, **coroutine bridge**, hooks, events, capabilities, client entry). |
-| `example_graph_node` | Graph extension sample (custom node types + set_graph_json; requires `agentxx_agent_graph`). |
+| `example_graph_node` | Graph extension sample (custom node types + set_graph_json; requires `agentxx.agent.graph`). |
 | `example_js` | JavaScript script plugin example (C++ shell wrapper + `plugin.js`). |
 | `example_resources` | Session resource contribution example (declarative & programmatic MCP, Skills, rules, session environments). |
 | `agentxx_filesystem` | Filesystem tools (list, read, write, edit, glob, grep, move, copy, remove; includes unit-tested `*_impl.h`). |
@@ -659,7 +677,7 @@ Agentxx maintains a single unified C++ plugin infrastructure. JavaScript script 
 > change an already frozen tool definition). `agentxx_execute_command` follows this by probing
 > python/node availability + version (and the PowerShell executable name + version on Windows)
 > inside its `start` transaction, then injecting the resulting depict and argument descriptions
-> as this instance's contribution through the `agentxx_agent_prompt` interface; the contribution
+> as this instance's contribution through the `agentxx.agent.prompt` interface; the contribution
 > is removed automatically on `disable` / unload. Probe results live only in the
 > instance context (`ExecPluginCtx::env`) — no process-wide mutable statics (multi-instance
 > constraint, see §4).
@@ -984,7 +1002,7 @@ surface, the naming contract and the network capability:
 | §16 | Coroutine driver (generic pump/wake protocol + `PollOneBridge`) |
 | §17 | Interface table versions and baselines |
 | §18 | Application and multi-agent mounts |
-| §19 | Session runtime (`agentxx_agent_runtime`) |
+| §19 | Session runtime (`agentxx.agent.runtime`) |
 | §20 | Broadcast surface (`agentxx.broadcasts`) |
 | §21 | Naming contract (bus topics / event names / feature point ids) |
 | §22 | Network capability (`agentxx.net`) |

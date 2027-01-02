@@ -226,11 +226,11 @@ void ClientPluginManager::declareClientChannels() {
 }
 
 void ClientPluginManager::declareAppCapabilities() {
-    // 官方能力 (`agentxx.*`) 的声明由主程序持有: 插件只能给它登记实现行。
+    // 官方能力 (`agentxx.client.*`) 的声明由主程序持有: 插件只能给它登记实现行。
     // 与 agent 侧 `PluginManager::declareAppCapabilities` 同一份形状
     // (`impls: many` + `merge: first` + 只开放 impl 阶段), 使双端插件的
-    // client 入口也能登记 `agentxx.system_usage` 这类官方能力。
-    for (const auto id : agentxx::plugin::capabilities::kAppCapabilities) {
+    // client 入口也能登记 `agentxx.client.system_usage` 这类官方能力。
+    for (const auto id : agentxx::plugin::capabilities::kClientAppCapabilities) {
         pluginxx::CapabilityDecl decl;
         decl.id     = std::string{id};
         decl.impls  = pluginxx::CapabilityImpls_e::Many;

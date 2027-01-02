@@ -465,7 +465,7 @@ static void* exampleGraphAgentMount(
             agentxx::plugin::PluginString::set(
                 ctx.host,
                 error,
-                "example_graph_node mount: host has no pluginxx.tasks (spawn unavailable)"
+                "example_graph_node mount: host has no agentxx.tasks (spawn unavailable)"
             );
         }
         return nullptr;

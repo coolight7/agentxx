@@ -581,7 +581,7 @@ public:
 
     /// 声明本主程序的应用能力 (构造函数里调一次; 幂等)
     ///
-    /// 清单在 `agentxx/plugin/api/agentxx_capability_ids.h`。插件框架要求 `agentxx.*`
+    /// 清单在 `agentxx/plugin/api/agentxx_capability_ids.h`。插件框架要求 `agentxx.agent.*`
     /// 这类官方 id 必须由应用先声明, 插件才能登记实现行; 声明形状是
     /// `impls: many` + `merge: first` + 只开放 impl 阶段 (第一个给出结果的实现生效)。
     void declareAppCapabilities();

@@ -15,6 +15,8 @@
 
 #pragma once
 #include "agentxx/plugin/api/agentxx_result.h"
+#include "agentxx/plugin/api/agentxx_table_ids.h"
+#include "agentxx/plugin/plugin_table_ids.h"
 #include "pluginxx/api/broadcast_handle.h"
 #include "pluginxx/api/net.h"
 #include "pluginxx/net/ops.h"
@@ -115,7 +117,6 @@ using pluginxx::Json;
 using pluginxx::jsonEscape;
 using pluginxx::JsonView;
 using pluginxx::LifecycleFinisher;
-using pluginxx::logCreateFailure;
 using pluginxx::Logger;
 using pluginxx::OpCtl;
 using pluginxx::PluginBaseT;
@@ -132,6 +133,15 @@ using pluginxx::spawn;
 using pluginxx::tableOpCallback;
 using pluginxx::TableOpResult;
 using pluginxx::validateInterface;
+
+/// create 阶段异常上报 (按 agentxx 的日志表 IID 查日志接口)
+inline void logCreateFailure(
+    const PluginxxHost* host,
+    std::string_view    plugin,
+    std::string_view    msg
+) noexcept {
+    pluginxx::logCreateFailure(host, AGENTXX_INTERFACE_LOG, plugin, msg);
+}
 
 namespace detail {
 
@@ -638,7 +648,7 @@ using pluginxx::detail::RootRequest;
 /// - 首次构造的同步阶段只做"绑定 host/iface" (`attachHost`, `spawn` 依赖它)、写出
 ///   `*plugin_ctx` 与 `check`; `onHostReady` (要调表的业务初始化) 与注册事务进后台任务,
 ///   完成后经 `notify` 恰好一次交回 —— 插件执行线程上不能同步等表;
-/// - 首次构造时后台任务排不上 (主机没有 `pluginxx.tasks`) 按构造失败交回, 不会静默跳过
+/// - 首次构造时后台任务排不上 (主机没有 `agentxx.tasks`) 按构造失败交回, 不会静默跳过
 ///   业务初始化;
 /// - `check` 返回非空串 = 构造失败; 上下文仍写回 `*plugin_ctx` (主程序随后会调
 ///   destroy 收尾), 完成通知已发 FAILED;
@@ -754,7 +764,7 @@ inline void createCtxEntry(
                     host,
                     notify,
                     err,
-                    fmt::format("plugin create {}: host cannot queue tasks (pluginxx.tasks)", name)
+                    fmt::format("plugin create {}: host cannot queue tasks (agentxx.tasks)", name)
                 );
             }
             return;

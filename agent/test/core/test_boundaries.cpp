@@ -577,21 +577,24 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
 /// 规则 8: 接口表名集合
 ///
 /// 数量常量 (`kInterfaceTableCount`) 只能发现"少了一张表", 发现不了"名字写错"或
-/// "换了名字": 插件按 IID 查询, 名字错一个字就是查询失败。因此这里从 SDK 头文件
-/// 里读出三组接口表的**名字**并校验:
-///   - 通用表 (`pluginxx.*`, 由插件框架声明): 数量 + 唯一 + 前缀;
+/// "换了名字": 插件按 IID 查询, 名字错一个字就是查询失败。因此这里从主程序的表 IID
+/// 头文件里读出各组接口表的**名字**并校验:
+///   - 通用表 (`agentxx.*`, 主程序定义在 `agentxx_table_ids.h`): 数量 + 唯一 + 前缀;
+///   - 共享表 (`agentxx.*`, 主程序定义在 `agentxx_shared_table_ids.h`): 数量 + 唯一 + 前缀;
 ///   - agent 业务表 (`agentxx.agent.*`): 数量 + 唯一 + 前缀;
 ///   - client 侧表 (`agentxx.client.*`): 数量 + 唯一 + 前缀;
 /// 同时要求 17 张 agent/client 业务表名都写进 `docs/zh-cn/design/plugins.md`
-/// (文档漏写新表等于插件作者查不到 IID)。共享的声明式界面表 (`agentxx.client.ui_content`) 的 IID
-/// 来自 `PLUGINXX_APP_ID("client.ui_content")`，不是字面量，也不在本规则的扫描范围内；它照样要写进文档。
+/// (文档漏写新表等于插件作者查不到 IID)。共享的声明式界面表 (`agentxx.client.ui_content`)
+/// 的 IID 也在 `agentxx_shared_table_ids.h`。
 ///
 /// 数量约定: 9 张通用表 + 11 张 agent 业务表 = 20 (与 `PluginManager::kInterfaceTableCount`
 /// 一致); 6 张 client 自有表 (ui / session / wire / self / timer / keybind)。
 /// 声明式界面 (`agentxx.client.ui_content`) 用共享库的 `PluginxxUiInterface`，在数量常量里单算一张。
 void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     const auto genericHeader
-        = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "tables.h";
+        = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "agentxx_table_ids.h";
+    const auto sharedHeader
+        = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "agentxx_shared_table_ids.h";
     const auto agentHeader
         = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "plugin_api.h";
     const auto clientHeader
@@ -601,19 +604,16 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
         const fs::path* file;
         const char* macro; ///< 宏名前缀 (含 `_VERSION` 的变体不会匹配到引号, 天然排除)
         size_t      expect;
-        const char* prefix; ///< IID 值前缀 (`<应用名>_<表名>`, 下划线拼法)
+        const char* prefix; ///< IID 值前缀 (点分: `agentxx.` / `agentxx.agent.` / `agentxx.client.`)
         bool        documented; ///< 是否要求写进 plugins.md
-        const char* tableMacro = "PLUGINXX_TABLE_ID"; ///< 把表名拼成 IID 的宏
     };
 
-    // 接口表 IID 一律下划线: `<应用名>_<表名>` (`PLUGINXX_TABLE_ID`);
-    // 表名分两族 —— 通用表 `plugin_*`, 业务表 `agent_*` / `client_*`
+    // 接口表 IID 一律点分, 由主程序定义: 通用表 `agentxx.<表名>`, 业务表带上端前缀
     const Group groups[] = {
-        {&genericHeader, "PLUGINXX_INTERFACE_",             9,  "agentxx_plugin_", false},
-        {&agentHeader,   "AGENTXX_PLUGIN_INTERFACE_AGENT_", 11, "agentxx_agent_",  true,
-         "AGENTXX_TABLE_ID"},
-        {&clientHeader,  "AGENTXX_INTERFACE_CLIENT_",       6,  "agentxx_client_", true,
-         "AGENTXX_TABLE_ID"},
+        {&genericHeader, "AGENTXX_INTERFACE_",             9,  "agentxx.",        false},
+        {&sharedHeader,  "AGENTXX_INTERFACE_",             3,  "agentxx.",        false},
+        {&agentHeader,   "AGENTXX_PLUGIN_INTERFACE_AGENT_", 11, "agentxx.agent.",  true},
+        {&clientHeader,  "AGENTXX_INTERFACE_CLIENT_",       6,  "agentxx.client.", true},
     };
 
     std::vector<std::string> documentedNames;
@@ -624,16 +624,10 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
             v.push_back(where + ": 无法读取接口表声明头 (接口表名检查依赖它)");
             continue;
         }
-        // IID 有两种写法: 字面量 (`#define X_INTERFACE_A "pluginxx.a"`) 与
-        // 表名拼接 (`#define X_INTERFACE_A PLUGINXX_TABLE_ID("plugin_a")`, 实际值 = `<应用名>_a`)
+        // IID 只写字面量字符串: `#define X_INTERFACE_A "agentxx.a"`
         const std::regex literalPattern{
             std::string{R"re(^[ \t]*#[ \t]*define[ \t]+)re"} + group.macro
             + R"re([A-Z0-9_]+[ \t]+"([^"]+)")re"
-        };
-        const std::regex tableIdPattern{
-            std::string{R"re(^[ \t]*#[ \t]*define[ \t]+)re"} + group.macro
-            + R"re([A-Z0-9_]+[ \t]+)re" + group.tableMacro
-            + "\\(\\s*\"([^\"]+)\"\\s*\\)"
         };
         std::vector<std::string> names;
         std::string_view         rest{text};
@@ -645,8 +639,6 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
             const auto  line = std::string{rest.substr(pos, end - pos)};
             if (std::regex_search(line, m, literalPattern)) {
                 names.push_back(m[1].str());
-            } else if (std::regex_search(line, m, tableIdPattern)) {
-                names.emplace_back("agentxx_" + m[1].str());
             }
             if (nl == std::string_view::npos) {
                 break;
@@ -691,12 +683,15 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
 /// 规则 9: 接口表四件套齐全
 ///
 /// 每张接口表必须同时具备四项, 缺一不可 (新增表同样):
-/// - **IID** (`X_INTERFACE_<名>`): `query_interface` 的键, 由 `PLUGINXX_TABLE_ID` /
-///   `AGENTXX_TABLE_ID` 拼出 (下划线形式, 见 `pluginxx/api/app.h`);
+/// - **IID** (`X_INTERFACE_<名>`): `query_interface` 的键, 由主程序定义, 一律点分
+///   (通用表在 `agentxx_table_ids.h`, 业务表与表结构体写在同一个头里);
 /// - **`struct_size`** 字段: 主程序加载时填 `sizeof(表)`;
 /// - **`version`** 字段 + `X_VERSION`: 语义档位;
 /// - **`X_MIN_VERSION`**: 本头能配合工作的最低表版本;
 /// - **`X_BASELINE_SIZE`**: 所有提供本表的主程序都应具备的字节数。
+///
+/// 通用表的布局 (结构体 / 版本号 / 基线) 在插件框架的 `pluginxx/api/tables.h`,
+/// IID 在主程序的 `agentxx_table_ids.h`; 业务表的布局与 IID 在同一个头里。
 ///
 /// 还检查:
 /// - 三个常量都写在这张表声明之前 (声明顺序即"邻近"), 且 `sizeof(表名)` 指回同一张表;
@@ -707,14 +702,18 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
 /// 数量: 通用 9 + agent 业务 11 + client 业务 6 = 26 张。
 void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
     struct Group {
-        const fs::path* file;
-        const char*     macro; ///< IID 宏前缀 (不含尾随 `_<名>`)
+        const fs::path* layoutFile;  ///< 表结构体、版本号与基线所在头
+        const char*     layoutMacro; ///< 布局宏前缀 (不含尾随 `_<名>`)
+        const fs::path* iidFile;     ///< IID 宏所在头 (通用表与布局不在同一个文件)
+        const char*     iidMacro;    ///< IID 宏前缀 (不含尾随 `_<名>`)
         const char*     label;
         size_t          expect;
     };
 
-    const fs::path genericHeader
+    const fs::path genericLayout
         = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "tables.h";
+    const fs::path genericIds
+        = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "agentxx_table_ids.h";
     const fs::path genericMeta
         = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "interface_meta.h";
     const fs::path agentHeader
@@ -725,9 +724,9 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
         = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "plugin_interface_meta.h";
 
     const Group groups[] = {
-        {&genericHeader, "PLUGINXX_INTERFACE_",             "通用",        9},
-        {&agentHeader,   "AGENTXX_PLUGIN_INTERFACE_AGENT_", "agent 业务",  11},
-        {&clientHeader,  "AGENTXX_INTERFACE_CLIENT_",       "client 业务", 6 },
+        {&genericLayout, "PLUGINXX_INTERFACE_",             &genericIds,  "AGENTXX_INTERFACE_",              "通用",        9 },
+        {&agentHeader,   "AGENTXX_PLUGIN_INTERFACE_AGENT_", &agentHeader, "AGENTXX_PLUGIN_INTERFACE_AGENT_", "agent 业务",  11},
+        {&clientHeader,  "AGENTXX_INTERFACE_CLIENT_",       &clientHeader,"AGENTXX_INTERFACE_CLIENT_",       "client 业务", 6 },
     };
 
     size_t                tableTotal = 0;
@@ -735,19 +734,31 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
     /// 本清单里的全部表结构体名 (传给特化检查, 只数这些表)
     std::vector<std::string> allTables;
     for (const auto& group : groups) {
-        const auto text  = readTextFile(*group.file);
-        const auto where = toGeneric(group.file->lexically_relative(root));
+        const auto text  = readTextFile(*group.layoutFile);
+        const auto where = toGeneric(group.layoutFile->lexically_relative(root));
         if (text.empty()) {
             v.push_back(where + ": 无法读取接口表声明头 (四件套检查依赖它)");
             continue;
         }
+        const auto iidFileSame = group.iidFile == group.layoutFile;
+        const auto iidText     = iidFileSame ? text : readTextFile(*group.iidFile);
+        const auto iidWhere    = toGeneric(group.iidFile->lexically_relative(root));
+        if (iidText.empty() && !iidFileSame) {
+            v.push_back(iidWhere + ": 无法读取接口表 IID 头 (四件套检查依赖它)");
+            continue;
+        }
         // 表结构体名 (typedef struct XxxInterface { ... } XxxInterface;)
         const std::regex tableRe{R"re(typedef[ \t]+struct[ \t]+(\w+Interface)[ \t]*\{)re"};
-        // 一行一条 `#define`: IID / 数值 / 基线(sizeof) 三种形态用同一条正则拆开,
+        // 一行一条 `#define`: 版本 / 基线(sizeof) 两种形态用同一条正则拆开,
         // 避免 `X_MIN_VERSION` 被 `X_VERSION` 的写法重复匹配
         const std::regex defineRe{
-            std::string{R"re(^[ \t]*#[ \t]*define[ \t]+)re"} + group.macro
+            std::string{R"re(^[ \t]*#[ \t]*define[ \t]+)re"} + group.layoutMacro
             + R"re((\w+)[ \t]+(.+)[ \t]*$)re"
+        };
+        // IID 只写字面量字符串: `#define X_INTERFACE_A "agentxx.a"`
+        const std::regex iidRe{
+            std::string{R"re(^[ \t]*#[ \t]*define[ \t]+)re"} + group.iidMacro
+            + R"re([A-Z0-9_]+[ \t]+"([^"]+)")re"
         };
 
         std::vector<std::string> tables;
@@ -765,6 +776,23 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
             }
         }
         std::vector<std::string> iids;
+        {
+            std::string_view rest{iidText};
+            size_t           pos = 0;
+            while (pos <= rest.size()) {
+                const auto  nl  = rest.find('\n', pos);
+                const auto  end = (nl == std::string_view::npos) ? rest.size() : nl;
+                std::smatch m;
+                const auto  line = std::string{rest.substr(pos, end - pos)};
+                if (std::regex_search(line, m, iidRe)) {
+                    iids.push_back(m[1].str());
+                }
+                if (nl == std::string_view::npos) {
+                    break;
+                }
+                pos = nl + 1;
+            }
+        }
         std::vector<std::string> versions;
         std::vector<std::string> minVersions;
         std::vector<std::string> baselines;
@@ -798,12 +826,8 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
                 if (std::regex_search(line, m, defineRe) && m.size() > 2) {
                     const std::string name = m[1].str();
                     const std::string body = m[2].str();
-                    if (!body.empty()
-                        && (body.front() == '"'
-                            || body.rfind("PLUGINXX_APP_ID(", 0) == 0
-                            || body.rfind("PLUGINXX_TABLE_ID(", 0) == 0
-                            || body.rfind("AGENTXX_TABLE_ID(", 0) == 0)) {
-                        iids.push_back(name);
+                    if (body.empty()) {
+                        // 空体宏不参与四件套检查
                     } else if (name.ends_with("_BASELINE_SIZE")) {
                         // 两种合法写法, 都是编译器算的:
                         // - `sizeof(表名)`: 本代表就是完整布局
@@ -846,7 +870,7 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
         }
         if (iids.size() != tables.size()) {
             v.push_back(
-                where + ": " + group.label + "接口表 IID 宏数量为 " + std::to_string(iids.size())
+                iidWhere + ": " + group.label + "接口表 IID 宏数量为 " + std::to_string(iids.size())
                 + ", 表数量为 " + std::to_string(tables.size()) + " (每张表都要有 IID 宏)"
             );
         }

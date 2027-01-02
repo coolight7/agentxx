@@ -446,11 +446,13 @@ co_await toolAsync(
      两端注册的是同名的两份独立实例，互不串用；跨端通信统一走广播频道与 Wire：`PluginData` 由 agent 发往 client，`PluginDataUp` 由 client 发往 agent，见 §20。
    - **两端登记的能力**：能力本身就是“能力名 + JSON 载荷”的本地 RPC，与端无关的适合两端都用，
      例如媒体处理 `agentxx_mediaxx` 的 ffmpeg / ffprobe / 分析 8 条、OCR `agentxx_paddle_ocr.ocr`、
-     系统负担 `agentxx.system_usage` 与示例 `example.demo`。这类能力由插件两端入口各自按同一个名字登记
-     一份实现行，client 侧经 `ClientInterfaces::capabilities` 走同一张通用能力表；client 进程里加载
-     插件时就登记在 client 主程序的能力表里，作用域是进程级。这类与端无关的能力名不按侧拆分
-     (`agentxx.system_usage` 两端同名)。工具、权限、提示词、功能埋点
-     仍只在 agent 侧登记。官方 id，形如 `agentxx.*`，由两端主程序各自先声明，用 `declareAppCapabilities`。
+     系统负担 `agentxx.agent.system_usage` (agent 侧) / `agentxx.client.system_usage` (client 侧)
+     与示例 `example.demo`。这类能力由插件两端入口各登记一份实现行，client 侧经
+     `ClientInterfaces::capabilities` 走同一张通用能力表；client 进程里加载插件时就登记在 client
+     主程序的能力表里，作用域是进程级。**官方能力 id 按端分前缀** (`agentxx.agent.*` /
+     `agentxx.client.*`)：同一个系统负担能力在两端各有一个名字，两个管理器构造时分别
+     `setOfficialPrefix` 设置自己的前缀。工具、权限、提示词、功能埋点仍只在 agent 侧登记。
+     官方 id 由两端主程序各自先声明，用 `declareAppCapabilities`。
    - **声明与入口对不上**：清单声明了某一端却没有导出那一端的入口符号时，那一侧拒绝加载
      并报原因；插件在某一端加载成功后，若清单同时声明了另一端而库里没有对应入口，只记
      一条警告，以动态库为准。
@@ -534,7 +536,7 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
   (根/通道/定时器/触发器/工具/订阅), 插件侧再收一遍只会拿到 `not_found`。
   因此 `stop` / `destroy` 不需要再用 `*Sync` 形态 (示例: `agent/plugins/example_runtime`
   的 `runtimeStop`)
-- 主程序的 `pluginxx.tasks` 表缺失时无法驱动注册协程, 入口直接报错而不是退回同步注册
+- 主程序的 `agentxx.tasks` 表缺失时无法驱动注册协程, 入口直接报错而不是退回同步注册
 
 > **没有同步等待原语了**: `pluginxx::tableOpSyncWait` 与它服务的同步桥
 > (`pluginxx/api/sync_bridge.h`、`SyncBridgeCallback`、`OpCore::commit` 就地回调) 已全部
@@ -556,10 +558,10 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 > **受控轮询工具体 (声明为 polled 的 `asio::awaitable` 体) 里只 `co_await` asio 形态入口**:
 > 那里是 asio 协程帧, 只用 `*Async` (`addShareStoreAsync` / `offloadAsync` / `sleepAsync` 等)。
 
-> 当前进度: 阶段 A 的框架与 `agentxx_agent_session3` (v1), 阶段 B 的
-> `agentxx_agent_tools` (v5) / `permission` (v3) / `context` (v3) / `model` (v3) /
+> 当前进度: 阶段 A 的框架与 `agentxx.agent.session` (v1), 阶段 B 的
+> `agentxx.agent.tools` (v5) / `permission` (v3) / `context` (v3) / `model` (v3) /
 > `prompt` (v4) / `resources` (v3) / `graph` (v3) / `mount` (v2), 阶段 C 的
-> `agentxx_agent_runtime2` (v4), 以及后来加入的通用表 `agentxx.config` (v4) /
+> `agentxx.agent.runtime` (v4), 以及后来加入的通用表 `agentxx.config` (v4) /
 > `agentxx.plugins` (v2) / `agentxx.broadcasts` (v4) / `agentxx.capabilities` (v10)
 > 已切到这套约定; 剩下的通用表 `net.call` 与 `agentxx.client.*` 六张仍是一条条同步签名,
 > 迁移按 `resource/history/plugin-api-async/plan.md` 的阶段推进。
@@ -570,34 +572,38 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 > **受理后失败**交回 (`status` 非 OK, `payload` 给原因)。
 
 > 共 20 张 agent 侧接口表: 11 张**业务表** (`agentxx.agent.*`, 主程序实现) + 9 张**通用表**
-> (由插件框架声明与实现, agent 侧与 client 侧各一份)。通用表的 IID 是 `<应用名>.<表名>`,
-> 本项目应用名 `agentxx`, 也就是 `agentxx.log` / `agentxx.broadcasts` 这一组 (源码里写作
-> `PLUGINXX_APP_ID("log")`, 表名部分冻结) —— **按 `pluginxx.log` 或 `agentxx.agent.log` 查询都不会命中**。
-> 另有一张 `agentxx_plugin_net` (网络, 两侧都提供, 不计入上面的 20 张), 见 §22。
+> (表结构体、版本号与基线在插件框架的 `pluginxx/api/tables.h`, 实现由插件框架的通用表分发
+> `pluginxx/host/tables_impl.h` 给出, agent 侧与 client 侧各一份)。
+> **表 IID 统一点分, 全部由主程序定义**: 通用表在 `agentxx/plugin/api/agentxx_table_ids.h`
+> (`AGENTXX_INTERFACE_LOG` = `"agentxx.log"` 等 9 条), 共享表 (`agentxx.net` / `agentxx.kind` /
+> `agentxx.client.ui_content`) 在 `agentxx_shared_table_ids.h`, 业务表与表结构体写在同一头里。
+> 框架只提供表结构、版本与基线, 不再定义表 IID; 主程序把自己的 IID 集合作为 `TableIds`
+> 模板参数交给通用表分发 (`agentxx/plugin/plugin_table_ids.h`)。
+> 另有一张 `agentxx.net` (网络, 两侧都提供, 不计入上面的 20 张), 见 §22。
 
 ### 8.1 业务表 (`agentxx.agent.*`, 11 张)
 
 | IID | 版本 | 能力 |
 |-----|------|------|
-| `agentxx_agent_tools` | 5 | `register_tool/unregister_tool`, `call_tool` (插件互调, cb 保证 IO 线程 post; 取消统一用 `agentxx.cancel.op_cancel`); v3 = 工具成败只由最终通知的状态位表达，结果文本不带 `[Error]` 前缀; v4 = 工具结果改成**两段上报** (正文原样字节 + 元数据 JSON), 完成通知器换成 `AgentxxPluginToolNotify`, 互调回调换成 `AgentxxPluginToolCallback` (见 §8.4); v5 = `register_tool`/`unregister_tool` 改成异步操作约定，`call_tool_async` 更名为 `call_tool` (见 §8.0) |
-| `agentxx_agent_control` | 1 | 命令表 (给脚本/命令行/MCP/别的插件调): `register_command` (在挂载的 agent 上注册一条命令, 对外全名 `plugin.<插件 id>.<短名>`; 注册内容追加 `timeout_ms`: 0 = 主程序默认等待上限, <0 = 不限, 声明与执行体迟迟不回答按 `timeout` 失败) + `unregister_command` (只能注销自己注册的) + `call_command` (调任何命令, 含内置与别的插件注册的; 来源记 `plugin.<插件 id>`, `fromLocal=false`, 嵌套深度取发起插件当前处理深度加一, 上限 8, 重入自身回 `permission_denied`; 请求的 `timeout_ms` 为 0 时用目标命令的 `defaultTimeoutMs`)。安全级别 `remote_safe` / `local` (`local` 只接受本机用户, 默认拒绝插件调用), 出口位 http/mcp/ffi/plugin, `mcp_tool` 非 0 且 `remote_safe` 时在 MCP 里单独成一个工具; 停用/卸载/拆挂载时按插件批量注销其命令。详见 §8.1.2 |
-| `agentxx_agent_permission` | 5 | `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明) + `ask_paths` (未获批准的路径合并成一次询问, 应答覆盖整批; 见下方说明)。工具在运行时自己查权限, 主程序不预检。v5 = 删掉 `register_tool_permission` / `unregister_tool_permission` 与 `AgentxxPluginToolPermissionSpec`, 基线与最低版本重置 (v5 之前编译的插件需重编); v4 = 表尾追加 `ask_paths`; v3 = 全部成员改成异步操作约定 (见 §8.0) |
-| `agentxx_agent_session` | 3 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。v7 = 表尾追加 `get_session_temp_dir(agent, session_id)` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`, 只拼路径不建目录), 基线改为 `offsetof` 该成员, 旧插件照常加载。v8 = 表尾追加会话控制七项: `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (会话列表与类型筛选、关注、投递输入、取消一轮、查状态、建或续跑 agent 会话), 详见 §8.1.1; `MIN_VERSION` 与基线不变, 旧插件按 `struct_size` 不读新成员, 读取须用 `interfaceHas`。当前 IID 是 `agentxx_agent_session3` (v1 重置, 现 v3): 共享存储只属于会话, 删参数属于改签名, 按规则换 IID 并重置四件套, 旧插件需按新 IID 重编 |
-| `agentxx_agent_model` | 3 | `get_config(agent)` (该 agent 的主模型及关联配置 JSON, 经 `payload` 交回)。v3 = 改成异步操作约定 (见 §8.0) |
-| `agentxx_agent_prompt` | 4 | `get_prompt/set_prompt` (主程序提示词读写) + `get_tool_prompt(tool_name)` (工具提示词配置 JSON `{depict, args}`, 主程序级配置; v3 从插件框架通用表迁入)。v4 = 全部成员改成异步操作约定 (见 §8.0) |
-| `agentxx_agent_resources` | 3 | `register_skill_dir/memory_file/mcp_server` (仅初始化阶段) + `get_own_resources` (冻结后不可变)。v3 = 全部成员改成异步操作约定 (登记类完成时已生效, 清单经 `payload` 交回, 见 §8.0) |
-| `agentxx_agent_graph` | 3 | 执行图扩展 (v3 起全部异步, 见 §8.0): `register_node_type/unregister_node_type` (插件自定义节点类型, 注入 per-agent GraphRegistry) + `get_graph_json/get_graph_name/set_graph_json` (查看/修改主程序执行图, 默认名 `agentxx.default`; 插件加载阶段生效, 主程序构建 engine 前处理)。**图状态不含对话上下文**: `state_json` 里没有 `messages` 通道 (LLM 上下文由会话持有), 只有控制类通道与只读影子通道 `xx_messagesMeta` (条数/版本/角色分布/末尾消息摘要, 载荷与上下文大小无关); 需要上下文内容用 `agentxx_agent_session` 的 `get_llm_messages` 查询; **写 `messages` 通道没有兼容路径** —— 插件返回的 `{"channel":"messages", ...}` write 按“写入未知通道”失败, 要变更会话内容用会话运行时 (`agentxx_agent_runtime2`) 的 `send_input` 或会话表的 `append_llm_messages`。**条件边用 `xx_has_tool_calls`** (agentxx 注册, 语义 = 最后一条 assistant 是否带 tool_calls; 读 `xx_messagesMeta.last_assistant_tool_calls`, 缺该通道时回退扫描 `messages` 通道), 内置 `has_tool_calls` 在新架构下恒为 false, 不要使用 |
-| `agentxx_agent_type` | 1 | agent 类型模板 (`agentxx_agent_run` 的 `agent_type` 取值): `register_agent_type` / `unregister_agent_type`。内置/代码注册的名字是 `agentxx.<名字>`, 插件注册必须是 `plugin.<插件名>.<名字>` (框架只校验不补前缀); 登记项属于收到引用的那个挂载, 拆挂载/禁用/卸载时自动撒销; `system_prompt` 非空时作新会话的系统提示词, 否则沿用调用会话的。详见 §8.1.4 |
-| `agentxx_agent_mount` | 2 | 挂载查询 (诊断用): `list` (全部挂载摘要 JSON 数组, 每项含 agentId/agentName/workDir/language/mountSeq/plugins) + `get` (按 agentId 查单个挂载摘要, 没有该挂载时完成回调给失败)。v2 = 两个成员改成异步操作约定 (见 §8.0) |
-| `agentxx_agent_runtime2` | 4 | 会话运行时 (插件挂自己的根并驱动会话): `mount_root/unmount_root` (带自己的 `AgentConfig` 覆盖与插件挂载策略) + `open_channel/close_channel` (一个 sessionId 一条通道, 事件经回调投递) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` (只读查询) + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer` (事件驱动)。入口用 `root_id` / `channel_id` 句柄寻址, 不带 agent 引用 —— 它看的是整个容器。v2 表尾追加后台任务四成员 (`submit/cancel/get/list_async_work`); v3 = 21 个成员全部改成异步操作约定 (见 §8.0): 句柄 id 与查询结果经 `payload` 交回 (id 是十进制文本), 不再有 `out_*` 出参, 基线重置为整表长度。`get_async_work` 对不存在或非本实例提交的任务按 `not_found` 交回。v4 = 换 IID 为 `agent_runtime2` (后台任务只留工具任务, 提交规格字段随之改动, 见 §19)。详见 §19 |
+| `agentxx.agent.tools` | 5 | `register_tool/unregister_tool`, `call_tool` (插件互调, cb 保证 IO 线程 post; 取消统一用 `agentxx.cancel.op_cancel`); v3 = 工具成败只由最终通知的状态位表达，结果文本不带 `[Error]` 前缀; v4 = 工具结果改成**两段上报** (正文原样字节 + 元数据 JSON), 完成通知器换成 `AgentxxPluginToolNotify`, 互调回调换成 `AgentxxPluginToolCallback` (见 §8.4); v5 = `register_tool`/`unregister_tool` 改成异步操作约定，`call_tool_async` 更名为 `call_tool` (见 §8.0) |
+| `agentxx.agent.control` | 1 | 命令表 (给脚本/命令行/MCP/别的插件调): `register_command` (在挂载的 agent 上注册一条命令, 对外全名 `plugin.<插件 id>.<短名>`; 注册内容追加 `timeout_ms`: 0 = 主程序默认等待上限, <0 = 不限, 声明与执行体迟迟不回答按 `timeout` 失败) + `unregister_command` (只能注销自己注册的) + `call_command` (调任何命令, 含内置与别的插件注册的; 来源记 `plugin.<插件 id>`, `fromLocal=false`, 嵌套深度取发起插件当前处理深度加一, 上限 8, 重入自身回 `permission_denied`; 请求的 `timeout_ms` 为 0 时用目标命令的 `defaultTimeoutMs`)。安全级别 `remote_safe` / `local` (`local` 只接受本机用户, 默认拒绝插件调用), 出口位 http/mcp/ffi/plugin, `mcp_tool` 非 0 且 `remote_safe` 时在 MCP 里单独成一个工具; 停用/卸载/拆挂载时按插件批量注销其命令。详见 §8.1.2 |
+| `agentxx.agent.permission` | 5 | `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明) + `ask_paths` (未获批准的路径合并成一次询问, 应答覆盖整批; 见下方说明)。工具在运行时自己查权限, 主程序不预检。v5 = 删掉 `register_tool_permission` / `unregister_tool_permission` 与 `AgentxxPluginToolPermissionSpec`, 基线与最低版本重置 (v5 之前编译的插件需重编); v4 = 表尾追加 `ask_paths`; v3 = 全部成员改成异步操作约定 (见 §8.0) |
+| `agentxx.agent.session` | 3 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。v7 = 表尾追加 `get_session_temp_dir(agent, session_id)` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`, 只拼路径不建目录), 基线改为 `offsetof` 该成员, 旧插件照常加载。v8 = 表尾追加会话控制七项: `list_sessions` / `focus_session` / `unfocus_session` / `submit_input` / `cancel_session` / `query_session` / `run_agent_session` (会话列表与类型筛选、关注、投递输入、取消一轮、查状态、建或续跑 agent 会话), 详见 §8.1.1; `MIN_VERSION` 与基线不变, 旧插件按 `struct_size` 不读新成员, 读取须用 `interfaceHas`。 |
+| `agentxx.agent.model` | 3 | `get_config(agent)` (该 agent 的主模型及关联配置 JSON, 经 `payload` 交回)。v3 = 改成异步操作约定 (见 §8.0) |
+| `agentxx.agent.prompt` | 4 | `get_prompt/set_prompt` (主程序提示词读写) + `get_tool_prompt(tool_name)` (工具提示词配置 JSON `{depict, args}`, 主程序级配置; v3 从插件框架通用表迁入)。v4 = 全部成员改成异步操作约定 (见 §8.0) |
+| `agentxx.agent.resources` | 3 | `register_skill_dir/memory_file/mcp_server` (仅初始化阶段) + `get_own_resources` (冻结后不可变)。v3 = 全部成员改成异步操作约定 (登记类完成时已生效, 清单经 `payload` 交回, 见 §8.0) |
+| `agentxx.agent.graph` | 3 | 执行图扩展 (v3 起全部异步, 见 §8.0): `register_node_type/unregister_node_type` (插件自定义节点类型, 注入 per-agent GraphRegistry) + `get_graph_json/get_graph_name/set_graph_json` (查看/修改主程序执行图, 默认名 `agentxx.default`; 插件加载阶段生效, 主程序构建 engine 前处理)。**图状态不含对话上下文**: `state_json` 里没有 `messages` 通道 (LLM 上下文由会话持有), 只有控制类通道与只读影子通道 `xx_messagesMeta` (条数/版本/角色分布/末尾消息摘要, 载荷与上下文大小无关); 需要上下文内容用 `agentxx.agent.session` 的 `get_llm_messages` 查询; **写 `messages` 通道没有兼容路径** —— 插件返回的 `{"channel":"messages", ...}` write 按“写入未知通道”失败, 要变更会话内容用会话运行时 (`agentxx.agent.runtime`) 的 `send_input` 或会话表的 `append_llm_messages`。**条件边用 `xx_has_tool_calls`** (agentxx 注册, 语义 = 最后一条 assistant 是否带 tool_calls; 读 `xx_messagesMeta.last_assistant_tool_calls`, 缺该通道时回退扫描 `messages` 通道), 内置 `has_tool_calls` 在新架构下恒为 false, 不要使用 |
+| `agentxx.agent.agent_type` | 1 | agent 类型模板 (`agentxx_agent_run` 的 `agent_type` 取值): `register_agent_type` / `unregister_agent_type`。内置/代码注册的名字是 `agentxx.<名字>`, 插件注册必须是 `plugin.<插件名>.<名字>` (框架只校验不补前缀); 登记项属于收到引用的那个挂载, 拆挂载/禁用/卸载时自动撒销; `system_prompt` 非空时作新会话的系统提示词, 否则沿用调用会话的。详见 §8.1.4 |
+| `agentxx.agent.mount` | 2 | 挂载查询 (诊断用): `list` (全部挂载摘要 JSON 数组, 每项含 agentId/agentName/workDir/language/mountSeq/plugins) + `get` (按 agentId 查单个挂载摘要, 没有该挂载时完成回调给失败)。v2 = 两个成员改成异步操作约定 (见 §8.0) |
+| `agentxx.agent.runtime` | 4 | 会话运行时 (插件挂自己的根并驱动会话): `mount_root/unmount_root` (带自己的 `AgentConfig` 覆盖与插件挂载策略) + `open_channel/close_channel` (一个 sessionId 一条通道, 事件经回调投递) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` (只读查询) + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer` (事件驱动)。入口用 `root_id` / `channel_id` 句柄寻址, 不带 agent 引用 —— 它看的是整个容器。v2 表尾追加后台任务四成员 (`submit/cancel/get/list_async_work`); v3 = 21 个成员全部改成异步操作约定 (见 §8.0): 句柄 id 与查询结果经 `payload` 交回 (id 是十进制文本), 不再有 `out_*` 出参, 基线重置为整表长度。`get_async_work` 对不存在或非本实例提交的任务按 `not_found` 交回。v4 = 后台任务只留工具任务, 提交规格字段随之改动 (IID 也随本次改名从旧名换成 `agentxx.agent.runtime`), 见 §19。详见 §19 |
 
-### 8.1.2 命令表 (`agentxx_agent_control` v1)
+### 8.1.2 命令表 (`agentxx.agent.control` v1)
 
 控制面的命令表也能由插件扩展。命令与工具、能力不是一回事:
 
 | 已有机制 | 解决什么 | 与命令的差别 |
 |---|---|---|
-| `agentxx_agent_tools` | 模型调用的工具 | 参数由模型生成, 成败写在工具结果里, 没有安全级别, 也不对 HTTP / MCP 暴露 |
+| `agentxx.agent.tools` | 模型调用的工具 | 参数由模型生成, 成败写在工具结果里, 没有安全级别, 也不对 HTTP / MCP 暴露 |
 | capability | 主程序声明、插件实现或读取的值 | 是取值点: 没有参数结构、没有错误码、没有安全级别 |
 | broadcast | 单向通知 | 没有参数、没有结果 |
 
@@ -633,7 +639,7 @@ MCP、FFI `cli.exec`、深链接、插件 `call_command`) 共用一份定义。
 
 - 来源记为 `plugin.<插件 id>` (`source` 同时带在信封与审计里), 等同本机来源;
 - 嵌套深度上限 8 (`kCommandNestingLimit`), 插件命令重入自身回 `permission_denied`;
-- 取消走 `pluginxx.cancel` 的 `op_cancel`;
+- 取消走 `agentxx.cancel` 的 `op_cancel`;
 - 远程来源调插件命令时按**真实对端地址**判定安全级别, 声明 `local` 的命令一律 `permission_denied`。
 
 MCP 面的取舍 (工具越多模型越容易选错):
@@ -642,7 +648,7 @@ MCP 面的取舍 (工具越多模型越容易选错):
 - `mcp_tool` 非 0 **且** 安全级别是 `remote_safe` 时, 才在 MCP 里单独出一个工具
   (`agentxx_plugin_<插件 id>_<短名下划线>`)。
 
-### 8.1.1 会话消息读写 (`agentxx_agent_session`)
+### 8.1.1 会话消息读写 (`agentxx.agent.session`)
 
 会话里有两份消息, 插件以前只能读到其中一份的一半; v5 把两份都做成可读可写:
 
@@ -752,7 +758,7 @@ v8 在表尾追加七个成员, 都是异步操作约定 (§8.0), 都有 `agent`
 - **kit 参数位置**: `addShareStore(ctx, agent, tid, content, ns)` /
   `addShareStoreAsync(ctx, agent, tid, content, ns)`, 省略 `ns` 就是 `tool`。
 
-### 8.1.4 agent 类型模板 (`agentxx_agent_type`)
+### 8.1.4 agent 类型模板 (`agentxx.agent.agent_type`)
 
 `agentxx_agent_run` 的 `agent_type` 取值来自每个 agent 一份的 `AgentTypeRegistry`
 (`agentxx/agent/agent_type.h`): 构造时登记内置 `agentxx.agent_task`, 其余由代码或插件登记。
@@ -780,11 +786,13 @@ kit 侧: `registerAgentTypeAsync` / `unregisterAgentTypeAsync` (`agent_plugin_ki
 
 ### 8.2 通用表 (`agentxx.*`, 9 张)
 
-由插件框架声明与实现 (`pluginxx/host/tables_impl.h` 的 C ABI 入口 → `PluginHostCore`),
-agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日志 / 后台任务这类与业务无关的
-能力都在这里, 两侧同名同版本, 插件换端不用改调用。`AgentInterfaces` 与 `ClientInterfaces` 都带
-`capabilities` 字段 (同一个 `PluginxxCapabilitiesInterface`), 双端插件的两端入口都能声明 /
-登记 / 调用能力。
+表结构体、版本号与基线在插件框架的 `pluginxx/api/tables.h`, 实现由通用表分发
+(`pluginxx/host/tables_impl.h` 的 C ABI 入口 → `PluginHostCore`) 给出, agent 侧与 client 侧
+各提供一份; IID 由主程序定义在 `agentxx_table_ids.h` (点分 `agentxx.<表名>`), 经
+`agentxx/plugin/plugin_table_ids.h` 的 `TableIds` 交给分发。广播 / 能力 / 调度 / 配置 / 日志 /
+后台任务这类与业务无关的能力都在这里, 两侧同名同版本, 插件换端不用改调用。
+`AgentInterfaces` 与 `ClientInterfaces` 都带 `capabilities` 字段 (同一个
+`PluginxxCapabilitiesInterface`), 双端插件的两端入口都能声明 / 登记 / 调用能力。
 
 | IID | 版本 | 能力 |
 |-----|------|------|
@@ -792,13 +800,13 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 | `agentxx.capabilities` | 10 | `register_capability/unregister_capability/invoke_capability/capability_info/list_capabilities` (另有 `unregister_capability_ex`; v7 删掉 `op_cancel`, 取消统一走 `agentxx.cancel`)。`invoke_capability` 带 `timeout_ms` (这一次调用的超时, `< 0` = 用声明里的值); v10 把原来的 `invoke_capability_ex` 并了回来 —— 调用只有一种入口, 不再有“成员不存在就退回旧签名”那条路。能力行按 **scope** 隔离 (同一个插件挂在多个 agent 上时各一行), 一个能力可以由多家登记实现行, 取值链按 `(priority 升序, 登记序号)` 排序后取首行 —— **功能埋点的实现行就是能力行** (见 §21.4)。v8 = 登记 / 注销 / 两道自省改成异步操作约定 (调用本来就是操作约定, 不变); 清单 JSON 与登记结论经 `payload` 交回, 未声明按 `not_declared` 失败 |
 | `agentxx.scheduler` | 2 | 调度与驱动: `is_io_thread` / `sleep` / `offload` / `request_driver` / `cancel_driver` (driver ticket/wake 协议, 见 §16; 早期的 `post_to_io` 与 `op_cancel` 已删, 独立的 `coroutine_runtime` 表已并入) |
 | `agentxx.plugins` | 2 | `list_plugins/get_plugin/get_own_info` (JSON; `list_plugins` 每项带 `mount_count` / `mount_agents`, 一眼看出装了但没挂到谁身上; `get_own_info` / `get_plugin` 带 `dataDir` = 本插件数据目录, 见 §6 第 7 条)。v2 = 三个成员改成异步操作约定 (清单经 `payload` 交回, `get_plugin` 找不到按 `not_found` 失败) |
-| `agentxx.config` | 4 | `get_config/get_plugin_args/get_plugin_config_path/get_language/set_language` (`get_plugin_config_path` 返回 yaml `config` 规范化后的绝对路径，可指向文件/目录；`get_language/set_language` 查询或指定运行时生效语言)。v3 起不再含业务成员 (`get_tool_prompt`/`get_session_work_dir` 已分别迁到 `agentxx_agent_prompt` / `agentxx_agent_session`); v4 = 五个成员改成异步操作约定 (配置 JSON / 语言码经 `payload` 交回) |
-| `agentxx.cancel` | 3 | `op_cancel` (取消一个操作句柄; 原先分散在 tools/feature 的同名成员已收拢到这里)。v3 起 `is_canceled` 迁到 `agentxx_agent_session` (会话是业务概念, 框架表只管通用取消句柄) |
+| `agentxx.config` | 4 | `get_config/get_plugin_args/get_plugin_config_path/get_language/set_language` (`get_plugin_config_path` 返回 yaml `config` 规范化后的绝对路径，可指向文件/目录；`get_language/set_language` 查询或指定运行时生效语言)。v3 起不再含业务成员 (`get_tool_prompt`/`get_session_work_dir` 已分别迁到 `agentxx.agent.prompt` / `agentxx.agent.session`); v4 = 五个成员改成异步操作约定 (配置 JSON / 语言码经 `payload` 交回) |
+| `agentxx.cancel` | 3 | `op_cancel` (取消一个操作句柄; 原先分散在 tools/feature 的同名成员已收拢到这里)。v3 起 `is_canceled` 迁到 `agentxx.agent.session` (会话是业务概念, 框架表只管通用取消句柄) |
 | `agentxx.json` | 1 | `json_get_string/json_escape` |
 | `agentxx.log` | 1 | `log(level, msg)` (0 trace .. 4 error) |
 | `agentxx.tasks` | 1 | 后台任务主程序托管: `register_task/cancel_task` (kit `spawn` 自动注册; 主程序登记句柄 + 持 inflight + `notify.done` 完成通知 —— 卸载时 detachAll 统一取消 + `waitInflightZero` 精确等待, 无协程帧悬挂; `notify` 为出参, `notify.done` 可从插件任意线程回调) |
 
-> 另一张 (不计入上面的 20 张): `agentxx_plugin_net` (v2) — `call` / `cancel`,
+> 另一张 (不计入上面的 20 张): `agentxx.net` (v2) — `call` / `cancel`,
 > HTTP / WebSocket / TCP / UDP / HTTP 服务端都转给 `utilxx::NetHub`, 详见 §22。
 > v2 = `call_async` 删掉, `call` 本身改成异步操作约定 (返回受理句柄 + 完成回调),
 > 所以现在**没有同步版本**: 不想收结果就传 `cb = NULL`。
@@ -815,22 +823,22 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 > 表调用形态之一 (`co_await *Async(...)` / `tableOpCallback`)。
 > 两端需同一代头文件重编。
 >
-> **表 IID 变更 (共享存储只属于会话)**: `agentxx_agent_session` 的共享存储两个成员
-> 删除 `scope` 参数属于改签名, 按规则换 IID —— 现在是 `agentxx_agent_session3` (v1, 四件套
-> 按新布局重置)。表内其余成员的名称与顺序不变; 旧 IID `agentxx_agent_session2` 不再提供,
-> 用到共享存储的插件需按新头文件重编。
+> **表 IID 变更 (共享存储只属于会话)**: `agentxx.agent.session` 的共享存储两个成员
+> 删除 `scope` 参数属于改签名, 按规则重置四件套 (v1, 现在 v3); 本轮表 IID 统一改点分后,
+> 旧下划线 IID (`agentxx_agent_session3` / `agentxx_agent_session2`) 不再提供, 用到共享存储
+> 的插件需按新头文件重编。
 > 更早的档位: v8 (2026-11 入口符号与 `create` 合并) —— `agentxx_agent_plugin_*` /
 > `agentxx_client_plugin_*` 入口、`get_info` 改填表、`create` 与 `stop`/`destroy` 同一套
 > 异步 "恰好一次 notify" 协议。
 > 更早的档位: v7 (2026-11 表成员全改异步操作约定) —— 9 张 agent 业务表与运行时表、
 > 框架通用表都不再有同步成员; SDK 只留 `co_await xxxAsync(...)` / `tableOpCallback`。
-> 更早的档位: v6 (2026-11 工具结果两段上报) —— `agentxx_agent_tools` 抬到 4: 工具结果拆成
+> 更早的档位: v6 (2026-11 工具结果两段上报) —— `agentxx.agent.tools` 抬到 4: 工具结果拆成
 > "正文 (原样字节) + 元数据 JSON"两段, 完成通知器换成 `AgentxxPluginToolNotify`,
 > 插件互调回调换成 `AgentxxPluginToolCallback` (见 §8.4)。
 > 更早的档位: v5 (2026-11 迁到 `cxx_pluginxx` 0.3.0) 删旧通知表与事件表, 通知面统一成广播频道,
 > 功能埋点实现行统一成能力行, client 侧删 `events` / `json` / `log` 三张表;
 > v3 把通用表里的业务成员 (`get_tool_prompt` / `get_session_work_dir` /
-> `is_canceled`) 迁回 `agentxx_agent_prompt` / `agentxx_agent_session`, 并把 "agent" 用词
+> `is_canceled`) 迁回 `agentxx.agent.prompt` / `agentxx.agent.session`, 并把 "agent" 用词
 > 泛化为 "作用域" (`PluginxxScopeRef` 参数名 `scope`, 通用根请求的 `sessionId` → `scopeKey`、
 > 图节点专用字段改为主程序自定义 `extraFields`); v4 = 工具结果换代 (成败改由状态位表达)。
 > 插件需与主程序同一代头文件重编 (旧插件被拒)。
@@ -851,19 +859,26 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 > `emitPoint` / `emitPointAsync`。调用必须携带**调用方插件实例** (主程序据此
 > 持有它的执行租约, 卸载等待覆盖本次调用)。FFI 的 C 接口目前没有单独的能力调用入口。
 >
-> **官方 id (`agentxx.*`) 由主程序先声明**: 清单在
-> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h`。取值型功能埋点的 id
-> 也在同一个段里 (清单在 `agentxx_point_ids.h` 的 `kValuePoints`), 声明形状相同;
-> 通知型功能埋点只声明广播频道, 不在这里。声明形状统一是
-> `impls: many` + `merge: first` + 只开放 `impl` 阶段: 多个实现行可以并存, 第一个给出结果的
-> 生效, 后来的实现不会把前面的顶掉。插件只能给这类 id 登记实现行, 自己声明会被拒
-> (`register_capability: ... is not declared by the application`)。要加一条新的官方能力,
-> 就在那个头里加一行 —— `PluginManager` 构造时按清单声明一遍 (`declareAppCapabilities`)。
+> **官方 id (`agentxx.agent.*` / `agentxx.client.*`) 由主程序先声明**: 清单在
+> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h` (按端分成
+> `kAgentAppCapabilities` / `kClientAppCapabilities`)。取值型功能埋点的 id 也在同一个段里
+> (清单在 `agentxx_point_ids.h` 的 `kValuePoints`), 声明形状相同; 通知型功能埋点只声明
+> 广播频道, 不在这里。声明形状统一是 `impls: many` + `merge: first` + 只开放 `impl` 阶段:
+> 多个实现行可以并存, 第一个给出结果的生效, 后来的实现不会把前面的顶掉。插件只能给这类 id
+> 登记实现行, 自己声明会被拒 (`register_capability: ... is not declared by the application`)。
+> 要加一条新的官方能力, 就在那个头里加一行 —— `PluginManager` / `ClientPluginManager`
+> 构造时按各自的端清单声明一遍 (`declareAppCapabilities`)。
 >
-> - `agentxx.system_usage` (`agentxx_system_monitor`): 读取当前系统负担的快照,
->   `method` 不参与分支 (约定 `query`), 参数忽略。**两端都登记**: agent 侧实现行挂在
->   插件 `start` 里, client 侧在 client 入口 `create` 里登记 (client 主程序构造时同样声明
->   官方能力)。载荷字段 (占用为百分比, 容量为 MB):
+> 两个管理器构造时分别调用 `setOfficialPrefix("agentxx.agent.")` /
+> `setOfficialPrefix("agentxx.client.")`: 插件登记的官方能力 id 不在本端前缀下时, 框架把它
+> 当作插件私有 id 补 `plugin.<id>.` 前缀。`PLUGINXX_APP_NAME` 仍保留 (主程序构建时覆盖成
+> `agentxx`), 它只决定 `PLUGINXX_APP_ID` 与框架默认官方前缀 `appIdPrefix()`; 表 IID 不再经它拼出。
+>
+> - `agentxx.agent.system_usage` / `agentxx.client.system_usage` (`agentxx_system_monitor`):
+>   读取当前系统负担的快照, `method` 不参与分支 (约定 `query`), 参数忽略。**两端都登记**: agent
+>   侧实现行挂在插件 `start` 里登记 `agentxx.agent.system_usage`, client 侧在 client 入口
+>   `create` 里登记 `agentxx.client.system_usage` (client 主程序构造时同样声明本端的官方能力)。
+>   载荷字段 (占用为百分比, 容量为 MB):
 >   - `cpu` / `cpu_cores`: CPU 占用与逻辑核心数
 >   - `mem_total_mb` / `mem_used_mb` / `mem_available_mb` / `mem_percent`: 物理内存
 >     **总量 / 已用 / 可用** 与占用率
@@ -880,8 +895,8 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 
 > **提示词段落来源 (第二期留位)**: 主程序侧的提示词加载已改为"来源注册 + 按需刷新"
 > (`PromptSourceRegistry`, 见 [index.md](index.md) 架构设计第 6 小节), 内置来源
-> `memory` / `skills` 走这条路径。插件目前仍只能经 `agentxx_agent_prompt` 的
-> `set_prompt` 贡献提示词文本; 计划在 `agentxx_agent_prompt` 表尾追加
+> `memory` / `skills` 走这条路径。插件目前仍只能经 `agentxx.agent.prompt` 的
+> `set_prompt` 贡献提示词文本; 计划在 `agentxx.agent.prompt` 表尾追加
 > `set_session_section` / `remove_session_section` / `request_refresh`, 让插件登记自己的
 > 段落来源 (身份 = `(sessionId, key, owner)`, 禁用摘生效 / 卸载按 owner 撤销,
 > 刷新不立即读盘、下一个请求生效)。本期未实现, 现有插件无需改动。
@@ -928,7 +943,7 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 `both`。JS 插件的 `registerTool` 认 `synchronousOnly` / `asynchronousOnly` 两个属性, 置位后
 落到同一对标志位。
 
-### 工具权限由工具在运行时自己查 (agentxx_agent_permission)
+### 工具权限由工具在运行时自己查 (agentxx.agent.permission)
 
 主程序不保存"工具 → 目标参数"的权限声明表, 也不在工具调用前做权限预检: 工具在真正
 访问路径前, 自己把要访问的路径交给权限中间件判定。具体判定 (白/黑名单、
@@ -1036,7 +1051,7 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 规则:
 
 - **段位**: 整个段在 `pluginxx/api/result.h` 约定给应用的 `-5000 ~ -9999` 里;
-  框架通用表 (`agentxx.*`) 与 `agentxx_plugin_net` 仍用 `PLUGINXX_RESULT_*`, 不要混用;
+  框架通用表 (`agentxx.*`) 与 `agentxx.net` 仍用 `PLUGINXX_RESULT_*`, 不要混用;
 - **不写数字**: 插件侧只写宏名, 判定用 `== AGENTXX_RESULT_OK` / `!= AGENTXX_RESULT_OK`,
   需要拼文本时用 `agentxx::plugin::resultName(code)`; 不存在旧名别名 (`-1` / `-2` 那代已删);
 - **句柄与计数不是返回码**: 返回 id (通道 / 触发器 / 定时器 / 共享存储条目) 的成员失败给 `-1`,
@@ -1048,7 +1063,7 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 
 ### 8.4 工具结果的两段上报 (`AgentxxPluginToolNotify`)
 
-工具结果拆成两段传 (`agentxx_agent_tools` v4):
+工具结果拆成两段传 (`agentxx.agent.tools` v4):
 
 | 段 | 内容 | 约定 |
 |----|------|------|
@@ -1089,18 +1104,18 @@ SDK 侧对应关系: 工具实现体返回 `agentxx::util::ToolResult` 时,
 
 client 侧共 17 张表: 9 张**框架通用表** (与 agent 侧同一套: log / json /
 config / plugins / broadcasts / capabilities / scheduler / tasks /
-cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业务表
+cancel) + 1 张**网络表** `agentxx.net` (两侧都提供) + 7 张业务表
 (共享的声明式界面表 `agentxx.client.ui_content` 加 `agentxx.client.*` 六张)。
 
 | IID | 版本 | 能力 |
 |-----|------|------|
 | `agentxx.client.ui_content` | 4 | 声明式界面, 与其它应用共用插件框架的 `PluginxxUiInterface`: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (通知, 等价 toast)。插槽与广播见 §9.6 |
-| `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容); v6 声明式界面 (声明项 / 内容 / 插件自建插槽) 移到共享表 `agentxx.client.ui_content` |
-| `agentxx_client_session` | 2 | `get_client_state` (快照 JSON), `send_user_input`, `request_cancel` |
-| `agentxx_client_wire` | 2 | `send_plugin_data(topic, json)` → 服务端原样发到 agent 总线的同一个主题 (topic 必须是全名 `agentxx.client.plugin.<名字>.<事件>`, 不限定插件名) |
-| `agentxx_client_self` | 2 | `get_own_info/get_plugin_args/get_plugin_config_path` (后者返回 yaml `config` 规范化后的绝对路径) |
-| `agentxx_client_timer` | 2 | 一次性/周期定时器与区域可见性查询 (暂停策略见 §9.5) |
-| `agentxx_client_keybind` | 2 | 全局快捷键注册/注销/列表 (键位规范与优先级见 §9.6) |
+| `agentxx.client.ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容); v6 声明式界面 (声明项 / 内容 / 插件自建插槽) 移到共享表 `agentxx.client.ui_content` |
+| `agentxx.client.session` | 2 | `get_client_state` (快照 JSON), `send_user_input`, `request_cancel` |
+| `agentxx.client.wire` | 2 | `send_plugin_data(topic, json)` → 服务端原样发到 agent 总线的同一个主题 (topic 必须是全名 `agentxx.client.plugin.<名字>.<事件>`, 不限定插件名) |
+| `agentxx.client.self` | 2 | `get_own_info/get_plugin_args/get_plugin_config_path` (后者返回 yaml `config` 规范化后的绝对路径) |
+| `agentxx.client.timer` | 2 | 一次性/周期定时器与区域可见性查询 (暂停策略见 §9.5) |
+| `agentxx.client.keybind` | 2 | 全局快捷键注册/注销/列表 (键位规范与优先级见 §9.6) |
 
 **七张表全部是异步操作约定 (v2)**: 成员返回 `PluginxxOperatorHandle*` (**已受理**),
 结果经 `cb(ud, status, payload)` 恰好一次交回 (在**插件执行线程**上, client 侧由
@@ -1147,12 +1162,12 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
 | `agentxx.client.turn_end` | none | `{"sessionId","hasError","interrupted",…}` |
 | `agentxx.client.plugin.<插件名>.<事件>` | none | 跨端插件数据 (上行/下行同一个名字, 两端都能发) |
 
-跨端数据的方向: 上行由插件经 `agentxx_client_wire` 的 `send_plugin_data` 发出 (主程序
+跨端数据的方向: 上行由插件经 `agentxx.client.wire` 的 `send_plugin_data` 发出 (主程序
 原样交给服务端); 下行由服务端把 `WirePluginData` 交给 client 端点, 主程序把 `data` 原样
 发布到同名的 `plugin.<插件名>.<事件>` 频道 —— 对端插件订阅那个频道就能收到。
 
 **版本约定**: 表自身 `version` 恒为 1 (表结构未变)。新增展示能力优先走**数据层**
-(新组件 kind / 新字段) 或**新增接口表**; 确实要往 `agentxx_client_ui` 表里加成员时,
+(新组件 kind / 新字段) 或**新增接口表**; 确实要往 `agentxx.client.ui` 表里加成员时,
 只能追加在表尾, 并按 §17 的追加策略做 (`BASELINE_SIZE` 不变 + `interfaceHas` 判定)。
 
 清单声明层约定 (`plugin.yaml` 的 `interfaces.require/optional`, 按前缀归属侧):
@@ -1164,7 +1179,7 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
   它 (TUI); 插件声明表整体等价于"需要全部子能力", 子能力不全的主程序 (CLI) 不声明,
   按缺失处理 (`optional` 告警 / `require` 跳过加载)。只用到工具行内容 / 工具装饰的插件
   应声明 `agentxx.client.msg_decor`, 不要声明整张表
-- `agentxx_client_ui` 从 v6 起只剩命令 / toast / 工具装饰 / 动作回调 / overlay;
+- `agentxx.client.ui` 从 v6 起只剩命令 / toast / 工具装饰 / 动作回调 / overlay;
   声明式界面 (声明项 / 内容 / 插件自建插槽) 在 `agentxx.client.ui_content` 上
 - 展示扩展表另有细粒度能力名用于"组件集合"判断 (与表成员无关, 只作能力协商用):
   `agentxx.client.components` = 主程序能渲染 `agentxx.ui.item` 全部组件 (含表格/树/图表/
@@ -1177,7 +1192,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
   plugins / broadcasts / scheduler / tasks / cancel / capabilities) 两侧都由插件框架
   提供, 但清单里的名字仍要带侧前缀: 不带 `agentxx.agent.` / `agentxx.client.` 前缀的
   名字会被两侧一起核对, 而 client 主程序的支持集只有 `agentxx.client.*` 能力名,
-  写成 `pluginxx.config` 之类会在加载时被报成"不支持的可选接口"。
+  写成 `agentxx.agent.config` 之类（不是真实能力名）会在加载时被报成"不支持的可选接口"；
+  通用表本身的 IID 是点分的 `agentxx.<表名>`（如 `agentxx.config`），与清单里的能力名是两回事。
 
 ### 9.1 客户端 UI 组件描述：界面描述层 `cxx_pluginxx_ui`
 
@@ -1362,11 +1378,11 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业�
 - **快照查询**: `get_client_state().regions` 与 SDK
   `ClientPluginBase::regionSize(regionId)` (返回 `{width, height}`; 未上报为 0)
 
-### 9.5 定时器 (`agentxx_client_timer`)
+### 9.5 定时器 (`agentxx.client.timer`)
 
 插件不能自己起线程/定时器 (`agentxx.agent.scheduler` 的 sleep 只在 agent 侧);
 client 侧需要"每隔一段时间刷新面板"时用本表 (能力名
-`agentxx_client_timer`, 表 IID 同名):
+`agentxx.client.timer`, 表 IID 同名):
 
 ```c
 typedef struct AgentxxClientTimerInterface {
@@ -1398,10 +1414,10 @@ typedef struct AgentxxClientTimerInterface {
   `std::shared_ptr<TimerHandle>` (析构自动 `cancel_timer`) —— 插件把它存进自己的
   实例上下文即可, 无需在 `stop` 里逐个取消
 
-### 9.6 全局快捷键 (`agentxx_client_keybind`)
+### 9.6 全局快捷键 (`agentxx.client.keybind`)
 
 插件要响应按键 (打开自己的 overlay/触发刷新等) 时用本表 (能力名
-`agentxx_client_keybind`, 表 IID 同名):
+`agentxx.client.keybind`, 表 IID 同名):
 
 ```c
 typedef struct AgentxxClientKeybindInterface {
@@ -1711,13 +1727,13 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   `PluginManifestResources` 与插件框架都不认识具体种类: agentxx 认 `skill` / `memory` /
   `mcp` 三种 (`plugin_mount.cpp` 按 `type` 分发), 未知种类只记一条警告。旧的顶层
   `skill:` / `memory:` / `mcp:` 段仍会被解析并统一成同 type 的条目, 老清单无需改动。
-- **编程式**：运行时经 `agentxx_agent_resources` 接口表动态注册/注销 (如 `agentxx_codegraph` 按 args 动态注册索引路径)
+- **编程式**：运行时经 `agentxx.agent.resources` 接口表动态注册/注销 (如 `agentxx_codegraph` 按 args 动态注册索引路径)
 - 主程序对声明式+编程式资源做去重与生命周期管理 (所有权语义见 `resource_applier.h`)；失败项经 `AppendComponentNotification` 单独统计 (供客户端 Failed 组展示)
 
 ### 插件配置文件 (`config` 字段)
 
 - `agentxx-config.yaml` 中每个 `plugins` 条目可通过 `config` 指定插件的配置文件所在目录或文件路径 (可指向文件或目录；支持 `~`/`${VAR}`/相对路径，主程序规范化为绝对路径后原样转发)
-- 插件经 `agentxx.agent.config` (agent 侧) / `agentxx_client_self` (client 侧) 的 `get_plugin_config_path` 查询该路径 (返回 `NULL` 表示未配置)，自行判断类型并加载 (如目录下扫描 `*.yaml`、读取单个文件等)
+- 插件经 `agentxx.agent.config` (agent 侧) / `agentxx.client.self` (client 侧) 的 `get_plugin_config_path` 查询该路径 (返回 `NULL` 表示未配置)，自行判断类型并加载 (如目录下扫描 `*.yaml`、读取单个文件等)
 - 典型用法：`config: ${AGENTXX_WORK_DIR}/config/my_plugin.yaml` 或 `config: ./my_plugin_config/` (相对工作目录)；SDK 中 `PluginBase::configPath()` 提供便捷封装
 
 ---
@@ -1752,12 +1768,12 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
     - **参数写错仍同步抛异常** (`TypeError` 一类): 那是脚本写错了, 不是调用失败
     - 纯本地函数保持**同步**: `log` / `jsonEscape` / `jsonGetString` / `scope()` / `setTimeout` / `clearTimeout`, client 侧另有 `showToast` / `closeOverlay` / `requestCancel`
     - 需要“当场给内容”的回调仍然同步: 内容生成函数 (`generate`)、client 命令的 `execute` (要延后取结果就在里面 `.then` 后 `showToast`)
-- **JS SDK 与 C++ 插件 SDK 同名同义**：`registerTool` / `unregisterTool` / `callTool`、`subscribe` / `unsubscribe` / `publish`、`addSkillDir` / `addMemoryFile` / `addMcpServer` (含 remove)、`getConfig` / `getPluginArgs` / `getLanguage` / `setLanguage`、`log`、`scope()` (返回 `{agentId, mountSeq}`，等同 C++ 侧的 `PluginxxScopeRef`)、`setTimeout` / `clearTimeout`、`jsonEscape(text)` / `jsonGetString(jsonText, key)` (对应 `pluginxx.json` 的两个成员；`jsonEscape` 与 C++ kit 一样返回**带引号**的 JSON 字符串字面量)。注册工具时与 C++ 侧 `toolAsync` 同一组可选项：`timeoutMs`（次调用的默认超时，0 = 不限）、`autoSummary` / `parallelSafe` / `repeatCallCheck`（对应 `AGENTXX_PLUGIN_TOOL_FLAG_*`）。工具回调的 `ctx` 是 `{sessionId, toolCallId, isCanceled()}`：**协作式取消**与 C++ SDK 同语义，主程序取消（会话取消 / 超时 / 后台任务取消）只置标记，脚本在回调里轮询 `ctx.isCanceled()` 才看得到，不看就一直跑到结束（那次的终态是 `canceled`，结果不再被采用）。
-- **网络 (`agentxx_plugin_net`) 已提供**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName)` / `netHttpServe(options)` / `netInfo()` 返回 **Promise**（总是 resolve 成结果对象，业务结论看 `ok`：连不上、超时都是 `ok:false` + `error`，不是异常）；`netWsConnect(urlOrOptions)` / `netWsSend(id, text)` / `netWsClose(id, code, reason)` / `netHttpRespond(options)` 提交即返回 `{ok:true, requestId}`（`ok` 只表示已提交，业务结果看 `ws.open` / `ws.close` 这类事件）；`netCancel(requestId)` 是表里的同步成员。同引擎里的脚本共享一份网络资源（归属是引擎这个插件实例，见 §22），连接 id 请自己带脚本名前缀；命令/渲染这类**同步回调**里拿不到 Promise 结果，请改成“先回一句 + `.then` 里再 `showToast`”
+- **JS SDK 与 C++ 插件 SDK 同名同义**：`registerTool` / `unregisterTool` / `callTool`、`subscribe` / `unsubscribe` / `publish`、`addSkillDir` / `addMemoryFile` / `addMcpServer` (含 remove)、`getConfig` / `getPluginArgs` / `getLanguage` / `setLanguage`、`log`、`scope()` (返回 `{agentId, mountSeq}`，等同 C++ 侧的 `PluginxxScopeRef`)、`setTimeout` / `clearTimeout`、`jsonEscape(text)` / `jsonGetString(jsonText, key)` (对应 `agentxx.json` 的两个成员；`jsonEscape` 与 C++ kit 一样返回**带引号**的 JSON 字符串字面量)。注册工具时与 C++ 侧 `toolAsync` 同一组可选项：`timeoutMs`（次调用的默认超时，0 = 不限）、`autoSummary` / `parallelSafe` / `repeatCallCheck`（对应 `AGENTXX_PLUGIN_TOOL_FLAG_*`）。工具回调的 `ctx` 是 `{sessionId, toolCallId, isCanceled()}`：**协作式取消**与 C++ SDK 同语义，主程序取消（会话取消 / 超时 / 后台任务取消）只置标记，脚本在回调里轮询 `ctx.isCanceled()` 才看得到，不看就一直跑到结束（那次的终态是 `canceled`，结果不再被采用）。
+- **网络 (`agentxx.net`) 已提供**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName)` / `netHttpServe(options)` / `netInfo()` 返回 **Promise**（总是 resolve 成结果对象，业务结论看 `ok`：连不上、超时都是 `ok:false` + `error`，不是异常）；`netWsConnect(urlOrOptions)` / `netWsSend(id, text)` / `netWsClose(id, code, reason)` / `netHttpRespond(options)` 提交即返回 `{ok:true, requestId}`（`ok` 只表示已提交，业务结果看 `ws.open` / `ws.close` 这类事件）；`netCancel(requestId)` 是表里的同步成员。同引擎里的脚本共享一份网络资源（归属是引擎这个插件实例，见 §22），连接 id 请自己带脚本名前缀；命令/渲染这类**同步回调**里拿不到 Promise 结果，请改成“先回一句 + `.then` 里再 `showToast`”
 - **后台任务已提供**：`submitAsyncWork(options)` (返回 `asyncId`，被拒时为空串) / `cancelAsyncWork(id)` / `getAsyncWork(id)` / `listAsyncWork(sessionId?)`，只能操作本实例提交的任务；`options.onEvent(phase, payload)` 的 `phase` 取 `queued` / `started` / `finished` / `canceled`，payload 是解析后的对象。主程序在容器 io 线程发事件，引擎转投 JS 线程后才调脚本回调，脚本侧无需考虑线程
 - **查询接口已提供**：`getPrompt()` / `setPrompt(objOrString)` / `getToolPrompt(name)` (提示词贡献与工具提示词)、`getSessionWorkDir(sessionId?)` / `isCanceled(sessionId?)`、`getMessages(sessionId)` / `messagesCount(sessionId)`、`getGraphJson()` / `getGraphName()` / `setGraphJson(objOrString)`、`listMounts()` / `getMount(agentId?)` (缺省查本实例所属 agent)、`addShareStore(sessionId, content, scope?, ns?)` (返回条目 id, 后两个省略即 `session` / `tool`)、`getShareStore(sessionId, id, scope?, ns?)` (返回正文或 `null`)、`getOwnResources()`、`getModelConfig()`
 - **能力行与功能埋点已提供**（`agentxx.capabilities`，脚本侧只开 agent 侧）：`provideCapability({id, handler, ownerTag?, priority?, timeoutMs?, impls?, merge?, phases?})` 登记一行实现（返回 `Promise<boolean>`）、`unprovideCapability(id, ownerTag?)`、`providePoint(pointId, handler, {priority?, timeoutMs?, ownerTag?})`（与 kit 的 `providePoint` 同一形状：`impls: many` + `merge: first` + 只开 `impl` 阶段，回答按 `pointAnswer` 规范化）、`listCapabilities()` / `capabilityInfo(id)`（自省，后者未声明时给 `null`）、`invokeCapability(id, args?, {phase?, timeoutMs?})`（**始终返回 Promise**，resolve 成 `{ok, status, value|error}`；失败也 resolve，结论看 `ok`）。行为约定：脚本回调跑在 JS 线程（登记的是**异步处理器**，返回 token 稍后 `notify->done`），`providePoint` 是能参与功能埋点取值链的**唯一**脚本途径（只是想知道点被触发就订阅同名频道）；行归属于**脚本所在插件**（不是引擎实例），随挂载/脚本卸载自动撤销，重复登记同一 `(id, ownerTag)` 后登记者覆盖。`invokeCapability` 不要写成同步等待（同引擎里 A 脚本调 B 脚本会自锁）。
-- **执行图节点类型已提供**（`agentxx_agent_graph`）：`registerNodeType({type, run, configSchema?})`（返回 `true`，被拒抛异常）、`unregisterNodeType(type)`（不存在的类型什么也不做）。`run(input)` 收到 `{nodeName, type, config, state, threadId}`（`config` 是该节点在图定义里的配置对象、`state` 是当前图状态快照，解析不了就原样给字符串），返回节点输出对象 `{writes: [{channel, value, mode}], command: {goto_node, updates}, sends: [{target_node, input}]}`；返回 `undefined` / `null` 视为“这个节点什么也不写”，返回别的类型按失败收尾（图引擎只接受对象）。节点执行同样是**异步操作约定**（`run_start` 拿 op 句柄、结果经 `notify->done` 回来），所以 `run` 可以是 `async` / 返回 Promise，脚本回调始终跑在 JS 线程，主程序 io 线程不等 JS。类型名必须在**建图之前**登记才生效：请在脚本初始化（顶层）阶段登记，运行中登记只影响之后重建的图。类型归属于脚本所在插件、随挂载/脚本卸载自动撤销；同一实例重复登记同名类型按覆盖处理（后登记者生效），与其他插件已登记的类型重名会被拒。时机细节：脚本实例是挂载时投递到 JS 线程建立的，顶层的登记因此发生在 `mount` 回调之后；而主程序的初始化顺序是 `plugin_mount` 之后紧接着 `engine_build`，这次登记会与建图并行 —— 要让类型**一定**进入首次建图，请写 C++ 插件在 mount 回调里同步登记（示例 `example_graph_node`）；脚本登记适合“之后重建图才用到”或主程序在建图前已留出初始化窗口的场景。
+- **执行图节点类型已提供**（`agentxx.agent.graph`）：`registerNodeType({type, run, configSchema?})`（返回 `true`，被拒抛异常）、`unregisterNodeType(type)`（不存在的类型什么也不做）。`run(input)` 收到 `{nodeName, type, config, state, threadId}`（`config` 是该节点在图定义里的配置对象、`state` 是当前图状态快照，解析不了就原样给字符串），返回节点输出对象 `{writes: [{channel, value, mode}], command: {goto_node, updates}, sends: [{target_node, input}]}`；返回 `undefined` / `null` 视为“这个节点什么也不写”，返回别的类型按失败收尾（图引擎只接受对象）。节点执行同样是**异步操作约定**（`run_start` 拿 op 句柄、结果经 `notify->done` 回来），所以 `run` 可以是 `async` / 返回 Promise，脚本回调始终跑在 JS 线程，主程序 io 线程不等 JS。类型名必须在**建图之前**登记才生效：请在脚本初始化（顶层）阶段登记，运行中登记只影响之后重建的图。类型归属于脚本所在插件、随挂载/脚本卸载自动撤销；同一实例重复登记同名类型按覆盖处理（后登记者生效），与其他插件已登记的类型重名会被拒。时机细节：脚本实例是挂载时投递到 JS 线程建立的，顶层的登记因此发生在 `mount` 回调之后；而主程序的初始化顺序是 `plugin_mount` 之后紧接着 `engine_build`，这次登记会与建图并行 —— 要让类型**一定**进入首次建图，请写 C++ 插件在 mount 回调里同步登记（示例 `example_graph_node`）；脚本登记适合“之后重建图才用到”或主程序在建图前已留出初始化窗口的场景。
 - **路径权限查询与询问已提供**（与 C++ kit 的 `checkPathDecisions` / `filterPathPermissions` / `askPathPermissions` 同一组）：
   - `checkPaths(paths, scope?, sessionId?)` → `["allow"|"deny"|"ask"]`（对应 `permission.check_paths`，只读判定、不发起询问，按 512 项分批）；
   - `filterPaths(paths, scope?, sessionId?)` → 允许的子集（按 fail-closed 丢弃非允许项）；
@@ -1765,7 +1781,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   - 主程序没装权限中间件（或权限表不可用、询问超过 16384 项）时三者都给 `null`，脚本按“跳过检查”处理（与 kit 返回空数组同语义）。
 - **自身信息与配置路径已提供**：`getOwnInfo()`（`plugins.get_own_info`，含 `name`/`version`/`tools`/`capabilities` 等）、`getPluginConfigPath()`（`config.get_plugin_config_path`，未配置为空串）。
 - **脚本侧不做的事**（确实不需要，不是遗漏）：`scheduler.*`（脚本没有线程概念，定时用 `setTimeout`、`offload` 只能跑 C++ 函数）、`cancel.op_cancel`（脚本侧没有通用 op 句柄：网络有 `netCancel`、通道有 `cancelChannel`、后台任务有 `cancelAsyncWork`、能力调用与工具自带 `timeoutMs`）、`tasks.*`（后台工作走 `submitAsyncWork`）、`coroutine_runtime.*`（脚本无协程）。`graph.register_node_type` 原先列在这里（理由是“图引擎同步调节点、脚本只能在 JS 线程跑”），后来发现节点执行本身就是异步操作约定（`run_start` + `notify->done`），与能力行走同一条跨线程记账即可，已按上面的“执行图节点类型”实现；`json.*` 也已上桥。
-- **会话运行时 (`agentxx_agent_runtime`) 已提供**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
+- **会话运行时 (`agentxx.agent.runtime`) 已提供**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
 - **广播**：`declareBroadcast(decl)` (声明自己的频道，失败给 `false`，`id` 可短名) / `readBroadcast(id)` (没声明、没当前值或已结束都返回 `null`) / `publish` / `subscribe(topic, handler, options?)` (返回订阅 token) / `unsubscribe` / `endBroadcast(id, reason?)`。`options` 可给 `{intervalMs, mode, onEnd}`：`intervalMs`/`mode` 对应表成员的 `options_json`（每个订阅自己的通知频率），`onEnd(reason)` 对应 `subscribe_broadcast_ex` 的流结束回调（老主程序没有该成员时退回普通订阅，脚本收不到结束而已）。同一频道的多个订阅**各收一次**（派发按订阅下标，不再一次派发把所有同频道处理器都调一遍）；agent 与 client 两侧同一套语义。
 - **client 侧脚本 (`agentxx.side === "client"`)**：同一个动态库同时导出 `agentxx_client_plugin_*` 入口，因此脚本可以直接作为 **client 端插件**运行（客户端插件加载器给它一份 JS 实例，桥只暴露 client 侧接口）：
     - 展示：`showToast(text, level)`、`updateToolDecor(toolCallId, decor)`、`openOverlay({kind, title, payload, options})` / `closeOverlay()`。
@@ -1803,7 +1819,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
     - 自身信息与通用表：`getOwnInfo()` / `getPluginArgs()` / `getPluginConfigPath()` / `getLanguage()` / `setLanguage(tag)`、`getConfig()`（本插件配置段）、`listPlugins()` / `getPlugin(name)`（客户端已加载的插件清单）
     - 广播：`subscribe` / `unsubscribe` / `publish` / `declareBroadcast(decl)` / `readBroadcast(id)` / `endBroadcast(id, reason?)`（client 侧事件是唯一通道，见 §20）
     - 通用表补充：能力行（`provideCapability` / `unprovideCapability` / `listCapabilities` / `capabilityInfo` / `invokeCapability`，client 实例没有挂载作用域，登记的是**进程级实现行**）、`jsonEscape` / `jsonGetString`。`providePoint` 不在 client 侧（功能埋点是 agent 侧概念）；`tasks` / `cancel` / `scheduler` / `coroutine_runtime` 同 agent 侧理由不上桥
-    - **网络（`agentxx_plugin_net`，与 agent 插件同一张表）**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName?)` / `netHttpServe` / `netInfo()` 返回 **Promise**；`netWsConnect` / `netWsSend` / `netWsClose` / `netHttpRespond` 提交即返回；`netCancel(requestId)` 是同步成员。语义与 C++ SDK / agent 侧脚本完全一致（表入口是异步操作约定，没有同步版本），资源归属是本插件实例（禁用/卸载整批收掉）
+    - **网络（`agentxx.net`，与 agent 插件同一张表）**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName?)` / `netHttpServe` / `netInfo()` 返回 **Promise**；`netWsConnect` / `netWsSend` / `netWsClose` / `netHttpRespond` 提交即返回；`netCancel(requestId)` 是同步成员。语义与 C++ SDK / agent 侧脚本完全一致（表入口是异步操作约定，没有同步版本），资源归属是本插件实例（禁用/卸载整批收掉）
     - 实例模型：client 表成员**不带** `PluginxxScopeRef`，因此一份脚本一个实例（无 agent 挂载作用域），脚本全局状态天然按进程隔离；壳只用一份 `start`/`stop`，不需要 mount 入口
     - 不在 client 桥上：后台任务 / 会话运行时 / 图 / 提示词 / session 资源（Skill/Memory/MCP）—— 这些都是 agent 侧能力；客户端脚本要取数据就用 `sendPluginData` 通知 agent 侧插件，或者写成 C++ client 插件
     - **内容生成与命令回调是异步操作约定**：主程序传 `PluginxxOperatorNotify`，脚本回调**可以直接返回内容**（引擎立即 `notify`，等于同步完成），**也可以返回 Promise**，完好后再交回。client io 线程不再等 JS 线程（旧的 150 ms 同步桥 `invokeRenderSync` / `invokeCallbackSync` 已删），所以生成/命令回调里调 client 表不会互等；代价是内容到得晚时界面先用默认渲染，结果到了再重绘。动作/定时器/快捷键回调仍是投递式的（fire-and-forget）
@@ -1820,7 +1836,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 | 插件 | 说明 |
 |------|------|
 | `example_plugin` | 原生 C++ 综合示例 (asio 协程体工具、`onWorkerAsync` 包装的阻塞工具、`callToolAsync`/`sleepAsync`、**协程驱动桥**、功能埋点订阅/事件/能力/client 入口) |
-| `example_graph_node` | Graph 扩展示例 (自定义节点类型 + set_graph_json 改图, 需 `agentxx_agent_graph` 接口) |
+| `example_graph_node` | Graph 扩展示例 (自定义节点类型 + set_graph_json 改图, 需 `agentxx.agent.graph` 接口) |
 | `example_js` | 纯脚本插件示例 (只有 `plugin.yaml` + `plugin.js`，清单写 `kind: js`): 由 `agentxx_javascript_engine` 以 `js` 形态运行器身份执行，脚本用 `agentxx.side` 分支，agent 与 client 两侧都经同一条路径加载；client 侧给 `js_hello` 注册工具行内容 (`tool` 插槽，见 §9.6 / §12) |
 | `example_js_execute_command` | 带 C++ 壳的脚本插件示例: 壳在 start 里经 `interpreter.js` 能力把 `plugin.js` 交给引擎 |
 | `example_resources` | 会话资源贡献示例 (声明式与编程式 MCP/Skill/规则/会话环境) |
@@ -1850,7 +1866,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 > `register_tool` 时固化，因此插件必须在自己注册工具**之前**完成一切探测/决策
 > （注册后再刷新提示词不会改变已经固化的工具定义）。`agentxx_execute_command` 即按此在
 > `start` 事务内探测 python/node 可用性与版本（Windows 侧另探测 PowerShell 可执行文件名与
-> 版本），随后把生成好的 depict 与参数描述经 `agentxx_agent_prompt` 接口表作为本实例贡献注入
+> 版本），随后把生成好的 depict 与参数描述经 `agentxx.agent.prompt` 接口表作为本实例贡献注入
 > 主程序；`disable` / 卸载时该贡献自动撤销并恢复基础值（见 §15.4）。
 > 探测结果只存实例上下文 (`ExecPluginCtx::env`)，不使用进程级可变静态量（多实例约束，见 §4）。
 
@@ -2858,7 +2874,7 @@ plugin:
 
 ---
 
-## 19. 会话运行时 (`agentxx_agent_runtime`)
+## 19. 会话运行时 (`agentxx.agent.runtime`)
 
 ### 19.1 为什么需要一张新表
 
@@ -3088,7 +3104,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 
 | 想要 | 用哪个 |
 |---|---|
-| 收到一条消息就当输入插入会话 (无值/无状态) | `agentxx_agent_runtime` 的 `register_trigger` / `register_timer` (§19) |
+| 收到一条消息就当输入插入会话 (无值/无状态) | `agentxx.agent.runtime` 的 `register_trigger` / `register_timer` (§19) |
 | "某频道的值变了"：插件之间互相通知、跨端数据、自己维护的值 | **本节的广播表** |
 | 主程序自己的轮次/工具/后台任务事件 | 订阅同名广播频道（`agentxx.agent.*`、`agentxx.protect.event.async.done`） |
 | 需要结果或补丁 | 能力表 (§8.2) 或业务表（工具/提示词/…） |
@@ -3282,17 +3298,19 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 
 ### 21.5 接口表与能力的名字
 
-- 接口表 IID: 通用表是下划线拼法 `agentxx_plugin_*`; 业务表是 `agentxx_agent_*` (agent 侧) 与
-  `agentxx_client_*` (client 侧); 共享的声明式界面表取点分 IID `agentxx.client.ui_content`
-  (`pluginxx/api/ui.h` 的 `PLUGINXX_INTERFACE_UI`)
+- 接口表 IID 一律点分, 由主程序定义: 通用表是 `agentxx.<表名>` (9 张, `agentxx_table_ids.h`);
+  共享表是 `agentxx.net` / `agentxx.kind` / `agentxx.client.ui_content`
+  (`agentxx_shared_table_ids.h`); agent 业务表是 `agentxx.agent.<表名>` (11 张); client
+  业务表是 `agentxx.client.<表名>` (6 张)。框架只提供表结构体、版本号与基线, 不定义 IID
 - 内置广播与能力 id 写在内置端下: client 侧发布的三条值广播是
   `agentxx.client.session.id` / `agentxx.client.model.name` / `agentxx.client.ui.theme`;
-  与端无关的应用能力 (`agentxx.system_usage`) 两端同一个名字, 不按侧拆分
+  官方能力也按端分前缀 (`agentxx.agent.*` / `agentxx.client.*`), 同一个系统负担能力两端分别叫
+  `agentxx.agent.system_usage` 与 `agentxx.client.system_usage`
 
-## 22. 网络能力 (`agentxx_plugin_net`)
+## 22. 网络能力 (`agentxx.net`)
 
 插件不自己建连接: HTTP 请求、WebSocket、TCP、UDP、HTTP 服务端都经主程序的一张通用表
-`agentxx_plugin_net` (agent 侧 `PluginManager`、client 侧 `ClientPluginManager` 各一份)。
+`agentxx.net` (agent 侧 `PluginManager`、client 侧 `ClientPluginManager` 各一份)。
 实现分两层:
 
 - **通用网络服务** `utilxx::NetHub` (在 `cxx_utilxx` 里, 与插件无关): 自有网络线程,

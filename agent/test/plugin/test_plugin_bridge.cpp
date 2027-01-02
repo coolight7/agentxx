@@ -331,7 +331,7 @@ const AgentxxPluginToolsInterface g_fakeTools = {
     /* call_tool */ nullptr,
 };
 
-/// 伪 `pluginxx.tasks`: 只为 `spawn` 提供"已受理"句柄 (不跟踪任务, 也不取消)。
+/// 伪 `agentxx.tasks`: 只为 `spawn` 提供"已受理"句柄 (不跟踪任务, 也不取消)。
 PluginxxOperatorHandle* PLUGINXX_CALL fakeRegisterTask(
     const PluginxxHost*,
     PluginxxOperatorCancelFunction,
@@ -359,19 +359,19 @@ const void* PLUGINXX_CALL fakeQueryInterface(const PluginxxHost*, const Pluginxx
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == PLUGINXX_INTERFACE_SCHEDULER) {
+    if (name == AGENTXX_INTERFACE_SCHEDULER) {
         return g_schedulerForTest;
     }
-    if (name == PLUGINXX_INTERFACE_CANCEL) {
+    if (name == AGENTXX_INTERFACE_CANCEL) {
         return &g_fakeCancel;
     }
-    if (name == PLUGINXX_INTERFACE_LOG) {
+    if (name == AGENTXX_INTERFACE_LOG) {
         return &g_fakeLog;
     }
     if (name == AGENTXX_PLUGIN_INTERFACE_AGENT_TOOLS) {
         return &g_fakeTools;
     }
-    if (name == PLUGINXX_INTERFACE_TASKS) {
+    if (name == AGENTXX_INTERFACE_TASKS) {
         return &g_fakeTasks;
     }
     return nullptr;
