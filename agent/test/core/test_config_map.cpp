@@ -9,6 +9,7 @@
 ///   权限模式忽略大小写
 #include "agentxx-test/core/test_config_map.h"
 
+#include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/config_map.h"
 #include "utilxx_base/json.h"
 #include <chrono>
@@ -259,8 +260,8 @@ TestResult testConfigMap() {
         const auto b = agent::readAgentMcpServers(jsonDoc, ConfigKeyStyle::Json);
         XX_TEST_EXPECT_EQ(a.size(), size_t{2}); // yaml 侧缺 url 与 command 的条目被跳过
         XX_TEST_EXPECT_EQ(b.size(), size_t{3}); // FFI 侧不跳过 (旧行为)
-        const auto itA = a.find("web");
-        const auto itB = b.find("web");
+        const auto itA = a.find("agentxx.web");
+        const auto itB = b.find("agentxx.web");
         XX_TEST_EXPECT_TRUE(itA != a.end() && itB != b.end());
         if (itA != a.end() && itB != b.end()) {
             XX_TEST_EXPECT_EQ(itA->second.url, std::string{"https://mcp"});
@@ -270,7 +271,7 @@ TestResult testConfigMap() {
             XX_TEST_EXPECT_EQ(itA->second.headers.size(), size_t{1});
             XX_TEST_EXPECT_EQ(itB->second.headers.size(), size_t{1});
         }
-        const auto stdio = a.find("local");
+        const auto stdio = a.find("agentxx.local");
         XX_TEST_EXPECT_TRUE(stdio != a.end());
         if (stdio != a.end()) {
             XX_TEST_EXPECT_EQ(stdio->second.command, std::string{"mcp-bin"});
@@ -279,6 +280,49 @@ TestResult testConfigMap() {
             // 没写 timeout: 保持默认 120 秒
             XX_TEST_EXPECT_EQ(stdio->second.toolTimeout.count(), 120000);
         }
+    }
+
+    // ---- MCP 命名空间统一成 agentxx.<名字> ----
+    {
+        std::string err;
+        XX_TEST_EXPECT_EQ(
+            agent::normalizeMcpNamespace("my_mcp", &err),
+            std::string{"agentxx.my_mcp"}
+        );
+        XX_TEST_EXPECT_EQ(err, std::string{});
+        // 已经带前缀的原样返回, 不重复加
+        XX_TEST_EXPECT_EQ(
+            agent::normalizeMcpNamespace("agentxx.my_mcp", &err),
+            std::string{"agentxx.my_mcp"}
+        );
+        // 空名字 / 只有前缀 / 保留段都拒绝, 原因写进 err
+        XX_TEST_EXPECT_TRUE(agent::normalizeMcpNamespace("", &err).empty());
+        XX_TEST_EXPECT_FALSE(err.empty());
+        err.clear();
+        XX_TEST_EXPECT_TRUE(agent::normalizeMcpNamespace("agentxx.", &err).empty());
+        XX_TEST_EXPECT_FALSE(err.empty());
+        err.clear();
+        XX_TEST_EXPECT_TRUE(agent::normalizeMcpNamespace("agentxx.protect.tool", &err).empty());
+        XX_TEST_EXPECT_FALSE(err.empty());
+        err.clear();
+        XX_TEST_EXPECT_TRUE(agent::normalizeMcpNamespace("protect.tool", &err).empty());
+        XX_TEST_EXPECT_FALSE(err.empty());
+        // `agentxx.protect` 本身不在保留段下面
+        XX_TEST_EXPECT_EQ(
+            agent::normalizeMcpNamespace("agentxx.protect"),
+            std::string{"agentxx.protect"}
+        );
+
+        // 配置里的保留段条目被跳过, 其余条目接着读
+        const auto doc = Json::parse(R"({
+            "mcp": {"list": [
+                {"namespace": "agentxx.protect.x", "url": "https://a"},
+                {"namespace": "agentxx.keep", "url": "https://b"}
+            ]}
+        })");
+        const auto read = agent::readAgentMcpServers(doc, ConfigKeyStyle::Yaml);
+        XX_TEST_EXPECT_EQ(read.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(read.contains("agentxx.keep"));
     }
 
     // ---- 取值规则 ----

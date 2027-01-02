@@ -199,14 +199,20 @@ void applyMcpServers(agentxx::agent::AgentConfig& cfg, const utilxx_base::Json& 
         if (!value.is_object()) {
             continue;
         }
+        std::string nsErr;
+        const auto  full = agentxx::agent::normalizeMcpNamespace(ns, &nsErr);
+        if (full.empty()) {
+            XX_LOGW("[runtime] mcpServers['{}'] ignored: {}", std::string{ns}, nsErr);
+            continue;
+        }
         agentxx::agent::McpServerConfig server;
         server.url         = value.value("url", std::string{});
         server.toolTimeout = std::chrono::milliseconds(value.value("timeoutSec", int64_t{120}) * 1000);
         if (server.url.empty()) {
-            XX_LOGW("[runtime] mcpServers['{}'] has no url, ignored", std::string{ns});
+            XX_LOGW("[runtime] mcpServers['{}'] has no url, ignored", full);
             continue;
         }
-        cfg.mcpServerUrls[std::string{ns}] = std::move(server);
+        cfg.mcpServerUrls[full] = std::move(server);
     }
 }
 

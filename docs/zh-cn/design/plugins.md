@@ -1690,7 +1690,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
       path: assets/NOTES.md
     - type: mcp
       args:             # path/type 之外的字段原样转成 JSON 交给主程序
-        namespace: time
+        namespace: agentxx.time
         url: https://mcp.example.com/sse
         timeout: 10     # 秒, 0 = 不限制, 默认 120
   ```
@@ -1698,6 +1698,9 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   `PluginManifestResources` 与插件框架都不认识具体种类: agentxx 认 `skill` / `memory` /
   `mcp` 三种 (`plugin_mount.cpp` 按 `type` 分发), 未知种类只记一条警告。旧的顶层
   `skill:` / `memory:` / `mcp:` 段仍会被解析并统一成同 type 的条目, 老清单无需改动。
+- **MCP 命名空间**：统一规范成 `agentxx.<名字>`：不带 `agentxx.` 前缀时自动补上
+  (`time` → `agentxx.time`)，落在保留段 `agentxx.protect.*` 里的拒绝 (插件注册返回失败、
+  配置条目跳过)。冲突判断、工具名前缀与快照里都是全名，工具名是 `<namespace>_<tool>`
 - **编程式**：运行时经 `agentxx_agent_resources` 接口表动态注册/注销 (如 `agentxx_codegraph` 按 args 动态注册索引路径)
 - 主程序对声明式+编程式资源做去重与生命周期管理 (所有权语义见 `resource_applier.h`)；失败项经 `AppendComponentNotification` 单独统计 (供客户端 Failed 组展示)
 
@@ -3268,6 +3271,7 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 - 内置广播与能力 id 写在内置端下: client 侧发布的三条值广播是
   `agentxx.client.session.id` / `agentxx.client.model.name` / `agentxx.client.ui.theme`;
   与端无关的应用能力 (`agentxx.system_usage`) 两端同一个名字, 不按侧拆分
+- MCP 命名空间同样写在内置名下: `agentxx.<名字>` (不带前缀自动补上, `agentxx.protect.*` 拒绝)
 
 ## 22. 网络能力 (`agentxx_plugin_net`)
 

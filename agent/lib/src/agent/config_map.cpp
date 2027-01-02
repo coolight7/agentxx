@@ -1,5 +1,6 @@
 #include "agentxx/agent/config_map.h"
 
+#include "agentxx/agent/config_fragments.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>
@@ -432,8 +433,17 @@ std::map<std::string, McpServerConfig>
             if (ns.empty() || !value.is_object()) {
                 continue;
             }
+            std::string nsErr;
+            const auto  nsText = normalizeMcpNamespace(ns, &nsErr);
+            if (nsText.empty()) {
+                XX_LOGW(
+                    "[Config] Warning: mcp namespace '{}' ignored: {}",
+                    std::string{ns},
+                    nsErr
+                );
+                continue;
+            }
             McpServerConfig mc;
-            const std::string nsText{ns};
             readMcpEntry(mc, value, style, nsText);
             out[nsText] = std::move(mc);
         }
@@ -447,14 +457,20 @@ std::map<std::string, McpServerConfig>
         if (!item.is_object()) {
             continue;
         }
-        const auto ns      = configString(item, config_keys::kMcpNamespace, style).value_or("");
+        const auto rawNs   = configString(item, config_keys::kMcpNamespace, style).value_or("");
         const auto url     = configString(item, config_keys::kMcpUrl, style).value_or("");
         const auto command = configString(item, config_keys::kMcpCommand, style).value_or("");
-        if (ns.empty() || (url.empty() && command.empty())) {
+        if (rawNs.empty() || (url.empty() && command.empty())) {
             XX_LOGW(
                 "[Config] Warning: mcp entry missing `namespace`, or both `url` and "
                 "`command`, skipped"
             );
+            continue;
+        }
+        std::string nsErr;
+        const auto  ns = normalizeMcpNamespace(rawNs, &nsErr);
+        if (ns.empty()) {
+            XX_LOGW("[Config] Warning: mcp namespace '{}' ignored: {}", rawNs, nsErr);
             continue;
         }
         if (!url.empty() && !command.empty()) {

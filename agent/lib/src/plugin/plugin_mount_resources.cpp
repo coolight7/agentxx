@@ -5,6 +5,7 @@
 #include "agentxx/plugin/plugin_mount.h"
 #include "agentxx/plugin/plugin_manager.h"
 
+#include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/resource_applier.h"
 #include "agentxx/util/exception.h"
@@ -195,7 +196,12 @@ int PluginMount::registerMcpServer(PluginInstance* inst, PluginxxStringView spec
             XX_LOGW("Plugin `{}` register mcp server failed: {}", inst->name, err);
             return AGENTXX_RESULT_ERROR_FAILED;
         }
-        XX_LOGI("Plugin `{}` registered mcp server `{}` ({})", inst->name, ns, url);
+        XX_LOGI(
+            "Plugin `{}` registered mcp server `{}` ({})",
+            inst->name,
+            agentxx::agent::normalizeMcpNamespace(ns),
+            url
+        );
         extensionNoteRegistration(inst);
         return AGENTXX_RESULT_OK;
     } catch (const std::exception& e) {
@@ -223,7 +229,11 @@ int PluginMount::unregisterMcpServer(PluginInstance* inst, PluginxxStringView na
     if (!ap->removeMcpServer(inst->name, nsStr)) {
         return AGENTXX_RESULT_ERROR_NOT_FOUND;
     }
-    XX_LOGI("Plugin `{}` unregistered mcp server `{}`", inst->name, nsStr);
+    XX_LOGI(
+        "Plugin `{}` unregistered mcp server `{}`",
+        inst->name,
+        agentxx::agent::normalizeMcpNamespace(nsStr)
+    );
     return AGENTXX_RESULT_OK;
 }
 

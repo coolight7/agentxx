@@ -1086,7 +1086,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
     // ---- mcp 段 ----
     out.push_back(
         {"mcp.list[].namespace",
-         "string (必填; 命名空间)",
+         "string (必填; 命名空间; 不以 agentxx. 开头时自动补上, agentxx.protect.* 拒绝)",
          "无 (缺 namespace/url 的条目被跳过)",
          "mcp:\n  list:\n    - namespace: \"tools\"\n      url: \"http://127.0.0.1:9/sse\"\n",
          kMinimalMcpYaml,
@@ -1094,7 +1094,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "http://127.0.0.1:9/sse",
          "http://127.0.0.1:9/sse",
          [](const YamlAppConfig& cfg) {
-             const auto it = cfg.mcp.list.find("tools");
+             const auto it = cfg.mcp.list.find("agentxx.tools");
              return it == cfg.mcp.list.end() ? std::string{"<missing>"} : it->second.url;
          }}
     );
@@ -1108,7 +1108,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "http://127.0.0.1:9/sse",
          "http://127.0.0.1:9/sse",
          mcpProbe(
-             "tools",
+             "agentxx.tools",
              [](const agentxx::agent::McpServerConfig& m) {
                  return m.url;
              }
@@ -1124,7 +1124,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "node",
          mcpProbe(
-             "tools",
+             "agentxx.tools",
              [](const agentxx::agent::McpServerConfig& m) {
                  return m.command;
              }
@@ -1140,7 +1140,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "server.js --port 0",
          mcpProbe(
-             "tools",
+             "agentxx.tools",
              [](const agentxx::agent::McpServerConfig& m) {
                  std::string joined;
                  for (const auto& arg : m.args) {
@@ -1164,7 +1164,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "120000",
          "5000",
          mcpProbe(
-             "tools",
+             "agentxx.tools",
              [](const agentxx::agent::McpServerConfig& m) {
                  return std::to_string(m.toolTimeout.count());
              }
@@ -1181,7 +1181,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "Authorization=Bearer token",
          mcpProbe(
-             "tools",
+             "agentxx.tools",
              [](const agentxx::agent::McpServerConfig& m) {
                  std::string text;
                  for (const auto& [key, value] : m.headers) {

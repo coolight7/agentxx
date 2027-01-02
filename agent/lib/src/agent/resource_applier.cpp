@@ -2,6 +2,7 @@
 /// 见 resource_applier.h (单一具体实现, 无接口/实现分层)
 #include "agentxx/agent/resource_applier.h"
 
+#include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/middlewares/memory_file.h"
 #include "agentxx/middlewares/skill.h"
@@ -286,12 +287,21 @@ bool AgentResourceApplier::addMcpServer(
     const McpServerConfig& cfg,
     std::string&           errOut
 ) {
-    if (nameSpace.empty()) {
-        errOut = "empty mcp namespace";
+    // 命名空间统一用 `agentxx.<名字>`; 冲突与归属判断、工具名前缀、快照都用全名
+    std::string nsErr;
+    const auto  ns = normalizeMcpNamespace(nameSpace, &nsErr);
+    if (ns.empty()) {
+        errOut = nsErr;
+        XX_LOGW(
+            "[Resources] Plugin `{}` mcp `{}` skipped: {}",
+            owner,
+            std::string{nameSpace},
+            errOut
+        );
         return false;
     }
     if (cfg.url.empty()) {
-        errOut = fmt::format("mcp `{}`: empty url", nameSpace);
+        errOut = fmt::format("mcp `{}`: empty url", ns);
         return false;
     }
     auto ctx = agentContext_.lock();
@@ -299,7 +309,6 @@ bool AgentResourceApplier::addMcpServer(
         errOut = "agent context released";
         return false;
     }
-    const std::string ns{nameSpace};
 
     // 主配置 yaml 优先
     if (ctx->agentConfig && ctx->agentConfig->mcpServerUrls.contains(ns)) {
@@ -361,7 +370,17 @@ bool AgentResourceApplier::addMcpServer(
 }
 
 bool AgentResourceApplier::removeMcpServer(const std::string& owner, std::string_view nameSpace) {
-    const std::string ns{nameSpace};
+    std::string nsErr;
+    const auto  ns = normalizeMcpNamespace(nameSpace, &nsErr);
+    if (ns.empty()) {
+        XX_LOGW(
+            "[Resources] Plugin `{}` remove mcp `{}` failed ({})",
+            owner,
+            std::string{nameSpace},
+            nsErr
+        );
+        return false;
+    }
     // 所有权校验: live 条目存在且归属不匹配 → 拒绝
     if (auto* entry = findMcp(ns); entry && entry->owner != owner) {
         XX_LOGW(

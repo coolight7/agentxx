@@ -327,6 +327,7 @@ subagent:
 
 # MCP 服务器列表 (mcp.list; 支持 overwrite 策略: mode: merge/replace, remove 按 namespace 剔除)
 # - namespace: 该 MCP 的命名空间，应当唯一；会作为其所有 tool 的名称前缀 (格式 "namespace_toolName")
+#              统一写成 agentxx.<名字>：不带前缀时自动补上，agentxx.protect.* 拒绝
 #              命名空间重复时会警告，且后出现的 url 覆盖先前的
 # - url:       MCP 服务器地址
 mcp:
