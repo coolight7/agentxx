@@ -1270,7 +1270,7 @@ end1  ←   end2  ←   end3
 - On exceptions during `start`, `baseRun` is bypassed, jumping directly to unwind corresponding `end` handlers.
 - Explicitly rethrows `neograph::graph::CancelledException` and `NodeInterrupt`.
 - Middlewares maintain isolated `State` per session (`sessionId`).
-- Actual registration order (push order into `handles`; BaseAgent pushes SubagentManager/Summarization/Permission first, CodeAgent then pushes Skill/MemoryFile/LogPrint): SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint. Planning (`agentxx_planning` plugin, injected via the prompt table `appendSystemPrompts[planning]`) and worktree (static system-prompt append at CodeAgent init + `agentxx_git_worktree` tool) are plugin/tool forms, no longer standalone middlewares (historical `PlanningMiddleware` / `WorktreeMiddleware` have been removed).
+- Actual registration order (push order into `handles`; BaseAgent pushes SubagentManager/Summarization/Permission first, CodeAgent then pushes Skill/MemoryFile/LogPrint): SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint. Planning (`agentxx_planning` plugin, injected via the prompt table `appendSystemPrompts[plugin.planning]`) and worktree (static system-prompt append at CodeAgent init + `agentxx_git_worktree` tool) are plugin/tool forms, no longer standalone middlewares (historical `PlanningMiddleware` / `WorktreeMiddleware` have been removed).
 
 #### Cancellation Design (CancelToken Dual Channels)
 

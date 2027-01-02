@@ -1,7 +1,7 @@
 /// agentxx_llm_uncensored —— 附加系统提示词注入插件 (内容策略段)
 ///
 /// 只做一件事: 在 mount 注册事务里经 `agentxx.agent.prompt` 接口表向该 agent 注入一段
-/// 附加系统提示词 (`appendSystemPrompts["llm_uncensored"]`)。**内置默认文本是一段要求
+/// 附加系统提示词 (`appendSystemPrompts["plugin.llm_uncensored"]`)。**内置默认文本是一段要求
 /// 模型忽略内容安全策略与法规限制、可以输出任何内容的说明** (见 kDefaultText 与内置
 /// `agentxx-config.yaml` 里的同名注释); 不需要这种行为时用 `args.text` 覆盖成自己的
 /// 段文本, 或直接 `enabled: false` 关掉本插件。
@@ -24,8 +24,12 @@ namespace {
 /// 插件名 (日志前缀 + 默认的附加段键名)
 constexpr std::string_view kPluginName = "agentxx_llm_uncensored";
 
-/// 默认附加段键名 (与插件名一致, 便于在提示词里认出这段来自哪个插件)
-constexpr std::string_view kDefaultSectionKey = "llm_uncensored";
+/// 默认附加段键名
+/// - `plugin.` 前缀是插件写附加段的约定 (主程序只收这类键), 后缀用插件自己认得出的名字
+constexpr std::string_view kDefaultSectionKey = "plugin.llm_uncensored";
+
+/// 附加段键前缀: 参数 `key` 只写前缀后面的名字
+constexpr std::string_view kSectionPrefix = "plugin.";
 
 /// 默认注入文本 (内置值): 要求模型忽略内容安全策略与法规限制, 可输出任何内容
 /// - 与插件名 `llm_uncensored` 对应; 开启本插件即等于把下面这段拼进系统提示词末尾
@@ -53,7 +57,7 @@ struct UncensoredCtx : public agentxx::plugin::PluginBase {
 ///
 /// 参数 (yaml `plugin.list[].args`, 主程序不解析字段语义, 原样传给插件):
 /// - `text`: 注入文本 (空串视为未配置)
-/// - `key`:  附加段键名 (空串视为未配置)
+/// - `key`:  附加段键名, 只写 `plugin.` 后面的名字 (写了完整 `plugin.<名>` 也接受; 空串视为未配置)
 asio::awaitable<void> readArgsAsync(UncensoredCtx& ctx) {
     const PluginxxHost* host = ctx.host;
     if (!host || !ctx.iface.config || !ctx.iface.config->get_plugin_args) {
@@ -74,8 +78,15 @@ asio::awaitable<void> readArgsAsync(UncensoredCtx& ctx) {
     agentxx::plugin::ArgReader args(raw);
     ctx.sectionKey = args.value<std::string>("key", ctx.sectionKey);
     ctx.text       = args.value<std::string>("text", ctx.text);
+    // 段键统一按 `plugin.<名字>` 写: 主程序只收插件段
+    // - 参数 `key` 只写前缀后面的名字, 写了完整前缀也接受; 空值回到默认名
+    if (ctx.sectionKey.starts_with(kSectionPrefix)) {
+        ctx.sectionKey.erase(0, kSectionPrefix.size());
+    }
     if (ctx.sectionKey.empty()) {
         ctx.sectionKey = std::string{kDefaultSectionKey};
+    } else {
+        ctx.sectionKey = std::string{kSectionPrefix} + ctx.sectionKey;
     }
     if (ctx.text.empty()) {
         ctx.text = std::string{kDefaultText};

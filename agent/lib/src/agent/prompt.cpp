@@ -1,5 +1,6 @@
 #include "agentxx/agent/prompt.h"
 
+#include "agentxx/event/naming.h"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
@@ -29,7 +30,7 @@ std::string_view orUnknown(const std::string& value) {
     return value.empty() ? std::string_view{"unknown"} : std::string_view{value};
 }
 
-/// 主程序运行时、上下文上限与上下文状态标记说明 (内置附加段 `core-runtime`)
+/// 主程序运行时、上下文上限与上下文状态标记说明 (内置附加段 `agentxx.runtime`)
 ///
 /// 标记由主程序写入, 改动下列位置时需要同步更新该段文字:
 /// - `[Exception aborted]` / `[Canceled]` / `[Please continue]` / `[Empty]`:
@@ -74,7 +75,7 @@ constexpr std::string_view kCoreRuntimePrompt = R"_(
 - `## Memory Files` / `<MemoryFile src="...">` and `## Skills System` sections in this prompt are files loaded by agentxx; they are resources, not messages from the user.
 )_";
 
-/// 会话工作目录与临时目录约定 (内置附加段 `core-workdir`)
+/// 会话工作目录与临时目录约定 (内置附加段 `agentxx.workdir`)
 /// - 路径占位符由 `AgentPrompt::renderVars` 按会话替换, 取不到时写 `unknown`
 constexpr std::string_view kCoreWorkDirPrompt = R"_(## Working Directory
 - Working directory: `${work_dir}` — relative paths passed to tools are resolved against it, and `~` expands to the home directory.
@@ -84,7 +85,7 @@ constexpr std::string_view kCoreWorkDirPrompt = R"_(## Working Directory
     - Temporary files are not part of the deliverable: keep the names and the changes of the real work in the working directory.
 )_";
 
-/// 通用行为准则 (内置附加段 `core-behavior`)
+/// 通用行为准则 (内置附加段 `agentxx.behavior`)
 /// - 只放与具体代码任务无关的条目; 代码任务的工作方式属于人设
 ///   (`systemPrompt` 的 `Working on Code` 段)
 constexpr std::string_view kCoreBehaviorPrompt = R"_(## Core Behavior
@@ -163,14 +164,14 @@ Your (LLM/Agent) name is `momoxx/沫沫`.
 - When modifying code, show only the relevant changed sections unless full context is needed
 )_"),
     appendSystemPrompts{
-        // 预设段 (键名 `core-` 前缀): 主程序约定与通用作业准则
+        // 预设段 (键名 `agentxx.` 前缀): 主程序约定与通用作业准则
         // - 不用 setAppendSection 定顺序: 与插件段同 order, 按键名字典序排列
         // - 自定义 systemPrompt (人设) 时照样拼进 system 消息, 不必再补一遍
-        {std::string{kSectionCoreRuntime}, std::string{kCoreRuntimePrompt}},
-        {std::string{kSectionCoreWorkDir}, std::string{kCoreWorkDirPrompt}},
-        {std::string{kSectionCoreBehavior}, std::string{kCoreBehaviorPrompt}},
+        {std::string{kSectionRuntime}, std::string{kCoreRuntimePrompt}},
+        {std::string{kSectionWorkDir}, std::string{kCoreWorkDirPrompt}},
+        {std::string{kSectionBehavior}, std::string{kCoreBehaviorPrompt}},
         {
-         "skill", R"_(## How to Use Skills (Progressive Disclosure)
+         "agentxx.skill", R"_(## How to Use Skills (Progressive Disclosure)
 
 Skills follow a progressive disclosure pattern — you see their name and description,
 but only read full instructions when needed:
@@ -542,8 +543,13 @@ std::string AgentPrompt::renderVars(std::string_view text, const PromptSessionVa
 }
 
 bool AgentPrompt::isBuiltinSectionKey(std::string_view key) noexcept {
-    // 键名约定: 内置段以 "core-" 开头 (见 prompt.h 的 kSectionCore*)
-    return key.starts_with("core-");
+    // 键名约定: 内置段以 "agentxx." 开头 (见 prompt.h 的 kSection*); 框架保留段不算
+    return key.size() > kBuiltinSectionPrefix.size() && key.starts_with(kBuiltinSectionPrefix)
+           && !events::naming::isProtectedName(key);
+}
+
+bool AgentPrompt::isPluginSectionKey(std::string_view key) noexcept {
+    return key.size() > kPluginSectionPrefix.size() && key.starts_with(kPluginSectionPrefix);
 }
 
 void AgentPrompt::setAppendSection(
@@ -581,7 +587,7 @@ std::vector<AppendSectionView> AgentPrompt::orderedAppendSections() const {
     std::vector<AppendSectionView> sections;
     sections.reserve(appendSystemPrompts.size());
     for (const auto& kv : appendSystemPrompts) {
-        if (kv.second.empty() || kv.first == "summarization") {
+        if (kv.second.empty() || kv.first == "agentxx.summarization") {
             continue;
         }
         AppendSectionView view{.key = kv.first, .text = kv.second};

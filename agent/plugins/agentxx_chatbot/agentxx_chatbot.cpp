@@ -916,7 +916,7 @@ std::string defaultPersonaPrompt(
 /// 为什么不写死进 [defaultPersonaPrompt]: 用户换了自己的 `systemPrompt` 后仍然需要知道
 /// 「这轮不发言」怎么写 —— 兜底发送(见 `behavior.fallbackReply`)会把没调用工具的正文
 /// 发出去, 没有这个标记模型只能写「（保持安静）」, 那句话就会被当成回复发到群里。
-/// 用户想改文案时, 在 `prompt.append` 里用同名键 `chatbot-silence` 覆盖即可。
+/// 用户想改文案时, 在 `prompt.append` 里用同名键 `plugin.chatbot_silence` 覆盖即可。
 constexpr std::string_view kSilencePromptSection
     = "你发言只有 chatbot_send_message 一个出口。这轮你决定不发言时, 不要调用它, "
       "并且让正文只有一个 [静默] 标记 (不要写「保持安静」「收到, 不回复」这类说明, "
@@ -927,7 +927,7 @@ constexpr std::string_view kSilencePromptSection
 /// 为什么要有这一段: 每轮输入是拼好的文本, 模型只能从行内标记判断“这条是不是在叫我”。
 /// 标记没解释时, 群里的「@某某」容易被当成叫自己 —— 表现为“@ 别人也抢着回”。
 /// 所以把标记的含义写进系统提示词 (每轮都靠模型自己推是不稳的)。
-/// 用户想改文案时, 在 `prompt.append` 里用同名键 `chatbot-input-guide` 覆盖即可。
+/// 用户想改文案时, 在 `prompt.append` 里用同名键 `plugin.chatbot_input_guide` 覆盖即可。
 constexpr std::string_view kInputGuideSection
     = "每轮输入是一段聊天记录, 每条一行, 格式:\n"
       "[#n] 发送者(角色) 被@的人: [时间] 正文\n"
@@ -961,9 +961,9 @@ Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallba
         Json append = Json::object();
         // 先放插件自己的约定, 再放用户段: 同名键被用户覆盖
         // (输入格式说明与兜底策略无关, 任何配置下都要给: 模型靠它判断“是不是叫我”)
-        append["chatbot-input-guide"] = kInputGuideSection;
+        append["plugin.chatbot_input_guide"] = kInputGuideSection;
         if (fallbackReply != "never") {
-            append["chatbot-silence"] = kSilencePromptSection;
+            append["plugin.chatbot_silence"] = kSilencePromptSection;
         }
         for (const auto& [key, value] : persona.prompt.append) {
             append[key] = value;

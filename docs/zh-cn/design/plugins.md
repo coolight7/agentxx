@@ -1854,7 +1854,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   被 @ 或 `always` 会话、`always` = 都发、`never` = 正文一律不发）。这个兜底出口让正文也变成发送途径，
   所以插件另给了「这轮不发言」的约定：**正文只写 `[静默]` 这一个标记**（`isSilenceReply`
   还认一句不超过 100 字的括号备注，如 `（这条不回复）`，因为模型想沉默时最常这么写），命中后
-  兜底发送与工具调用都不发生；这句话由插件作为提示词段 `chatbot-silence` 自动追加进人设根
+  兜底发送与工具调用都不发生；这句话由插件作为提示词段 `plugin.chatbot_silence` 自动追加进人设根
   （用户在同名键写入内容即覆盖；`fallbackReply: never` 时不追加）；
 - **撤回也走工具**：`chatbot_recall_message` 按"倒数第几条"（`target: "-2"`）、
   `skip` + `count` 或 `messageId` 撤回自己刚发的消息，插件自己记着最近 8 条发出去的平台
@@ -2950,8 +2950,8 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `agentName` | `"{name}-{插件名}"` | 展示名 |
-| `prompt.systemPrompt` | 不继承 (用内置人设) | 插件应显式给; 主程序约定与通用准则在内置附加段 (`core-runtime` / `core-workdir` / `core-behavior`), 不随 `systemPrompt` 一起被替换 |
-| `prompt.append` / `prompt.toolPrompt` | 空 | 按 key 写附加段 / 覆盖工具描述 (同名可用 `core-*` 键覆盖内置段) |
+| `prompt.systemPrompt` | 不继承 (用内置人设) | 插件应显式给; 主程序约定与通用准则在内置附加段 (`agentxx.runtime` / `agentxx.workdir` / `agentxx.behavior`), 不随 `systemPrompt` 一起被替换 |
+| `prompt.append` / `prompt.toolPrompt` | 空 | 按 key 写附加段 / 覆盖工具描述 (`append` 的键必须以 `plugin.` 开头, 内置段 `agentxx.*` 不能由插件覆盖; 键不合格时根创建失败并报原因) |
 | `toolWhitelist` | 不继承 | 工具白名单只影响这个根; 非空即过滤 |
 | `model` | 继承 | 取值必须是可用模型列表里的键 |
 | `language` / `workDir` / 权限路径 | 继承 (`inherit.*` 可关) | |

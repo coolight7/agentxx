@@ -330,7 +330,7 @@ asio::awaitable<std::optional<std::string>> SkillMiddlewareHandle::buildSectionA
         co_return cachedListText_;
     }
     // 生成 skill 系统提示词 — 仅动态技能清单, 静态使用说明已移至
-    // `appendSystemPrompts["skill"]` 通用扩展点, 模型侧经 `systemPrompt +
+    // `appendSystemPrompts["agentxx.skill"]` 通用扩展点, 模型侧经 `systemPrompt +
     // appendSystemPrompts` 统一拼接
     cachedListText_ = fmt::format(
         R"_(## Skills System

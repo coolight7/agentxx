@@ -56,7 +56,7 @@ asio::awaitable<void> CodeAgent::initMiddleware() {
         // 进入/退出 worktree 不再修改 system prompt
         // - 初始化期静态注入，避免进入/退出 worktree 时 system prompt 变化
         if (config->enableWorktree) {
-            config->prompt.appendSystemPrompts["git-worktree"] = config->prompt.kGitWorktreePrompt;
+            config->prompt.appendSystemPrompts["agentxx.git_worktree"] = config->prompt.kGitWorktreePrompt;
         }
     }
     // 添加 Skill Middleware 并记录启动信息

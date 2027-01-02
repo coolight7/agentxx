@@ -1835,7 +1835,7 @@ end1  ←   end2  ←   end3
 - 实际注册栈 (按 `handles` 压入顺序; BaseAgent 先压 SubagentManager/Summarization/Permission,
   CodeAgent 再压 Skill/MemoryFile/LogPrint): SubagentManager → Summarization → Permission
   → Skill → MemoryFile → LogPrint。planning (`agentxx_planning` 插件, 经 prompt 接口表
-  注入 `appendSystemPrompts[planning]`) 与 worktree (CodeAgent 初始化期静态追加 system
+  注入 `appendSystemPrompts[plugin.planning]`) 与 worktree (CodeAgent 初始化期静态追加 system
   prompt + `agentxx_git_worktree` 工具) 均为插件/工具形态, 不再是独立中间件
   (历史 `PlanningMiddleware` / `WorktreeMiddleware` 已移除)
 
@@ -3192,14 +3192,16 @@ worktree 绑定是运行期经 `agentxx_git_worktree` 工具切换的临时状�
 - 提示词文本统一放在 `agent/lib/src/agent/prompt.cpp` (构造函数里初始化):
   `prompt.h` 只声明成员与取值方式, 改提示词文本不会牵连所有包含该头文件的编译单元
   - **归属**: `systemPrompt` 只放人设 (身份 / 代码任务的工作方式 `Working on Code` / `Response Style`);
-    主程序约定与通用准则直接放在附加段表里 —— `core-runtime` (`Agent Runtime` + `Context Markers`)、
-    `core-workdir` (会话工作目录 / 临时目录)、`core-behavior` (通用作业准则);
+    主程序约定与通用准则直接放在附加段表里 —— `agentxx.runtime` (`Agent Runtime` + `Context Markers`)、
+    `agentxx.workdir` (会话工作目录 / 临时目录)、`agentxx.behavior` (通用作业准则);
     它们不单独设 order, 与插件段一起按键名排序
+  - 附加段键按前缀分归属: 内置段 `agentxx.` 开头, 插件写的段 `plugin.` 开头
+    (插件写入入口只收 `plugin.` 开头的键, `agentxx.*` 与 `agentxx.protect.*` 拒绝)
   - 自定义人设 (FFI 的 `system` 键 / 插件 `prompt.systemPrompt` / `makeSubAgentConfig`)
-    只替换 `systemPrompt`, 内置段照样拼进 system 消息; 内置段可按同名键覆盖,
+    只替换 `systemPrompt`, 内置段照样拼进 system 消息; 主程序与配置可按同名键覆盖,
     JSON 给 `null` 则删除 (允许的定制)
   - 内置段不被训练改写: 字符级变异与 LLM 补丁都按
-    `AgentPrompt::isBuiltinSectionKey` (键名 `core-` 前缀) 跳过
+    `AgentPrompt::isBuiltinSectionKey` (键名 `agentxx.` 前缀) 跳过
   - 表中**只放内置工具** (share_store / subagent / git_worktree); 插件工具的提示词写在插件自身字面量里
     (少数插件经 `agentxx_agent_prompt` 接口表注入, 如 execute_command / codegraph / planning),
     表里仍保留“同名条目存在时覆盖插件提示词” (定制/本地化时可用)

@@ -1891,37 +1891,58 @@ TestResult testPluginRuntime() {
         auto&             prompt  = ctx->agentConfig->prompt;
         const std::string baseSys = prompt.systemPrompt;
 
-        // 1) 两个 owner 依次写同一个 append 键：后者生效
+        // 1) 两个 owner 依次写同一个 append 键: 后者生效
         XX_TEST_EXPECT_EQ(
-            f.mount->setPromptJson(f.provider.get(), R"({"appendSystemPrompts":{"demo":"A"}})"),
+            f.mount->setPromptJson(f.provider.get(), R"({"appendSystemPrompts":{"plugin.demo":"A"}})"),
             0
         );
-        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["demo"], std::string{"A"});
+        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["plugin.demo"], std::string{"A"});
         XX_TEST_EXPECT_EQ(
-            f.mount->setPromptJson(f.caller.get(), R"({"appendSystemPrompts":{"demo":"B"}})"),
+            f.mount->setPromptJson(f.caller.get(), R"({"appendSystemPrompts":{"plugin.demo":"B"}})"),
             0
         );
-        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["demo"], std::string{"B"});
+        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["plugin.demo"], std::string{"B"});
 
         // 2) 先卸载写 "A" 的 owner：只剩 caller 的贡献
         f.mount->removePromptContributions(f.provider->name);
-        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["demo"], std::string{"B"});
+        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["plugin.demo"], std::string{"B"});
 
         // 3) 再卸载 caller：回到基础值（原本不存在 -> 键删除），不写回已离开的 "A"
         f.mount->removePromptContributions(f.caller->name);
         XX_TEST_EXPECT_TRUE(
-            prompt.appendSystemPrompts.find("demo") == prompt.appendSystemPrompts.end()
+            prompt.appendSystemPrompts.find("plugin.demo") == prompt.appendSystemPrompts.end()
         );
 
         // 4) 外部（用户）修改后卸载：保留用户值
         XX_TEST_EXPECT_EQ(
-            f.mount->setPromptJson(f.provider.get(), R"({"appendSystemPrompts":{"u":"plugin"}})"),
+            f.mount->setPromptJson(f.provider.get(), R"({"appendSystemPrompts":{"plugin.u":"plugin"}})"),
             0
         );
-        prompt.appendSystemPrompts["u"] = "user";
+        prompt.appendSystemPrompts["plugin.u"] = "user";
         f.mount->removePromptContributions(f.provider->name);
-        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["u"], std::string{"user"});
-        prompt.appendSystemPrompts.erase("u");
+        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["plugin.u"], std::string{"user"});
+        prompt.appendSystemPrompts.erase("plugin.u");
+
+        // 4b) 附加段键必须是 plugin. 开头: 内置段与其他前缀直接拒绝, 不记贡献
+        const std::string builtinBefore = prompt.appendSystemPrompts["agentxx.runtime"];
+        XX_TEST_EXPECT_EQ(
+            f.mount->setPromptJson(
+                f.provider.get(),
+                R"({"appendSystemPrompts":{"agentxx.runtime":"plugin text"}})"
+            ),
+            AGENTXX_RESULT_ERROR_ARG
+        );
+        XX_TEST_EXPECT_EQ(prompt.appendSystemPrompts["agentxx.runtime"], builtinBefore);
+        XX_TEST_EXPECT_EQ(
+            f.mount->setPromptJson(
+                f.provider.get(),
+                R"({"appendSystemPrompts":{"planning":"x"}})"
+            ),
+            AGENTXX_RESULT_ERROR_ARG
+        );
+        XX_TEST_EXPECT_TRUE(
+            prompt.appendSystemPrompts.find("planning") == prompt.appendSystemPrompts.end()
+        );
 
         // 5) systemPrompt 卸载回到基础值
         XX_TEST_EXPECT_EQ(

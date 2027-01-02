@@ -1751,7 +1751,7 @@ asio::awaitable<void> test_agent_build_system_prompt_and_wire_get_context() {
     cfg->model.baseUrl                          = "http://127.0.0.1:1234";
     cfg->model.modelName                        = "test-sim";
     cfg->prompt.systemPrompt                    = "You are a helpful coding assistant.";
-    cfg->prompt.appendSystemPrompts["planning"] = "## Planning Guide";
+    cfg->prompt.appendSystemPrompts["plugin.planning"] = "## Planning Guide";
 
     auto agent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
     co_await agent->init();
@@ -1903,7 +1903,7 @@ asio::awaitable<void> test_agent_system_prompt_session_dirs() {
 // ---------------------------------------------------------------------------
 // 系统提示词的归属拆分:
 //  1) `systemPrompt` 只放人设 (身份 / 代码任务工作方式 / 回答风格), 不放主程序约定
-//  2) 主程序约定与通用准则在附加段内置段里 (core-runtime / core-workdir / core-behavior)
+//  2) 主程序约定与通用准则在附加段内置段里 (agentxx.runtime / agentxx.workdir / agentxx.behavior)
 //  3) 自定义 systemPrompt 后生成结果仍包含这些内置段, 占位符照常替换
 //  4) 内置段与插件段同为 order 0, 按键名字典序排列
 // ---------------------------------------------------------------------------
@@ -1915,9 +1915,9 @@ asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
     cfg->model.modelName = "test-sim";
 
     // 1) 出厂状态: 三个内置段都在
-    for (const auto key : {AgentPrompt::kSectionCoreRuntime,
-                           AgentPrompt::kSectionCoreWorkDir,
-                           AgentPrompt::kSectionCoreBehavior}) {
+    for (const auto key : {AgentPrompt::kSectionRuntime,
+                           AgentPrompt::kSectionWorkDir,
+                           AgentPrompt::kSectionBehavior}) {
         XX_TEST_EXPECT_TRUE(cfg->prompt.appendSystemPrompts.count(key) == 1);
         XX_TEST_EXPECT_TRUE(AgentPrompt::isBuiltinSectionKey(key));
         auto it = cfg->prompt.appendSystemPrompts.find(key);
@@ -1926,7 +1926,12 @@ asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
             XX_TEST_EXPECT_FALSE(it->second.empty());
         }
     }
+    // 键前缀区分归属: 内置段 agentxx.*, 插件段 plugin.*
+    XX_TEST_EXPECT_FALSE(AgentPrompt::isBuiltinSectionKey("plugin.planning"));
     XX_TEST_EXPECT_FALSE(AgentPrompt::isBuiltinSectionKey("planning"));
+    XX_TEST_EXPECT_TRUE(AgentPrompt::isPluginSectionKey("plugin.planning"));
+    XX_TEST_EXPECT_FALSE(AgentPrompt::isPluginSectionKey("agentxx.runtime"));
+    XX_TEST_EXPECT_FALSE(AgentPrompt::isPluginSectionKey("planning"));
 
     // 2) 人设里不再有主程序约定; 代码任务的工作方式与回答风格留着
     XX_TEST_EXPECT_TRUE(cfg->prompt.systemPrompt.find("## Context Markers") == std::string::npos);
@@ -1958,12 +1963,14 @@ asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
     XX_TEST_EXPECT_TRUE(combined.find("${") == std::string::npos);
 
     // 4) 顺序: 内置段不单独设 order, 与插件段 (order 0) 一起按键名排序
-    cfg->prompt.setAppendSection("planning", "## Planning Guide", 0, "plugin:planning");
+    cfg->prompt.setAppendSection("plugin.planning", "## Planning Guide", 0, "plugin:planning");
     std::string orderKeys;
     for (const auto& section : cfg->prompt.orderedAppendSections()) {
         orderKeys += std::string{section.key} + ",";
     }
-    XX_TEST_EXPECT_TRUE(orderKeys.starts_with("core-behavior,core-runtime,core-workdir,"));
+    XX_TEST_EXPECT_TRUE(
+        orderKeys.starts_with("agentxx.behavior,agentxx.runtime,agentxx.skill,agentxx.workdir,plugin.planning,")
+    );
 
     co_return;
 }

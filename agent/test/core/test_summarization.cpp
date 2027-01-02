@@ -148,7 +148,7 @@ struct SummarizationTestEnv {
 
         // 默认模型名 = 首个注册的 "fallback"
         ctx->agentConfig->model.modelName = "fallback";
-        // 测试环境清空出厂附加段 (planning/skill/codegraph 与内置的 core-* 约定段),
+        // 测试环境清空出厂附加段 (planning/skill/codegraph 与内置的 agentxx.* 约定段),
         // 只留 summarization 模板; 否则 system 消息会被通用拼接拉长,
         // 导致断言 `content=="sys"` 失败
         ctx->agentConfig->prompt.appendSystemPrompts.clear();
@@ -638,7 +638,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         }
 
         // --- F. 压缩提示词生效: 默认取 prompt.summarizePrompt (独立字段),
-        //        summarizePrompt 为空时回退 appendSystemPrompts["summarization"] ---
+        //        summarizePrompt 为空时回退 appendSystemPrompts["agentxx.summarization"] ---
         {
             auto env               = std::make_shared<SummarizationTestEnv>();
             env->subagent->summary = "S";
@@ -666,12 +666,12 @@ asio::awaitable<TestResult> run_summarization_tests() {
             );
         }
 
-        // --- F2. summarizePrompt 为空 → 回退 appendSystemPrompts["summarization"] ---
+        // --- F2. summarizePrompt 为空 → 回退 appendSystemPrompts["agentxx.summarization"] ---
         {
             auto env               = std::make_shared<SummarizationTestEnv>();
             env->subagent->summary = "S";
             env->ctx->agentConfig->prompt.summarizePrompt.clear();
-            env->ctx->agentConfig->prompt.appendSystemPrompts["summarization"]
+            env->ctx->agentConfig->prompt.appendSystemPrompts["agentxx.summarization"]
                 = "FALLBACK SUMMARIZE PROMPT {omitted_note}fallback body";
             std::vector<neograph::ChatMessage> msgs{makeMsg("user", "u1")};
             auto r = co_await env->handle->doSummarizeWithLLM(env->sessionId, msgs);
@@ -706,7 +706,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         {
             auto env = std::make_shared<SummarizationTestEnv>();
             env->ctx->agentConfig->prompt.summarizePrompt.clear();
-            env->ctx->agentConfig->prompt.appendSystemPrompts["summarization"] = "";
+            env->ctx->agentConfig->prompt.appendSystemPrompts["agentxx.summarization"] = "";
             std::vector<neograph::ChatMessage> msgs{makeMsg("user", "u1")};
             auto r = co_await env->handle->doSummarizeWithLLM(env->sessionId, msgs);
             XX_TEST_EXPECT_EQ(r, std::string{""});

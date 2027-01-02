@@ -142,8 +142,9 @@ void testNormalizePromptPatch() {
         R"({
             "systemPrompt": "",
             "appendSystemPrompts": {
-                "planning": "plan v2",
-                "skill": ""
+                "plugin.planning": "plan v2",
+                "agentxx.skill": "builtin segment",
+                "plugin.empty": ""
             },
             "analysis": "some analysis",
             "strategy": "reorganize",
@@ -159,7 +160,10 @@ void testNormalizePromptPatch() {
     // 空串字段被剔除 ("保持不变"约定), 非空字段保留
     XX_TEST_EXPECT_FALSE(patch.contains("systemPrompt"));
     XX_TEST_EXPECT_TRUE(patch.contains("appendSystemPrompts"));
-    XX_TEST_EXPECT_EQ(patch["appendSystemPrompts"].value("planning", ""), std::string("plan v2"));
+    XX_TEST_EXPECT_EQ(patch["appendSystemPrompts"].value("plugin.planning", ""), std::string("plan v2"));
+    // 内置段由主程序写, 补丁不覆盖; 空串视为保持不变
+    XX_TEST_EXPECT_FALSE(patch["appendSystemPrompts"].contains("agentxx.skill"));
+    XX_TEST_EXPECT_FALSE(patch["appendSystemPrompts"].contains("plugin.empty"));
     // 非 prompt 字段被剔除
     XX_TEST_EXPECT_FALSE(patch.contains("analysis"));
     XX_TEST_EXPECT_FALSE(patch.contains("strategy"));
@@ -175,7 +179,7 @@ void testNormalizePromptPatch() {
 
     // 全部为空串时 patch 为空对象 (表示无修改)
     auto allEmpty = normalizePromptPatch(
-        utilxx_base::Json::parse(R"({"systemPrompt": "", "appendSystemPrompts": {"skill": ""}})")
+        utilxx_base::Json::parse(R"({"systemPrompt": "", "appendSystemPrompts": {"plugin.planning": ""}})")
     );
     XX_TEST_EXPECT_TRUE(allEmpty.is_object());
     XX_TEST_EXPECT_TRUE(allEmpty.empty());

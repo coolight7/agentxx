@@ -73,9 +73,9 @@ public:
     std::string systemPrompt;
 
     /// 附加系统提示词表 (通用扩展点)
-    /// - 键为插件或功能标识 (如 "planning"、"skill"、"codegraph")，值为主 prompt 之外的补充段
-    /// - 出厂内置段 (键名 `core-` 前缀, 见 [isBuiltinSectionKey]):
-    ///   `core-runtime` / `core-workdir` / `core-behavior` —— 主程序约定与通用准则,
+    /// - 键以 `agentxx.` 开头的是内置段, 插件写的键以 `plugin.` 开头
+    /// - 出厂内置段 (见 [isBuiltinSectionKey]):
+    ///   `agentxx.runtime` / `agentxx.workdir` / `agentxx.behavior` —— 主程序约定与通用准则,
     ///   自定义 `systemPrompt` 时照样拼接 (未设 order: 与插件段一起按键名排序)
     /// - 插件通过 prompt iface 的 `appendSystemPrompts` 对象以键值形式注入/更新，卸载时按备份恢复
     /// - 最终 system 消息由 `systemPrompt` + 按键字典序拼接的附加段 + `appendSystemMessage`
@@ -89,19 +89,27 @@ public:
     /// 附加段元数据表 (键与 [appendSystemPrompts] 一致)
     std::map<std::string, PromptSectionMeta, std::less<>> appendSystemPromptMeta;
 
-    /// 内置附加段的键
-    /// - 键名以 `core-` 开头是内置段的保留前缀 (见 [isBuiltinSectionKey])
-    /// - 出厂时就写在 [appendSystemPrompts] 里, 不单独设 order/source
-    /// - `core-runtime`: 主程序运行时、上下文上限与上下文状态标记说明 (`Agent Runtime` +
-    ///   `Context Markers`)
-    /// - `core-workdir`: 会话工作目录与临时目录约定 (含路径占位符)
-    /// - `core-behavior`: 通用作业准则 (与具体代码任务无关的条目)
-    inline static constexpr std::string_view kSectionCoreRuntime  = "core-runtime";
-    inline static constexpr std::string_view kSectionCoreWorkDir  = "core-workdir";
-    inline static constexpr std::string_view kSectionCoreBehavior = "core-behavior";
+    /// 附加段键的命名约定
+    /// - 内置段 (主程序写): 以 `agentxx.` 开头
+    /// - 插件段 (插件经 prompt 接口表或插件根配置写): 以 `plugin.` 开头
+    /// - `agentxx.protect.*` 是框架保留段, 两种都不是
+    inline static constexpr std::string_view kBuiltinSectionPrefix = "agentxx.";
+    inline static constexpr std::string_view kPluginSectionPrefix  = "plugin.";
 
-    /// 该附加段键是否为内置段 (键名以 `core-` 开头)
-    /// - 只判断键名约定: 配置与插件仍可覆盖或删除内置段 (允许的定制)
+    /// 内置附加段的键
+    /// - 键名以 `agentxx.` 开头是内置段的保留前缀 (见 [isBuiltinSectionKey])
+    /// - 出厂时就写在 [appendSystemPrompts] 里, 不单独设 order/source
+    /// - `agentxx.runtime`: 主程序运行时、上下文上限与上下文状态标记说明 (`Agent Runtime` +
+    ///   `Context Markers`)
+    /// - `agentxx.workdir`: 会话工作目录与临时目录约定 (含路径占位符)
+    /// - `agentxx.behavior`: 通用作业准则 (与具体代码任务无关的条目)
+    inline static constexpr std::string_view kSectionRuntime  = "agentxx.runtime";
+    inline static constexpr std::string_view kSectionWorkDir  = "agentxx.workdir";
+    inline static constexpr std::string_view kSectionBehavior = "agentxx.behavior";
+
+    /// 该附加段键是否为内置段 (键名以 `agentxx.` 开头, 且不在 `agentxx.protect.*` 保留段)
+    /// - 只判断键名约定, 不限制谁能写: 配置与训练补丁走自己的入口
+    /// - 插件不能写内置段, 键不是 `plugin.` 开头时插件写入入口会拒绝
     /// - 训练补丁与字符级变异按它跳过内置段: 约定文本被改写就没有意义了
     ///
     /// - `args`:
@@ -109,6 +117,15 @@ public:
     ///
     /// - `return` true = 内置段保留键
     static bool isBuiltinSectionKey(std::string_view key) noexcept;
+
+    /// 该附加段键是否为插件段 (键名以 `plugin.` 开头)
+    /// - 插件写入附加段时只接受这类键: prompt 接口表与插件根配置的 `prompt.append` 都查它
+    ///
+    /// - `args`:
+    ///     - [key] 附加段键
+    ///
+    /// - `return` true = 插件段键
+    static bool isPluginSectionKey(std::string_view key) noexcept;
 
     /// 写入/更新一个附加段 (正文 + 元数据; 同键覆盖)
     /// - `args`: [key] 段落键 / [text] 正文 / [order] 排序号 / [source] 来源标识
@@ -129,7 +146,7 @@ public:
     std::vector<AppendSectionView> orderedAppendSections() const;
 
     /// git worktree 模式的系统提示词段
-    /// - CodeAgent 初始化时 (配置启用 worktree 时) 追加到 `appendSystemPrompts["git-worktree"]`
+    /// - CodeAgent 初始化时 (配置启用 worktree 时) 追加到 `appendSystemPrompts["agentxx.git_worktree"]`
     std::string kGitWorktreePrompt;
 
     /// 上下文压缩总结模板 (供上下文压缩中间件使用, 不拼入常规系统提示词)

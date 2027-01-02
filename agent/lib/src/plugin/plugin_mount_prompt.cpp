@@ -6,6 +6,7 @@
 #include "agentxx/plugin/plugin_manager.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/prompt.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
@@ -234,6 +235,26 @@ int PluginMount::setPromptJson(PluginInstance* inst, PluginxxStringView prompt_j
         );
         if (!j.is_object()) {
             return AGENTXX_RESULT_ERROR_JSON;
+        }
+
+        // 附加段的键由插件写: 只接受 `plugin.` 开头, 内置段 (`agentxx.*`) 归主程序写
+        // - 先整体检查再登记, 返回错误时不会已经写进去一部分贡献
+        if (j.contains("appendSystemPrompts") && j["appendSystemPrompts"].is_object()) {
+            for (const auto& [key, value] : j["appendSystemPrompts"].items()) {
+                if (!value.is_string()) {
+                    continue;
+                }
+                if (!agentxx::agent::AgentPrompt::isPluginSectionKey(key)) {
+                    XX_LOGW(
+                        "Plugin `{}` setPromptJson rejected: appendSystemPrompts key `{}` must "
+                        "start with `{}`",
+                        inst->name,
+                        std::string{key},
+                        agentxx::agent::AgentPrompt::kPluginSectionPrefix
+                    );
+                    return AGENTXX_RESULT_ERROR_ARG;
+                }
+            }
         }
 
         std::vector<std::string> touched;

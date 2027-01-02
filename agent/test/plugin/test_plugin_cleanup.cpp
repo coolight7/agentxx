@@ -267,7 +267,7 @@ asio::awaitable<void> test_prompt_contribution_recompute() {
         co_return;
     }
 
-    const std::string probeKey = "plugin_cleanup_probe";
+    const std::string probeKey = "plugin.plugin_cleanup_probe";
     XX_TEST_EXPECT_EQ(appendSectionText(f.ctx->agentConfig->prompt, probeKey), std::string{});
 
     // A 先贡献
@@ -275,7 +275,7 @@ asio::awaitable<void> test_prompt_contribution_recompute() {
         f.ctx->pluginMount->setPromptJson(
             instA.get(),
             agentxx::plugin::PluginStringView::fromCstr(
-                R"({"appendSystemPrompts":{"plugin_cleanup_probe":"from-A"}})"
+                R"({"appendSystemPrompts":{"plugin.plugin_cleanup_probe":"from-A"}})"
             )
         ),
         0
@@ -290,7 +290,7 @@ asio::awaitable<void> test_prompt_contribution_recompute() {
         f.ctx->pluginMount->setPromptJson(
             instB.get(),
             agentxx::plugin::PluginStringView::fromCstr(
-                R"({"appendSystemPrompts":{"plugin_cleanup_probe":"from-B"}})"
+                R"({"appendSystemPrompts":{"plugin.plugin_cleanup_probe":"from-B"}})"
             )
         ),
         0
@@ -326,7 +326,7 @@ asio::awaitable<void> test_prompt_contribution_recompute() {
         f.ctx->pluginMount->setPromptJson(
             instB.get(),
             agentxx::plugin::PluginStringView::fromCstr(
-                R"({"appendSystemPrompts":{"plugin_cleanup_probe":"from-B2"}})"
+                R"({"appendSystemPrompts":{"plugin.plugin_cleanup_probe":"from-B2"}})"
             )
         ),
         0

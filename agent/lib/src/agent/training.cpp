@@ -236,7 +236,7 @@ utilxx_base::Json normalizePromptPatch(const utilxx_base::Json& parsed) {
     if (parsed.contains("appendSystemPrompts") && parsed["appendSystemPrompts"].is_object()) {
         utilxx_base::Json append = utilxx_base::Json::object();
         for (const auto& item : parsed["appendSystemPrompts"].items()) {
-            // 内置段 (core-*) 是主程序约定与通用准则, 补丁不覆盖 (见 prompt.h)
+            // 内置段 (agentxx.*) 是主程序约定与通用准则, 补丁不覆盖 (见 prompt.h)
             if (AgentPrompt::isBuiltinSectionKey(item.first)) {
                 continue;
             }
@@ -339,7 +339,7 @@ You are a prompt engineering expert. Improve the prompts for an AI agent based o
 
 ## Inputs
 You will receive:
-1. The current prompts (system, planning, skill, and tool prompts) used by the agent
+1. The current prompts (system, prompt sections, and tool prompts) used by the agent
 2. The test case and expected behavior
 3. The agent's actual output
 4. The score and feedback from evaluation
@@ -372,7 +372,7 @@ Output ONLY a JSON object (no markdown fences):
   },
   "analysis": "<what was wrong and how you fixed it>"
 }
-Keys for appendSystemPrompts include "planning", "skill", "codegraph", etc. Leave any field empty ("") to keep it unchanged. Only modify prompts that need improvement.
+Keys for appendSystemPrompts include "plugin.planning", "agentxx.skill", "plugin.codegraph", etc. Leave any field empty ("") to keep it unchanged. Only modify prompts that need improvement.
 Include the "appendSystemPrompts" / "toolPrompt" objects only if you want to modify them.
 )_";
 }
@@ -895,7 +895,7 @@ PromptVariant EvolutionTrainingAgent::createChildVariantCharMut(
     // 字符级变异作用于主 systemPrompt 与非内置的 appendSystemPrompts, toolPrompt 保持不变
     // （字符级变异会破坏语义，仅作为 LLM 变异不可用时的降级手段；
     //   变异按 UTF-8 码点进行, 中文等多字节字符不会被拆坏）
-    // - 内置段 (键名 core-*: 标记说明 / 会话路径 / 通用准则) 保持原样,
+    // - 内置段 (键名 agentxx.*: 标记说明 / 会话路径 / 通用准则) 保持原样,
     //   改坏后模型的上下文理解会直接出错
     child.prompt.systemPrompt = mutateString(parent.prompt.systemPrompt, mutationRate);
     for (auto& kv : child.prompt.appendSystemPrompts) {

@@ -166,10 +166,10 @@ static asio::awaitable<void>
     if (!ctx.host || !ctx.iface.prompt || !ctx.iface.prompt->set_prompt) {
         co_return;
     }
-    codegraph::Json j        = codegraph::Json::object();
-    codegraph::Json append   = codegraph::Json::object();
-    append["codegraph"]      = std::string(kSystemCodegraphPrompt);
-    j["appendSystemPrompts"] = append;
+    codegraph::Json j               = codegraph::Json::object();
+    codegraph::Json append          = codegraph::Json::object();
+    append["plugin.codegraph"]      = std::string(kSystemCodegraphPrompt);
+    j["appendSystemPrompts"]        = append;
     std::string payload      = j.dump();
     auto        r            = co_await agentxx::plugin::setPromptJsonAsync(ctx, ref.ptr(), payload);
     if (!r.ok()) {
@@ -178,7 +178,7 @@ static asio::awaitable<void>
             ctx.iface.log,
             3,
             fmt::format(
-                "agentxx_codegraph: set appendSystemPrompts[codegraph] failed: {}",
+                "agentxx_codegraph: set appendSystemPrompts[plugin.codegraph] failed: {}",
                 r.accepted() ? std::string(r.text()) : r.startError
             )
         );
@@ -187,7 +187,7 @@ static asio::awaitable<void>
             ctx.host,
             ctx.iface.log,
             2,
-            "agentxx_codegraph: appendSystemPrompts[codegraph] injected via prompt iface"
+            "agentxx_codegraph: appendSystemPrompts[plugin.codegraph] injected via prompt iface"
         );
     }
     co_return;

@@ -4492,7 +4492,7 @@ throw new Error("top-level rollback probe");
         planCtx->pluginMount = co_await planCtx->pluginManager->mountAgentAsync(planCtx);
 
         XX_TEST_EXPECT_TRUE(
-            planCtx->agentConfig->prompt.appendSystemPrompts.find("planning")
+            planCtx->agentConfig->prompt.appendSystemPrompts.find("plugin.planning")
             == planCtx->agentConfig->prompt.appendSystemPrompts.end()
         );
         XX_TEST_EXPECT_TRUE(
@@ -4505,8 +4505,8 @@ throw new Error("top-level rollback probe");
         auto instPlan = co_await planCtx->pluginManager->loadPluginAsync(planPath);
         XX_TEST_EXPECT_TRUE(instPlan != nullptr);
         if (instPlan) {
-            // appendSystemPrompts 中有 planning
-            auto itApp = planCtx->agentConfig->prompt.appendSystemPrompts.find("planning");
+            // appendSystemPrompts 中有 plugin.planning
+            auto itApp = planCtx->agentConfig->prompt.appendSystemPrompts.find("plugin.planning");
             XX_TEST_EXPECT_TRUE(itApp != planCtx->agentConfig->prompt.appendSystemPrompts.end());
             if (itApp != planCtx->agentConfig->prompt.appendSystemPrompts.end()) {
                 XX_TEST_EXPECT_TRUE(itApp->second.find("## Planning") != std::string::npos);
@@ -4546,7 +4546,7 @@ throw new Error("top-level rollback probe");
             // 41.3 卸载插件: prompt 贡献被自动撤销
             XX_TEST_EXPECT_TRUE(co_await planCtx->pluginManager->unloadAsync("agentxx_planning"));
             XX_TEST_EXPECT_TRUE(
-                planCtx->agentConfig->prompt.appendSystemPrompts.find("planning")
+                planCtx->agentConfig->prompt.appendSystemPrompts.find("plugin.planning")
                 == planCtx->agentConfig->prompt.appendSystemPrompts.end()
             );
             XX_TEST_EXPECT_TRUE(

@@ -527,10 +527,10 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
     }
 
     // 压缩指令模板 (优先取独立配置 prompt.summarizePrompt，回退兼容旧配置
-    // appendSystemPrompts["summarization"])
+    // appendSystemPrompts["agentxx.summarization"])
     std::string summarizePrompt = agentCtxPtr->agentConfig->prompt.summarizePrompt;
     if (summarizePrompt.empty()) {
-        auto itSumm = agentCtxPtr->agentConfig->prompt.appendSystemPrompts.find("summarization");
+        auto itSumm = agentCtxPtr->agentConfig->prompt.appendSystemPrompts.find("agentxx.summarization");
         if (itSumm != agentCtxPtr->agentConfig->prompt.appendSystemPrompts.end()) {
             summarizePrompt = itSumm->second;
         }

@@ -18,6 +18,7 @@
 
 #include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/config_static.h"
+#include "agentxx/agent/prompt.h"
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
@@ -98,7 +99,14 @@ bool applyMountPolicy(
 }
 
 /// 解析 `prompt` 段: 主体 + 附加段 + 工具提示词覆盖
-void applyPrompt(agentxx::agent::AgentConfig& cfg, const utilxx_base::Json& prompt, std::string_view owner) {
+/// - `append` 的键由插件写, 只接受 `plugin.` 开头 (见 [AgentPrompt::isPluginSectionKey])
+/// - 键不合格时写 `err` 并返回 false
+bool applyPrompt(
+    agentxx::agent::AgentConfig& cfg,
+    const utilxx_base::Json&     prompt,
+    std::string_view             owner,
+    std::string&                 err
+) {
     if (prompt.contains("systemPrompt") && prompt["systemPrompt"].is_string()) {
         cfg.prompt.systemPrompt = prompt["systemPrompt"].get<std::string>();
     }
@@ -108,6 +116,14 @@ void applyPrompt(agentxx::agent::AgentConfig& cfg, const utilxx_base::Json& prom
                 if (!value.is_string()) {
                     XX_LOGW("[runtime] prompt.append['{}'] is not a string, ignored", std::string{key});
                     continue;
+                }
+                if (!agentxx::agent::AgentPrompt::isPluginSectionKey(key)) {
+                    err = fmt::format(
+                        "prompt.append['{}'] 必须以 `{}` 开头",
+                        std::string{key},
+                        agentxx::agent::AgentPrompt::kPluginSectionPrefix
+                    );
+                    return false;
                 }
                 cfg.prompt.setAppendSection(
                     key,
@@ -140,6 +156,7 @@ void applyPrompt(agentxx::agent::AgentConfig& cfg, const utilxx_base::Json& prom
             }
         }
     }
+    return true;
 }
 
 /// 继承开关 (缺省值见 §6 派生规则表)
@@ -305,7 +322,9 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
         cfg->toolWhitelist = stringArrayOf(j, "toolWhitelist");
     }
     if (j.contains("prompt") && j["prompt"].is_object()) {
-        applyPrompt(*cfg, j["prompt"], inst.name);
+        if (!applyPrompt(*cfg, j["prompt"], inst.name, err)) {
+            return nullptr;
+        }
     }
     if (j.contains("permissionMode") && j["permissionMode"].is_string()) {
         cfg->permissionMode = permissionModeOf(j["permissionMode"].get<std::string>());

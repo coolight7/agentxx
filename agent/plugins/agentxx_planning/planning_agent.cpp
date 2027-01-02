@@ -183,8 +183,8 @@ static asio::awaitable<void>
     // 注入 planning 附加提示词至主程序 (经通用 appendSystemPrompts 与 toolPrompt)
     if (ctx->iface.prompt && ctx->iface.prompt->set_prompt) {
         utilxx_base::Json j;
-        j["appendSystemPrompts"]             = utilxx_base::Json::object();
-        j["appendSystemPrompts"]["planning"] = std::string{kSystemPlanningPrompt};
+        j["appendSystemPrompts"]                       = utilxx_base::Json::object();
+        j["appendSystemPrompts"]["plugin.planning"]     = std::string{kSystemPlanningPrompt};
 
         utilxx_base::Json toolPrompt           = utilxx_base::Json::object();
         utilxx_base::Json planningPrompt       = utilxx_base::Json::object();
@@ -213,7 +213,7 @@ static asio::awaitable<void>
             pluginLog(
                 ctx,
                 2,
-                "agentxx_planning: appendSystemPrompts[planning] & toolPrompt injected via prompt iface"
+                "agentxx_planning: appendSystemPrompts[plugin.planning] & toolPrompt injected via prompt iface"
             );
         }
     }

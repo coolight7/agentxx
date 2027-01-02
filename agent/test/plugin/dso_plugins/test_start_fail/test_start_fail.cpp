@@ -4,7 +4,7 @@
 ///   1. 注册工具           `dso_rollback_tool`
 ///   2. 注册图节点类型      `dso_rollback_type`
 ///   3. 订阅事件            `plugin.test_start_fail_plugin.watch`
-///   4. prompt 贡献         `appendSystemPrompts.dso_rollback`
+///   4. prompt 贡献         `appendSystemPrompts.plugin.dso_rollback`
 ///   5. 订阅通知型功能埋点频道 `agentxx.agent.notify.model.start`
 ///   6. 注册能力            `dso.rollback.cap`
 ///   7. 注册资源            skill 目录 `/tmp/agentxx_dso_rollback_skills`
@@ -299,7 +299,7 @@ void runMountStep(MountJob* job) {
             finishMountFail(job, "prompt_interface", "prompt interface is unavailable");
             return;
         }
-        const auto promptJson = sv(R"({"appendSystemPrompts":{"dso_rollback":"probe"}})");
+        const auto promptJson = sv(R"({"appendSystemPrompts":{"plugin.dso_rollback":"probe"}})");
         op = prompt->set_prompt(host, &ref, &promptJson, &mountStepDone, job, &err);
         break;
     }
