@@ -5,7 +5,7 @@
 - [x] 3.1 保留段 `agentxx.protect.*`（提交 `3d11c534`）
 - [x] 3.2 提示词附加段键 `agentxx.*` / `plugin.*`
 - [x] 3.3 `core:` 归属改成 `agentxx.*`
-- [ ] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
+- [x] 3.4 两段式：三条广播改 `agentxx.client.*`，`agentxx.ui` 改名
 - [ ] 3.5 MCP 命名空间加 `agentxx.` 前缀
 - [ ] 3.6 内置 id 改 snake_case
 - [ ] 3.7 mediaxx 工具名改 `agentxx_mediaxx_*`
@@ -96,6 +96,36 @@
 验证：`windows_debug_build.bat --quick` 通过；`feature_points`(212)、`prompt_sources`(47)、
 `plugin_feature`(65)、`plugin_resources`(121)、`event_tools`(97)、`prompt_stability`(19)、
 `agent_host`(412)、`summarization`(490)、`plugin_cleanup`(95) 全过。
+
+## 3.4 两段式：三条广播与接口表改名（已完成）
+
+改了这些位置：
+
+- 三条 client 侧广播改名：`agentxx.session.id` → `agentxx.client.session.id`、
+  `agentxx.model.name` → `agentxx.client.model.name`、`agentxx.ui.theme` → `agentxx.client.ui.theme`
+  - `agent/schema/ids.def.json` 三条记录，跑 `gen_ids.ps1` 重新生成 `agentxx_broadcast_ids.h`
+  - `agent/schema/wire-schema.json` 的 `broadcast_value` 示例 topic
+  - `client_plugin_manager.cpp` 只用生成常量 `broadcasts::*`，没有硬编码；注释改在
+    `client_plugin_manager.h` 三处、`agent_tui.h`、`agent_tui_ui_actions.cpp`
+  - 测试：`test_wire_roundtrip.cpp`、`test_wire_schema.cpp`、`test_client_plugins.cpp`
+- 声明式界面表 IID：`agentxx.ui` → `agentxx.client.ui_content`
+  - 子模块 `cxx_pluginxx`（提交 `5f332fa`）：`pluginxx/api/ui.h` 的 `PLUGINXX_INTERFACE_UI`
+    改成 `PLUGINXX_APP_ID("client.ui_content")`，同步 `host/ui_content.h` 注释与 `README.md`
+  - 主程序：`client_plugin_api.h`、`client_plugin_kit.h`、`plugin_interface_meta.h`、
+    `client_plugin_manager.h`、`plugin_interfaces.h`、`client_plugin_manager.cpp` 的注释；
+    代码宏（`AGENTXX_INTERFACE_UI` / `PLUGINXX_INTERFACE_UI`）引用不变
+  - 测试：`test_boundaries.cpp`、`test_plugin_sdk.cpp` 注释
+- 文档：`docs/zh-cn/design/plugins.md`（§9 表、广播表、§9.6、新增 §21.5 接口表与能力的名字，
+  并写明 `agentxx.system_usage` 与端无关不按侧拆）、`docs/zh-cn/design/index.md`、
+  `docs/zh-cn/design/tui.md`、`docs/en/design/plugins.md`、`docs/en/design/index.md`
+
+改子模块头文件后的做法：跑 `cmake --build agent/build/windows-debug --config Debug --target cxx_pluginxx_repo`
+把新头装到安装前缀（`agentxx-project-install/include/pluginxx/api/ui.h`），再跑 `--quick`；
+插件 DLL 随内层 lib 构建一起重链（`exec/plugins` 下 DLL 时间戳都在本次构建内）。
+
+验证：`windows_debug_build.bat --quick` 通过；`boundaries`(26)、`config_keys`(208)、
+`wire_roundtrip`(380)、`wire_schema`(1080)、`plugin_sdk`(166)、`client_plugins`(1437)、
+`plugins`(764) 全过。
 
 ## 遗留事项
 
